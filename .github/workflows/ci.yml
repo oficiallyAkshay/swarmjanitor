@@ -1,0 +1,30 @@
+# CI: the Node tests and the Swift tests on macOS, where the tool reads process, memory and Spotlight state.
+# Read-only token, no secrets, no publish. Every action is pinned to the full commit of its release tag.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push cancels a pull request's older run; each push to main gets its own group.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm test
+      - run: swift test --package-path mac

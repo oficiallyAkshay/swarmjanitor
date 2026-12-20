@@ -1,0 +1,461 @@
+/**
+ * src/platform/darwin.mjs — the macOS part of the platform module: every
+ * operating-system call swarmjanitor makes, every fixed binary path and every
+ * macOS folder. The rest of the code reaches these only through
+ * src/platform/index.mjs. A port adds a file beside this one with the same names.
+ *
+ * FAIL CLOSED. A probe that fails, times out or gives an unreadable answer
+ * returns null ("could not verify"), and every caller treats null like "in use".
+ */
+
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+const execFileP = promisify(execFile);
+
+export const supported = true;
+export const systemName = "macOS";
+
+// Absolute, because scheduled jobs run with a PATH that has no /usr/sbin: by
+// bare name the lookup failed there and every pass read "could not verify".
+export const LSOF_BIN = "/usr/sbin/lsof";
+export const PS_BIN = "/bin/ps";
+export const TOP_BIN = "/usr/bin/top";
+const DU_BIN = "/usr/bin/du";
+const NICE_BIN = "/usr/bin/nice";
+const OSASCRIPT_BIN = "/usr/bin/osascript";
+const GETCONF_BIN = "/usr/bin/getconf";
+const LAUNCHCTL_BIN = "/bin/launchctl";
+const SW_VERS_BIN = "/usr/bin/sw_vers";
+const OPEN_BIN = "/usr/bin/open";
+// launchd's own PATH for the scheduled job.
+const JOB_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/** The reasons a rule gives when the open-file list or the process list could not be read. */
+export const OPEN_FILES_FAILED = "lsof failed";
+export const PROCESSES_FAILED = "ps failed";
+
+// ── folders ─────────────────────────────────────────────────────────────────
+
+const APP_SUPPORT = "Library/Application Support";
+// The folder that holds the Claude desktop app's data folders, one per app copy.
+/** The settings folder: settings, records and the cache. */
+export const settingsDir = (home = homedir()) => join(home, ".swarmjanitor");
+export const appSupportDir = join(homedir(), APP_SUPPORT);
+/** The Claude desktop app's worktree registry under `home`. */
+export const worktreeRegistryPath = (home = homedir()) => join(home, APP_SUPPORT, "Claude/git-worktrees.json");
+// The desktop app's session records (`cwd`, `worktreePath`, `isArchived`) and
+// Claude's history folders, one per working directory.
+export const appSessionsDir = join(homedir(), APP_SUPPORT, "Claude/claude-code-sessions");
+export const historyDir = join(homedir(), ".claude/projects");
+export const headlessSessionsDir = join(homedir(), ".claude/sessions");
+export const playwrightRoot = join(homedir(), "Library/Caches/ms-playwright");
+/** Go's module cache: GOMODCACHE, else `pkg/mod` in the first GOPATH folder, else in ~/go. */
+export const goModCacheDir = (env = process.env) => env.GOMODCACHE || join(String(env.GOPATH ?? "").split(":")[0] || join(homedir(), "go"), "pkg", "mod");
+/** Caches that download or build again (the developer-cache rule). */
+export const devCacheDirs = [
+	...[".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build"].map((p) => join(homedir(), p)),
+	goModCacheDir(),
+	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData"].map((p) => join(homedir(), p)),
+];
+/** Where the Mac app may be installed. */
+export const appDirs = (home = homedir()) => ["/Applications", join(home, "Applications")];
+/** Claude's scratch root for this user: `claude-<uid>` in CLAUDE_CODE_TMPDIR, else in /private/tmp. */
+export const scratchRoot = (env = process.env) => `${env.CLAUDE_CODE_TMPDIR || "/private/tmp"}/claude-${userId()}`;
+// Folders the system or npx empties; a job that points into one stops when it is cleaned.
+export const tempRoots = () => ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
+
+// The only shape a Chrome-copy root may resolve to: the per-user temp parent
+// macOS hands out under /private/var/folders, then X/<bundle id>.code_sign_clone.
+export const CHROME_ROOT_RE = /^\/private\/var\/folders\/[^/]{2}\/[^/]+\/X\/(com\.google\.Chrome|org\.chromium\.Chromium)\.code_sign_clone$/;
+const CHROME_ROOT_NAMES = ["com.google.Chrome.code_sign_clone", "org.chromium.Chromium.code_sign_clone"];
+// The only shape the swept temp folder may resolve to.
+export const TEMP_ROOT_RE = /^\/private\/var\/folders\/[^/]{2}\/[^/]+\/T$/;
+/** The temp folder every user shares; its entries of this user are swept as the user temp folder's. */
+export const sharedTempDir = () => "/tmp";
+export const SHARED_TEMP_RE = /^\/private\/tmp$/;
+// A temp pass stops when fseventsd uses too much memory; only macOS has it.
+export const FSEVENTSD = true;
+
+// ── user, paths, processes ──────────────────────────────────────────────────
+
+// Guarded as Claude Code guards it: a system with no getuid reads 0.
+export const userId = () => process.getuid?.() ?? 0;
+
+// APFS compares names case-insensitively, so two spellings are one folder.
+export const pathKey = (p) => String(p).toLowerCase();
+
+/** Kill the process group `pid` leads; `killImpl` is only swapped by a test. */
+export function killGroup(pid, killImpl = process.kill) {
+	killImpl(-pid, "SIGKILL");
+}
+
+// Absolute, because a detached session-start process may have no PATH to it.
+const UV_CANDIDATES = [join(homedir(), ".local/bin/uv"), join(homedir(), ".cargo/bin/uv"), "/opt/homebrew/bin/uv", "/usr/local/bin/uv"];
+
+export function findUv({ existsSyncImpl = existsSync } = {}) {
+	return UV_CANDIDATES.find((p) => existsSyncImpl(p)) ?? null;
+}
+
+const GO_CANDIDATES = ["/opt/homebrew/bin/go", "/usr/local/go/bin/go", "/usr/local/bin/go"];
+
+export function findGo({ existsSyncImpl = existsSync } = {}) {
+	return GO_CANDIDATES.find((p) => existsSyncImpl(p)) ?? null;
+}
+
+/** The folder `npm install --global --prefix <prefix>` puts packages in. */
+export const globalModulesDir = (prefix) => join(prefix, "lib", "node_modules");
+
+/** Delete one folder and everything in it. */
+export const removeTree = (path) => rm(path, { recursive: true, force: false });
+
+/** npm run by the given Node when npm sits beside it, so a job with a bare PATH finds it. */
+export function npmCommand(nodePath) {
+	const cli = join(dirname(dirname(nodePath)), "lib", "node_modules", "npm", "bin", "npm-cli.js");
+	return existsSync(cli) ? [nodePath, cli] : ["npm"];
+}
+
+// ── probes ──────────────────────────────────────────────────────────────────
+
+// Every process's current working directory, in lsof's machine-readable
+// field form (`p<pid>` / `fcwd` / `n<path>` records). -n/-P skip DNS and port
+// lookups, -w drops warnings; a clean run exits 0 in ~0.2s.
+const LSOF_ARGS = ["-n", "-P", "-w", "-d", "cwd", "-F", "pn"];
+const LSOF_OPTS = { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 };
+
+// In the C locale of a scheduled job lsof writes a byte it cannot print as \xHH.
+const unescapeBytes = (path) => path.replace(/(?:\\x[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replace(/\\x/gi, ""), "hex").toString("utf8"));
+
+/**
+ * Pure: the cwd paths in lsof `-F pn` output. An escaped path is listed both as
+ * printed and as read back, since a real name can hold the same characters.
+ */
+export function parseLsofCwds(stdout) {
+	return String(stdout ?? "")
+		.split("\n")
+		.filter((l) => l.startsWith("n") && l.length > 1)
+		.flatMap((l) => {
+			const printed = l.slice(1);
+			const read = unescapeBytes(printed);
+			return read === printed ? [printed] : [printed, read];
+		});
+}
+
+/** Every live process's cwd, or `null` when lsof could not be run cleanly. */
+export async function liveCwds({ execImpl = execFileP } = {}) {
+	try {
+		const { stdout } = await execImpl(LSOF_BIN, LSOF_ARGS, LSOF_OPTS);
+		return parseLsofCwds(stdout);
+	} catch {
+		return null;
+	}
+}
+
+/** Every open file path on the system from one lsof pass, or null when lsof failed. */
+export async function openFilePaths({ execImpl = execFileP } = {}) {
+	try {
+		const { stdout } = await execImpl(LSOF_BIN, ["-n", "-P", "-w", "-F", "n"], { maxBuffer: 512 * 1024 * 1024, timeout: 120_000 });
+		return parseLsofCwds(stdout);
+	} catch {
+		return null;
+	}
+}
+
+function parseLockHolders(stdout) {
+	const holders = [];
+	for (const line of String(stdout ?? "").split("\n")) {
+		if (line.startsWith("p")) holders.push({ pid: line.slice(1), command: "" });
+		else if (line.startsWith("c") && holders.length) holders.at(-1).command = line.slice(1);
+	}
+	return holders;
+}
+
+/** The processes (`{ pid, command }`) that hold `file` open; [] when none or when that could not be read. */
+export async function fileHolders(file, { execImpl = execFileP } = {}) {
+	let stdout;
+	try {
+		stdout = (await execImpl(LSOF_BIN, ["-n", "-P", "-w", "-F", "pc", file], { timeout: 30_000 })).stdout;
+	} catch (e) {
+		// lsof exits 1 with no output when nobody holds the file
+		stdout = e?.stdout;
+	}
+	return parseLockHolders(stdout);
+}
+
+/** ps `etime` (`[[dd-]hh:]mm:ss`) in ms, or NaN. */
+function etimeMs(s) {
+	const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s);
+	if (!m) return Number.NaN;
+	const [, d = 0, h = 0, min, sec] = m;
+	return (((Number(d) * 24 + Number(h)) * 60 + Number(min)) * 60 + Number(sec)) * 1000;
+}
+
+/** Every process's start time and command line, or null when ps failed or gave an unreadable line. */
+export async function processList({ execImpl = execFileP, now = Date.now() } = {}) {
+	try {
+		const { stdout } = await execImpl(PS_BIN, ["-axww", "-o", "etime=", "-o", "args="], { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+		const procs = [];
+		for (const line of String(stdout).split("\n")) {
+			const m = /^\s*(\S+)\s+(.*)$/.exec(line);
+			if (!m) continue;
+			const ms = etimeMs(m[1]);
+			if (Number.isNaN(ms)) return null;
+			procs.push({ startMs: now - ms, args: m[2] });
+		}
+		return procs;
+	} catch {
+		return null;
+	}
+}
+
+// The free-space figure lives on the data volume; `/` is the sealed system one.
+export const DATA_VOLUME = "/System/Volumes/Data";
+
+/** Free bytes, total bytes and free percent (one decimal) of `volume`; all null when it cannot be read. */
+export function diskSpace(volume = DATA_VOLUME, { statfsImpl = statfsSync } = {}) {
+	try {
+		const s = statfsImpl(volume);
+		const free = Number(s.bavail) * Number(s.bsize);
+		const total = Number(s.blocks) * Number(s.bsize);
+		if (!(total > 0)) throw new Error("no size");
+		return { freeBytes: free, totalBytes: total, freePct: Math.round((free / total) * 1000) / 10 };
+	} catch {
+		return { freeBytes: null, totalBytes: null, freePct: null };
+	}
+}
+
+/** The listed size of `path` in bytes; 0 when it cannot be read. */
+export async function duBytes(path, { execImpl = execFileP } = {}) {
+	try {
+		const { stdout } = await execImpl(DU_BIN, ["-sk", path], { timeout: 120_000 });
+		const kb = Number.parseInt(String(stdout).split(/\s/)[0], 10);
+		return Number.isFinite(kb) ? kb * 1024 : 0;
+	} catch {
+		return 0;
+	}
+}
+
+/** `{ path, bytes }` for `dir` and each folder directly under it, from one pass (partial output kept on timeout). */
+export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false } = {}) {
+	let stdout = "";
+	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-k", "-d", "1", dir];
+	try {
+		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }));
+	} catch (e) {
+		stdout = e?.stdout ?? "";
+	}
+	return String(stdout)
+		.split("\n")
+		.map((l) => l.match(/^(\d+)\s+(.+)$/))
+		.filter(Boolean)
+		.map((m) => ({ path: m[2], bytes: Number(m[1]) * 1024 }));
+}
+
+/** The user temp folder macOS names, whatever TMPDIR says, or null when it cannot be read. */
+export function userTempDir({ execFileSyncImpl = execFileSync } = {}) {
+	try {
+		const tmp = String(execFileSyncImpl(GETCONF_BIN, ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })).trim();
+		return tmp.replace(/\/+$/, "") || null;
+	} catch {
+		return null;
+	}
+}
+
+/** The two Chrome-copy roots under this user's temp parent, or [] when it cannot be read. */
+export function chromeCopyRoots(opts) {
+	const tmp = userTempDir(opts);
+	return tmp ? CHROME_ROOT_NAMES.map((n) => join(dirname(tmp), "X", n)) : [];
+}
+
+const MB_IN = { B: 1 / 1024 ** 2, K: 1 / 1024, M: 1, G: 1024 };
+
+/** fseventsd's memory in MB, or null when it cannot be read. top counts compressed pages; ps does not. */
+export async function fseventsdMb({ execImpl = execFileP } = {}) {
+	try {
+		const { stdout } = await execImpl(TOP_BIN, ["-l", "1", "-stats", "command,mem"], { maxBuffer: 16 * 1024 * 1024, timeout: 60_000 });
+		const m = /^fseventsd\s+([\d.]+)([BKMG])[+-]?\s*$/m.exec(String(stdout));
+		return m ? Math.round(Number(m[1]) * MB_IN[m[2]]) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The system's version ("15.2"), or null when it cannot be read. */
+export function osVersion({ execImpl = execFileSync, timeout } = {}) {
+	try {
+		return String(execImpl(SW_VERS_BIN, ["-productVersion"], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"] })).trim();
+	} catch {
+		return null;
+	}
+}
+
+// ── the notification ────────────────────────────────────────────────────────
+
+// The words arrive as arguments, never as script text: a folder name cannot run as AppleScript.
+const NOTIFY_SCRIPT = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
+
+/** Show one notification; false when it could not be shown. */
+export async function notify({ title, body }, { execImpl = execFileP } = {}) {
+	try {
+		await execImpl(OSASCRIPT_BIN, [...NOTIFY_SCRIPT.flatMap((line) => ["-e", line]), title, body], { timeout: 10_000 });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// ── the background job ──────────────────────────────────────────────────────
+
+export const LABEL = "io.github.swarmjanitor.tick";
+// The Mac app's login item: its own file, apart from the engine's job.
+export const APP_LABEL = "io.github.swarmjanitor.app";
+// Runs with $0 = node and $1 = script; when either is gone it logs one line to tick.log and stops.
+const JOB_SCRIPT = 'm=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" tick';
+
+const xml = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+const agentsDir = (home) => join(home, "Library", "LaunchAgents");
+export const plistPath = (home) => join(agentsDir(home), `${LABEL}.plist`);
+export const appPlistPath = (home) => join(agentsDir(home), `${APP_LABEL}.plist`);
+
+/** The job plist text: one tick every `tickSec`, launchd's own PATH, never kept alive. */
+export function jobPlist({ nodePath, scriptPath, tickSec, dir }) {
+	const args = ["/bin/sh", "-c", JOB_SCRIPT, nodePath, scriptPath].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+${args}
+	</array>
+	<key>StartInterval</key>
+	<integer>${tickSec}</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>${JOB_PATH}</string>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>${xml(join(dir, "tick.log"))}</string>
+	<key>StandardErrorPath</key>
+	<string>${xml(join(dir, "tick.log"))}</string>
+</dict>
+</plist>
+`;
+}
+
+/** The app's login item plist: opens `app` at login. */
+export function appPlist(app) {
+	const args = [OPEN_BIN, "-a", app].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${APP_LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+${args}
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+`;
+}
+
+/** The job file's text, or null when it is missing. */
+export function readJob(file) {
+	try {
+		return readFileSync(file, "utf8");
+	} catch {
+		return null;
+	}
+}
+
+/** Delete the job file. */
+export const removeJob = (file) => rmSync(file);
+
+/** The real launchctl; `execImpl` is only swapped by a test. */
+export function defaultLaunchctl(args, execImpl = execFileSync) {
+	execImpl(LAUNCHCTL_BIN, args, { stdio: "ignore" });
+}
+
+/** The options a test may pass to replace the job's loader and user id. */
+export const JOB_SEAMS = ["launchctl", "uid"];
+const ctl = (o) => o.launchctl ?? defaultLaunchctl;
+const uidOf = (o) => o.uid ?? userId();
+
+/** Stop the job `label` (`LABEL` or `APP_LABEL`); a job not loaded is no error. */
+export async function stopJob(label, opts = {}) {
+	try {
+		await ctl(opts)(["bootout", `gui/${uidOf(opts)}/${label}`]);
+	} catch {
+		// not loaded
+	}
+}
+
+/**
+ * Write the job file and load it. `old` is the file's earlier text (null: none);
+ * on a failed load it is put back and loaded again. Returns null, or the problem.
+ */
+export async function startJob({ file, text, old, ...opts }) {
+	const launchctl = ctl(opts);
+	const uid = uidOf(opts);
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, text);
+	await stopJob(LABEL, opts);
+	try {
+		await launchctl(["bootstrap", `gui/${uid}`, file]);
+	} catch (e) {
+		if (old === null) rmSync(file);
+		else {
+			writeFileSync(file, old);
+			// The older job was booted out above; without this the cleanup would stop.
+			try {
+				await launchctl(["bootstrap", `gui/${uid}`, file]);
+			} catch {
+				// the problem below is the one to report
+			}
+		}
+		return `launchctl bootstrap failed: ${e.message}`;
+	}
+	return null;
+}
+
+/** True when the job is loaded. Reads only. */
+export function jobLoaded(opts = {}) {
+	try {
+		ctl(opts)(["print", `gui/${uidOf(opts)}/${LABEL}`]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** The other background jobs of this user, as `{ label, text }`; [] when there are none to read. */
+export function otherJobs({ home, launchAgentsDir = agentsDir(home) }) {
+	let files = [];
+	try {
+		files = readdirSync(launchAgentsDir).filter((f) => f !== `${LABEL}.plist`);
+	} catch {
+		// no LaunchAgents folder
+	}
+	return files.map((f) => {
+		let text = "";
+		try {
+			text = readFileSync(join(launchAgentsDir, f), "utf8");
+		} catch {
+			// unreadable: names nothing
+		}
+		return { label: `a LaunchAgents file (${f})`, text };
+	});
+}

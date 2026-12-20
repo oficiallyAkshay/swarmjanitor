@@ -1,0 +1,22 @@
+{
+  "name": "swarmjanitor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One background engine that keeps a Mac's disk, memory and CPU in check while a swarm of agents works.",
+  "license": "MIT",
+  "bin": {
+    "swarmjanitor": "bin/swarmjanitor.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
