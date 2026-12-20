@@ -1,7 +1,24 @@
 # swarmjanitor
 One background engine that keeps a Mac's disk, memory and CPU in check while a swarm of agents works.
 
-The engine is not built yet. This repository holds the parts it reuses, copied with their tests:
+## The engine
+
+`swarmjanitor run` is the one background process; launchd starts it at login and again whenever it dies
+(`io.github.swarmjanitor.engine`). A second start finds the lock (`~/.swarmjanitor/engine.pid`) held and exits.
+
+- **Watch, every second:** memory pressure, CPU and free disk, by system calls. No program starts.
+- **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
+- **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
+  High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes.
+- **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
+
+Node cannot read the kernel's memory pressure level or the process list without a program, so the engine starts
+`swarmjanitor-probe` (`mac/Sources/Probe`) once and reads both from it. Build it with
+`swift build --package-path mac -c release`; with no probe, the engine runs on CPU and disk alone.
+
+## Reused parts
+
+This repository holds the parts the engine reuses, copied with their tests:
 
 | Part | Files | From |
 |---|---|---|
@@ -15,8 +32,8 @@ and background jobs `io.github.swarmjanitor.*`.
 ## Tests
 
 ```sh
-npm test                          # Node tests
-swift test --package-path mac     # Spotlight helper rules
+swift test --package-path mac     # Spotlight helper rules and the probe; builds swarmjanitor-probe
+npm test                          # Node tests; the engine test starts the built probe
 ```
 
-CI runs both on macOS.
+CI runs both on macOS, Swift first.

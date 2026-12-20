@@ -1,15 +1,32 @@
 #!/usr/bin/env node
-// The swarmjanitor command. The engine is not built yet: the command prints its version, and on a system with no
-// platform part it prints the refusal and exits 78, as every later command will.
+// The swarmjanitor command. With no command it prints its version. `run` is the one background engine process
+// (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
+// once that process has exited. On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
 import { refusal } from "../src/platform/index.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const no = refusal();
+const [command, ...args] = process.argv.slice(2);
 if (no) {
 	process.stderr.write(`${no.line}\n`);
 	process.exitCode = no.code;
-} else {
+} else if (command === "run") {
+	const { runDaemon } = await import("../src/daemon.mjs");
+	process.exitCode = await runDaemon();
+} else if (command === "session-end") {
+	const { noteSessionEnd } = await import("../src/daemon.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const at = args.indexOf("--pid");
+	const pid = at >= 0 ? Number(args[at + 1]) : process.ppid;
+	if (!Number.isInteger(pid) || pid <= 0) {
+		process.stderr.write("swarmjanitor: session-end needs --pid <a process id>\n");
+		process.exitCode = 64;
+	} else noteSessionEnd(platform.settingsDir(), pid);
+} else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\n`);
+} else {
+	process.stderr.write(`swarmjanitor: unknown command ${command}\n`);
+	process.exitCode = 64;
 }

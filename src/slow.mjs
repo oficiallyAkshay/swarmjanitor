@@ -1,0 +1,45 @@
+/**
+ * src/slow.mjs — one walk of the slow loop. The finders (one per rule) name the candidates; a candidate whose kept
+ * verdict is cached and whose print (what changes when the item changes) still matches is kept at once; only the
+ * rest are asked for open files, in one pass, and that pass runs only when any are left. A keep found by a
+ * candidate's own check is cached with its print; being open is never cached, since it ends without the item changing.
+ */
+
+import { openFilePaths } from "./probes.mjs";
+import { holdsAny } from "./platform/index.mjs";
+
+/**
+ * `finders`: async functions, each giving items `{ path, print(), check() }`: `print()` a string that changes when
+ * the item changes (null when it cannot be read: never cached), `check()` the rule's own keep reason or null.
+ * Gives the items that may go, and counts for the log.
+ */
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now() }) {
+	const verdicts = cache.data.verdicts;
+	const fresh = [];
+	let candidates = 0;
+	let cached = 0;
+	for (const find of finders) {
+		for (const item of await find()) {
+			candidates++;
+			const print = item.print();
+			const hit = verdicts[item.path];
+			if (print !== null && hit?.print === print) {
+				cache.hit?.("verdicts");
+				cached++;
+			} else fresh.push({ item, print });
+		}
+	}
+	const counts = { candidates, cached, checked: fresh.length };
+	if (!fresh.length) return { goes: [], ...counts };
+	const open = await openFiles();
+	const goes = [];
+	for (const { item, print } of fresh) {
+		// The open-file list could not be read: everything is treated as in use.
+		if (open === null || holdsAny(open, item.path)) continue;
+		const keep = await item.check();
+		delete verdicts[item.path];
+		if (keep && print !== null && item.print() === print) verdicts[item.path] = { print, keep, at: now };
+		if (!keep) goes.push(item);
+	}
+	return { goes, ...counts };
+}

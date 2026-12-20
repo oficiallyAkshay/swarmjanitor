@@ -11,7 +11,6 @@ import { join } from "node:path";
 const FORMAT = 3;
 // Sessions that are gone are remembered up to this many, newest last.
 const REMEMBERED = 5000;
-export const VERDICT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const empty = () => ({ format: FORMAT, records: {}, seen: {}, short: {}, mentions: {}, verdicts: {} });
 const newest = (o) => Object.fromEntries(Object.entries(o).slice(-REMEMBERED));
@@ -35,11 +34,12 @@ export function openCache(dir) {
 		hit(part) {
 			hits[part] = (hits[part] ?? 0) + 1;
 		},
-		save(now = Date.now()) {
+		save() {
 			data.seen = newest(data.seen);
 			// Offsets of files that are gone are not kept.
 			for (const k of ["short", "mentions"]) data[k] = Object.fromEntries(Object.entries(data[k]).filter(([f]) => existsSync(f)));
-			data.verdicts = Object.fromEntries(Object.entries(data.verdicts).filter(([, v]) => now - v.at < VERDICT_MAX_AGE_MS));
+			// A kept verdict holds until its item changes (its print, checked on use); one of an item that is gone goes.
+			data.verdicts = Object.fromEntries(Object.entries(data.verdicts).filter(([p]) => existsSync(p)));
 			const next = JSON.stringify(data);
 			if (next === text) return;
 			try {

@@ -1,0 +1,186 @@
+// The engine's watch: each trigger starts the right loop, and the fast loop starts no program.
+
+import "./_lib/hermetic-env.mjs";
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { test } from "node:test";
+import { MARKS, cpuSampler, createEngine } from "../src/engine.mjs";
+import { platform } from "../src/platform/index.mjs";
+import { probePath, startProbe } from "../src/probe.mjs";
+
+const cool = { pressure: "normal", cpuPct: 10, freePct: 50 };
+
+/** An engine on a fake clock; `run(seconds, reading)` ticks once a second and returns the loops started, in order. */
+function rig({ ended = () => [] } = {}) {
+	let t = 0;
+	let reading = cool;
+	const started = [];
+	const engine = createEngine({
+		now: () => t,
+		sample: () => reading,
+		processes: async () => [],
+		endedSessions: ended,
+		onFast: async ({ reason }) => started.push(`fast:${reason}`),
+		onSlow: async ({ reason }) => started.push(`slow:${reason}`),
+	});
+	return {
+		engine,
+		started,
+		async run(seconds, r = reading) {
+			reading = r;
+			const before = started.length;
+			for (let i = 0; i < seconds; i++) {
+				t += MARKS.tickMs;
+				engine.tick();
+				await engine.settled();
+			}
+			return started.slice(before);
+		},
+	};
+}
+
+test("engine-memory: memory pressure at warn or critical starts the fast loop at once, not the slow loop", async () => {
+	const r = rig();
+	assert.deepEqual(await r.run(1), ["fast:every-30s"]);
+	assert.deepEqual(await r.run(1, { ...cool, pressure: "warn" }), ["fast:memory"]);
+	// Still hot: no new crossing, only the 30-second list.
+	assert.deepEqual(await r.run(30), ["fast:every-30s"]);
+	await r.run(1, cool);
+	assert.deepEqual(await r.run(1, { ...cool, pressure: "critical" }), ["fast:memory"]);
+});
+
+test("engine-cpu: CPU over 80 percent starts the fast loop only after 1 minute, and never the slow loop", async () => {
+	const r = rig();
+	await r.run(1);
+	const hot = { ...cool, cpuPct: 95 };
+	// The first hot reading starts the minute; the reading 60 seconds later crosses the mark.
+	const first = await r.run(60, hot);
+	assert.ok(!first.includes("fast:cpu"), first.join());
+	assert.deepEqual(await r.run(1, hot), ["fast:cpu"]);
+	// A dip under the mark starts the minute again.
+	await r.run(1, cool);
+	assert.ok(!(await r.run(60, hot)).includes("fast:cpu"));
+	assert.deepEqual(await r.run(1, hot), ["fast:cpu"]);
+	// Ten more minutes hot: only fast loops.
+	const later = await r.run(10 * 60, hot);
+	assert.ok(later.length > 0 && later.every((l) => l.startsWith("fast:")), later.join());
+});
+
+test("engine-lists: the fast loop reads one process list every 30 seconds while cool", async () => {
+	const r = rig();
+	const lists = await r.run(90);
+	assert.deepEqual(lists, ["fast:every-30s", "fast:every-30s", "fast:every-30s"]);
+});
+
+test("engine-disk: free space under 20 percent starts the slow loop at once; every 15 minutes it runs again", async () => {
+	const r = rig();
+	await r.run(10);
+	const low = { ...cool, freePct: 19.9 };
+	assert.deepEqual((await r.run(1, low)).filter((l) => l.startsWith("slow")), ["slow:disk-low"]);
+	// Staying low is no new crossing.
+	assert.deepEqual((await r.run(60, low)).filter((l) => l.startsWith("slow")), []);
+	const quarter = (await r.run(15 * 60, cool)).filter((l) => l.startsWith("slow"));
+	assert.deepEqual(quarter, ["slow:every-15min"]);
+	// At 20 percent exactly the disk is not low.
+	assert.deepEqual((await r.run(1, { ...cool, freePct: 20 })).filter((l) => l.startsWith("slow")), []);
+});
+
+test("engine-session-end: a session whose process exited starts the slow loop", async () => {
+	let ended = [];
+	const r = rig({ ended: () => ended.splice(0) });
+	await r.run(5);
+	ended = [4242];
+	assert.deepEqual((await r.run(1)).filter((l) => l.startsWith("slow")), ["slow:session-end"]);
+	assert.deepEqual((await r.run(5)).filter((l) => l.startsWith("slow")), []);
+});
+
+test("engine-one-at-a-time: a reason that comes while the slow loop runs starts it once more after", async () => {
+	let t = 0;
+	let release;
+	const runs = [];
+	let ended = [];
+	const engine = createEngine({
+		now: () => t,
+		sample: () => cool,
+		processes: async () => [],
+		endedSessions: () => ended.splice(0),
+		onSlow: ({ reason }) => {
+			runs.push(reason);
+			return runs.length === 1 ? new Promise((r) => (release = r)) : Promise.resolve();
+		},
+	});
+	ended = [1];
+	engine.tick();
+	ended = [2];
+	t += 1000;
+	engine.tick();
+	ended = [3];
+	t += 1000;
+	engine.tick();
+	assert.deepEqual(runs, ["session-end"]);
+	release();
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end", "session-end"]);
+});
+
+test("cpu-sampler: CPU use comes from the kernel's tick counters", () => {
+	let times = { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
+	const read = cpuSampler(() => [{ times }, { times }]);
+	times = { user: 30, nice: 0, sys: 10, idle: 60, irq: 0 };
+	assert.equal(read(), 40);
+	assert.equal(read(), null);
+	const live = cpuSampler();
+	for (let i = 0; i < 2e6; i++);
+	const pct = live();
+	assert.ok(pct === null || (pct >= 0 && pct <= 100), String(pct));
+});
+
+const SPAWNERS = ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"];
+
+test("engine-no-program: the fast loop reads pressure, CPU, disk and the process list and starts no program", async (t) => {
+	const bin = probePath();
+	if (!bin && !process.env.CI) return t.skip("swarmjanitor-probe is not built (swift build --package-path mac)");
+	assert.ok(bin, "CI builds swarmjanitor-probe before the Node tests");
+	// The probe is started once, before the engine runs.
+	const probe = startProbe(bin);
+	t.after(() => probe.stop());
+	const cpu = cpuSampler();
+	const sample = () => ({ pressure: probe.pressure(), cpuPct: cpu(), freePct: platform.diskSpace().freePct });
+	const lists = [];
+	let clock = 0;
+	const engine = createEngine({
+		now: () => clock,
+		sample,
+		processes: () => probe.processes(),
+		onFast: async ({ processes }) => lists.push(processes),
+		onSlow: async () => assert.fail("the slow loop must not start"),
+	});
+	// Wait for the probe's first level.
+	for (let i = 0; i < 50 && probe.pressure() === null; i++) await new Promise((r) => setTimeout(r, 100));
+
+	const calls = [];
+	const saved = Object.fromEntries(SPAWNERS.map((n) => [n, childProcess[n]]));
+	for (const n of SPAWNERS)
+		childProcess[n] = (...a) => {
+			calls.push(n);
+			return saved[n](...a);
+		};
+	syncBuiltinESMExports();
+	try {
+		for (let i = 0; i < 61; i++) {
+			clock += MARKS.tickMs;
+			engine.tick();
+			await engine.settled();
+		}
+	} finally {
+		Object.assign(childProcess, saved);
+		syncBuiltinESMExports();
+	}
+	assert.deepEqual(calls, []);
+	const reading = engine.state.reading;
+	assert.ok(["normal", "warn", "critical"].includes(reading.pressure), String(reading.pressure));
+	assert.ok(reading.freePct > 0 && reading.freePct <= 100);
+	assert.equal(lists.length, 3);
+	for (const procs of lists) assert.ok(procs.some((p) => p.pid === process.pid && p.ppid === process.ppid && p.rssKb > 0), "the list holds this test");
+});

@@ -310,19 +310,23 @@ export async function notify({ title, body }, { execImpl = execFileP } = {}) {
 
 // ── the background job ──────────────────────────────────────────────────────
 
-export const LABEL = "io.github.swarmjanitor.tick";
+export const LABEL = "io.github.swarmjanitor.engine";
 // The Mac app's login item: its own file, apart from the engine's job.
 export const APP_LABEL = "io.github.swarmjanitor.app";
-// Runs with $0 = node and $1 = script; when either is gone it logs one line to tick.log and stops.
-const JOB_SCRIPT = 'm=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" tick';
+// Runs with $0 = node and $1 = script; when either is gone it logs one line to engine.log and stops.
+const JOB_SCRIPT = 'm=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" run';
 
 const xml = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const agentsDir = (home) => join(home, "Library", "LaunchAgents");
 export const plistPath = (home) => join(agentsDir(home), `${LABEL}.plist`);
 export const appPlistPath = (home) => join(agentsDir(home), `${APP_LABEL}.plist`);
 
-/** The job plist text: one tick every `tickSec`, launchd's own PATH, never kept alive. */
-export function jobPlist({ nodePath, scriptPath, tickSec, dir }) {
+/**
+ * The job plist text: the one engine process, started at login and started again by launchd whenever it ends
+ * (KeepAlive), at most once every 10 seconds; launchd's own PATH. A job whose node or script is gone exits 0 and
+ * launchd does not start it again.
+ */
+export function jobPlist({ nodePath, scriptPath, dir }) {
 	const args = ["/bin/sh", "-c", JOB_SCRIPT, nodePath, scriptPath].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -333,8 +337,15 @@ export function jobPlist({ nodePath, scriptPath, tickSec, dir }) {
 	<array>
 ${args}
 	</array>
-	<key>StartInterval</key>
-	<integer>${tickSec}</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -343,9 +354,9 @@ ${args}
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>StandardOutPath</key>
-	<string>${xml(join(dir, "tick.log"))}</string>
+	<string>${xml(join(dir, "engine.log"))}</string>
 	<key>StandardErrorPath</key>
-	<string>${xml(join(dir, "tick.log"))}</string>
+	<string>${xml(join(dir, "engine.log"))}</string>
 </dict>
 </plist>
 `;

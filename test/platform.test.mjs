@@ -8,7 +8,7 @@ import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { APP_LABEL, LABEL, appPlistPath, childSizes, plistPath, settingsDir } from "../src/platform/darwin.mjs";
+import { APP_LABEL, LABEL, appPlistPath, childSizes, jobPlist, plistPath, settingsDir } from "../src/platform/darwin.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
 test("platform-choice: macOS gets its part, chosen from process.platform; any other system has none", () => {
@@ -34,9 +34,9 @@ test("platform-refusal: the line and exit code 78 on a system not supported, non
 test("darwin-names: the settings folder is ~/.swarmjanitor and the background jobs are io.github.swarmjanitor.*", () => {
 	assert.equal(settingsDir("/Users/me"), "/Users/me/.swarmjanitor");
 	assert.equal(settingsDir(), join(process.env.HOME, ".swarmjanitor"));
-	assert.equal(LABEL, "io.github.swarmjanitor.tick");
+	assert.equal(LABEL, "io.github.swarmjanitor.engine");
 	assert.equal(APP_LABEL, "io.github.swarmjanitor.app");
-	assert.equal(plistPath("/Users/me"), "/Users/me/Library/LaunchAgents/io.github.swarmjanitor.tick.plist");
+	assert.equal(plistPath("/Users/me"), "/Users/me/Library/LaunchAgents/io.github.swarmjanitor.engine.plist");
 	assert.equal(appPlistPath("/Users/me"), "/Users/me/Library/LaunchAgents/io.github.swarmjanitor.app.plist");
 });
 
@@ -49,4 +49,16 @@ test("darwin-child-sizes: a du that fails keeps the lines it printed", async () 
 		{ path: "/x", bytes: 16384 },
 	]);
 	assert.deepEqual(await childSizes("/x", { execImpl: async () => { throw new Error("no du"); } }), []);
+});
+
+test("launchd-keepalive: the job runs the one engine process at login and launchd starts it again when it dies", () => {
+	const text = jobPlist({ nodePath: "/opt/node", scriptPath: "/opt/sj/bin/swarmjanitor.mjs", dir: "/Users/me/.swarmjanitor" });
+	assert.match(text, /<key>RunAtLoad<\/key>\s*<true\/>/);
+	// Ended by a crash, a kill or an error exit: started again; a stop that exits 0 stays stopped.
+	assert.match(text, /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
+	assert.match(text, /<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
+	assert.doesNotMatch(text, /StartInterval/);
+	assert.match(text, /exec "\$0" "\$1" run/);
+	assert.match(text, /<string>\/opt\/node<\/string>\s*<string>\/opt\/sj\/bin\/swarmjanitor.mjs<\/string>/);
+	assert.match(text, /engine\.log/);
 });

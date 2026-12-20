@@ -1,0 +1,120 @@
+/**
+ * src/engine.mjs — one engine, two loops. A watch reads memory pressure, CPU and free disk every second by system
+ * calls, and decides what starts a loop and why:
+ *
+ *   fast loop (memory and CPU): one process list when memory pressure reaches warn or critical, when CPU stays
+ *   over 80 percent for 1 minute, and every 30 seconds.
+ *   slow loop (disk): a folder walk as soon as free space falls under the 20 percent low mark, every 15 minutes,
+ *   and when a session ends (after its process exits). High CPU never starts it.
+ *
+ * Each loop runs one at a time; a reason that arrives while the slow loop runs starts it once more when it ends.
+ * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow).
+ */
+
+import { cpus } from "node:os";
+
+export const MARKS = {
+	tickMs: 1000,
+	cpuHotPct: 80,
+	cpuHotMs: 60_000,
+	diskLowPct: 20,
+	procsEveryMs: 30_000,
+	slowEveryMs: 15 * 60_000,
+};
+
+/** CPU use of the whole Mac, in percent, since the last call: the kernel's tick counters (`os.cpus()`), no program. */
+export function cpuSampler(read = cpus) {
+	const sum = () => {
+		let idle = 0;
+		let total = 0;
+		for (const { times } of read()) {
+			idle += times.idle;
+			total += times.user + times.nice + times.sys + times.idle + times.irq;
+		}
+		return { idle, total };
+	};
+	let last = sum();
+	return () => {
+		const now = sum();
+		const total = now.total - last.total;
+		const idle = now.idle - last.idle;
+		last = now;
+		return total > 0 ? Math.round((1 - idle / total) * 1000) / 10 : null;
+	};
+}
+
+/**
+ * The engine. `sample()` gives `{ pressure, cpuPct, freePct }` (null where unknown); `processes()` one process list;
+ * `endedSessions()` the sessions whose process has exited since the last call. `onFast` and `onSlow` get the reason
+ * and the reading. `tick()` is the watch's one-second step; `settled()` waits for running loops.
+ */
+export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, now = Date.now, marks = MARKS, log = () => {} }) {
+	const state = { memHot: false, cpuHot: false, diskLow: false, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: now(), reading: null };
+	const running = { fast: null, slow: null };
+	let slowAgain = null;
+
+	const fast = (reason, reading) => {
+		if (running.fast) return;
+		state.lastProcsAt = now();
+		log({ loop: "fast", reason });
+		running.fast = (async () => {
+			try {
+				await onFast({ reason, reading, processes: await processes() });
+			} catch (e) {
+				log({ loop: "fast", error: String(e?.message ?? e) });
+			} finally {
+				running.fast = null;
+			}
+		})();
+	};
+
+	const slow = (reason, reading) => {
+		state.lastSlowAt = now();
+		if (running.slow) {
+			slowAgain ??= reason;
+			return;
+		}
+		log({ loop: "slow", reason });
+		running.slow = (async () => {
+			try {
+				await onSlow({ reason, reading });
+			} catch (e) {
+				log({ loop: "slow", error: String(e?.message ?? e) });
+			} finally {
+				running.slow = null;
+				if (slowAgain) {
+					const again = slowAgain;
+					slowAgain = null;
+					slow(again, state.reading);
+				}
+			}
+		})();
+	};
+
+	return {
+		state,
+		tick() {
+			const t = now();
+			const reading = sample();
+			state.reading = reading;
+			const memHot = reading.pressure === "warn" || reading.pressure === "critical";
+			const cpuOver = reading.cpuPct != null && reading.cpuPct > marks.cpuHotPct;
+			state.cpuOverSince = cpuOver ? (state.cpuOverSince ?? t) : null;
+			const cpuHot = cpuOver && t - state.cpuOverSince >= marks.cpuHotMs;
+			const diskLow = reading.freePct != null && reading.freePct < marks.diskLowPct;
+
+			if (memHot && !state.memHot) fast("memory", reading);
+			else if (cpuHot && !state.cpuHot) fast("cpu", reading);
+			else if (t - state.lastProcsAt >= marks.procsEveryMs) fast("every-30s", reading);
+
+			if (diskLow && !state.diskLow) slow("disk-low", reading);
+			else if (endedSessions().length) slow("session-end", reading);
+			else if (t - state.lastSlowAt >= marks.slowEveryMs) slow("every-15min", reading);
+
+			Object.assign(state, { memHot, cpuHot, diskLow });
+		},
+		async settled() {
+			while (running.fast || running.slow) await Promise.all([running.fast, running.slow]);
+		},
+	};
+}

@@ -22,7 +22,6 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { VERDICT_MAX_AGE_MS } from "./cache.mjs";
 import { commitsMissingFromLiveRemote, git } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
@@ -408,22 +407,22 @@ function fingerprint(path) {
  * null. Asked before the idle walk too: a reused keep spares a walk of every
  * file of a copy that stays anyway. Only a keep is ever reused.
  */
-function cachedKeep({ path, cache, now }, print = cache && fingerprint(path)) {
+function cachedKeep({ path, cache }, print = cache && fingerprint(path)) {
 	const hit = print ? cache.data.verdicts[path] : undefined;
 	// No cache (the check before a delete) means no hit: undefined === undefined must not pass.
-	if (!hit || hit.print !== print || now - hit.at >= VERDICT_MAX_AGE_MS) return null;
+	if (!hit || hit.print !== print) return null;
 	cache.hit?.("verdicts");
 	return hit.keep;
 }
 
 /**
  * The one git status scan of a copy. A keep it found is reused while the
- * fingerprint holds, for a day at most; the check before a delete passes no
+ * fingerprint holds; the check before a delete passes no
  * cache, so it always looks again.
  */
 export async function cleanCopy({ path, execImpl, cache, now }) {
 	const before = cache && fingerprint(path);
-	const kept = cachedKeep({ path, cache, now }, before);
+	const kept = cachedKeep({ path, cache }, before);
 	if (kept) return kept;
 	const lines = await statusLines(path, execImpl);
 	const why = filesThatKeep(lines) ?? nestedRepoOrLinkOut(path);

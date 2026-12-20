@@ -1,4 +1,5 @@
-# CI: the Node tests and the Swift tests on macOS, where the tool reads process, memory and Spotlight state.
+# CI: the Swift tests, then the Node tests on macOS, where the tool reads process, memory and Spotlight state.
+# The Swift step builds swarmjanitor-probe, which the Node engine tests start.
 # Read-only token, no secrets, no publish. Every action is pinned to the full commit of its release tag.
 name: ci
 
@@ -26,5 +27,5 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - run: npm test
       - run: swift test --package-path mac
+      - run: npm test
