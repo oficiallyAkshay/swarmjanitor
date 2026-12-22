@@ -8,7 +8,7 @@ engine's log file). These lines stay on your Mac.
 | Line | When | Fields |
 |---|---|---|
 | Start | the engine starts | `start` (its process id), `commit` (the commit of its code folder, null for a package install), `probe`, `node` (its node options) |
-| Loop run | each fast or slow loop run ends | `loop`, `reason`, `ms`; fast: `processes`; slow: `candidates`, `cached`, `checked`, `goes`, or `paused`, or `stopped` (a stop cut the walk), and `stages`: the ms of each stage (`look` the owner readers, `roots`, `rules` each rule's finding and judging, `open` the open-file reads, `relief` the removals, `canary`, `save` the cache writes, `status`, `wait` the time given to the event loop and to a memory hold, `other` the rest), which add up to `ms`, so a slow walk names its slow stage |
+| Loop run | each fast or slow loop run ends | `loop`, `reason`, `ms`; fast: `processes`; slow: `candidates`, `cached`, `checked`, `goes`, or `paused`, or `stopped` (a stop cut the walk), and `stages`: the ms of each stage (`look` the owner readers, `roots`, `rules` each rule's finding and judging, `open` the open-file reads, `relief` the removals, `canary`, `save` the cache writes, `status`, `wait` the time given to the event loop and to a memory hold, `other` the rest), which add up to `ms`, so a slow walk names its slow stage; `left`: the candidates a slow pass did not ask and the waste it did not remove in its time (2.5 seconds), which the clearing after it does: a walk with no such limit, logged as loop `clear` with the same fields |
 | Verdict change | hot becomes cool, or cool becomes hot | `verdict`, `was`, `memory`, `cpuPct` |
 | Act | fseventsd is restarted, or folders go to the Spotlight helper | `action`, `result`; `guard`, `added`, `result` |
 | Error | anything fails | `error` (the message), `class`; a removal refused for want of permission adds `next` (when it is tried again); a probe that ended adds `ended` (its exit code or signal, or `TimeoutError`) |
@@ -65,7 +65,7 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `fast_ms_max` | the longest fast loop run, in ms |
 | `slow_runs` | slow loop runs |
 | `slow_ms_max` | the longest slow loop run, in ms |
-| `slow_ms_total` | all slow loop runs together, in ms |
+| `slow_ms_total` | all slow loop runs together, and the clearings after them, in ms |
 | `slow_paused` | slow loop runs that deleted nothing while fseventsd was over its mark |
 | `candidates` | items the slow loop's finders named |
 | `checked` | items whose kept verdict was not cached |

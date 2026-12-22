@@ -88,7 +88,7 @@ export async function judge(kind, item) {
 			name = check.name || `${kind} check ${i + 1}`;
 			question = check.question;
 			const v = await check(it);
-			if (typeof v === "string") return owned(it, { keep: v, ...(check.question ? { question: check.question } : {}), ...(it.memo.liftsAt ? { liftsAt: it.memo.liftsAt } : {}) });
+			if (typeof v === "string") return owned(it, { keep: v, ...(check.question ? { question: check.question } : {}), ...(it.memo.liftsAt ? { liftsAt: it.memo.liftsAt, liftsAtLow: it.memo.liftsAtLow } : {}) });
 			if (v) return owned(it, counted(kind, it, { ...it.found, ...v }));
 		}
 		return owned(it, counted(kind, it, { ...it.found, remove: true }));
@@ -234,9 +234,9 @@ export const LOW_SPACE_IDLE_DAYS = 1;
  * What an item nothing proves or attributes must have been unchanged since: the later of the last restart and `idleDays`
  * days ago, or at most LOW_SPACE_IDLE_DAYS ago while space is low.
  */
-const idleMsOf = (it) => {
+const idleMsOf = (it, low = it.lowSpace || it.look?.lowSpace) => {
 	const days = it.idleDays ?? DEFAULT_IDLE_DAYS;
-	return (it.lowSpace || it.look?.lowSpace ? Math.min(days, LOW_SPACE_IDLE_DAYS) : days) * DAY_MS;
+	return (low ? Math.min(days, LOW_SPACE_IDLE_DAYS) : days) * DAY_MS;
 };
 const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - idleMsOf(it));
 
@@ -331,11 +331,14 @@ export const idleLongEnough = async (path, since, execImpl, skip) => (await work
 
 /**
  * Notes when a keep for a change at `at` (ms) can lift at the soonest: once that change is the idle days old. Only a
- * restart of the Mac or low space lifts it sooner, and both are in the walk's look, so the slow loop holds the keep
- * until then without asking again (src/slow.mjs). A time that is not known notes nothing.
+ * restart of the Mac or low space lifts it sooner: the first is in the walk's look and the second is noted too, so the
+ * slow loop holds the keep until then without asking again (src/slow.mjs). A time that is not known notes nothing.
  */
 function liftsAfter(it, at) {
-	if (Number.isFinite(at)) it.memo.liftsAt = at + idleMsOf(it);
+	if (!Number.isFinite(at)) return;
+	it.memo.liftsAt = at + idleMsOf(it);
+	// When low space would lift it: the slow loop holds the keep through a turn to low space until then.
+	it.memo.liftsAtLow = at + idleMsOf(it, true);
 }
 
 // ── Chrome copies ───────────────────────────────────────────────────────────
@@ -1093,7 +1096,7 @@ function questions(kind, { rule, marks }) {
 			const at = changedAtTop(it.path, backstopOf(it));
 			if (at === null) return null;
 			// It cannot lift before that change is the idle days old (or the Mac restarts): the slow loop holds it until then.
-			it.memo.liftsAt = at + idleMsOf(it);
+			liftsAfter(it, at);
 			return BACKSTOP_KEEP;
 		}),
 		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
@@ -1134,7 +1137,7 @@ function questions(kind, { rule, marks }) {
 			const at = changeAfter(it.path, backstopOf(it));
 			if (at === null) return null;
 			// It cannot lift before that change is the idle days old (or the Mac restarts): the slow loop holds it until then.
-			if (Number.isFinite(at)) it.memo.liftsAt = at + idleMsOf(it);
+			liftsAfter(it, at);
 			return BACKSTOP_KEEP;
 		}),
 		ask(8, "rebuildable", (it) => (it.memo.owner !== "over" && rule.rebuildable && !it.look[pressureKey] ? `it can be rebuilt, and ${noPressure}` : null)),

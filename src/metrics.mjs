@@ -219,6 +219,11 @@ export function createMetrics({ dir, on = metricsOn(dir), version, fetchImpl = f
 				if (line.paused) add("slow_paused");
 				for (const f of ["candidates", "checked", "goes"]) if (line[f] !== undefined) add(f, line[f]);
 			}
+			// The clearing after a slow pass (src/daemon.mjs) is slow-loop work too: its time and what it asked are counted.
+			if (line.loop === "clear" && line.ms !== undefined) {
+				add("slow_ms_total", line.ms);
+				if (line.checked !== undefined) add("checked", line.checked);
+			}
 			if (line.verdict !== undefined && line.error === undefined) add(line.verdict === "hot" ? "hot_changes" : "cool_changes");
 			if (line.action === "fseventsd-restart" && line.result !== "dry-run") add(line.result === "restarted" ? "fseventsd_restarts" : "fseventsd_restart_fails");
 			if (line.guard === "spotlight" && line.error === undefined) {

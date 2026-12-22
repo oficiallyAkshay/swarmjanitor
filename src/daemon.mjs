@@ -368,20 +368,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
-			const t0 = performance.now();
-			record({ walkSince: engine.state.slowSince });
-			let out;
-			try {
-				out = await walk();
-			} finally {
-				if (!stopped) record();
-				// What the walk held is let go at once, in full: macOS counts every page the heap grew to as resident.
-				globalThis.gc?.();
-			}
-			// What no stage timed (the engine's record, that collection, the walk's own bookkeeping), so the stages add up
-			// to the line's `ms` and the slow part of any walk can be named from its line.
-			if (out.stages) out.stages.other = Math.max(0, Math.round(performance.now() - t0) - stageSum(out.stages));
-			return out;
+			// A pass has passMs for judging and removing. What it left (candidates not asked, waste not removed) is the
+			// clearing's, a walk with no such limit that the engine logs apart, after the pass's line (src/engine.mjs).
+			const out = await guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs }));
+			return out.left ? { ...out, after: () => guarded(() => walk()) } : out;
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
@@ -392,8 +382,26 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		marks,
 		log,
 	});
-	// One slow-loop walk: what onSlow runs.
-	async function walk() {
+	// One walk as the engine runs it: on record while it runs, and what it held let go at its end.
+	async function guarded(run) {
+		const t0 = performance.now();
+		record({ walkSince: engine.state.slowSince });
+		let out;
+		try {
+			out = await run();
+		} finally {
+			if (!stopped) record();
+			// What the walk held is let go at once, in full: macOS counts every page the heap grew to as resident.
+			globalThis.gc?.();
+		}
+		// What no stage timed (the engine's record, that collection, the walk's own bookkeeping), so the stages add up
+		// to the line's `ms` and the slow part of any walk can be named from its line.
+		if (out.stages) out.stages.other = Math.max(0, Math.round(performance.now() - t0) - stageSum(out.stages));
+		return out;
+	}
+	// One slow-loop walk: what onSlow runs. `budgetMs`: the time it has to ask candidates and remove waste (none: no limit).
+	async function walk({ budgetMs = Number.POSITIVE_INFINITY } = {}) {
+		const began = performance.now();
 		// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
 		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
 		const judging = canary.planted().length > 0;
@@ -411,7 +419,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				stages[stage] += Math.round(performance.now() - t0);
 			}
 		};
-		// Low space is read once for the walk: it shortens the backstop, so it is part of the look keeps' print.
+		// Low space is read once for the walk: it shortens the backstop, so the walk asks again the keeps it can lift.
 		const seen = { ...(await timed("look", () => look({ processes: listProcesses, dir, cache, settings, log }))), lowSpace: diskMark.pressed() };
 		// A canary walk judges the canaries alone, against a cache of its own: after each restart on new code, a full walk for
 		// them cost 6 to 11 minutes at 30 to 60 percent of a core. The real folders wait for the next real walk, whose verdicts
@@ -451,6 +459,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const relieved = { acted: 0, named: [], left: [] };
 		const byRule = {};
 		let gone = 0;
+		// Waste the walk's time ran out on before it was removed.
+		let waiting = 0;
 		let lost = false;
 		let savedAt = Date.now();
 		relief.observe();
@@ -485,7 +495,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// A batch's verdicts are let go before relief acts on it: a walk that frees 40,000 folders holds 1,000 at most.
 			verdicts.clear();
 			prints.clear();
-			const done = await timed("relief", () => relief.run(items, { pressed: diskMark.pressed }));
+			const done = await timed("relief", () => relief.run(items, { pressed: diskMark.pressed, spent }));
+			waiting += done.waiting ?? 0;
 			relieved.acted += done.acted ?? 0;
 			relieved.named.push(...(done.named ?? []));
 			relieved.left.push(...(done.left ?? []));
@@ -493,6 +504,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		};
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure.
 		let heldMs = 0;
+		// The walk's time is up: the time it waited for memory to cool is not its own.
+		const spent = () => performance.now() - began - heldMs >= budgetMs;
 		const holdForMemory = () => (engine.state.memHot && !stopped ? untilCool() : undefined);
 		const untilCool = async () => {
 			const from = Date.now();
@@ -500,8 +513,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			while (engine.state.memHot && !stopped) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
 			heldMs += Date.now() - from;
 		};
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
-		const counts = { ...walked, ...(heldMs ? { heldMs } : {}) };
+		const lookRules = [rulesPrint(registry.current()), bootMinute()];
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent });
+		// What this walk left for the clearing: candidates it did not ask, and waste it did not remove.
+		const left = (walked.left ?? 0) + waiting;
+		const counts = { ...walked, ...(left ? { left } : {}), ...(heldMs ? { heldMs } : {}) };
 		// The walk's own stages: each rule's finding and judging, the open-file reads, and what it gave to the event loop
 		// and to the memory hold (`wait`). Its `act` is the relief and saves above, and the canary's run.
 		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open, wait: walk.wait });
@@ -512,8 +528,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		await save();
 		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
 		if (cut) return { ...counts, stopped: true, relief: relieved, stages: staged() };
-		report.sawSlow(held);
-		await timed("status", () => writeStatus(dir, status.rows()));
+		// A pass that left candidates unasked saw only part of the folders: the clearing after it writes the status.
+		if (!walked.left) {
+			report.sawSlow(held);
+			await timed("status", () => writeStatus(dir, status.rows()));
+		}
 		return { ...counts, goes: gone, rules: byRule, owners: seen.answers?.readers, relief: relieved, stages: staged() };
 	}
 	const ownCpuMs = () => {

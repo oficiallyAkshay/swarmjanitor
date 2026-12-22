@@ -421,9 +421,102 @@ test("slow-75000: a repeat walk of 75,000 unchanged folders takes under 5 second
 	}
 });
 
-test("slow-look-low-space: low space is part of the look's print, so keeps cached with room are asked again once space is low", () => {
-	assert.equal(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: false }));
-	assert.notEqual(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: true }));
+test("slow-look-low-space: low space is no part of the look's print, and an older engine's print for low space can still be made", () => {
+	assert.equal(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: true }));
+	assert.notEqual(lookPrint({ owners: [] }), lookPrint({ owners: [] }, null, true));
+});
+
+test("slow-low-crossing: when free disk crosses the low mark, only the keeps low space can lift are asked again; the others are reused", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const look = lookPrint({});
+	const DAY = 24 * 60 * 60 * 1000;
+	const now = 100 * DAY;
+	const BACKSTOP = { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 };
+	const asked = {};
+	const folder = (name, rule, verdict) => ({ path: `/w/${name}`, rule, print: () => "p", check: async () => ((asked[name] = (asked[name] ?? 0) + 1), verdict(name)) });
+	// The judge names when a backstop keep lifts, and when low space would lift it: a change `age` old, 7 idle days, 1 under low space.
+	const backstop = (age, low) => () => ({ ...BACKSTOP, liftsAt: now - age + (low ? 1 : 7) * DAY, liftsAtLow: now - age + DAY });
+	let low = false;
+	const finders = [
+		async () => [
+			// Changed an hour ago: low space lifts it only in 23 hours, so it holds through the crossing.
+			...Array.from({ length: 500 }, (_, i) => folder(`young-${i}`, "no-rule-folder", backstop(60 * 60_000, low))),
+			// Changed 2 days ago: low space lifts it now, so it is asked again when space turns low.
+			folder("old", "no-rule-folder", backstop(2 * DAY, low)),
+			folder("cache", "dev-caches", () => (low ? { keep: "uncommitted files", question: 4 } : "space is not low")),
+			folder("build", "builds", () => (low ? {} : { keep: "it can be rebuilt, and space is not low", question: 8 })),
+			folder("temp", "temp-entries", () => "changed too recently"),
+			folder("unread", "scratch", () => "its owner cannot be read: session records unreadable"),
+			folder("open", "scratch", () => ({ keep: "a lock is held inside", question: 3 })),
+			folder("own", "worktrees", () => ({ keep: "uncommitted files", question: 4 })),
+		],
+	];
+	const walk = (at) => slowPass({ finders, cache, openFiles: async () => [], look, now: at, lowSpace: low });
+	const room = await walk(now);
+	assert.deepEqual([room.candidates, room.checked, room.goes.length], [507, 507, 0]);
+	const warm = await walk(now + 1000);
+	assert.deepEqual([warm.cached, warm.checked], [507, 0]);
+	// Space turns low: the keeps low space can lift are asked again, and one of them lets its folder go.
+	low = true;
+	const turned = await walk(now + 2000);
+	assert.deepEqual([turned.cached, turned.checked, turned.goes.map((i) => i.path)], [503, 4, ["/w/build"]]);
+	assert.deepEqual([asked.old, asked.cache, asked.build, asked.temp, asked["young-0"], asked.unread, asked.open, asked.own], [2, 2, 2, 2, 1, 1, 1, 1]);
+	// A young folder is asked again once low space can lift its keep: a day after its change, not 7.
+	const day = await walk(now + DAY);
+	assert.equal(asked["young-0"], 2);
+	assert.ok(day.checked >= 500, String(day.checked));
+	// Space has room again: every keep found under low space holds, and nothing is asked for the crossing.
+	low = false;
+	const before = { ...asked };
+	const back = await walk(now + DAY + 1000);
+	assert.deepEqual([back.checked - 1, asked.old, asked.temp, asked["young-0"]], [0, before.old, before.temp, before["young-0"]]);
+	assert.equal(asked.build, before.build + 1, "what may go is never cached");
+});
+
+test("slow-low-crossing-older: keeps an older engine cached under its low-space print, and its backstop keeps of unruled folders, hold through a crossing", async () => {
+	const DAY = 24 * 60 * 60 * 1000;
+	const now = 100 * DAY;
+	const BACKSTOP = { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 };
+	const state = { checks: 0 };
+	const finders = [async () => [{ path: "/w/a", rule: "no-rule-folder", print: () => "p", check: async () => (state.checks++, { ...BACKSTOP }) }, { path: "/w/b", rule: "temp-entries", print: () => "p", check: async () => (state.checks++, "changed too recently") }]];
+	const look = lookPrint({});
+	const lowLook = lookPrint({}, null, true);
+	// Found with room by an engine that noted no low-space time: a 7-day hold from a change an hour ago.
+	const roomy = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	roomy.data.keeps = [{ look, rule: "no-rule-folder", verdict: BACKSTOP }];
+	roomy.data.verdicts["/w/a"] = [0, now - 60 * 60_000 + 7 * DAY];
+	const one = await slowPass({ finders, cache: roomy, openFiles: async () => [], look, lowLook, now, lowSpace: true });
+	assert.deepEqual([one.cached, one.checked], [1, 1]);
+	// Found under low space by that engine: the same keeps hold whether space is low or not.
+	for (const lowSpace of [true, false]) {
+		const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+		cache.data.keeps = [{ look: lowLook, rule: "no-rule-folder", verdict: BACKSTOP }, { look: lowLook, rule: "temp-entries", verdict: { keep: "changed too recently" } }];
+		cache.data.verdicts["/w/a"] = [0, now + 60_000];
+		cache.data.verdicts["/w/b"] = [1, now + 60_000];
+		const r = await slowPass({ finders, cache, openFiles: async () => [], look, lowLook, now, lowSpace });
+		assert.deepEqual([r.cached, r.checked], [2, 0]);
+	}
+});
+
+test("slow-spent: a walk whose time is up asks no further candidate and hands nothing more over; it reuses what is cached and counts the rest", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const kept = { print: "k", keep: "uncommitted files", checks: 0 };
+	const free = Array.from({ length: 6 }, () => ({ print: "f", keep: null, checks: 0 }));
+	const finders = [async () => [item("/w/kept", kept), ...free.map((f, i) => item(`/w/free-${i}`, f))]];
+	await slowPass({ finders: [async () => [item("/w/kept", kept)]], cache, openFiles: async () => [] });
+	// Time is up once 3 folders that may go were asked: they wait with the 3 not asked.
+	const handed = [];
+	const r = await slowPass({ finders, cache, openFiles: async () => [], spent: () => free.filter((f) => f.checks).length >= 3, onRule: (batch) => void handed.push(...batch) });
+	assert.deepEqual([r.candidates, r.cached, r.checked, r.left, handed.length], [7, 1, 3, 6, 0]);
+	assert.deepEqual(free.map((f) => f.checks), [1, 1, 1, 0, 0, 0]);
+	// The walk after it, with no limit, asks them all and lets them go.
+	const all = await slowPass({ finders, cache, openFiles: async () => [], onRule: (batch) => void handed.push(...batch) });
+	assert.deepEqual([all.cached, all.checked, all.left, handed.length], [1, 6, undefined, 6]);
+	// The canary's rule (`alone`) has no time limit: its folders are judged and handed over though the time is up.
+	const canaries = Object.assign(async () => [item("/w/canary", { print: "c", keep: null, checks: 0 })], { rule: "canary", alone: true });
+	const got = [];
+	const late = await slowPass({ finders: [canaries, ...finders], cache, openFiles: async () => [], spent: () => true, onRule: (batch) => void got.push(...batch.map((i) => i.path)) });
+	assert.deepEqual([late.checked, late.left, got], [1, 6, ["/w/canary"]]);
 });
 
 test("slow-going-max: a rule that lets thousands go hands them over a thousand at a time, each after a fresh open-file list", async () => {

@@ -605,3 +605,27 @@ test("engine-first-canary: with no walk known the canary walk is a real walk, an
 	// A walk 10 minutes before the start: the canary walk moves no clock, so the session end walks at once.
 	assert.deepEqual(await walks(-10 * 60_000), ["canary@0", "session-end@1"]);
 });
+
+test("engine-clear: what a slow pass left for after it runs before any other walk, and has a line of its own", async () => {
+	let t = 0;
+	const lines = [];
+	const order = [];
+	const onSlow = async ({ reason }) => {
+		order.push(`pass:${reason}`);
+		// The first pass left work; a canary asks for a walk while that work runs.
+		if (order.length > 1) return { candidates: 3 };
+		const after = async () => {
+			engine.runSlow("canary");
+			order.push("clear");
+			return { candidates: 3, goes: 2 };
+		};
+		return { candidates: 3, left: 2, after };
+	};
+	const engine = createEngine({ now: () => t++, sample: () => cool, processes: async () => [], onSlow, log: (o) => lines.push(o) });
+	engine.runSlow("disk-low");
+	await engine.settled();
+	await engine.settled();
+	assert.deepEqual(order, ["pass:disk-low", "clear", "pass:canary"]);
+	const slow = lines.filter((o) => o.loop === "slow" || o.loop === "clear").map(({ ms, ...o }) => o);
+	assert.deepEqual(slow, [{ loop: "slow", reason: "disk-low", candidates: 3, left: 2 }, { loop: "clear", reason: "disk-low", candidates: 3, goes: 2 }, { loop: "slow", reason: "canary", candidates: 3 }]);
+});

@@ -222,3 +222,14 @@ test("relief-denied: an act refused for want of permission is only named for a d
 	await again.run(goes());
 	assert.deepEqual(tries.slice(3), ["/t/root-owned", "/t/fine"]);
 });
+
+test("relief-spent: once the caller's time is up no further act starts, and the waste not acted on is counted", async () => {
+	const r = rig();
+	const goes = [folder("/t/a", 3), folder("/t/b", 2), folder("/t/c", 1), folder("/t/cache", 9, false)];
+	// Time is up once two folders went.
+	const out = await r.relief.run(goes, { pressed: () => true, spent: () => r.done.length >= 2 });
+	assert.deepEqual(r.done, ["/t/a", "/t/b"]);
+	assert.deepEqual(out, { acted: 2, named: [], left: ["/t/cache"], waiting: 1 });
+	// With time, the same run acts on all of it, and counts nothing as waiting.
+	assert.deepEqual(await r.relief.run(goes, { pressed: () => true }), { acted: 4, named: [], left: [] });
+});

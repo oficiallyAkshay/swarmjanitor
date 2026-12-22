@@ -14,7 +14,7 @@ import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { JUDGE_KINDS } from "../src/judge.mjs";
 import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
-import { OVER_CODE, endedSessions, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
+import { OVER_CODE, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -676,4 +676,57 @@ test("daemon-stop-saves: a walk saves the cache as it goes, and a stop saves it 
 	const kept = Object.keys(cache.verdicts).filter((p) => p.startsWith(root)).length;
 	assert.equal(kept, 200, JSON.stringify(walk));
 	assert.equal(typeof cache.walkedAt, "number");
+});
+
+test("pass-removes-many: a pass that finds 250 folders to remove ends within its time, and the clearing after it removes the rest, one at a time, each judged again first", async () => {
+	const saved = process.env.SWARMJANITOR_PROBE;
+	const dir = mkdtempSync(join(tmpdir(), "pass-many-"));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "pass-many-root-")));
+	const COUNT = 250;
+	for (let i = 0; i < COUNT; i++) mkdirSync(join(root, `f${i}`));
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	noteSessionEnd(dir, spawnSync("/usr/bin/true").pid);
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
+	const lines = [];
+	// Every folder's session is over, so each may go; the owner reader counts how often the judge asked of each.
+	const asked = new Map();
+	const owner = (item) => (asked.set(item.path, (asked.get(item.path) ?? 0) + 1), "yes");
+	const look = async (o) => ({ ...(await engineLook(o)), owners: [owner] });
+	// The removal stood in for: 10 ms each, so 250 take 2.5 seconds, far past the pass's 1 second.
+	let running = 0;
+	let together = 0;
+	const judgedFirst = [];
+	const remove = async (path) => {
+		together = Math.max(together, ++running);
+		judgedFirst.push(asked.get(path) ?? 0);
+		await new Promise((r) => setTimeout(r, 10));
+		rmSync(path, { recursive: true });
+		running--;
+	};
+	const engine = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 0, passMs: 1000 }, log: (o) => lines.push(o), guards, canary, actDeps: { remove } });
+	try {
+		await waitFor(() => lines.some((o) => o.loop === "clear" || o.stop));
+	} finally {
+		process.emit("SIGTERM");
+		await engine;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const pass = lines.find((o) => o.loop === "slow");
+	const clear = lines.find((o) => o.loop === "clear");
+	assert.ok(pass && clear, JSON.stringify(lines.filter((o) => o.loop !== "fast" && !o.act)));
+	// The pass saw every folder, ended within its time (with room for the removal that ran when it was up), and says what it left.
+	assert.equal(pass.candidates, COUNT);
+	assert.ok(pass.ms < 3000, `the pass took ${pass.ms} ms`);
+	assert.ok(pass.left > 0 && pass.relief.acted < COUNT, JSON.stringify(pass));
+	assert.ok(lines.indexOf(pass) < lines.indexOf(clear));
+	// Every folder went, in the pass or the clearing: one at a time, and each asked of the judge when found and again just before it went.
+	assert.equal(pass.relief.acted + clear.relief.acted, COUNT, JSON.stringify([pass, clear]));
+	assert.equal(clear.left, undefined);
+	assert.deepEqual(readdirSync(root), []);
+	assert.equal(together, 1);
+	assert.equal(judgedFirst.length, COUNT);
+	assert.ok(judgedFirst.every((n) => n >= 2), JSON.stringify(judgedFirst.filter((n) => n < 2)));
+	assert.equal(lines.filter((o) => o.act?.act === "remove" && o.act.done).length, COUNT);
 });

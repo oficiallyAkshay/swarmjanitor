@@ -20,7 +20,8 @@
  * a canary walk.
  * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow). Each run ends in one log line: the
  * loop, its reason, what onFast or onSlow gave back, and its time in ms; a failed run's line has the error and its
- * class (metrics.mjs). A verdict change is logged with the reading that caused it.
+ * class (metrics.mjs). A slow pass that left work for after it (`after` in what onSlow gave) is followed by that work
+ * and its own line (loop "clear"), before any other walk starts. A verdict change is logged with the reading that caused it.
  */
 
 import { cpus } from "node:os";
@@ -44,6 +45,10 @@ export const MARKS = {
 	stopWaitMs: 10_000,
 	// How often a walk saves the cache as it goes; a whole walk and a stop save it too (daemon.mjs).
 	saveEveryMs: 60_000,
+	// How long a pass of the slow loop asks candidates and removes waste: what is left then is the clearing's, a walk
+	// with no such limit, logged apart (daemon.mjs). With a warm walk of 50,000 folders at 1 to 2 seconds, the pass
+	// stays under 5.
+	passMs: 2500,
 	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
 	holdEveryMs: 1000,
 };
@@ -266,7 +271,17 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 		}
 		running.slow = (async () => {
 			try {
-				log({ loop: "slow", reason, ...(await onSlow({ reason, reading })), ms: now() - t0 });
+				const { after, ...out } = (await onSlow({ reason, reading })) ?? {};
+				log({ loop: "slow", reason, ...out, ms: now() - t0 });
+				// What the pass left for after it (`after`) runs before any other walk starts, and has a line of its own.
+				if (after) {
+					const t1 = now();
+					try {
+						log({ loop: "clear", reason, ...(await after()), ms: now() - t1 });
+					} catch (e) {
+						log({ loop: "clear", reason, ms: now() - t1, error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
+					}
+				}
 			} catch (e) {
 				log({ loop: "slow", reason, ms: now() - t0, error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
 			} finally {

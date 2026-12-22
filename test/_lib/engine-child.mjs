@@ -27,6 +27,7 @@ process.exitCode = await runDaemon({
 	rulesDir,
 	roots: async () => [root],
 	guards,
-	marks: { ...MARKS, sessionWalkGapMs: 0 },
+	// The memory tests measure a whole walk with no time limit: the clearing's walk (src/daemon.mjs).
+	marks: { ...MARKS, sessionWalkGapMs: 0, passMs: Number.POSITIVE_INFINITY },
 	...(gone ? { look: async (o) => ({ ...(await engineLook(o)), owners: [() => "yes"] }) } : { act: async () => ({}) }),
 });

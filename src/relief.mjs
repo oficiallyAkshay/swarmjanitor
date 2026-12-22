@@ -162,9 +162,10 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 		/**
 		 * One run over `goes`: all waste, then rebuildables while `pressed()`. Gives `{ acted, named, left }`: how many
 		 * acts did something, what was only named (respawning or refused for want of permission in the last day), and
-		 * the rebuildables left once cool.
+		 * the rebuildables left once cool. Once `spent()` is true no further act starts: `waiting` counts the waste not
+		 * acted on, which the caller's next run brings again.
 		 */
-		async run(goes, { pressed = () => false } = {}) {
+		async run(goes, { pressed = () => false, spent = () => false } = {}) {
 			const named = [];
 			const waste = [];
 			const rebuildable = [];
@@ -173,13 +174,17 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 				else (isWaste(item) || actOf(item) === "pause" ? waste : rebuildable).push(item);
 			}
 			let acted = 0;
-			for (const item of waste.sort(bySize)) if (await one(item)) acted++;
-			const left = [];
-			for (const item of rebuildable.sort(bySize)) {
-				if (left.length || !pressed()) left.push(keyOf(item));
+			let waiting = 0;
+			for (const item of waste.sort(bySize)) {
+				if (spent()) waiting++;
 				else if (await one(item)) acted++;
 			}
-			return { acted, named, left };
+			const left = [];
+			for (const item of rebuildable.sort(bySize)) {
+				if (left.length || spent() || !pressed()) left.push(keyOf(item));
+				else if (await one(item)) acted++;
+			}
+			return { acted, named, left, ...(waiting ? { waiting } : {}) };
 		},
 
 		/** Resumes every paused or slowed process once `pressed()` is false. */

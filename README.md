@@ -51,7 +51,10 @@ so merges in a row never cut every walk.
   back to back. High CPU never starts it. Open files are read only for
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
-  no look at its folder, and after that for as long as the folder's own print (one stat) is the same. What may go is
+  no look at its folder, and after that for as long as the folder's own print (one stat) is the same. A pass asks folders and removes
+  waste for 2.5 seconds, so it ends within 5; what it left then (`left` in its line: folders not asked, waste not
+  removed) is the clearing's, a walk with no such limit that runs at once after it, before any other walk, and is
+  logged as loop `clear`. Each folder is still judged when found and again just before it is removed, one at a time. What may go is
   removed as the walk goes: within a rule every 1,000 folders, at the end of a rule once 5 seconds have passed since
   the last batch, and at the walk's end, each batch against its own open-file list. A walk that is cut
   so has removed all it judged but its last batch, and one of 43,000 idle temp folders never holds them all. A keep that only says something could not be read is never
@@ -61,8 +64,10 @@ so merges in a row never cut every walk.
   (a change only makes a folder newer, so reusing it can only keep a folder longer), then asked again without an
   open-file list while it still holds; one that names the change it found (the backstop's keep, and that of a session
   scratch folder, a worktree, a plain copy or a temp entry no owner is known for) is held so until that change is the
-  idle days old, or the Mac restarts or space gets low. A developer cache's keep for space that is not low holds
-  until space is low. A keep a failed check gave (git could not run in the folder) is held for 7.5 to 15 minutes, and
+  idle days old, or the Mac restarts, or until low space can lift it (a day after its change) once space is low. Low
+  space is no part of the look's print: when free disk crosses the 20 percent mark, only the keeps low space can lift
+  are asked again (a recent change's, a rebuildable thing's, a developer cache's keep for space that is not low), and
+  a keep found under low space holds with room too. A keep a failed check gave (git could not run in the folder) is held for 7.5 to 15 minutes, and
   twice as long each time the check fails again, up to a day. A live owner's keep is never cached. The file flags that
   forbid removal (one `find` of the folder) are read last, only for a folder about to go. A repeat walk of 50,000
   folders so takes about 3 seconds, a new engine's first walk too, and the first walk with no cache about 85 seconds of CPU. A whole

@@ -73,9 +73,11 @@ test("one-judge: each question keeps a folder, in order, with its reason", async
 		// 7 Not idle past its mark: the rule's own, or the backstop when no owner is known.
 		assert.deepEqual(await ask("busy", path, look()), { keep: "used within the last hour", question: 7 });
 		// The backstop keep also names when it can lift (one-judge-lifts-at).
-		const { liftsAt, ...backstop } = await ask("f", path, look("not mine"));
+		const { liftsAt, liftsAtLow, ...backstop } = await ask("f", path, look("not mine"));
 		assert.deepEqual(backstop, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
 		assert.ok(liftsAt > Date.now());
+		// Low space would lift it 6 days sooner: a day after the change, not 7.
+		assert.equal(Math.round(liftsAt - liftsAtLow), 6 * DAY);
 	} finally {
 		useRules(null);
 	}
@@ -243,9 +245,10 @@ test("one-judge-low-space: while space is low an unowned folder goes once unchan
 		assert.equal((await ask("f", path, unowned({ lowSpace: true }), Date.now() + 2 * DAY)).act, "remove");
 		// Half a day on, space low: still changed within the day.
 		// It lifts a day after its change, not the idle days.
-		const { liftsAt, ...young } = await ask("f", path, unowned({ lowSpace: true }), Date.now() + DAY / 2);
+		const { liftsAt, liftsAtLow, ...young } = await ask("f", path, unowned({ lowSpace: true }), Date.now() + DAY / 2);
 		assert.deepEqual(young, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
 		assert.ok(liftsAt <= Date.now() + DAY, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
+		assert.equal(liftsAtLow, liftsAt);
 		// What keeps for good still keeps under low space: work saved nowhere else.
 		const repo = folder();
 		execFileSync("git", ["init", "-q", join(repo, "copy")]);

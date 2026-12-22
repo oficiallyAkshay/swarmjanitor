@@ -31,6 +31,7 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { eachVerdict, putVerdicts, verdictTree } from "./cache.mjs";
+import { BACKSTOP_KEEP, DEFAULT_IDLE_DAYS, LOW_SPACE_IDLE_DAYS } from "./judge.mjs";
 import { openFilePaths } from "./probes.mjs";
 import { holdsAny } from "./platform/index.mjs";
 
@@ -76,19 +77,24 @@ function heldOpen(open, path) {
  */
 export const transientKeep = (keep) => /unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
 
-/**
- * A keep that only the walk's look decides, never the item: a transient one (session records, the process list), or
- * the one a developer cache's first check gives while space is not low (low space is part of the look's print).
- */
-export const lookKeep = (keep) => /^((its owner cannot be read: )?(session records unreadable|the process list is unknown)|space is not low)$/.test(keep);
+// A keep that says the look could not read the owners: the same for every item while that lasts.
+const OWNER_RE = /^(its owner cannot be read: )?(session records unreadable|the process list is unknown)$/;
 
 /**
- * What a look keep holds on: which of the owner records and the process list the look could read, whether space is low
- * (it shortens the backstop), and the rules that asked (`rules`: anything that changes when a rule's switch, owner or
- * marks change), as a short hash.
+ * A keep that only the walk's look decides, never the item: a transient one (session records, the process list), or
+ * the one a developer cache's first check gives while space is not low (asked again once space is low, see lowHolds).
  */
-export function lookPrint(look, rules = null) {
-	const what = JSON.stringify([Array.isArray(look?.owners), Array.isArray(look?.procs), rules, ...(look?.lowSpace ? ["low"] : [])]);
+export const lookKeep = (keep) => OWNER_RE.test(keep) || keep === "space is not low";
+
+/**
+ * What a look keep holds on: which of the owner records and the process list the look could read, and the rules that
+ * asked (`rules`: anything that changes when a rule's switch, owner or marks change), as a short hash. Low space is
+ * not part of it: free disk crosses the low mark every few minutes on a full Mac, and each crossing would ask every
+ * look keep again. The walk is told of low space apart (`lowSpace`), and asks again only the keeps it can lift.
+ * `low` true gives the print an older engine made while space was low, so its keeps are read as judged under low space.
+ */
+export function lookPrint(look, rules = null, low = false) {
+	const what = JSON.stringify([Array.isArray(look?.owners), Array.isArray(look?.procs), rules, ...(low ? ["low"] : [])]);
 	return createHash("sha256").update(what).digest("base64url").slice(0, 12);
 }
 
@@ -131,30 +137,60 @@ function failedWhy(keep, error) {
 /** A kept verdict of the item's own (with its print), as against the number of a look keep or a keep held for a while. */
 const isOwn = (hit) => typeof hit === "object" && hit !== null && !Array.isArray(hit);
 
+// The reasons of the checks carried over from the older tools, which name no question, for a keep that ends while the
+// item stays the same: a process ends (USE_RE), or time passes or space gets low (EASED_RE).
+const USE_RE = /^(a live process names (it|an environment linked to it)|a process has (a file open inside|it open or works inside)|holds the folder of a running process|a lock is held inside|in use(, or an install runs in it)?|process \d+ is running|a Chrome started before it is running)$/;
+const EASED_RE = /^(changed (too recently|in the last day)|its checkout changed since the last restart or within the idle days)$|space is not low$/;
+
 /**
- * The look keeps of a cache (`cache.data.keeps`: `[{ look, rule, verdict }]`): a look keep is cached as the number of
- * its entry there, not as a verdict of its own, so tens of thousands of them cost a number each in memory and a few bytes
- * each in the file. `of(n, rule)` gives the verdict of entry `n` when it holds for an item of `rule` under this walk's
- * look; `add(rule, verdict)` the number of that keep, added when new. Numbers never change within a walk.
+ * True for a keep low space cannot lift: the owners could not be read, or the item is in use (question 3). Low space
+ * only shortens the backstop and lets rebuildable things go, and every check asked before those keeps too. Any other
+ * keep found with room is taken as one low space may lift.
  */
-function lookKeeps(cache, look) {
+const lowHolds = (verdict) => OWNER_RE.test(verdict.keep) || verdict.question === 3 || USE_RE.test(verdict.keep);
+
+// How much sooner low space lifts the backstop keep of a folder no rule matches: such a folder has the judge's own idle
+// days. An engine before `sooner` cached that keep without it.
+const NO_RULE_SOONER = (DEFAULT_IDLE_DAYS - LOW_SPACE_IDLE_DAYS) * 24 * 60 * 60_000;
+
+/**
+ * The look keeps of a cache (`cache.data.keeps`: `[{ look, rule, verdict, low?, sooner? }]`): a look keep is cached as
+ * the number of its entry there, not as a verdict of its own, so tens of thousands of them cost a number each in memory
+ * and a few bytes each in the file. `of(n, rule)` gives the verdict of entry `n` when it holds for an item of `rule`
+ * under this walk's look; `add(rule, verdict)` the number of that keep, added when new. Numbers never change within a walk.
+ * Low space (`low`: this walk's) only lifts keeps. So a keep found under low space (`low` in its entry) holds with room
+ * too, and when space turns low a keep found with room is asked again unless low space cannot lift it (lowHolds), or
+ * its entry says how much sooner low space lifts it (`sooner`, ms: the backstop's keep, held until its time less that).
+ * `lowLook` is the print an older engine gave a walk under low space: its entries are read as found under low space.
+ */
+function lookKeeps(cache, look, low = false, lowLook = null) {
 	const list = Array.isArray(cache.data.keeps) ? cache.data.keeps : [];
 	cache.data.keeps = list;
-	const key = (rule, verdict) => JSON.stringify([rule ?? null, verdict]);
-	const index = new Map(list.map((k, n) => [`${k.look}\0${key(k.rule, k.verdict)}`, n]));
+	for (const k of list) {
+		if (lowLook !== null && k.look === lowLook) Object.assign(k, { look, low: true });
+		else if (!k.low && k.sooner === undefined && k.rule === "no-rule-folder" && k.verdict?.keep === BACKSTOP_KEEP) k.sooner = NO_RULE_SOONER;
+	}
+	const key = (k) => JSON.stringify([k.rule, k.verdict, k.low ?? 0, k.sooner ?? 0]);
+	const index = new Map(list.map((k, n) => [`${k.look}\0${key(k)}`, n]));
 	return {
 		// One rule's look keep never answers for another: a folder in the temp folder is found by temp-entries in one walk
 		// and by no rule in the next.
 		// A keep held for a while (a recent change, being open, a failed check) is cached as [number, until]: it holds before `until`.
 		of: (n, rule, now) => {
-			if (Array.isArray(n)) n = n[1] > now ? n[0] : undefined;
+			const held = Array.isArray(n) ? n : null;
+			if (held) n = held[1] > now ? held[0] : undefined;
 			const k = typeof n === "number" ? list[n] : undefined;
-			return k && look !== null && k.look === look && k.rule === (rule ?? null) ? k.verdict : null;
+			if (!k || look === null || k.look !== look || k.rule !== (rule ?? null)) return null;
+			// Space is low and the keep was found with room: a failed check ([number, until, hold]) fails the same, and a
+			// keep low space lifts `sooner` holds until then; any other keep low space may lift is asked again.
+			if (low && !k.low && held?.length !== 3 && !lowHolds(k.verdict) && !(held && k.sooner !== undefined && held[1] - k.sooner > now)) return null;
+			return k.verdict;
 		},
-		add(rule, verdict) {
-			const id = `${look}\0${key(rule, verdict)}`;
+		add(rule, verdict, sooner = 0) {
+			const k = { look, rule: rule ?? null, verdict, ...(low ? { low: true } : sooner > 0 ? { sooner } : {}) };
+			const id = `${look}\0${key(k)}`;
 			let n = index.get(id);
-			if (n === undefined) index.set(id, (n = list.push({ look, rule: rule ?? null, verdict }) - 1));
+			if (n === undefined) index.set(id, (n = list.push(k) - 1));
 			return n;
 		},
 		// After a whole walk: only the entries its verdicts name, numbered again.
@@ -181,17 +217,13 @@ function lookKeeps(cache, look) {
  */
 export const passingKeep = (verdict) => verdict.question === 2 || verdict.question === 7;
 
-// The reasons of the checks carried over from the older tools, which name no question, for a keep that ends while the
-// item stays the same: time passes, a process ends, space gets low.
-const WHILE_RE = /^(changed (too recently|in the last day)|its checkout changed since the last restart or within the idle days|a live process names (it|an environment linked to it)|a process has (a file open inside|it open or works inside)|holds the folder of a running process|a lock is held inside|in use(, or an install runs in it)?|process \d+ is running|a Chrome started before it is running)$|space is not low$/;
-
 /**
  * A keep that ends while the item stays the same: a process ends (question 3, in use), time passes (question 7, a
  * recent change) or space gets low (question 8, rebuildable). Cached with the item's print it would hold for as long as
  * the item does not change: a cache folder kept for "space is not low" stayed once space was low. A walk with a look
  * caches it for a while instead (agingUntil), then asks again.
  */
-export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookKeep(verdict.keep) && (verdict.question === 3 || verdict.question === 7 || verdict.question === 8 || WHILE_RE.test(verdict.keep));
+export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookKeep(verdict.keep) && (verdict.question === 3 || verdict.question === 7 || verdict.question === 8 || USE_RE.test(verdict.keep) || EASED_RE.test(verdict.keep));
 
 /**
  * `finders`: async functions, each giving items `{ path, print(), check() }` (an array or any iterable, read one item
@@ -206,16 +238,19 @@ export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookK
  * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
  * look keep is cached or reused. `hold()` is asked before each item and each hand-over to `onRule`: while memory is
  * hot it gives a promise the walk waits for, so the walk adds nothing to the pressure (src/daemon.mjs); with nothing to
- * wait for it gives nothing. With `onRule` the items that may go are
+ * wait for it gives nothing. `lowSpace` says space is low, apart from the look: the keeps low space can lift are then
+ * asked again (lookKeeps), the others reused; `lowLook` is an older engine's print for the look under low space.
+ * `spent()` true says the walk's time is up: from then on it asks no candidate and hands nothing over, reuses what is
+ * cached, and counts the rest in `left`, for a walk without that limit to judge. With `onRule` the items that may go are
  * handed to it, at most `batch` at a time, and not held: `goes` is then empty. It is called at the end of every rule,
  * with what may go only once `handEveryMs` have passed since the last hand-over, at the end of a finder marked `alone`
  * (the canary's: its verdicts are read before anything is removed) and at the end of the walk.
  * `stages` in the result says where the walk's time went, in ms: each rule's finding and judging, the open-file reads
  * (`open`), `onRule` (`act`), and the time given to the event loop and to `hold` (`wait`).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false }) {
 	const verdicts = cache.data.verdicts;
-	const keeps = lookKeeps(cache, look);
+	const keeps = lookKeeps(cache, look, lowSpace, lowLook);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
 	// verdict moves out of `verdicts` as its item is seen, so a walk holds each path once, not the cache's copy and the
 	// walk's; a save during the walk writes both (cache.mjs `walking`), and a cut walk puts them back together.
@@ -230,6 +265,11 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	let going = [];
 	const goes = [];
 	const counts = { candidates: 0, cached: 0, checked: 0 };
+	// The candidates a walk past its time (`spent`) left unasked, and what might go that it did not hand over. A finder
+	// marked `alone` (the canary's) has no time limit: its verdicts are the self-test, read whole at the end of its rule.
+	let left = 0;
+	let exempt = false;
+	const timeUp = () => !exempt && spent();
 	// Where the walk's time went, in ms: each rule's finding and judging, the open-file reads, `onRule`'s acts, and the
 	// time given away (the event loop's turns, and `hold`).
 	const stages = { rules: {}, open: 0, act: 0, wait: 0 };
@@ -242,15 +282,21 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		}
 	};
 	const readOpen = () => timed("open", openFiles);
-	const done = (extra = {}) => ({ ...counts, ...extra, stages: rounded(stages) });
+	const done = (extra = {}) => ({ ...counts, ...(left ? { left } : {}), ...extra, stages: rounded(stages) });
 	let open;
 	const due = slicer();
 	// A keep that holds for a while whatever the item does, cached as the number of its look keep and the time it is next asked.
-	const heldFor = (item, verdict, until, ...more) => (look === null ? undefined : [keeps.add(item.rule, verdict), until, ...more]);
+	// `sooner`: how much sooner low space lifts it (lookKeeps).
+	const heldFor = (item, verdict, until, hold, sooner) => (look === null ? undefined : [keeps.add(item.rule, verdict, sooner), until, ...(hold === undefined ? [] : [hold])]);
 	// The open files now, read after the items that may go were found: a file opened during the walk keeps its folder.
 	// Gives false when the walk was stopped meanwhile. That list is the newest, so the items after it are asked against it.
 	let handedAt = performance.now();
 	const settle = async () => {
+		// A walk past its time hands nothing more over: what might go was not cached, so the walk after it asks again.
+		if (timeUp()) {
+			left += going.length;
+			going = [];
+		}
 		const late = going.length ? await readOpen() : undefined;
 		handedAt = performance.now();
 		if (stopped()) return false;
@@ -285,6 +331,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	};
 	for (const [n, find] of finders.entries()) {
 		const name = find.rule ?? String(n);
+		exempt = find.alone === true;
 		const t0 = performance.now();
 		// The open-file reads, the acts and what the walk gave away inside a rule are not its own time.
 		const before = stages.open;
@@ -331,6 +378,13 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 					continue;
 				}
 			}
+			// Past the walk's time, what is not cached is left to the walk after this one, with the verdict it had.
+			if (timeUp()) {
+				left++;
+				if (hit !== undefined) fresh[item.path] = hit;
+				delete verdicts[item.path];
+				continue;
+			}
 			counts.checked++;
 			delete verdicts[item.path];
 			delete fresh[item.path];
@@ -344,7 +398,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			}
 			const print = item.print();
 			const said = await item.check();
-			const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
+			const { error, liftsAt, liftsAtLow, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 			const keep = verdict.keep ?? null;
 			let kept;
 			if (!keep) going.push([item, verdict]);
@@ -352,7 +406,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			else if (error) kept = heldFor(item, { keep: failedWhy(keep, error), ...(verdict.question ? { question: verdict.question } : {}) }, agingUntil(item.path, now, failedHold(hit)), failedHold(hit));
 			else if (look !== null && lookKeep(keep)) kept = keeps.add(item.rule, verdict);
 			// (A keep for being in use that only says a list could not be read holds no longer than that fault.)
-			else if (whileKeep(verdict)) kept = verdict.question !== 7 && transientKeep(keep) ? undefined : heldFor(item, verdict, Math.max(agingUntil(item.path, now), liftsAt ?? 0));
+			else if (whileKeep(verdict)) kept = verdict.question !== 7 && transientKeep(keep) ? undefined : heldFor(item, verdict, Math.max(agingUntil(item.path, now), liftsAt ?? 0), undefined, liftsAt - liftsAtLow || 0);
 			else if (!transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) kept = { print, ...verdict, at: now, until: agingUntil(item.path, now) };
 			if (kept !== undefined) fresh[item.path] = kept;
 			if (keep) onSeen(item, verdict);
