@@ -8,16 +8,35 @@
  *      crash resumes what the last engine left paused or slowed.
  *
  * Anything that comes back within 10 minutes of being ended (a process with the same command started after the end,
- * a removed folder that is there again) is respawning: from then on it is only named, never acted on again. An act the
- * system refused for want of permission (EACCES, EPERM) is only named for a day after, kept in `denied.json`, so a
- * restart does not try it again either.
+ * a removed folder that has grown back to half its size, and at least 1 MB) is respawning: for a day after it is only
+ * named, kept in `respawning.json`. A folder that is there again but small (a cache a tool makes again, empty, on its
+ * next run) did not come back: it goes again under pressure. An act the system refused for want of permission (EACCES,
+ * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { errorClass } from "./metrics.mjs";
 
-export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, deniedMs: 24 * 60 * 60_000 };
+export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, backMinBytes: 1024 * 1024 };
+
+/** True when the folder at `path` holds at least `want` bytes; it stops counting once it has them. No link is followed. */
+export function holdsBytes(path, want) {
+	let bytes = 0;
+	const stack = [path];
+	try {
+		while (stack.length) {
+			const at = stack.pop();
+			const st = lstatSync(at);
+			bytes += st.blocks === undefined ? st.size : st.blocks * 512;
+			if (bytes >= want) return true;
+			if (st.isDirectory()) for (const name of readdirSync(at)) stack.push(`${at}/${name}`);
+		}
+	} catch {
+		// gone, or unreadable inside: what was counted stands
+	}
+	return bytes >= want;
+}
 
 /** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
 const DENIED = new Set(["EACCES", "EPERM"]);
@@ -70,7 +89,15 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
-	const respawning = new Set(files ? readList(files.respawning) : []);
+	/** key -> when it came back. A list written before the day's hold (bare names) is dropped: it held folders that were only made again empty. */
+	const respawning = new Map((files ? readList(files.respawning) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])));
+	const isRespawning = (key) => {
+		const at = respawning.get(key);
+		if (at === undefined) return false;
+		if (now() - at < marks.respawnHoldMs) return true;
+		respawning.delete(key);
+		return false;
+	};
 	/** key -> when the system refused its act for want of permission. */
 	const denied = new Map((files ? readList(files.denied) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])));
 	const isDenied = (key) => {
@@ -80,7 +107,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 		denied.delete(key);
 		return false;
 	};
-	/** key -> { at, folder } of what was ended or removed in the last `respawnMs`. */
+	/** key -> { at, folder, bytes } of what was ended or removed in the last `respawnMs`. */
 	const ended = new Map();
 
 	const save = () => {
@@ -91,7 +118,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 	};
 	const cameBack = (key) => {
 		ended.delete(key);
-		respawning.add(key);
+		respawning.set(key, now());
 		log({ relief: "respawning", name: key });
 		save();
 	};
@@ -118,7 +145,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			else if (!held.was.includes(how)) held.was.push(how);
 			save();
 		}
-		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item) });
+		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item) });
 		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered);
 	};
 
@@ -128,13 +155,13 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			const t = now();
 			for (const [key, e] of ended) {
 				if (t - e.at > marks.respawnMs) ended.delete(key);
-				else if (e.folder ? existsSync(key) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
+				else if (e.folder ? holdsBytes(key, Math.max(e.bytes / 2, marks.backMinBytes)) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
 			}
 		},
 
 		/**
 		 * One run over `goes`: all waste, then rebuildables while `pressed()`. Gives `{ acted, named, left }`: how many
-		 * acts did something, what was only named (respawning, or refused for want of permission in the last day), and
+		 * acts did something, what was only named (respawning or refused for want of permission in the last day), and
 		 * the rebuildables left once cool.
 		 */
 		async run(goes, { pressed = () => false } = {}) {
@@ -142,7 +169,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			const waste = [];
 			const rebuildable = [];
 			for (const item of goes) {
-				if (respawning.has(keyOf(item)) || isDenied(keyOf(item))) named.push(keyOf(item));
+				if (isRespawning(keyOf(item)) || isDenied(keyOf(item))) named.push(keyOf(item));
 				else (isWaste(item) || actOf(item) === "pause" ? waste : rebuildable).push(item);
 			}
 			let acted = 0;

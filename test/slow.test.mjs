@@ -363,3 +363,8 @@ test("slow-75000: a repeat walk of 75,000 unchanged folders takes under 5 second
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("slow-look-low-space: low space is part of the look's print, so keeps cached with room are asked again once space is low", () => {
+	assert.equal(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: false }));
+	assert.notEqual(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: true }));
+});

@@ -96,7 +96,7 @@ export async function preview(view, { processes, ctx = {}, look = () => ({}), pr
 
 /**
  * What the command line judges with, read as the engine reads it: the rules and the user's rules.json, the
- * backstop folders, one process list, and the engine's live verdict (a hot verdict file under 30 seconds old counts
+ * backstop folders, one process list, whether free disk is under the low mark, and the engine's live verdict (a hot verdict file under 30 seconds old counts
  * as hot memory and CPU; else cool).
  */
 export async function engineView(dir, { now = Date.now() } = {}) {
@@ -113,7 +113,11 @@ export async function engineView(dir, { now = Date.now() } = {}) {
 	try {
 		processes = readProcesses();
 	} catch {}
-	const seen = await engineLook({ processes: async () => processes, dir });
+	const { MARKS } = await import("./engine.mjs");
+	const { platform } = await import("./platform/index.mjs");
+	// Low space as the engine's slow loop reads it: it shortens the backstop.
+	const free = platform.diskSpace().freePct;
+	const seen = { ...(await engineLook({ processes: async () => processes, dir })), lowSpace: free != null && free < MARKS.diskLowPct };
 	let hot = false;
 	try {
 		hot = now - statSync(verdictFile(dir)).mtimeMs < 30_000 && readFileSync(verdictFile(dir), "utf8").trim() === "hot";

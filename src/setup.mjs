@@ -370,12 +370,23 @@ export function engineCode(dir, alive = isAlive) {
 	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
 }
 
+/** How long a walk the engine records (`walkSince` in engine.json) holds a restart: the slow loop's 15-minute mark. */
+export const WALK_HOLD_MS = 15 * 60_000;
+
+/** True while the running engine records a walk that began under WALK_HOLD_MS ago. */
+export function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
+	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
+	const rec = readJson(join(dir, "engine.json")).value;
+	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < WALK_HOLD_MS);
+}
+
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
  * unless settings.json holds `"autoUpdate": true`. The engine restarts whenever the code it started from differs from
- * the installed copy, however the copy got there: this run, or another program's `git pull`.
+ * the installed copy, however the copy got there: this run, or another program's `git pull`; while a git checkout's
+ * engine walks (engineWalking), it is left to restart itself once the walk ends, when its minute check sees the new commit.
  */
-export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, swift = defaultSwift, launchctl, uid, alive = isAlive }) {
+export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, swift = defaultSwift, launchctl, uid, alive = isAlive, now = Date.now() }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
 	let moved = false;
 	let installed;
@@ -409,6 +420,7 @@ export function update({ dir, root, auto = false, git = defaultGit, npm = defaul
 	const problems = [];
 	const built = buildProbe(root, swift);
 	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
+	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return { changes: [`left the engine to restart on ${installed} once its walk ends`], problems };
 	const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	try {
 		loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);

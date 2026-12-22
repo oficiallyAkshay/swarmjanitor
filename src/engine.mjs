@@ -165,12 +165,12 @@ export function cpuSampler(read = cpus) {
  * `endedSessions()` the sessions whose process has exited since the last call; `lastSlowAt` when the last walk began, kept
  * across restarts: a start within 15 minutes of it walks for no low disk until the next 15-minute walk. `onFast` and `onSlow` get the reason
  * and the reading. `tick()` is the watch's one-second step; `runSlow(reason)` runs the slow loop now; `settled()` waits
- * for running loops. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
+ * for running loops; `state.slowSince` is when the running walk began (null when none runs). Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
 export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, marks = MARKS, log = () => {} }) {
 	// A walk that began less than 15 minutes ago saw the disk as it is: a low disk at the first tick is no new crossing.
 	const walked = lastSlowAt !== null && now() - lastSlowAt < marks.slowEveryMs;
-	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
+	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	let slowAgain = null;
 	// When this engine's last walk began (null: none yet, so the first session end after a start walks at once), and
@@ -203,7 +203,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			if (reason === "canary" || !slowAgain) slowAgain = reason;
 			return;
 		}
-		const t0 = (walkBeganAt = now());
+		const t0 = (walkBeganAt = state.slowSince = now());
 		sessionEnded = false;
 		running.slow = (async () => {
 			try {
@@ -212,6 +212,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 				log({ loop: "slow", reason, ms: now() - t0, error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
 			} finally {
 				running.slow = null;
+				state.slowSince = null;
 				if (slowAgain) {
 					const again = slowAgain;
 					slowAgain = null;

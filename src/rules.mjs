@@ -13,7 +13,8 @@
  *   marks       its default marks: numbers, true or false, or strings
  *   on          its default switch
  *   find(ctx, marks)    the candidates: `{ path, ... }` for a folder, a process record for a process
- *   checks      optional: more judge checks, run after "is it safe to touch?" and before idle (src/judge.mjs)
+ *   checks      optional: more judge checks, run after "is it safe to touch?" and before idle (src/judge.mjs); one
+ *               marked `early: true` (cheap, and never lifted by time) runs right after the owner questions
  *   judge       optional: a kind the judge holds (its checks, which read the owner themselves); with it, or with
  *   ownChecks   true (a rule with no owner whose own checks hold them), a rule carried over from an older tool runs
  *               its proven checks in place of the questions below

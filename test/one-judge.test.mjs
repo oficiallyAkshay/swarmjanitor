@@ -209,6 +209,59 @@ test("one-judge: every folder in the temp, scratch and code folders is judged, e
 	}
 });
 
+test("one-judge-low-space: while space is low an unowned folder goes once unchanged for a day, not the idle days", async () => {
+	withRules(folderRule("f"));
+	try {
+		const path = folder();
+		const unowned = (more) => look("not mine", more);
+		// Two days on, with room: it waits for the idle days (7).
+		assert.equal((await ask("f", path, unowned(), Date.now() + 2 * DAY)).question, 7);
+		// Two days on, space low: past the one-day backstop, it goes.
+		assert.equal((await ask("f", path, unowned({ lowSpace: true }), Date.now() + 2 * DAY)).act, "remove");
+		// Half a day on, space low: still changed within the day.
+		// It lifts a day after its change, not the idle days.
+		const { liftsAt, ...young } = await ask("f", path, unowned({ lowSpace: true }), Date.now() + DAY / 2);
+		assert.deepEqual(young, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
+		assert.ok(liftsAt <= Date.now() + DAY, `lifts within a day, not ${(liftsAt - Date.now()) / DAY} days`);
+		// What keeps for good still keeps under low space: work saved nowhere else.
+		const repo = folder();
+		execFileSync("git", ["init", "-q", join(repo, "copy")]);
+		assert.deepEqual(await ask("f", repo, unowned({ lowSpace: true }), Date.now() + 2 * DAY), { keep: "a git checkout with no remote", question: 4 });
+	} finally {
+		useRules(null);
+	}
+});
+
+test("one-judge: a young unowned folder is kept by the backstop before its tree is walked, an app's own name by its name", async () => {
+	withRules(folderRule("f"));
+	const root = mkdtempSync(join(tmpdir(), "young-"));
+	mkdirSync(join(root, "com.example.app"));
+	try {
+		const repo = folder();
+		execFileSync("git", ["init", "-q", join(repo, "copy")]);
+		// Changed lately and no owner known: the backstop keeps it, whatever is inside.
+		assert.equal((await ask("f", repo, look("not mine"))).keep, "no owner is known, and it changed since the last restart and within the idle days");
+		// An app's own name is the reason, young or old.
+		assert.deepEqual(await ask("no-rule-folder", join(root, "com.example.app"), look("not mine")), { keep: "an app's own name", question: 6 });
+	} finally {
+		useRules(null);
+	}
+});
+
+test("one-judge: a file flag that forbids removal keeps a folder that may otherwise go, read last", { skip: process.platform !== "darwin" }, async () => {
+	withRules(folderRule("f"));
+	const path = folder();
+	const held = join(path, "held");
+	writeFileSync(held, "x");
+	execFileSync("chflags", ["uchg", held]);
+	try {
+		assert.deepEqual(await ask("f", path, look()), { keep: "the system protects it from removal", question: 6 });
+	} finally {
+		execFileSync("chflags", ["nouchg", held]);
+		useRules(null);
+	}
+});
+
 test("one-judge: the backstop roots are the temp folder, the scratch folder and each code folder that is not a checkout", async () => {
 	const home = mkdtempSync(join(tmpdir(), "home-"));
 	for (const p of ["worktrees/a/.git", "worktrees/b/.git", "repos/lone/.git", "repos/notes"]) mkdirSync(join(home, p), { recursive: true });

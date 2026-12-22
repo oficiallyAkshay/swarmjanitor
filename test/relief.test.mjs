@@ -1,6 +1,6 @@
 // Each run removes all waste, largest first, hot or cool; under pressure it then removes rebuildable things, largest
 // first, until the pressure has stayed under its mark for 1 minute; paused work resumes when cool; anything that comes
-// back within 10 minutes of being ended is respawning and only named from then on.
+// back within 10 minutes of being ended (a folder grown back to half its size) is respawning and only named for a day.
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
@@ -107,17 +107,46 @@ test("a respawning process is named only: back within 10 minutes of being ended,
 	assert.deepEqual(other.done, [20, 30, 21, 31]);
 });
 
-test("a removed folder that comes back within 10 minutes is named only", async () => {
+test("a removed folder that grows back to half its size within 10 minutes is named only, for a day", async () => {
 	const root = mkdtempSync(join(tmpdir(), "relief-"));
 	const path = join(root, "build-out");
 	const { c, done, relief, run } = rig();
 	await run([folder(path, 3)]);
 	mkdirSync(path);
+	writeFileSync(join(path, "blob"), Buffer.alloc(2 * 1048576, 1));
 	c.add(60_000);
 	relief.observe({ processes: [] });
 	const r = await run([folder(path, 3)]);
 	assert.deepEqual(done, [path]);
 	assert.deepEqual(r.named, [path]);
+
+	// A day later it is removed again.
+	c.add(RELIEF.respawnHoldMs);
+	await run([folder(path, 3)]);
+	assert.deepEqual(done, [path, path]);
+});
+
+test("relief-respawn-small: a cache made again small after its removal did not come back, and goes again", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "relief-small-"));
+	const path = join(dir, "_cacache");
+	const { c, done, relief, run } = rig({ dir });
+	await run([folder(path, 800)]);
+	// The next npm run makes the folder again with an index file in it.
+	mkdirSync(path);
+	writeFileSync(join(path, "index"), "x".repeat(4096));
+	c.add(30_000);
+	relief.observe({ processes: [] });
+	c.add(RELIEF.respawnMs);
+	relief.observe({ processes: [] });
+	const r = await run([folder(path, 800)]);
+	assert.deepEqual(r.named, []);
+	assert.deepEqual(done, [path, path]);
+
+	// A list an older engine wrote, bare names only, marked such caches for good: it is dropped.
+	writeFileSync(join(dir, "respawning.json"), JSON.stringify([path, "/opt/tool --serve"]));
+	const fresh = rig({ dir });
+	assert.deepEqual((await fresh.run([folder(path, 800)])).named, []);
+	assert.deepEqual(fresh.done, [path]);
 });
 
 test("paused work resumes when cool, and the paused list outlives a restart", async () => {

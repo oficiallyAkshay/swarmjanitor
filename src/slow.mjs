@@ -58,11 +58,12 @@ export const transientKeep = (keep) => /unreadable|could not be (read|checked)|c
 export const lookKeep = (keep) => /^(its owner cannot be read: )?(session records unreadable|the process list is unknown)$/.test(keep);
 
 /**
- * What a look keep holds on: which of the owner records and the process list the look could read, and the rules that
- * asked (`rules`: anything that changes when a rule's switch, owner or marks change), as a short hash.
+ * What a look keep holds on: which of the owner records and the process list the look could read, whether space is low
+ * (it shortens the backstop), and the rules that asked (`rules`: anything that changes when a rule's switch, owner or
+ * marks change), as a short hash.
  */
 export function lookPrint(look, rules = null) {
-	const what = JSON.stringify([Array.isArray(look?.owners), Array.isArray(look?.procs), rules]);
+	const what = JSON.stringify([Array.isArray(look?.owners), Array.isArray(look?.procs), rules, ...(look?.lowSpace ? ["low"] : [])]);
 	return createHash("sha256").update(what).digest("base64url").slice(0, 12);
 }
 

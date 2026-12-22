@@ -163,7 +163,7 @@ const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed
  * The engine's act: `act(item)` for each item relief gives (src/relief.mjs), run one at a time through one queue and
  * logged by `logAct`. A folder item is `{ path, verdict, item, judged }` (the slow pass's item and its print when it
  * was judged); a process item is a process with its `act`. `name` does nothing. Gives `{ removed | ended | paused |
- * slowed | lowered | resumed: true }` when the act took, else `{}`. `deps` go to the acts (`processes`, and in tests
+ * slowed | lowered | resumed: true }` when the act took (a removal with the `bytes` it freed), else `{}`. `deps` go to the acts (`processes`, and in tests
  * `kill`, `remove`, `priority`, `size`).
  */
 export function realAct({ report, ...deps }) {
@@ -175,7 +175,8 @@ export function realAct({ report, ...deps }) {
 		const entry = item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why } : { act: item.act, proc: item, rule, why };
 		return queue.run(async () => {
 			const record = await logAct(entry, { report, ...deps });
-			return record.done ? { [RESULT[entry.act]]: true } : {};
+			// A removal gives the bytes it freed: relief tells a folder that grew back from one made again empty.
+			return record.done ? { [RESULT[entry.act]]: true, ...(record.freedBytes !== undefined ? { bytes: record.freedBytes } : {}) } : {};
 		});
 	};
 }

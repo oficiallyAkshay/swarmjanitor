@@ -22,7 +22,8 @@ It runs on macOS only: on any other system every command prints `not supported` 
 - **`swarmjanitor update`** moves the installed git checkout to the remote's main, or installs a newer package. It
   restarts the engine through launchd, after building the probe again, whenever the code the engine started from
   (`engine.json` beside its lock) differs from the installed copy, however the copy got there: this run, or another
-  program's `git pull`. The update job runs it with `--auto` every 5 minutes, which does nothing unless
+  program's `git pull`. While a git checkout's engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
+  is left running, and restarts itself on the new commit once the walk ends. The update job runs it with `--auto` every 5 minutes, which does nothing unless
   `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. So a merged fix runs within 5
   minutes. The engine names the commit it runs in its start line and in each self line (`commit`), and at start brings
   an update job written by an older setup up to date.
@@ -34,7 +35,8 @@ Each prints one line per change and changes nothing on a second run.
 `swarmjanitor run` is the one background process; launchd starts it at login and again whenever it dies
 (`io.github.swarmjanitor.engine`). A second start finds the lock (`~/.swarmjanitor/engine.pid`) held and exits.
 Each minute it reads the commit of its code folder again; once the folder is at another commit, however it got there,
-the engine exits with code 75 and launchd starts it on the new code.
+the engine exits with code 75 and launchd starts it on the new code; a walk that runs ends first (at most 15 minutes),
+so merges in a row never cut every walk.
 
 - **Watch, every second:** memory pressure, CPU and free disk, by system calls. No program starts.
 - **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
@@ -133,7 +135,10 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
   reader that fails never blocks memory relief.
 
 A record that vanished is never taken as over. A reader that cannot read its records keeps everything it would decide.
-A thing no reader knows goes only once it is unchanged since the last restart or for `idleDays` days (7).
+A thing no reader knows goes only once it is unchanged since the last restart or for `idleDays` days (7); while free
+disk is under the low mark (20 percent) one day is enough, since a swarm leaves tens of gigabytes a day in the temp
+and scratch folders and a Mac seldom restarts. The backstop is asked before the walks of the in-use, unsaved-work and
+safe-to-touch questions, and the file flags (one `find` each) only for a folder every other question lets go.
 
 ## Rules
 
@@ -177,8 +182,9 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
 - **Paused and slowed work resumes when cool.** The list is kept in `~/.swarmjanitor/paused.json`, so a restart
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
-  removed folder that is there again) is respawning, kept in `~/.swarmjanitor/respawning.json`, and only named from
-  then on.
+  removed folder grown back to half its size and at least 1 MB) is respawning, kept in
+  `~/.swarmjanitor/respawning.json`, and only named for a day. A cache a tool makes again small on its next run did
+  not come back: it goes again under pressure. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or

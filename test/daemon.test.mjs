@@ -553,6 +553,39 @@ test("canary-new-code: an engine on a commit not yet self-tested runs the canary
 	}
 });
 
+test("code-moved-walk: a walk that runs when the code moves ends first, named in engine.json, and then the engine stops with code 75", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "code-moved-walk-"));
+	const lines = [];
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	let head = "aaa1";
+	let release;
+	const gate = new Promise((r) => {
+		release = r;
+	});
+	const record = () => JSON.parse(readFileSync(join(dir, "engine.json"), "utf8"));
+	try {
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [], marks: { ...MARKS, codeEveryMs: 50 }, log: (o) => lines.push(o), guards, codeCommit: () => head, updateJob: async () => ({ changed: false }), look: async () => {
+			await gate;
+			return { cwds: [], openPaths: [], procs: [], owners: [] };
+		} });
+		// The start's self-test walks at once; the walk waits on the gate.
+		await waitFor(() => existsSync(join(dir, "engine.json")) && Number.isFinite(record().walkSince));
+		head = "bbb2";
+		await new Promise((r) => setTimeout(r, 1500));
+		assert.equal(lines.some((o) => o.stop), false, "the code moved, but the walk runs");
+		release();
+		assert.equal(await running, OVER_CODE);
+	} finally {
+		release();
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const at = (pred) => lines.findIndex(pred);
+	assert.ok(at((o) => o.loop === "slow") < at((o) => o.stop === "code moved from aaa1 to bbb2"), JSON.stringify(lines.filter((o) => o.loop === "slow" || o.stop)));
+});
+
 test("code-moved: the engine names its commit at start, and stops with code 75 once its code folder is at another commit", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "code-moved-"));
 	const lines = [];

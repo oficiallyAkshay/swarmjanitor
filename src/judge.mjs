@@ -216,8 +216,21 @@ function nestedRepoOrLinkOut(dir, { links = true } = {}) {
 export const DEFAULT_IDLE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** What an item nothing proves or attributes must have been unchanged since: the later of the last restart and `idleDays` days ago. */
-const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS);
+/**
+ * The idle days while space is low (the slow loop's low mark): a swarm leaves tens of gigabytes a day in the temp and
+ * scratch folders, and a Mac that seldom restarts would hold them all for the full idle days.
+ */
+export const LOW_SPACE_IDLE_DAYS = 1;
+
+/**
+ * What an item nothing proves or attributes must have been unchanged since: the later of the last restart and `idleDays`
+ * days ago, or at most LOW_SPACE_IDLE_DAYS ago while space is low.
+ */
+const idleMsOf = (it) => {
+	const days = it.idleDays ?? DEFAULT_IDLE_DAYS;
+	return (it.lowSpace || it.look?.lowSpace ? Math.min(days, LOW_SPACE_IDLE_DAYS) : days) * DAY_MS;
+};
+const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - idleMsOf(it));
 
 /** The time (ms) the folder `path` itself last changed when that is after `since`, else null; nothing inside it is read. */
 function changedAtTop(path, since) {
@@ -650,8 +663,8 @@ export const inspectEntry = (path, { over, backstop }, uid, flags) => inspect(pa
  * `{ keep }`, or `{ over, backstop }` for `inspectEntry`. Without readers
  * (`owners` undefined) nothing is known.
  */
-export async function tempAge({ path, owners, now, idleDays, bootMs }) {
-	const backstop = backstopOf({ now, idleDays, bootMs });
+export async function tempAge({ path, owners, now, idleDays, bootMs, look }) {
+	const backstop = backstopOf({ now, idleDays, bootMs, look });
 	if (owners === undefined) return { over: false, backstop };
 	if (owners === null) return { keep: "session records unreadable" };
 	const { answer, why } = await askOwners(owners, { path });
@@ -959,6 +972,8 @@ function questions(kind, { rule, marks }) {
 			it.memo.owner = { yes: "over", no: "alive", none: "none" }[answer] ?? "unknown";
 			return null;
 		}),
+		// A rule's own early checks (cheap, and never cleared by time) come before the backstop, so their reason is the one given.
+		...(rule.checks ?? []).filter((c) => c.early).map((c) => Object.assign(c, { question: c.question ?? 6 })),
 		// Most of a walk is folders no owner knows that changed lately: the folder's own times say so in one stat, before
 		// the open-file, process and git questions that would only keep it too.
 		ask(7, "changed lately", (it) => {
@@ -966,7 +981,7 @@ function questions(kind, { rule, marks }) {
 			const at = changedAtTop(it.path, backstopOf(it));
 			if (at === null) return null;
 			// It cannot lift before that change is the idle days old (or the Mac restarts): the slow loop holds it until then.
-			it.memo.liftsAt = at + (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS;
+			it.memo.liftsAt = at + idleMsOf(it);
 			return BACKSTOP_KEEP;
 		}),
 		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
@@ -985,7 +1000,7 @@ function questions(kind, { rule, marks }) {
 			if (it.uid === undefined) return "its user cannot be read";
 			return it.uid === platform.userId() ? null : "a process of another user";
 		}),
-		...(rule.checks ?? []).map((c) => Object.assign(c, { question: c.question ?? 6 })),
+		...(rule.checks ?? []).filter((c) => !c.early).map((c) => Object.assign(c, { question: c.question ?? 6 })),
 		ask(6, "busy", (it) => {
 			if (folder || it.memo.owner !== "alive") return null;
 			const why = it.memo.ownerWhy ?? "its parent process runs";
@@ -1001,7 +1016,7 @@ function questions(kind, { rule, marks }) {
 			const at = changeAfter(it.path, backstopOf(it));
 			if (at === null) return null;
 			// It cannot lift before that change is the idle days old (or the Mac restarts): the slow loop holds it until then.
-			if (Number.isFinite(at)) it.memo.liftsAt = at + (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS;
+			if (Number.isFinite(at)) it.memo.liftsAt = at + idleMsOf(it);
 			return BACKSTOP_KEEP;
 		}),
 		ask(8, "rebuildable", (it) => (it.memo.owner !== "over" && rule.rebuildable && !it.look[pressureKey] ? `it can be rebuilt, and ${noPressure}` : null)),
@@ -1029,7 +1044,7 @@ export const NO_RULE = {
 		rebuildable: false,
 		act: "remove",
 		idle: () => null,
-		checks: [Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" })],
+		checks: [Object.assign(Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" }), { early: true })],
 	},
 	"no-rule-process": { name: "no-rule-process", about: "a process no rule matches", subject: "process", owner: "parent", rebuildable: false, act: "name", idle: () => null },
 };

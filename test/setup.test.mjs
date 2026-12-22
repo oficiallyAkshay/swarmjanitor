@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, refreshUpdateJob, retire, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, refreshUpdateJob, retire, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const NODE = "/opt/made-up/bin/node";
@@ -423,6 +423,24 @@ test("update-restarts-stale-engine: a copy another program pulled restarts an en
 	write(join(dir, "engine.pid"), "999999999");
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
 	assert.equal(restarts.length, 3);
+});
+
+test("update-waits-for-walk: a checkout's engine that walks is left to restart itself; a walk over 15 minutes old holds nothing", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	const git = fakeGit({ head: "c2", main: "c2" });
+	const restarts = [];
+	const launchctl = (args) => restarts.push(args.join(" "));
+	const now = Date.now();
+	runningOn(dir, "c1");
+	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - 60_000 });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, now }).changes, ["left the engine to restart on c2 once its walk ends"]);
+	assert.deepEqual(restarts, []);
+	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - WALK_HOLD_MS });
+	update({ dir, root, auto: true, git, launchctl, uid: 501, now });
+	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 });
 
 test("update-package-current: an installed package already at the latest version installs nothing and restarts nothing", () => {

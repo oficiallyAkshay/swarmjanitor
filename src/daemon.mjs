@@ -276,8 +276,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
 	}
-	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs.
-	writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested })}\n`);
+	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
+	// and leaves it to restart itself while `walkSince` names a running walk.
+	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
+	record();
 	const bin = probePath();
 	let probe = null;
 	let timer = null;
@@ -349,68 +351,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
-			// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
-			// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
-			const judging = canary.planted().length > 0;
-			// A halt pauses the walk, but for the self-test on new code, which may lift it.
-			if (canary.halted() && !judging) return { paused: "canary lost; run swarmjanitor resume" };
-			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
-			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
-			const seen = await look({ processes: listProcesses, dir, cache, settings, log });
-			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await walkRoots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
-			const status = statusRows();
-			const held = { kept: [], unmatched: [] };
-			// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
-			const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
-			// Only what may go is held past its verdict, so a walk of 70,000 kept folders holds none of them.
-			const verdicts = new Map();
-			const prints = new Map();
-			const onSeen = (item, v) => {
-				if (!v.keep) {
-					verdicts.set(item, v);
-					// The folder as it was judged: it is removed only while it is still this folder.
-					prints.set(item, folderPrint(item.path));
-				}
-				status.seen(item, v);
-				if (!item.rule) return;
-				if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
-				if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
-			};
-			// Each rule's finds are removed as soon as it is judged, after the canary, which is judged first: a lost canary
-			// ends the walk before anything is removed.
-			const relieved = { acted: 0, named: [], left: [] };
-			let lost = false;
-			relief.observe();
-			const onRule = async (batch, n) => {
-				if (judging && n === 0) {
-					await canary.afterRun(batch);
-					cache.data.testedOn = tested;
-					cache.save();
-					lost = canary.halted();
-					return !lost;
-				}
-				// A lost canary halts every removal: nothing goes through relief.
-				if (canary.halted()) return !(lost = true);
-				// Saved as it goes: a walk cut short does not start from nothing next time.
-				cache.save();
-				if (!batch.length) return true;
-				const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
-				relieved.acted += done.acted ?? 0;
-				relieved.named.push(...(done.named ?? []));
-				relieved.left.push(...(done.left ?? []));
-				return true;
-			};
-			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
-			if (lost) return { ...counts, paused: "canary lost", relief: relieved };
-			cache.data.walkedAt = engine.state.lastSlowAt;
-			cache.save();
-			// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
-			if (cut) return { ...counts, stopped: true, relief: relieved };
-			report.sawSlow(held);
-			writeStatus(dir, status.rows());
-			const byRule = {};
-			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
-			return { ...counts, goes: goes.length, rules: byRule, owners: seen.answers?.readers, relief: relieved };
+			record({ walkSince: engine.state.slowSince });
+			try {
+				return await walk();
+			} finally {
+				if (!stopped) record();
+			}
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
@@ -421,6 +367,72 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		marks,
 		log,
 	});
+	// One slow-loop walk: what onSlow runs.
+	async function walk() {
+		// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
+		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
+		const judging = canary.planted().length > 0;
+		// A halt pauses the walk, but for the self-test on new code, which may lift it.
+		if (canary.halted() && !judging) return { paused: "canary lost; run swarmjanitor resume" };
+		// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
+		if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
+		// Low space is read once for the walk: it shortens the backstop, so it is part of the look keeps' print.
+		const seen = { ...(await look({ processes: listProcesses, dir, cache, settings, log })), lowSpace: diskMark.pressed() };
+		const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await walkRoots() }, look: () => seen, log });
+		const status = statusRows();
+		const held = { kept: [], unmatched: [] };
+		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
+		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
+		// Only what may go is held past its verdict, so a walk of 70,000 kept folders holds none of them.
+		const verdicts = new Map();
+		const prints = new Map();
+		const onSeen = (item, v) => {
+			if (!v.keep) {
+				verdicts.set(item, v);
+				// The folder as it was judged: it is removed only while it is still this folder.
+				prints.set(item, folderPrint(item.path));
+			}
+			status.seen(item, v);
+			if (!item.rule) return;
+			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
+			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
+		};
+		// Each rule's finds are removed as soon as it is judged, after the canary, which is judged first: a lost canary
+		// ends the walk before anything is removed.
+		const relieved = { acted: 0, named: [], left: [] };
+		let lost = false;
+		relief.observe();
+		const onRule = async (batch, n) => {
+			if (judging && n === 0) {
+				await canary.afterRun(batch);
+				cache.data.testedOn = tested;
+				cache.save();
+				lost = canary.halted();
+				return !lost;
+			}
+			// A lost canary halts every removal: nothing goes through relief.
+			if (canary.halted()) return !(lost = true);
+			// Saved as it goes: a walk cut short does not start from nothing next time.
+			cache.save();
+			if (!batch.length) return true;
+			const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
+			relieved.acted += done.acted ?? 0;
+			relieved.named.push(...(done.named ?? []));
+			relieved.left.push(...(done.left ?? []));
+			return true;
+		};
+		const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
+		if (lost) return { ...counts, paused: "canary lost", relief: relieved };
+		cache.data.walkedAt = engine.state.lastSlowAt;
+		cache.save();
+		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
+		if (cut) return { ...counts, stopped: true, relief: relieved };
+		report.sawSlow(held);
+		writeStatus(dir, status.rows());
+		const byRule = {};
+		for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
+		return { ...counts, goes: goes.length, rules: byRule, owners: seen.answers?.readers, relief: relieved };
+	}
 	const ownCpuMs = () => {
 		const { user, system } = process.cpuUsage();
 		return (user + system) / 1000;
@@ -444,7 +456,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (commit && Date.now() - codeAt >= (marks.codeEveryMs ?? MARKS.codeEveryMs)) {
 				codeAt = Date.now();
 				const now = codeCommit();
-				if (now && now !== commit) return stop(OVER_CODE, `code moved from ${commit} to ${now}`);
+				// A running walk ends first, up to the 15-minute walk mark: a restart would cut it, and the walks after it with it.
+				const walking = engine.state.slowSince !== null && Date.now() - engine.state.slowSince < (marks.slowEveryMs ?? MARKS.slowEveryMs);
+				if (now && now !== commit && !walking) return stop(OVER_CODE, `code moved from ${commit} to ${now}`);
 			}
 			engine.tick();
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });

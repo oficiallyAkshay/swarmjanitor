@@ -250,7 +250,8 @@ test("act-real: the engine's act runs each item through one queue, logs each act
 		act({ ...rows[0], act: "name" }),
 		act({ pid: 5, startKey: "1", act: "pause", pause: "CPU is hot" }),
 	]);
-	assert.deepEqual(results, [{ removed: true }, { ended: true }, {}, {}]);
+	// A removal gives relief the bytes it freed, so a folder made again empty is told from one that grew back.
+	assert.deepEqual(results, [{ removed: true, bytes: 4096 }, { ended: true }, {}, {}]);
 	assert.equal(existsSync(folder), false);
 	assert.deepEqual(sent, ["SIGTERM 77"]);
 	assert.deepEqual(
