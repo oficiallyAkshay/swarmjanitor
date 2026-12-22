@@ -1,0 +1,100 @@
+/**
+ * src/guards.mjs — the standing guards that run beside the engine's two loops, ticked by the same one-second watch:
+ *
+ *   fseventsd: one `top` reading a minute gives its memory, compressed memory included; past 200 MB it is
+ *   restarted (fseventsd.mjs, the one root command, through the sudo rule `/usr/bin/killall fseventsd`), and the
+ *   slow loop's deletes pause while it stays over 200 MB.
+ *   Spotlight: at start and every hour the code folders are found again and the ones Spotlight still indexes go to
+ *   the app's named helper, or are named in the log where no helper is on (spotlight.mjs).
+ *
+ * Neither guard runs twice at once, and neither waits inside a tick.
+ */
+
+import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createFseventsd } from "./fseventsd.mjs";
+import { memoryReading, readTop } from "./memreader.mjs";
+import { spotlightCheck } from "./spotlight.mjs";
+
+export const GUARD_MARKS = {
+	readEveryMs: 60_000,
+	spotlightEveryMs: 60 * 60_000,
+	fseventsdRestartMb: 200,
+	fseventsdLogMb: 100,
+	fseventsdRestartMinGapSec: 3600,
+};
+
+/**
+ * Starts a command without waiting. At timeoutMs the command and every process it started are ended (it leads its
+ * own process group). onExit gets the exit code, or "timeout". False when it could not start. Copied from Virama.
+ */
+export function runCommand(argv, { timeoutMs = 60_000, outFile, onExit = () => {} } = {}) {
+	let out = "ignore";
+	try {
+		if (outFile) out = openSync(outFile, "w");
+		const child = spawn(argv[0], argv.slice(1), { stdio: ["ignore", out, out], detached: true });
+		let ended = false;
+		let told = false;
+		const t = setTimeout(() => {
+			ended = true;
+			try {
+				process.kill(-child.pid, "SIGKILL");
+			} catch {}
+		}, timeoutMs);
+		t.unref();
+		const done = (code) => {
+			clearTimeout(t);
+			if (!told) onExit(ended ? "timeout" : code);
+			told = true;
+		};
+		child.on("exit", (code, sig) => done(code ?? sig));
+		child.on("error", () => done("error"));
+		child.unref();
+		return true;
+	} catch {
+		return false;
+	} finally {
+		if (typeof out === "number") closeSync(out);
+	}
+}
+
+/**
+ * The guards. `dir` is the settings folder, where the fseventsd state and its saved log lines go. `tick()` is the
+ * watch's one-second step; `deletesPaused()` is true while fseventsd is over its mark; `settled()` waits for a
+ * running check.
+ */
+export function createGuards({ dir, home = homedir(), sys = { run: runCommand }, top = readTop, spotlight = spotlightCheck, now = Date.now, later, log = () => {}, marks = GUARD_MARKS }) {
+	const readMb = async () => {
+		const text = await top();
+		return text === null ? null : memoryReading(text).fseventsdMb;
+	};
+	const cfg = { logPath: join(dir, "engine.log"), dryRun: false, fseventsdRestart: true, ...marks };
+	const fseventsd = createFseventsd(cfg, { sys, log, readMb, now, ...(later ? { later } : {}) });
+	const last = { fseventsd: -Infinity, spotlight: -Infinity };
+	const running = { fseventsd: null, spotlight: null };
+	const start = (name, job) => {
+		last[name] = now();
+		running[name] = job()
+			.catch((e) => log({ guard: name, error: String(e?.message ?? e) }))
+			.finally(() => {
+				running[name] = null;
+			});
+	};
+	return {
+		tick() {
+			const t = now();
+			if (!running.fseventsd && t - last.fseventsd >= marks.readEveryMs) start("fseventsd", async () => fseventsd.sample(await readMb()));
+			if (!running.spotlight && t - last.spotlight >= marks.spotlightEveryMs) start("spotlight", () => spotlight({ home, run: sys.run, log }));
+		},
+		deletesPaused() {
+			const { mb } = fseventsd.state();
+			return mb !== null && mb > marks.fseventsdRestartMb;
+		},
+		fseventsd: () => fseventsd.state(),
+		async settled() {
+			while (running.fseventsd || running.spotlight) await Promise.all([running.fseventsd, running.spotlight]);
+		},
+	};
+}

@@ -1,7 +1,9 @@
 // Spotlight indexes every change in the folders where agent sessions build and test, which costs CPU. The Swarm
 // Janitor Mac app keeps those folders out of Spotlight through its named, signed helper (mac/Sources/SpotlightHelper,
-// "Swarm Janitor: Exclude code folders from Spotlight"), or guides the person to add them in System Settings. This file finds the folders; the app asks.
+// "Swarm Janitor: Exclude code folders from Spotlight"), or guides the person to add them in System Settings. This file
+// finds the folders, and the engine's hourly guard (spotlightCheck) hands the ones Spotlight still indexes to the app.
 
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -63,4 +65,55 @@ export async function excludeList(cfg) {
 /** The Swarm Janitor Mac app, where it is installed (the person's own Applications folder first); null when there is none. */
 export function findApp({ home = homedir(), exists = existsSync } = {}) {
 	return [join(home, "Applications/Swarm Janitor.app"), "/Applications/Swarm Janitor.app"].find((a) => exists(join(a, "Contents/MacOS/Swarm Janitor"))) ?? null;
+}
+
+/** The app's own program: run with HELPER_FLAG, it hands the folders to the helper. */
+export const appProgram = (app) => join(app, "Contents/MacOS/Swarm Janitor");
+/**
+ * `<app program> --spotlight-add <folder>...`: the app passes the folders to its helper's one request (add) and exits
+ * 0. It never registers the helper and never shows a prompt: with the helper off it exits HELPER_OFF.
+ */
+export const HELPER_FLAG = "--spotlight-add";
+export const HELPER_OFF = 69; // EX_UNAVAILABLE
+
+/** The query that matches every item Spotlight holds (Spotlight.everyItem in the Swift part). */
+const EVERY_ITEM = 'kMDItemContentTypeTree == "public.item"';
+
+/** True when Spotlight returns items from this folder, false when none (excluded), null when mdfind fails. No admin rights. */
+export function isIndexed(folder) {
+	return new Promise((done) => {
+		execFile("/usr/bin/mdfind", ["-onlyin", folder, "-count", EVERY_ITEM], { encoding: "utf8", timeout: 60_000 }, (err, out) => {
+			const n = Number.parseInt(out, 10);
+			done(err || Number.isNaN(n) ? null : n > 0);
+		});
+	});
+}
+
+/**
+ * The guard's hourly check: finds the code folders again, asks Spotlight which it still indexes, and hands those to
+ * the app's helper. Where no app or no helper is on, it only names them in the log: it never asks for a password.
+ * `run(argv, { timeoutMs, onExit })` starts the app without waiting (guards.mjs). Resolves when the check is done.
+ */
+export async function spotlightCheck({ home = homedir(), app = findApp({ home }), indexed = isIndexed, run, log }) {
+	const folders = await excludeList({ homeDir: home });
+	const still = [];
+	for (const f of folders) if (await indexed(f)) still.push(f);
+	const line = { guard: "spotlight", folders: folders.length };
+	if (!still.length) return log({ ...line, indexed: [] });
+	const named = () => log({ ...line, indexed: still, helper: "not installed" });
+	if (!app) return named();
+	await new Promise((done) => {
+		const started = run([appProgram(app), HELPER_FLAG, ...still], {
+			timeoutMs: 120_000,
+			onExit: (code) => {
+				if (code === HELPER_OFF) named();
+				else log({ ...line, added: still, result: code === 0 ? "added" : `failed: ${code}` });
+				done();
+			},
+		});
+		if (!started) {
+			log({ ...line, added: still, result: "failed to start" });
+			done();
+		}
+	});
 }

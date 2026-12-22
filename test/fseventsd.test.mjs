@@ -1,0 +1,210 @@
+// The fseventsd guard (src/fseventsd.mjs), with Virama's tests carried over, and the guards beside the loops
+// (src/guards.mjs): one `top` a minute, the restart past 200 MB, deletes paused while fseventsd is over it.
+
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createFseventsd, LOG_SHOW, RESTART } from "../src/fseventsd.mjs";
+import { createGuards, GUARD_MARKS } from "../src/guards.mjs";
+import { memoryReading } from "../src/memreader.mjs";
+
+// Captured from `top -l 1 -stats pid,command,mem` on a Mac.
+const topOf = (mem) => `Processes: 600 total, 2 running, 598 sleeping, 2874 threads
+PhysMem: 14G used (3301M wired, 2197M compressor), 1343M unused.
+
+PID    COMMAND          MEM
+99955  searchpartyusera 14M
+14256  fseventsd        ${mem}
+`;
+const LOG_LINES = `Timestamp               Ty Process[PID:TID]
+2026-12-02 21:12:10.964 A  fseventsd[14256:1123e1d0] (libsystem_info.dylib) Resolve user group list
+2026-12-02 21:13:24.190 E  fseventsd[14256:1123efa7] failed to send message to client
+2026-12-02 21:13:30.007 E  fseventsd[14256:11240534] SLOWDOWN: client is slow
+`;
+
+/** The guard's settings as Virama's tests had them (Virama's default limit, 500 MB), in a scratch settings folder. */
+function config(extra = {}) {
+	const dir = mkdtempSync(join(tmpdir(), "swarmjanitor-fsev-"));
+	return { dir, cfg: { logPath: join(dir, "engine.log"), dryRun: false, fseventsdRestart: true, fseventsdRestartMb: 500, fseventsdLogMb: 100, fseventsdRestartMinGapSec: 3600, ...extra } };
+}
+
+function setup(extra = {}) {
+	const { dir, cfg } = config(extra);
+	const state = { mem: "600M", restartCode: 0, t: 1_000_000, timers: [], runs: [], lines: [] };
+	const sys = {
+		run(argv, opts = {}) {
+			state.runs.push(argv);
+			if (argv === LOG_SHOW) writeFileSync(opts.outFile, LOG_LINES);
+			if (state.startFails && argv === RESTART) return false;
+			opts.onExit?.(argv === RESTART ? state.restartCode : 0);
+			return true;
+		},
+	};
+	// The one `top` reader, counted: fseventsd runs no `top` of its own.
+	const top = async () => (state.tops++, state.mem === null ? null : topOf(state.mem));
+	const readMb = async () => {
+		const text = await top();
+		return text === null ? null : memoryReading(text).fseventsdMb;
+	};
+	state.tops = 0;
+	const deps = { sys, top, readMb, log: (l) => state.lines.push(l), now: () => state.t, later: (fn) => state.timers.push(fn) };
+	const f = createFseventsd(cfg, deps);
+	// The minute's reading, as the guard hands it over.
+	f.read = () => f.sample(state.mem === null ? null : memoryReading(topOf(state.mem)).fseventsdMb);
+	return { cfg, dir, state, deps, f };
+}
+
+const restarts = (s) => s.runs.filter((a) => a === RESTART).length;
+
+test("top's MEM column, compressed memory included, reads as MB", () => {
+	const mb = (text) => memoryReading(text).fseventsdMb;
+	assert.equal(mb(topOf("9792K")), 10);
+	assert.equal(mb(topOf("5087M+")), 5087);
+	assert.equal(mb(topOf("1.5G-")), 1536);
+	assert.equal(mb(topOf("2097152B")), 2);
+	assert.equal(mb("PID COMMAND MEM\n1 launchd 20M\n"), null);
+});
+
+test("a reading above fseventsdRestartMb restarts fseventsd once", async () => {
+	const { f, state } = setup();
+	f.read();
+	assert.equal(restarts(state), 1);
+	assert.ok(state.runs.indexOf(LOG_SHOW) < state.runs.indexOf(RESTART), "the cause is saved before the restart");
+	state.mem = "12M";
+	await state.timers.shift()();
+	const done = state.lines.find((l) => l.action === "fseventsd-restart");
+	assert.deepEqual([done.result, done.beforeMb, done.afterMb], ["restarted", 600, 12]);
+	assert.equal(f.state().mb, 12);
+	assert.equal(f.state().lastRestartAt, new Date(state.t).toISOString());
+});
+
+test("a second restart within fseventsdRestartMinGapSec does not run", () => {
+	const { f, state, cfg, deps } = setup();
+	f.read();
+	state.t += 3599_000;
+	f.read();
+	assert.equal(restarts(state), 1);
+	// An engine restart reads the last attempt back, so it cannot shorten the gap.
+	const again = createFseventsd(cfg, deps);
+	again.sample(memoryReading(topOf(state.mem)).fseventsdMb);
+	assert.equal(restarts(state), 1);
+	state.t += 1000;
+	f.read();
+	assert.equal(restarts(state), 2, "after the gap it may run again");
+});
+
+test("a failed restart is logged once and waits for the gap", () => {
+	const { f, state } = setup();
+	state.restartCode = 1;
+	f.read();
+	f.read();
+	assert.equal(restarts(state), 1);
+	assert.deepEqual(state.lines.filter((l) => l.action === "fseventsd-restart").map((l) => l.result), ["failed: 1"]);
+	const s2 = setup();
+	s2.state.startFails = true;
+	s2.f.read();
+	assert.deepEqual(s2.state.lines.filter((l) => l.action === "fseventsd-restart").map((l) => l.result), ["failed to start"]);
+});
+
+test("a reading above fseventsdLogMb saves the fseventsd log lines", () => {
+	const { f, state, dir } = setup();
+	state.mem = "150M";
+	f.read();
+	f.read();
+	assert.equal(state.runs.filter((a) => a === LOG_SHOW).length, 1, "once per crossing");
+	assert.equal(restarts(state), 0);
+	const saved = readFileSync(join(dir, "fseventsd-clients.log"), "utf8");
+	assert.match(saved, /fseventsd 150 MB/);
+	assert.match(saved, /failed to send/);
+	assert.match(saved, /SLOWDOWN/);
+	assert.doesNotMatch(saved, /Resolve user group list/);
+	assert.ok(!existsSync(join(dir, "fseventsd-log.txt")), "the raw lines are not kept");
+	assert.deepEqual(state.lines.map((l) => [l.action, l.lines]), [["fseventsd-log", 2]]);
+	state.mem = "50M";
+	f.read();
+	state.mem = "150M";
+	f.read();
+	assert.equal(state.runs.filter((a) => a === LOG_SHOW).length, 2, "a new crossing saves again");
+});
+
+test("a dry run and fseventsdRestart: false restart nothing", () => {
+	const dry = setup({ dryRun: true });
+	dry.f.read();
+	assert.equal(restarts(dry.state), 0);
+	assert.ok(dry.state.lines.some((l) => l.action === "fseventsd-restart" && l.result === "dry-run"));
+	assert.equal(dry.f.state().lastRestartAt, null);
+	const off = setup({ fseventsdRestart: false });
+	off.f.read();
+	assert.equal(restarts(off.state), 0);
+	assert.equal(off.f.state().limitMb, null);
+	const gone = setup();
+	for (const mem of [null, "x"]) {
+		gone.state.mem = mem;
+		gone.f.read();
+		assert.deepEqual([gone.f.state().mb, restarts(gone.state)], [null, 0], "no reading, no action");
+	}
+});
+
+test("the only root command the engine runs is the fseventsd restart, and nothing asks for a password", () => {
+	// Every command the code runs with sudo, read from the source.
+	const root = new URL("..", import.meta.url).pathname;
+	const files = [...readdirSync(join(root, "src"), { recursive: true }).map((f) => join("src", f)), ...readdirSync(join(root, "bin")).map((f) => join("bin", f))].filter((f) => f.endsWith(".mjs"));
+	const found = [];
+	const admin = [];
+	for (const f of files) {
+		readFileSync(join(root, f), "utf8").split("\n").forEach((line) => {
+			if (/["'`](\/usr\/bin\/)?sudo["'` ]/.test(line)) found.push(f);
+			if (/with administrator privileges/.test(line)) admin.push(f);
+		});
+	}
+	assert.deepEqual(found, ["src/fseventsd.mjs"]);
+	// Nothing asks for administrator rights through a script: the Spotlight helper is the Mac app's signed launch daemon.
+	assert.deepEqual(admin, []);
+	// -n: with no sudo rule it fails at once, never prompts. The rule Virama installed names this command and no tool.
+	assert.deepEqual(RESTART, ["sudo", "-n", "/usr/bin/killall", "fseventsd"]);
+});
+
+/** The guards on a fake clock, with fseventsd at `mem` and a counted Spotlight check. */
+function guardSetup(mem) {
+	const s = setup();
+	s.state.mem = mem;
+	s.state.checks = 0;
+	const g = createGuards({ dir: s.dir, home: "/nowhere", sys: s.deps.sys, top: s.deps.top, spotlight: async () => s.state.checks++, now: () => s.state.t, later: s.deps.later, log: s.deps.log });
+	const tick = async (ms = 1000) => {
+		g.tick();
+		await g.settled();
+		s.state.t += ms;
+	};
+	return { ...s, g, tick };
+}
+
+test("the guards read top once a minute, restart fseventsd past 200 MB, and check Spotlight at start and every hour", async () => {
+	assert.equal(GUARD_MARKS.fseventsdRestartMb, 200, "the live mark on the dev Mac");
+	const { g, state, tick } = guardSetup("150M");
+	for (let i = 0; i < 120; i++) await tick();
+	assert.equal(state.tops, 2, "one reading in each of the two minutes");
+	assert.equal(restarts(state), 0, "150 MB is under the mark");
+	assert.equal(g.fseventsd().mb, 150);
+	assert.equal(state.checks, 1, "the Spotlight check runs at start");
+	state.mem = "201M";
+	for (let i = 0; i < 3600; i++) await tick();
+	assert.equal(restarts(state), 1, "past 200 MB it restarts once");
+	assert.equal(state.checks, 2, "and once more each hour");
+	assert.equal(state.runs.filter((a) => a[0] === "top").length, 0, "top runs only through the one reader");
+});
+
+test("deletes pause while fseventsd is over 200 MB, and go on once it is back under", async () => {
+	const { g, state, tick } = guardSetup("120M");
+	assert.equal(g.deletesPaused(), false, "no reading yet: nothing to pause for");
+	await tick(60_000);
+	assert.equal(g.deletesPaused(), false);
+	state.restartCode = 1; // the restart fails: fseventsd stays big
+	state.mem = "450M";
+	await tick(60_000);
+	assert.equal(g.deletesPaused(), true);
+	state.mem = "180M";
+	await tick(60_000);
+	assert.equal(g.deletesPaused(), false);
+});

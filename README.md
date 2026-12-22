@@ -12,6 +12,11 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
   High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh.
+- **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
+  with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
+  for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the
+  code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
+  (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
 Node cannot read the kernel's memory pressure level or the process list without a program, so the engine starts
@@ -26,6 +31,7 @@ This repository holds the parts the engine reuses, copied with their tests:
 |---|---|---|
 | The judge: what may be removed, and the owner readers it asks | `src/judge.mjs`, `src/owners/`, `src/cache.mjs`, `src/probes.mjs`, `src/worktree-*.mjs`, `src/platform/` (macOS only) | Trash Panda |
 | The process readers: runs of bulk work, memory as `top` counts it, safe process names | `src/proc.mjs`, `src/memreader.mjs`, `src/names.mjs` | Virama |
+| The fseventsd restart and its saved log lines | `src/fseventsd.mjs` (run by `src/guards.mjs`) | Virama |
 | The Spotlight helper: the code folders to keep out of Spotlight, and the signed launch daemon that adds them | `src/spotlight.mjs`, `mac/` | Virama |
 
 Names: the package and command `swarmjanitor`, the settings folder `~/.swarmjanitor`, variables `SWARMJANITOR_*`,

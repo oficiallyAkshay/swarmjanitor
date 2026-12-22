@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { codeFolders, excludeList, findApp } from "../src/spotlight.mjs";
+import { appProgram, codeFolders, excludeList, findApp, HELPER_FLAG, HELPER_OFF, spotlightCheck } from "../src/spotlight.mjs";
 
 const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), "swarmjanitor-spot-")));
 const dirs = (home, ...paths) => paths.map((p) => (mkdirSync(join(home, p), { recursive: true }), join(home, p)));
@@ -63,4 +63,39 @@ test("the Mac app is found in the person's own Applications folder first, else t
 	assert.equal(findApp({ home: "/Users/me", exists: has("/Users/me/Applications/Swarm Janitor.app", "/Applications/Swarm Janitor.app") }), "/Users/me/Applications/Swarm Janitor.app");
 	assert.equal(findApp({ home: "/Users/me", exists: has("/Applications/Swarm Janitor.app") }), "/Applications/Swarm Janitor.app");
 	assert.equal(findApp({ home: "/Users/me", exists: () => false }), null);
+});
+
+/** The hourly check on the fixture home: Spotlight still indexes `indexedNow`; the app exits with `code`. */
+async function check({ app = "/Applications/Swarm Janitor.app", code = 0, indexedNow, start = true } = {}) {
+	const { home } = fixture();
+	const lines = [];
+	const runs = [];
+	const indexed = async (f) => (indexedNow ?? [join(home, "dotfiles")]).includes(f);
+	const run = (argv, { onExit }) => {
+		runs.push(argv);
+		if (start) setImmediate(() => onExit(code));
+		return start;
+	};
+	await spotlightCheck({ home, app, indexed, run, log: (l) => lines.push(l) });
+	return { home, lines, runs };
+}
+
+test("each hour the folders Spotlight still indexes go to the app's helper, and the log names them", async () => {
+	const { home, lines, runs } = await check();
+	assert.deepEqual(runs, [[appProgram("/Applications/Swarm Janitor.app"), HELPER_FLAG, join(home, "dotfiles")]]);
+	assert.deepEqual(lines, [{ guard: "spotlight", folders: 8, added: [join(home, "dotfiles")], result: "added" }]);
+	const failed = await check({ code: 1 });
+	assert.equal(failed.lines[0].result, "failed: 1");
+	const notStarted = await check({ start: false });
+	assert.equal(notStarted.lines[0].result, "failed to start");
+});
+
+test("with no app, or its helper off, the check only names the indexed folders and asks for nothing", async () => {
+	for (const c of [await check({ app: null }), await check({ code: HELPER_OFF })]) {
+		assert.deepEqual(c.lines, [{ guard: "spotlight", folders: 8, indexed: [join(c.home, "dotfiles")], helper: "not installed" }]);
+	}
+	assert.deepEqual((await check({ app: null })).runs, [], "no app: nothing runs");
+	// Every folder already out of Spotlight: the helper is not called.
+	const none = await check({ indexedNow: [] });
+	assert.deepEqual([none.runs, none.lines], [[], [{ guard: "spotlight", folders: 8, indexed: [] }]]);
 });

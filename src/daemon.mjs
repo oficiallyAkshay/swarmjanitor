@@ -7,6 +7,9 @@
  * A session's end hook runs `swarmjanitor session-end --pid <its pid>`, which leaves a notice; the watch starts the
  * slow loop once that process has exited.
  *
+ * The standing guards (guards.mjs) tick on the same watch: fseventsd is restarted past 200 MB, and the slow loop
+ * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every hour.
+ *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second.
  */
@@ -15,6 +18,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfWatch } from "./engine.mjs";
+import { createGuards } from "./guards.mjs";
 import { platform } from "./platform/index.mjs";
 import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
@@ -89,7 +93,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), finders = [], marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`) } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), finders = [], marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), guards = createGuards({ dir, log }) } = {}) {
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
@@ -116,6 +120,8 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 			log({ loop: "fast", processes: processes?.length ?? null });
 		},
 		onSlow: async () => {
+			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
+			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
 			const { goes, ...counts } = await slowPass({ finders, cache });
 			cache.save();
 			log({ loop: "slow", ...counts, goes: goes.length });
@@ -130,7 +136,9 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 		timer = setInterval(() => {
 			if (!holdsLock(dir)) return stop(1, "lock lost");
 			self.tick();
-			if (!stopped) engine.tick();
+			if (stopped) return;
+			engine.tick();
+			guards.tick();
 		}, marks.tickMs);
 
 	function stop(c, why) {
@@ -148,7 +156,7 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 	await finished;
 	process.off("SIGTERM", onSignal);
 	process.off("SIGINT", onSignal);
-	await engine.settled();
+	await Promise.all([engine.settled(), guards.settled()]);
 	if (holdsLock(dir)) rmSync(lockFile(dir), { force: true });
 	return code;
 }

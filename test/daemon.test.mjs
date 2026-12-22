@@ -91,7 +91,9 @@ test("self-over: the engine stops with code 75 when its own memory goes over the
 	const saved = process.env.SWARMJANITOR_PROBE;
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
 	try {
-		const code = await runDaemon({ dir, marks: { ...MARKS, selfMaxMb: 1 }, log: (o) => lines.push(o) });
+		// Stand-in guards: the test never reads top or walks the real home folder.
+		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+		const code = await runDaemon({ dir, marks: { ...MARKS, selfMaxMb: 1 }, log: (o) => lines.push(o), guards });
 		assert.equal(code, OVER_CODE);
 	} finally {
 		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
