@@ -210,12 +210,12 @@ function foldersIn(roots) {
 	return out;
 }
 
-/** A slow-loop item: its print, and its check, the judge's keep reason or null. */
+/** A slow-loop item: its print, and its check, the judge's verdict. */
 const folderItem = (c, kind, look) => ({
 	...c,
 	rule: kind,
 	print: () => folderPrint(c.path),
-	check: async () => (await judge(kind, { ...c, look: look(), now: Date.now() })).keep ?? null,
+	check: () => judge(kind, { ...c, look: look(), now: Date.now() }),
 });
 
 /**

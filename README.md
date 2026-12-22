@@ -1,5 +1,6 @@
 # swarmjanitor
 One background engine that keeps a Mac's disk, memory and CPU in check while a swarm of agents works.
+It runs on macOS only: on any other system every command prints `not supported` and exits with code 78.
 
 ## The engine
 
@@ -29,6 +30,12 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
   log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a
   notification and writes `~/.swarmjanitor/halt`: the slow loop removes nothing and plants nothing until a person
   looks and runs `swarmjanitor resume`.
+- **Status file, after each walk:** `~/.swarmjanitor/status.json`, for the light Mac app:
+  `{"at", "rows": [{"agent", "session", "kind", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
+  owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; null when none did), session and kind
+  (the rule), each state a list of folders: `clearable` goes now, `backstop` has no known owner and changed lately
+  (it goes once unchanged for the idle days), `never` is protected or not safe to touch, and `kept` is kept for now
+  (its owner is alive, it is in use, it holds unsaved work).
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
 ## Owner readers

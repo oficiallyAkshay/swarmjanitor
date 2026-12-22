@@ -1,0 +1,74 @@
+// The status file for the light Mac app (src/status.mjs): after a slow-loop walk, per agent, session and kind, the
+// folders clearable now, waiting for the backstop, never clearable, and kept for now.
+
+import "./_lib/hermetic-env.mjs";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { openCache } from "../src/cache.mjs";
+import { useRules } from "../src/judge.mjs";
+import { folderFinders } from "../src/rules.mjs";
+import { slowPass } from "../src/slow.mjs";
+import { stateOf, statusFile, statusRows, writeStatus } from "../src/status.mjs";
+
+const folderRule = (name, find) => ({ name, about: "a test folder", subject: "folder", owner: "session", rebuildable: false, act: "remove", marks: {}, idle: () => null, find });
+
+/** An owner reader named like the real ones, answering by the folder's last name. */
+const reader = (name, answers) => Object.assign(({ path }) => answers[path.split("/").pop()] ?? "not mine", { reader: name });
+
+test("status-rows: each folder lands in its agent, session and kind row, in its state", async () => {
+	const root = mkdtempSync(join(tmpdir(), "status-"));
+	const made = {};
+	for (const n of ["over", "alive", "fresh", "guarded", "open", "loose"]) {
+		made[n] = join(root, n);
+		mkdirSync(made[n]);
+		writeFileSync(join(made[n], "file"), "x");
+	}
+	const rule = folderRule("built", () => ["over", "alive", "fresh", "guarded", "open"].map((n) => ({ path: made[n], id: n === "fresh" ? undefined : `s-${n}` })));
+	const view = { rules: new Map([[rule.name, { rule, on: true, marks: {} }]]) };
+	useRules(() => view);
+	try {
+		const owners = [reader("desktop", { over: "yes", alive: ["no", "its session runs"], guarded: "yes", open: "yes" })];
+		const look = () => ({ owners, cwds: [], openPaths: [], procs: [], protected: [made.guarded] });
+		const finders = folderFinders(view, { ctx: { backstopRoots: [root] }, look });
+		const status = statusRows();
+		const cache = openCache(mkdtempSync(join(tmpdir(), "cache-")));
+		const walk = () => slowPass({ finders, cache, openFiles: async () => [join(made.open, "file")], onSeen: status.seen });
+		await walk();
+		const row = (agent, session, kind) => status.rows().find((r) => r.agent === agent && r.session === session && r.kind === kind);
+		assert.deepEqual(row("desktop", "s-over", "built").clearable, [made.over]);
+		assert.deepEqual(row("desktop", "s-alive", "built").kept, [made.alive]);
+		assert.deepEqual(row("desktop", "s-guarded", "built").never, [made.guarded]);
+		// No owner known and changed just now: it waits for the backstop.
+		assert.deepEqual(row(null, null, "built").backstop, [made.fresh]);
+		assert.deepEqual(row(null, null, "no-rule-folder").backstop, [made.loose]);
+		// Open files are read before the judge: in use, so kept, under its session with no agent read.
+		assert.deepEqual(row(null, "s-open", "built").kept, [made.open]);
+
+		// A second walk serves the kept verdicts from the cache, and they keep their rows.
+		const again = statusRows();
+		await slowPass({ finders, cache, openFiles: async () => [join(made.open, "file")], onSeen: again.seen });
+		assert.deepEqual(again.rows(), status.rows());
+
+		writeStatus(root, status.rows(), new Date(0));
+		const file = JSON.parse(readFileSync(statusFile(root), "utf8"));
+		assert.equal(file.at, "1970-01-01T00:00:00.000Z");
+		assert.deepEqual(file.rows, status.rows());
+	} finally {
+		useRules(null);
+	}
+});
+
+test("status-state: the judge's questions map to the four states", () => {
+	assert.equal(stateOf({ remove: "x" }), "clearable");
+	assert.equal(stateOf({ keep: "it is protected (/p)", question: 5 }), "never");
+	assert.equal(stateOf({ keep: "not a plain directory", question: 6 }), "never");
+	assert.equal(stateOf({ keep: "used within the last hour", question: 7 }), "kept");
+	assert.equal(stateOf({ keep: "its rule is off" }), "kept");
+	// The canary's folders carry no rule and are left out.
+	const s = statusRows();
+	s.seen({ path: "/c" }, {});
+	assert.deepEqual(s.rows(), []);
+});

@@ -70,7 +70,10 @@ function counted(kind, it, v) {
 	return v;
 }
 
-/** `{ keep, error? }` or `{ remove, ... }` for one item of one kind. */
+/** The owner the questions found, added to a verdict: `agent` (the owner reader that knew it) and `session`. */
+const owned = (it, v) => ({ ...v, ...(it.memo.agent ? { agent: it.memo.agent } : {}), ...(it.memo.session ? { session: it.memo.session } : {}) });
+
+/** `{ keep, error? }` or `{ remove, ... }` for one item of one kind, with its `agent` and `session` when known. */
 export async function judge(kind, item) {
 	const it = { ...item, found: {}, memo: {} };
 	let name = null;
@@ -82,13 +85,13 @@ export async function judge(kind, item) {
 			name = check.name || `${kind} check ${i + 1}`;
 			question = check.question;
 			const v = await check(it);
-			if (typeof v === "string") return check.question ? { keep: v, question: check.question } : { keep: v };
-			if (v) return counted(kind, it, { ...it.found, ...v });
+			if (typeof v === "string") return owned(it, check.question ? { keep: v, question: check.question } : { keep: v });
+			if (v) return owned(it, counted(kind, it, { ...it.found, ...v }));
 		}
-		return counted(kind, it, { ...it.found, remove: true });
+		return owned(it, counted(kind, it, { ...it.found, remove: true }));
 	} catch (e) {
 		if (name) tally.checksFailed[name] = (tally.checksFailed[name] ?? 0) + 1;
-		return question ? { keep: e.message, error: e, question } : { keep: e.message, error: e };
+		return owned(it, question ? { keep: e.message, error: e, question } : { keep: e.message, error: e });
 	}
 }
 
@@ -319,7 +322,7 @@ async function askOwners(owners, item) {
 		if (said === "yes") {
 			answer = "yes";
 			reader ??= ask.reader ?? null;
-		} else if (said !== "not mine") return { answer: "no", why: why ?? "its session is not over" };
+		} else if (said !== "not mine") return { answer: "no", why: why ?? "its session is not over", reader: ask.reader ?? null };
 	}
 	return { answer, reader };
 }
@@ -873,6 +876,9 @@ export async function workSaved(it) {
 	return null;
 }
 
+/** The keep of a folder no owner is known for that changed lately: the backstop lets it go once unchanged long enough. */
+export const BACKSTOP_KEEP = "no owner is known, and it changed since the last restart and within the idle days";
+
 /** What the pressure on a subject is read from, and how it is named in a reason. */
 const PRESSURE = { folder: ["lowSpace", "space is not low"], process: ["memHot", "memory is not hot"] };
 
@@ -906,7 +912,9 @@ function questions(kind, { rule, marks }) {
 			else {
 				for (const [item, proves] of [[{ path: it.path, id: it.id, shortScratch: it.shortScratch }, true], [folder && scratchSessionOf(it.path, it.scratchRoot), false]]) {
 					if (!item) continue;
+					it.memo.session ??= item.id;
 					const said = await askOwners(it.look.owners, item);
+					if (said.answer !== "not mine") it.memo.agent ??= said.reader;
 					if (said.answer === "no") [answer, why] = ["no", said.why];
 					else if (proves) answer = said.answer;
 					if (answer === "no") break;
@@ -947,7 +955,7 @@ function questions(kind, { rule, marks }) {
 		ask(7, "idle", (it) => {
 			const own = rule.idle(it, marks);
 			if (own) return own;
-			if (folder && it.memo.owner === "unknown" && changedSince(it.path, backstopOf(it))) return "no owner is known, and it changed since the last restart and within the idle days";
+			if (folder && it.memo.owner === "unknown" && changedSince(it.path, backstopOf(it))) return BACKSTOP_KEEP;
 			return null;
 		}),
 		ask(8, "rebuildable", (it) => (it.memo.owner !== "over" && rule.rebuildable && !it.look[pressureKey] ? `it can be rebuilt, and ${noPressure}` : null)),

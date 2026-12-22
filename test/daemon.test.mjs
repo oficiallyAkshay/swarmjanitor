@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MARKS } from "../src/engine.mjs";
+import { statusFile } from "../src/status.mjs";
 import { OVER_CODE, endedSessions, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
@@ -150,6 +151,10 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 		assert.ok(lines.some((o) => o.loop === "slow" && o.reason === "canary"), JSON.stringify(lines));
 		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [] });
 		assert.equal(existsSync(join(dir, "canary")), false);
+		// The walk wrote the status file for the Mac app, and the canary's folders are no one's row.
+		const status = JSON.parse(readFileSync(statusFile(dir), "utf8"));
+		assert.ok(Array.isArray(status.rows) && !Number.isNaN(Date.parse(status.at)), JSON.stringify(status));
+		assert.ok(!JSON.stringify(status.rows).includes(join(dir, "canary")));
 
 		const halted = () => {
 			let once = true;

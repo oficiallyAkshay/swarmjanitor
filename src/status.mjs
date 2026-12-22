@@ -1,0 +1,55 @@
+/**
+ * src/status.mjs — the status file the light Mac app reads: `status.json` in the settings folder, written whole after
+ * each slow-loop walk. One row per agent (the owner reader that knew the folder: desktop, headless, board, command N;
+ * null when none did), session (null when none is known) and kind (the rule that found it), with the folders in each
+ * state:
+ *
+ *   clearable  the judge lets it go now
+ *   backstop   no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days
+ *   never      protected, or not safe to touch: no rule clears it
+ *   kept       kept for now: its owner is alive or unread, it is in use, it holds unsaved work, its rule is off
+ *
+ * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "clearable": [paths], "backstop", "never", "kept" }] }`
+ */
+
+import { renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { BACKSTOP_KEEP } from "./judge.mjs";
+
+export const STATES = ["clearable", "backstop", "never", "kept"];
+
+/** The file the Mac app reads. */
+export const statusFile = (dir) => join(dir, "status.json");
+
+/** The state of one judge verdict. Questions 5 (protected) and 6 (safe to touch) are never cleared. */
+export function stateOf(verdict) {
+	if (verdict.keep === undefined || verdict.keep === null) return "clearable";
+	if (verdict.question === 7 && verdict.keep === BACKSTOP_KEEP) return "backstop";
+	if (verdict.question === 5 || verdict.question === 6) return "never";
+	return "kept";
+}
+
+/** Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file. */
+export function statusRows() {
+	const byKey = new Map();
+	return {
+		seen(item, verdict) {
+			if (!item.rule) return; // the canary's planted folders are no one's
+			const agent = verdict.agent ?? null;
+			const session = verdict.session ?? item.id ?? null;
+			const key = JSON.stringify([agent, session, item.rule]);
+			let row = byKey.get(key);
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			row[stateOf(verdict)].push(item.path);
+		},
+		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
+	};
+}
+
+/** Writes the status whole: the app never reads half a file. */
+export function writeStatus(dir, rows, now = new Date()) {
+	const file = statusFile(dir);
+	const tmp = `${file}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify({ at: now.toISOString(), rows })}\n`);
+	renameSync(tmp, file);
+}

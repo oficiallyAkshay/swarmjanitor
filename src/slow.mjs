@@ -9,6 +9,9 @@ import { realpathSync } from "node:fs";
 import { openFilePaths } from "./probes.mjs";
 import { holdsAny } from "./platform/index.mjs";
 
+const HELD = "a process has a file open inside";
+const OPEN_UNKNOWN = "the open-file list could not be read";
+
 function heldOpen(open, path) {
 	let real = path;
 	try {
@@ -19,10 +22,11 @@ function heldOpen(open, path) {
 
 /**
  * `finders`: async functions, each giving items `{ path, print(), check() }`: `print()` a string that changes when
- * the item changes (null when it cannot be read: never cached), `check()` the rule's own keep reason or null.
- * Gives the items that may go, and counts for the log.
+ * the item changes (null when it cannot be read: never cached), `check()` the rule's own keep reason or null, or the
+ * judge's whole verdict (`{ keep?, question?, agent?, session? }`). Gives the items that may go, and counts for the
+ * log. `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now() }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {} }) {
 	const verdicts = cache.data.verdicts;
 	const fresh = [];
 	let candidates = 0;
@@ -35,6 +39,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			if (print !== null && hit?.print === print) {
 				cache.hit?.("verdicts");
 				cached++;
+				const { print: _, at, ...verdict } = hit;
+				onSeen(item, verdict);
 			} else fresh.push({ item, print });
 		}
 	}
@@ -45,10 +51,16 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	for (const { item, print } of fresh) {
 		// The open-file list could not be read: everything is treated as in use.
 		// The open-file list names real paths: a candidate reached through a link (/var is /private/var) is checked by both.
-		if (open === null || heldOpen(open, item.path)) continue;
-		const keep = await item.check();
+		if (open === null || heldOpen(open, item.path)) {
+			onSeen(item, { keep: open === null ? OPEN_UNKNOWN : HELD, question: 3 });
+			continue;
+		}
+		const said = await item.check();
+		const { error, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
+		const keep = verdict.keep ?? null;
 		delete verdicts[item.path];
-		if (keep && print !== null && item.print() === print) verdicts[item.path] = { print, keep, at: now };
+		if (keep && print !== null && item.print() === print) verdicts[item.path] = { print, ...verdict, at: now };
+		onSeen(item, verdict);
 		if (!keep) goes.push(item);
 	}
 	return { goes, ...counts };

@@ -27,6 +27,9 @@
  * in the temp, scratch and code folders is judged even when no rule matches, and a process no rule matches is only
  * named. Nothing acts yet: a loop logs what each rule would do.
  *
+ * After each slow-loop walk it writes `status.json` in the settings folder (status.mjs): per agent, session and kind,
+ * the folders clearable now, waiting for the backstop, never clearable, and kept for now, for the light Mac app.
+ *
  * Every hour it logs the hour line: its own CPU as a percent of one core over that hour, the engine's, its reaped
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
@@ -44,6 +47,7 @@ import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile } from "./rules.mjs";
 import { slowPass } from "./slow.mjs";
+import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders } from "./spotlight.mjs";
 
 /**
@@ -172,8 +176,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
 			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look, log });
-			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache });
+			const status = statusRows();
+			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen: status.seen });
 			cache.save();
+			writeStatus(dir, status.rows());
 			await canary.afterRun(goes);
 			const byRule = {};
 			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
