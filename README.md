@@ -8,7 +8,7 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `old/trash-panda/settings.json`, and moves Virama's scripts (`onHot` and kin) into `hooks.json` and the old metrics
   choice, when this tool has none of its own yet. It builds the probe (`mac/.build/release/swarmjanitor-probe`,
   with `swift`) when the installed copy has none, then writes and loads the jobs `io.github.swarmjanitor.engine`,
-  `io.github.swarmjanitor.update` (every 15 minutes) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
+  `io.github.swarmjanitor.update` (every 5 minutes) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
   session-end hook to `~/.claude/settings.json` and sets `"autoUpdate": true` in `settings.json`. The old tools keep
   running until retire. On the maintainer's Mac only, whose `settings.json` holds `errorTickets`, it also loads the
   hourly error-ticket job `dev.swarmjanitor.error-tickets`, and the engine checks that job every hour
@@ -19,9 +19,11 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` (from npm's global folder and from `~/.local`) and deletes
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard uses the same one-command rule).
-- **`swarmjanitor update`** moves the installed git checkout to the remote's main and builds the probe again, or installs the package again, then
-  restarts the engine through launchd. The update job runs it with `--auto` every 15 minutes, which does nothing unless
-  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. So a merged fix runs within 15
+- **`swarmjanitor update`** moves the installed git checkout to the remote's main, or installs a newer package. It
+  restarts the engine through launchd, after building the probe again, whenever the code the engine started from
+  (`engine.json` beside its lock) differs from the installed copy, however the copy got there: this run, or another
+  program's `git pull`. The update job runs it with `--auto` every 5 minutes, which does nothing unless
+  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. So a merged fix runs within 5
   minutes. The engine names the commit it runs in its start line and in each self line (`commit`), and at start brings
   an update job written by an older setup up to date.
 

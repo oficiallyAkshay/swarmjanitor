@@ -5,7 +5,7 @@
  *
  * setup   copies the old settings into the settings folder (old/virama/config.json, old/trash-panda/settings.json),
  *         carries Virama's scripts into hooks.json and the old metrics choice when this tool has none yet, writes and
- *         loads the io.github.swarmjanitor.* jobs (the engine, the update job every 15 minutes, the app's login item when the
+ *         loads the io.github.swarmjanitor.* jobs (the engine, the update job every 5 minutes, the app's login item when the
  *         Mac app is installed), adds the session-end hook to Claude's settings and sets `"autoUpdate": true` in
  *         settings.json. On the maintainer's Mac (settings.json holds `errorTickets`) it also loads the hourly
  *         error-ticket job (error-tickets-job.mjs). The old folders keep their files: Virama and Trash Panda run until
@@ -15,7 +15,8 @@
  *         apps and uninstalls the old packages (from npm's global folder and from ~/.local). The old folders and their files stay; so do Virama's root rules in
  *         /etc/sudoers.d (the fseventsd guard uses the same one-command rule).
  * update  (the update job runs it with --auto, which does nothing while `autoUpdate` is not true) moves a git
- *         checkout to the remote's main, or installs the package again, then restarts the engine through launchd. The
+ *         checkout to the remote's main, or installs a newer package, and restarts the engine through launchd whenever
+ *         the code it started from (engine.json) differs from the installed copy, also when another program pulled it. The
  *         new engine runs the canary self-test at once on the new code (daemon.mjs) and brings an older update job's
  *         file up to date (`refreshUpdateJob`).
  *
@@ -29,6 +30,7 @@ import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
 import { APP_LABEL, LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
 
 /** The old tools: their folders under home, the files setup and retire copy, their jobs, apps and packages. */
@@ -354,32 +356,56 @@ export async function retire({ home, launchctl, uid, npm = defaultNpm, quitApp =
 /** The real git. */
 export const defaultGit = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
+/** The version of the package installed at `root`. */
+const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+
+/**
+ * The code the running engine started from (`engine.json` beside its lock, written by daemon.mjs), `null` when its
+ * record is missing or names another process, or `undefined` when no engine runs (no lock held by a live process).
+ */
+export function engineCode(dir, alive = isAlive) {
+	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
+	if (!pid || !alive(pid)) return undefined;
+	const rec = readJson(join(dir, "engine.json")).value;
+	return rec?.pid === pid && typeof rec.code === "string" ? rec.code : null;
+}
+
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
- * unless settings.json holds `"autoUpdate": true`.
+ * unless settings.json holds `"autoUpdate": true`. The engine restarts whenever the code it started from differs from
+ * the installed copy, however the copy got there: this run, or another program's `git pull`.
  */
-export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, swift = defaultSwift, launchctl, uid }) {
+export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, swift = defaultSwift, launchctl, uid, alive = isAlive }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	let moved = false;
+	let installed;
 	try {
 		if (existsSync(join(root, ".git"))) {
 			// Main as the remote has it, whatever the copy's own history: a copy left on another commit, or one main's
 			// squash merges have passed, still follows. A local edit that main changes stops the checkout and is named.
-			const head = () => git(["-C", root, "rev-parse", "HEAD"]).trim();
-			const before = head();
+			const before = git(["-C", root, "rev-parse", "HEAD"]).trim();
 			git(["-C", root, "fetch", "-q", "origin", "main"]);
-			const target = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
-			if (target !== before) git(["-C", root, "checkout", "-q", "-B", "main", target]);
-			if (target === before) {
-				// A copy set up before setup built the probe: build it once, else nothing to do.
-				if (existsSync(probeBuilt(root))) return { changes: [], problems: [] };
-				const built = buildProbe(root, swift);
-				if (built.skipped) return { changes: [], problems: [] };
-				return built.error ? { changes: [], problems: [`probe not built: ${built.error}`] } : { changes: ["built the probe"], problems: [] };
-			}
-		} else npm(["install", "-g", "swarmjanitor@latest"]);
+			installed = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
+			moved = installed !== before;
+			if (moved) git(["-C", root, "checkout", "-q", "-B", "main", installed]);
+		} else {
+			moved = npm(["view", "swarmjanitor@latest", "version"]).trim() !== installedVersion(root);
+			if (moved) npm(["install", "-g", "swarmjanitor@latest"]);
+			installed = installedVersion(root);
+		}
 	} catch (e) {
 		return { changes: [], problems: [`update failed: ${e.message}`] };
 	}
+	const running = engineCode(dir, alive);
+	const stale = running !== undefined && running !== installed;
+	if (!moved && !stale) {
+		// A copy set up before setup built the probe: build it once, else nothing to do.
+		if (existsSync(probeBuilt(root))) return { changes: [], problems: [] };
+		const built = buildProbe(root, swift);
+		if (built.skipped) return { changes: [], problems: [] };
+		return built.error ? { changes: [], problems: [`probe not built: ${built.error}`] } : { changes: ["built the probe"], problems: [] };
+	}
+	// The probe is built again from the installed code too: another program may have pulled its sources.
 	const problems = [];
 	const built = buildProbe(root, swift);
 	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
@@ -389,5 +415,6 @@ export function update({ dir, root, auto = false, git = defaultGit, npm = defaul
 	} catch {
 		// the engine job is not loaded: nothing to restart
 	}
-	return { changes: ["updated the installed copy and restarted the engine"], problems };
+	const change = moved ? "updated the installed copy and restarted the engine" : `restarted the engine: it ran ${running ?? "unknown code"}, the installed copy is ${installed}`;
+	return { changes: [change], problems };
 }

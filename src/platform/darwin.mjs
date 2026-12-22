@@ -362,9 +362,9 @@ export async function notify({ title, body }, { execImpl = execFileP } = {}) {
 export const LABEL = "io.github.swarmjanitor.engine";
 // The Mac app's login item: its own file, apart from the engine's job.
 export const APP_LABEL = "io.github.swarmjanitor.app";
-// The update job: `swarmjanitor update --auto` every 15 minutes, which does nothing while `autoUpdate` is off.
+// The update job: `swarmjanitor update --auto` every 5 minutes, which does nothing while `autoUpdate` is off.
 export const UPDATE_LABEL = "io.github.swarmjanitor.update";
-export const UPDATE_EVERY_SEC = 900;
+export const UPDATE_EVERY_SEC = 300;
 // Runs with $0 = node and $1 = script; when either is gone it logs one line to its log and stops.
 const jobScript = (command) => `m=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" ${command}`;
 

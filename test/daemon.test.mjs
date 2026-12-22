@@ -98,6 +98,9 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	const start = JSON.parse(out.split("\n").find((l) => l.includes('"start"')));
 	assert.equal(start.start, first.pid);
 	for (const flag of ENGINE_NODE_FLAGS) assert.ok(start.node.includes(flag), JSON.stringify(start));
+	// Beside its lock, the code it started from, which `swarmjanitor update` compares with the installed copy.
+	assert.deepEqual(JSON.parse(readFileSync(join(home, ".swarmjanitor", "engine.json"), "utf8")), { pid: first.pid, code: start.commit });
+	assert.match(start.commit, /^[0-9a-f]{40}$/);
 	assert.ok(self.rssMb > 0 && self.rssMb <= MARKS.selfMaxMb && self.peakMb >= self.rssMb, JSON.stringify(self));
 	first.kill("SIGTERM");
 	assert.equal(await exited, 0);
@@ -186,7 +189,8 @@ test("canary-after-plant: a canary planted while a walk runs is judged only by a
 		walks.push(existsSync(join(dir, "canary")));
 		return { cwds: [], openPaths: [], procs: [] };
 	};
-	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), look, log: (o) => lines.push(o), guards });
+	// No disk mark: a host disk under 20 percent free must not start a disk-low walk before the session-end one.
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), look, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
 	try {
 		await waitFor(() => lines.some((o) => o.canary));
 	} finally {

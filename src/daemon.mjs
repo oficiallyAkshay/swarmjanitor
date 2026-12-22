@@ -22,7 +22,9 @@
  * The engine names the commit it runs in its start and self lines. A start on a commit the canary has not yet tested
  * (an update, kept in the cache as `testedOn`) runs the self-test at once, halted or not; when every canary survives on
  * the new code the halt is lifted and the canary line says so. At start it also brings the update job's file up to
- * date (setup.mjs `refreshUpdateJob`), so an install set up with an older job checks for a new main every 15 minutes.
+ * date (setup.mjs `refreshUpdateJob`), so an install set up with an older job checks for a new main every 5 minutes.
+ * Beside its lock it writes the code it started from (`engine.json`, `{ pid, code }`): the update job restarts the
+ * engine whenever the installed copy differs, also when another program pulled the copy.
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
  * canary before its hour and walks for no low disk within 15 minutes of the last walk.
  *
@@ -266,6 +268,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
 	}
+	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs.
+	writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested })}\n`);
 	const bin = probePath();
 	let probe = null;
 	let timer = null;

@@ -392,11 +392,59 @@ test("update-follows-main: a copy on a commit main does not hold (a squash-merge
 	assert.equal(state.head, "squashed");
 });
 
-test("update-job: the update job runs update --auto, every 15 minutes, not at load, logged to update.log", () => {
+/** The engine as a running engine leaves it: its lock (this live test process) and the code it started from. */
+function runningOn(dir, code) {
+	write(join(dir, "engine.pid"), String(process.pid));
+	write(join(dir, "engine.json"), { pid: process.pid, code });
+}
+
+test("update-restarts-stale-engine: a copy another program pulled restarts an engine that runs older code, once", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	// Another program (a git pull) already moved the copy to c2; the engine still runs c1.
+	const git = fakeGit({ head: "c2", main: "c2" });
+	const restarts = [];
+	const launchctl = (args) => restarts.push(args.join(" "));
+	runningOn(dir, "c1");
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: ["restarted the engine: it ran c1, the installed copy is c2"], problems: [] });
+	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	// The new engine names c2: nothing more to do.
+	runningOn(dir, "c2");
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.equal(restarts.length, 1);
+	// An engine from before this record (no engine.json) is restarted; so is one whose record names another process.
+	rmSync(join(dir, "engine.json"));
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes, ["restarted the engine: it ran unknown code, the installed copy is c2"]);
+	write(join(dir, "engine.json"), { pid: process.pid + 1, code: "c2" });
+	assert.equal(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes.length, 1);
+	// No engine runs (no live lock): launchd starts the installed code, nothing to restart.
+	write(join(dir, "engine.pid"), "999999999");
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.equal(restarts.length, 3);
+});
+
+test("update-package-current: an installed package already at the latest version installs nothing and restarts nothing", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	write(join(root, "package.json"), { name: "swarmjanitor", version: "1.2.3" });
+	const calls = [];
+	const npm = (args) => {
+		calls.push(args.join(" "));
+		return args[0] === "view" ? "1.2.3\n" : "";
+	};
+	runningOn(dir, "1.2.3");
+	assert.deepEqual(update({ dir, root, auto: true, npm, launchctl: () => assert.fail("no restart"), uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(calls, ["view swarmjanitor@latest version"]);
+});
+
+test("update-job: the update job runs update --auto, every 5 minutes, not at load, logged to update.log", () => {
 	const text = jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir: "/Users/me/.swarmjanitor", update: true });
 	assert.match(text, /<string>io\.github\.swarmjanitor\.update<\/string>/);
 	assert.match(text, /exec "\$0" "\$1" update --auto<\/string>/);
-	assert.match(text, /<key>StartInterval<\/key>\s*<integer>900<\/integer>/);
+	assert.match(text, /<key>StartInterval<\/key>\s*<integer>300<\/integer>/);
 	assert.doesNotMatch(text, /RunAtLoad|KeepAlive/);
 	assert.match(text, /\/Users\/me\/\.swarmjanitor\/update\.log/);
 });
@@ -411,7 +459,7 @@ test("update-job-refresh: an engine start rewrites an older update job with the 
 	const file = join(home, "Library", "LaunchAgents", "io.github.swarmjanitor.update.plist");
 	mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
 	// The job an older setup wrote: checked once a day.
-	writeFileSync(file, jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir, update: true }).replace("<integer>900</integer>", "<integer>86400</integer>"));
+	writeFileSync(file, jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir, update: true }).replace("<integer>300</integer>", "<integer>86400</integer>"));
 	assert.deepEqual(await refreshUpdateJob({ home, dir, launchctl, uid: 501 }), { changed: true });
 	assert.equal(readFileSync(file, "utf8"), jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir, update: true }));
 	assert.deepEqual(calls, ["bootout", "bootstrap"]);
