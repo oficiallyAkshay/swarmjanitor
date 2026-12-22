@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { APP_LABEL, LABEL, appPlistPath, childSizes, jobPlist, plistPath, removeTree, setPriority, settingsDir } from "../src/platform/darwin.mjs";
+import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, readJob, removeTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
 import { createRelief } from "../src/relief.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
@@ -116,4 +116,51 @@ test("remove-not-ours: a read-only folder another user owns, or a read-only pare
 	await assert.rejects(removeTree(join(base, "inner")), (e) => e.code === "EACCES");
 	assert.equal(statSync(base).mode & 0o777, 0o555);
 	chmodSync(base, 0o755);
+});
+
+/** A launchctl whose first `failFor` bootstraps fail the way one does while launchd still holds the booted-out job. */
+function slowLaunchd(failFor) {
+	const calls = [];
+	const loaded = new Set([LABEL]);
+	const launchctl = (args) => {
+		calls.push(args[0]);
+		if (args[0] === "bootout") loaded.delete(LABEL);
+		if (args[0] === "bootstrap") {
+			if (failFor-- > 0) throw new Error("launchctl bootstrap: Bootstrap failed: 5: Input/output error");
+			loaded.add(LABEL);
+		}
+	};
+	return { calls, loaded, launchctl, uid: 501, wait: async () => calls.push("wait") };
+}
+
+test("reload-waits-for-launchd: a reload whose bootstrap fails first and then succeeds ends with the job loaded and the new file", async () => {
+	const file = join(mkdtempSync(join(tmpdir(), "agents-")), `${LABEL}.plist`);
+	writeFileSync(file, "old");
+	const l = slowLaunchd(2);
+	assert.equal(await startJob({ file, text: "new", old: "old", ...l }), null);
+	assert.deepEqual(l.calls, ["bootout", "bootstrap", "wait", "bootstrap", "wait", "bootstrap"]);
+	assert.ok(l.loaded.has(LABEL));
+	assert.equal(readJob(file), "new");
+});
+
+test("reload-gives-up: a bootstrap that never succeeds puts the old file back and names both of launchctl's errors", async () => {
+	const file = join(mkdtempSync(join(tmpdir(), "agents-")), `${LABEL}.plist`);
+	const l = slowLaunchd(Number.POSITIVE_INFINITY);
+	const problem = await startJob({ file, text: "new", old: "old", ...l });
+	assert.match(problem, /^launchctl bootstrap failed: launchctl bootstrap: Bootstrap failed: 5: Input\/output error; the old file did not load either: .*Input\/output error$/);
+	assert.equal(l.calls.filter((c) => c === "bootstrap").length, 2 * BOOTSTRAP_TRIES);
+	assert.equal(readJob(file), "old");
+});
+
+test("launchctl-error-text: a failed launchctl call carries launchctl's own error text, not only 'Command failed'", () => {
+	const fail = (stderr) => () => {
+		throw Object.assign(new Error("Command failed: /bin/launchctl bootstrap gui/501 x.plist"), { stderr });
+	};
+	assert.throws(() => defaultLaunchctl(["bootstrap", "gui/501", "x.plist"], fail("Bootstrap failed: 5: Input/output error\n")), { message: "launchctl bootstrap: Bootstrap failed: 5: Input/output error" });
+	assert.throws(() => defaultLaunchctl(["print", "gui/501/x"], fail("")), { message: /^Command failed/ });
+	let seen;
+	defaultLaunchctl(["print", "gui/501/x"], (_bin, _args, o) => {
+		seen = o.stdio;
+	});
+	assert.deepEqual(seen, ["ignore", "ignore", "pipe"]);
 });

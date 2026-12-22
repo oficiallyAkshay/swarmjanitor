@@ -25,8 +25,10 @@ It runs on macOS only: on any other system every command prints `not supported` 
   program's `git pull`. While a git checkout's engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
   is left running, and restarts itself on the new commit once the walk ends. The update job runs it with `--auto` every 5 minutes, which does nothing unless
   `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. So a merged fix runs within 5
-  minutes. The engine names the commit it runs in its start line and in each self line (`commit`), and at start brings
-  an update job written by an older setup up to date.
+  minutes. The same run loads the engine job again when its file exists but the job is not loaded, and prints
+  `loaded the engine job again`. A reload of a job tries its bootstrap for about 10 seconds, until launchd has let go
+  of the old job, and a failed one names launchctl's own error. The engine names the commit it runs in its start line
+  and in each self line (`commit`), and at start brings an update job written by an older setup up to date.
 
 Each prints one line per change and changes nothing on a second run.
 

@@ -514,5 +514,29 @@ test("engine-job-refresh: an update rewrites and reloads an engine job an older 
 	assert.deepEqual(calls, ["bootout", "bootstrap"]);
 	calls.length = 0;
 	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, launchctl, uid: 501 }), { changes: [], problems: [] });
-	assert.deepEqual(calls, []);
+	// The job file is up to date: the run only checks that its job is loaded.
+	assert.deepEqual(calls, ["print"]);
+});
+
+test("engine-job-reload: the update run loads the engine job again when its file exists and the job is not loaded, and says so", async () => {
+	const home = newHome();
+	const dir = join(home, ".swarmjanitor");
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const l = fakeLaunchctl();
+	// No job file: nothing to load.
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, ...l }), { changes: [], problems: [] });
+	const file = join(home, "Library", "LaunchAgents", "io.github.swarmjanitor.engine.plist");
+	mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+	const text = jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir });
+	writeFileSync(file, text);
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, ...l }), { changes: ["loaded the engine job again: it was not loaded"], problems: [] });
+	assert.ok(l.loaded.has("io.github.swarmjanitor.engine"));
+	assert.equal(readFileSync(file, "utf8"), text);
+	// Loaded now: a second run changes nothing.
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, ...l }), { changes: [], problems: [] });
+	// Auto-update off: the job is left as it is.
+	l.loaded.clear();
+	write(join(dir, "settings.json"), { autoUpdate: false });
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, ...l }), { changes: [], problems: [] });
+	assert.equal(l.loaded.size, 0);
 });

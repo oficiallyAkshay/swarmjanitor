@@ -463,15 +463,38 @@ export function readJob(file) {
 /** Delete the job file. */
 export const removeJob = (file) => rmSync(file);
 
-/** The real launchctl; `execImpl` is only swapped by a test. */
+/** The real launchctl; `execImpl` is only swapped by a test. A failure carries launchctl's own error text. */
 export function defaultLaunchctl(args, execImpl = execFileSync) {
-	execImpl(LAUNCHCTL_BIN, args, { stdio: "ignore" });
+	try {
+		execImpl(LAUNCHCTL_BIN, args, { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+	} catch (e) {
+		const said = String(e.stderr ?? "").trim();
+		throw new Error(said ? `launchctl ${args[0]}: ${said}` : e.message);
+	}
 }
 
-/** The options a test may pass to replace the job's loader and user id. */
-export const JOB_SEAMS = ["launchctl", "uid"];
+/** The options a test may pass to replace the job's loader, user id and wait between tries. */
+export const JOB_SEAMS = ["launchctl", "uid", "wait"];
 const ctl = (o) => o.launchctl ?? defaultLaunchctl;
 const uidOf = (o) => o.uid ?? userId();
+
+/**
+ * Bootout returns before launchd has let go of the job; a bootstrap until then fails ("5: Input/output error").
+ * So a bootstrap is tried BOOTSTRAP_TRIES times, BOOTSTRAP_WAIT_MS apart: about 10 seconds in all.
+ */
+export const BOOTSTRAP_TRIES = 20;
+export const BOOTSTRAP_WAIT_MS = 500;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function bootstrap(file, opts) {
+	for (let i = 1; ; i++) {
+		try {
+			return await ctl(opts)(["bootstrap", `gui/${uidOf(opts)}`, file]);
+		} catch (e) {
+			if (i >= BOOTSTRAP_TRIES) throw e;
+			await (opts.wait ?? sleep)(BOOTSTRAP_WAIT_MS);
+		}
+	}
+}
 
 /** Stop the job `label` (`LABEL` or `APP_LABEL`); a job not loaded is no error. */
 export async function stopJob(label, opts = {}) {
@@ -487,22 +510,20 @@ export async function stopJob(label, opts = {}) {
  * on a failed load it is put back and loaded again. Returns null, or the problem.
  */
 export async function startJob({ file, text, old, label = LABEL, ...opts }) {
-	const launchctl = ctl(opts);
-	const uid = uidOf(opts);
 	mkdirSync(dirname(file), { recursive: true });
 	writeFileSync(file, text);
 	await stopJob(label, opts);
 	try {
-		await launchctl(["bootstrap", `gui/${uid}`, file]);
+		await bootstrap(file, opts);
 	} catch (e) {
 		if (old === null) rmSync(file);
 		else {
 			writeFileSync(file, old);
 			// The older job was booted out above; without this the cleanup would stop.
 			try {
-				await launchctl(["bootstrap", `gui/${uid}`, file]);
-			} catch {
-				// the problem below is the one to report
+				await bootstrap(file, opts);
+			} catch (e2) {
+				return `launchctl bootstrap failed: ${e.message}; the old file did not load either: ${e2.message}`;
 			}
 		}
 		return `launchctl bootstrap failed: ${e.message}`;

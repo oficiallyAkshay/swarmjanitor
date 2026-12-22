@@ -182,7 +182,7 @@ async function ensureJob(home, label, text, opts) {
 export const refreshUpdateJob = (opts) => refreshJob({ ...opts, label: UPDATE_LABEL });
 
 /** The same for job `label`, the engine's or the update job's: reloading the engine's starts it again. */
-export async function refreshJob({ home, dir = settingsDir(home), label, launchctl, uid }) {
+export async function refreshJob({ home, dir = settingsDir(home), label, launchctl, uid, wait }) {
 	const file = labelPlistPath(home, label);
 	const old = readJob(file);
 	const args = [...(old ?? "").matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
@@ -190,7 +190,7 @@ export async function refreshJob({ home, dir = settingsDir(home), label, launchc
 	if (old === null || at < 0 || args.length < at + 5) return { changed: false };
 	const text = jobPlist({ nodePath: args[at + 3], scriptPath: args[at + 4], dir, update: label === UPDATE_LABEL });
 	if (text === old) return { changed: false };
-	const problem = await startJob({ file, text, old, label, launchctl, uid });
+	const problem = await startJob({ file, text, old, label, launchctl, uid, wait });
 	return problem ? { error: `${label}: ${problem}` } : { changed: true };
 }
 
@@ -199,10 +199,16 @@ export async function refreshJob({ home, dir = settingsDir(home), label, launchc
  * background work), so a merged change to the job reaches the Mac with the next update run. With `auto`, only while
  * settings.json holds `"autoUpdate": true`.
  */
-export async function refreshEngineJob({ home, dir = settingsDir(home), auto = false, launchctl, uid }) {
+export async function refreshEngineJob({ home, dir = settingsDir(home), auto = false, launchctl, uid, wait }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
-	const r = await refreshJob({ home, dir, label: LABEL, launchctl, uid });
-	return { changes: r.changed ? ["rewrote the engine job and started the engine again"] : [], problems: r.error ? [r.error] : [] };
+	const r = await refreshJob({ home, dir, label: LABEL, launchctl, uid, wait });
+	if (r.changed || r.error) return { changes: r.changed ? ["rewrote the engine job and started the engine again"] : [], problems: r.error ? [r.error] : [] };
+	// A job file setup wrote whose job is not loaded (a reload that failed, a bootout): load it again.
+	const file = labelPlistPath(home, LABEL);
+	const text = readJob(file);
+	if (text === null || jobLoaded({ label: LABEL, launchctl, uid })) return { changes: [], problems: [] };
+	const problem = await startJob({ file, text, old: text, label: LABEL, launchctl, uid, wait });
+	return problem ? { changes: [], problems: [`${LABEL}: ${problem}`] } : { changes: ["loaded the engine job again: it was not loaded"], problems: [] };
 }
 
 /** The real swift; a release build of the probe takes about half a minute. */
