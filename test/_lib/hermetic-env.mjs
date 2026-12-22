@@ -25,6 +25,8 @@ delete process.env.PRE_COMMIT_HOME;
 
 // The suite tests the macOS part; the refusal on other systems is tested with this cleared (test/platform.test.mjs).
 process.env.SWARMJANITOR_PLATFORM = "darwin";
+// No test switches the real Mac's Apple services off (src/services.mjs); the guard's own tests inject every part.
+process.env.SWARMJANITOR_SERVICES = "off";
 
 // Read by tmpdir() here and in every program a test starts.
 const root = mkdtempSync(join(tmpdir(), "swarmjanitor-tests-"));

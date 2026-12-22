@@ -15,7 +15,7 @@ engine's log file). These lines stay on your Mac.
 | Self | each minute | `self`: `rssMb`, `heapMb`, `cpuPct`, `peakMb` |
 
 An error's class is `<place>:<kind>`. The place is one of `fast-loop`, `slow-loop`, `verdict`, `guard-fseventsd`,
-`guard-spotlight`, `probe`, `relief`, `report` or `engine`. The kind is a system or Node error code (`ENOENT`, `ERR_INVALID_ARG_TYPE`),
+`guard-spotlight`, `guard-services`, `probe`, `relief`, `report` or `engine`. The kind is a system or Node error code (`ENOENT`, `ERR_INVALID_ARG_TYPE`),
 else a standard error name (`TypeError`), else `Error`.
 
 ## Metrics

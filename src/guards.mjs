@@ -6,8 +6,10 @@
  *   slow loop's deletes pause while it stays over 200 MB.
  *   Spotlight: at start and every hour the code folders are found again and the ones Spotlight still indexes go to
  *   the app's named helper, or are named in the log where no helper is on (spotlight.mjs).
+ *   Services: a little before the Mac is hot the unused Apple services are switched off, paused or slowed, and once
+ *   it has been cool for 5 unbroken minutes they are restored (services.mjs); it reads the watch's own reading.
  *
- * Neither guard runs twice at once, and neither waits inside a tick.
+ * No guard runs twice at once, and none waits inside a tick.
  */
 
 import { spawn } from "node:child_process";
@@ -17,6 +19,7 @@ import { join } from "node:path";
 import { createFseventsd } from "./fseventsd.mjs";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
+import { servicesGuard } from "./services.mjs";
 import { spotlightCheck } from "./spotlight.mjs";
 
 export const GUARD_MARKS = {
@@ -62,17 +65,18 @@ export function runCommand(argv, { timeoutMs = 60_000, outFile, onExit = () => {
 }
 
 /**
- * The guards. `dir` is the settings folder, where the fseventsd state and its saved log lines go. `tick()` is the
- * watch's one-second step; `deletesPaused()` is true while fseventsd is over its mark; `settled()` waits for a
+ * The guards. `dir` is the settings folder, where the fseventsd state and its saved log lines go. `tick(reading)` is
+ * the watch's one-second step, with its reading (`{ pressure, cpuPct }`) for the services guard; `deletesPaused()` is true while fseventsd is over its mark; `settled()` waits for a
  * running check.
  */
-export function createGuards({ dir, home = homedir(), sys = { run: runCommand }, top = readTop, spotlight = spotlightCheck, now = Date.now, later, log = () => {}, marks = GUARD_MARKS }) {
+export function createGuards({ dir, home = homedir(), sys = { run: runCommand }, top = readTop, spotlight = spotlightCheck, services, now = Date.now, later, log = () => {}, marks = GUARD_MARKS }) {
 	const readMb = async () => {
 		const text = await top();
 		return text === null ? null : memoryReading(text).fseventsdMb;
 	};
 	const cfg = { logPath: join(dir, "engine.log"), dryRun: false, fseventsdRestart: true, ...marks };
 	const fseventsd = createFseventsd(cfg, { sys, log, readMb, now, ...(later ? { later } : {}) });
+	services ??= servicesGuard({ dir, now, log });
 	const last = { fseventsd: -Infinity, spotlight: -Infinity };
 	const running = { fseventsd: null, spotlight: null };
 	const start = (name, job) => {
@@ -84,8 +88,9 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 			});
 	};
 	return {
-		tick() {
+		tick(reading) {
 			const t = now();
+			services.tick(reading ?? {});
 			if (!running.fseventsd && t - last.fseventsd >= marks.readEveryMs) start("fseventsd", async () => fseventsd.sample(await readMb()));
 			if (!running.spotlight && t - last.spotlight >= marks.spotlightEveryMs) start("spotlight", () => spotlight({ home, run: sys.run, log }));
 		},
@@ -96,6 +101,9 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 		fseventsd: () => fseventsd.state(),
 		async settled() {
 			while (running.fseventsd || running.spotlight) await Promise.all([running.fseventsd, running.spotlight]);
+			await services.settled();
 		},
+		/** The engine's stop: the services guard restores what it switched. */
+		stop: () => services.stop(),
 	};
 }

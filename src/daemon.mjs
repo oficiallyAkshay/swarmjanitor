@@ -8,7 +8,8 @@
  * slow loop once that process has exited.
  *
  * The standing guards (guards.mjs) tick on the same watch: fseventsd is restarted past 200 MB, and the slow loop
- * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every hour.
+ * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every hour; and the unused
+ * Apple services are switched off a little before the Mac is hot, then restored after 5 cool minutes and at every stop (services.mjs).
  *
  * The fast loop's hot or cool verdict goes to `verdict` in the settings folder (one word and a newline, replaced whole
  * at each change and every 10 seconds), so other tools can run less while the Mac is hot; a file older than a few of
@@ -296,7 +297,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
 			diskMark.update(engine.state.diskLow);
 			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
-			guards.tick();
+			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot" });
 			metrics.tick();
 			if (canary.tick()) engine.runSlow("canary");
@@ -324,6 +325,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	process.off("SIGTERM", onSignal);
 	process.off("SIGINT", onSignal);
 	await Promise.all([engine.settled(), guards.settled()]);
+	// Everything the services guard paused or switched off comes back at a stop (services.mjs).
+	await guards.stop?.();
 	await report.settled();
 	canary.stop();
 	await metrics.flush();

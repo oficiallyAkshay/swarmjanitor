@@ -25,7 +25,7 @@ export const COMMON = Object.freeze({ product: PRODUCT, schema_version: 1, $proc
 export const METRIC_MARKS = { usageEveryMs: 60 * 60_000, sendEveryMs: 60_000, sendTimeoutMs: 5000, queueMax: 50 };
 
 /** Where an error can happen: the first part of its class. */
-export const PLACES = ["fast-loop", "slow-loop", "verdict", "guard-fseventsd", "guard-spotlight", "probe", "relief", "report"];
+export const PLACES = ["fast-loop", "slow-loop", "verdict", "guard-fseventsd", "guard-spotlight", "guard-services", "probe", "relief", "report"];
 /** The error names a class may carry; any other name is `Error`. */
 const NAMES = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AbortError", "TimeoutError", "Exited"];
 const CODE = /^(E[A-Z0-9]{2,20}|ERR_[A-Z0-9_]{2,60})$/;

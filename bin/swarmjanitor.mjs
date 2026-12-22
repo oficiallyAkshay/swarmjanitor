@@ -4,7 +4,8 @@
 // once that process has exited; `metrics [on|off]` shows or sets the anonymous metrics (docs/telemetry.md); `resume`
 // lifts the stop a lost canary put on removals. `report --before [--from <date>] [--to <date>]` prints Virama and Trash
 // Panda's numbers for a 7-day window from their logs (src/before.mjs). `explain <pid or folder>` prints its rule,
-// owner, verdict and why; `preview` lists what a run would do and does nothing (src/explain.mjs).
+// owner, verdict and why; `preview` lists what a run would do and does nothing (src/explain.mjs). `services` shows
+// what the services guard has switched off; `services restore` restores all of it now (src/services.mjs).
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -58,6 +59,16 @@ if (no) {
 		if (command === "preview") process.stdout.write(formatPreview(await preview(parts.view, { ...parts, processLook })));
 		else if (/^\d+$/.test(what)) process.stdout.write(formatExplain(await explainProcess(Number(what), { ...parts, look: processLook })));
 		else process.stdout.write(formatExplain(await explainFolder(what, parts)));
+	}
+} else if (command === "services") {
+	const { readRecord, restoreAll } = await import("../src/services.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const dir = platform.settingsDir();
+	if (args[0] === "restore") process.stdout.write(`${JSON.stringify(await restoreAll(dir))}\n`);
+	else if (args[0] === undefined) process.stdout.write(`${JSON.stringify(readRecord(dir) ?? { acted: false })}\n`);
+	else {
+		process.stderr.write("swarmjanitor: services takes restore or nothing\n");
+		process.exitCode = 64;
 	}
 } else if (command === "resume") {
 	const { resume } = await import("../src/canary.mjs");

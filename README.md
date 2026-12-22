@@ -21,6 +21,18 @@ It runs on macOS only: on any other system every command prints `not supported` 
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the
   code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
+- **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory
+  pressure leaves normal, the services guard pauses the busy Apple background services (photo analysis, the search
+  indexer updater, Siri, contacts) and runs debloat, which switches off the unused ones that can stay off (the list
+  starts from mac-os-debloat, MIT). The few system daemons go to the Mac app's named admin helper
+  ("Swarm Janitor: Pause unused Apple services"); it never needs System Integrity Protection off. After 5 unbroken
+  minutes under both marks everything comes back; a warm reading starts the 5 minutes again, and two switches are at
+  least 5 minutes apart. It also restores all at the engine's stop and at a start after a crash, and
+  `swarmjanitor services restore` restores all at any time (`swarmjanitor services` shows what is switched).
+  Never touched: dictation, FaceTime and iMessage, the developer tools, software updates, the photo library.
+  Contacts stay on unless `~/.swarmjanitor/services.json` holds `"contactsOff": true` (keep it off the production
+  Mac, whose message monitor and dashboard read them); `"on": false` turns the guard off, `"keep"` lists labels to
+  leave alone, and `"marks"` changes the marks.
 - **Logs and metrics:** one JSON line for each loop run, verdict change, act and error (with its class). With
   `swarmjanitor metrics on`, anonymous counts and error classes go to PostHog; off by default. Every field:
   [docs/telemetry.md](docs/telemetry.md).
