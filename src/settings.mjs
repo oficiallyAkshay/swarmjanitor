@@ -2,7 +2,8 @@
  * src/settings.mjs — the user's `settings.json` in the settings folder: the engine's settings that are not a rule's
  * switch or marks (those are rules.json). For now it holds `boards`, a list of `{ "db": <a board's records file>,
  * "worktrees": <its run worktrees folder> }`, both absolute paths; the process rules that read board runs get it on
- * each fast-loop pass. It is read again whenever it changes. A board entry that is not two absolute paths is refused
+ * each fast-loop pass, and `autoUpdate` (true or false), which only `swarmjanitor update --auto` reads (src/setup.mjs).
+ * It is read again whenever it changes. A board entry that is not two absolute paths is refused
  * and named in the log; a file that is not JSON is refused and the last good settings hold.
  */
 

@@ -1,0 +1,289 @@
+// `swarmjanitor setup`, `retire` and `update` against a made-up home folder: every file and job they write or remove,
+// and a second run that changes nothing. launchctl, npm, git and the app quitter are fakes; nothing reaches the Mac.
+
+import "./_lib/hermetic-env.mjs";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { jobPlist } from "../src/platform/darwin.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, retire, setup, update } from "../src/setup.mjs";
+
+const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
+const NODE = "/opt/made-up/bin/node";
+const SCRIPT = "/opt/made-up/swarmjanitor/bin/swarmjanitor.mjs";
+const OLD_HOOK = "[ -x '/opt/old/node' ] && [ -f '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' ] && '/opt/old/node' '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' session-start; exit 0";
+const OTHER_HOOK = { type: "command", command: "/opt/made-up/other-tool --hook" };
+
+const newHome = () => mkdtempSync(join(tmpdir(), "home-"));
+const write = (file, text) => {
+	mkdirSync(join(file, ".."), { recursive: true });
+	writeFileSync(file, typeof text === "string" ? text : `${JSON.stringify(text, null, 2)}\n`);
+};
+const json = (file) => JSON.parse(readFileSync(file, "utf8"));
+const agents = (home, label) => join(home, "Library", "LaunchAgents", `${label}.plist`);
+
+/** Every file, folder and link under `root`, with its bytes. */
+function snapshot(root) {
+	const out = {};
+	const walk = (dir) => {
+		for (const name of readdirSync(dir)) {
+			const p = join(dir, name);
+			const st = lstatSync(p);
+			if (st.isSymbolicLink()) out[p] = `link ${readlinkSync(p)}`;
+			else if (st.isDirectory()) {
+				out[p] = "folder";
+				walk(p);
+			} else out[p] = readFileSync(p, "utf8");
+		}
+	};
+	walk(root);
+	return out;
+}
+
+/** A launchctl that keeps the loaded labels in a set and records each call. */
+function fakeLaunchctl(loaded = new Set()) {
+	const calls = [];
+	const launchctl = (args) => {
+		calls.push(args.join(" "));
+		const [verb, target] = args;
+		const label = verb === "bootstrap" ? basename(args[2], ".plist") : target.split("/").pop();
+		if (verb === "print" || verb === "bootout") {
+			if (!loaded.has(label)) throw new Error("not loaded");
+			if (verb === "bootout") loaded.delete(label);
+		} else if (verb === "bootstrap") loaded.add(label);
+	};
+	return { launchctl, loaded, calls, uid: 501 };
+}
+
+/** A home with the old tools' settings and an earlier settings.json of this tool, and a folder of apps. */
+function oldWorld() {
+	const home = newHome();
+	write(join(home, ".virama", "config.json"), { highMark: 85, onHot: ["/opt/made-up/hot.sh"], onCold: ["/opt/made-up/cold.sh", "x"], scriptTimeoutSec: 30, metrics: true });
+	write(join(home, ".trash-panda", "settings.json"), { preview: true, lowMarkPct: 15 });
+	write(join(home, ".swarmjanitor", "settings.json"), { boards: [{ db: "/opt/b/db.json", worktrees: "/opt/b/wt" }] });
+	write(claudeSettingsPath(home), { model: "made-up", hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: OLD_HOOK }] }], Stop: [{ hooks: [OTHER_HOOK] }] } });
+	const apps = join(home, "Applications");
+	write(join(apps, "Swarm Janitor.app", "Contents", "MacOS", "Swarm Janitor"), "app");
+	return { home, apps };
+}
+
+test("setup-moves-and-installs: old settings copied, scripts and metrics carried, jobs loaded, hook and auto-update on", async () => {
+	const { home, apps } = oldWorld();
+	const before = snapshot(home);
+	const ctl = fakeLaunchctl();
+	const r = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [apps], ...ctl });
+	assert.deepEqual(r.problems, []);
+	const dir = join(home, ".swarmjanitor");
+
+	// The old settings, byte for byte, and the old files left where they were.
+	assert.equal(readFileSync(keptPath(home, "virama", "config.json"), "utf8"), before[join(home, ".virama", "config.json")]);
+	assert.equal(readFileSync(keptPath(home, "trash-panda", "settings.json"), "utf8"), before[join(home, ".trash-panda", "settings.json")]);
+	assert.ok(existsSync(join(home, ".virama", "config.json")));
+	assert.deepEqual(json(join(dir, "hooks.json")), { onHot: ["/opt/made-up/hot.sh"], onCold: ["/opt/made-up/cold.sh", "x"], scriptTimeoutSec: 30 });
+	assert.equal(readFileSync(join(dir, "metrics"), "utf8").trim(), "on");
+	assert.deepEqual(json(join(dir, "settings.json")), { boards: [{ db: "/opt/b/db.json", worktrees: "/opt/b/wt" }], autoUpdate: true });
+
+	// The three jobs: written, and loaded.
+	assert.equal(readFileSync(agents(home, "io.github.swarmjanitor.engine"), "utf8"), jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir }));
+	assert.equal(readFileSync(agents(home, "io.github.swarmjanitor.update"), "utf8"), jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir, update: true }));
+	assert.match(readFileSync(agents(home, "io.github.swarmjanitor.app"), "utf8"), /Swarm Janitor\.app/);
+	assert.deepEqual([...ctl.loaded].sort(), ["io.github.swarmjanitor.app", "io.github.swarmjanitor.engine", "io.github.swarmjanitor.update"]);
+
+	// The session-end hook beside the hooks already there; nothing else in Claude's settings changes.
+	const claude = json(claudeSettingsPath(home));
+	assert.deepEqual(claude.hooks.SessionEnd, [{ hooks: [{ type: "command", command: hookCommand(NODE, SCRIPT) }] }]);
+	assert.equal(claude.model, "made-up");
+	assert.deepEqual(claude.hooks.Stop, [{ hooks: [OTHER_HOOK] }]);
+	assert.equal(claude.hooks.SessionStart[0].hooks[0].command, OLD_HOOK);
+
+	// Every file it wrote, and no other.
+	const after = snapshot(home);
+	const files = Object.keys(after).filter((p) => !(p in before) && after[p] !== "folder").map((p) => p.slice(home.length + 1)).sort();
+	assert.deepEqual(files, [
+		".swarmjanitor/hooks.json",
+		".swarmjanitor/metrics",
+		".swarmjanitor/old/trash-panda/settings.json",
+		".swarmjanitor/old/virama/config.json",
+		"Library/LaunchAgents/io.github.swarmjanitor.app.plist",
+		"Library/LaunchAgents/io.github.swarmjanitor.engine.plist",
+		"Library/LaunchAgents/io.github.swarmjanitor.update.plist",
+	]);
+
+	// A second run changes nothing and loads nothing again.
+	ctl.calls.length = 0;
+	const again = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [apps], ...ctl });
+	assert.deepEqual(again, { changes: [], problems: [] });
+	assert.deepEqual(snapshot(home), after);
+	assert.equal(ctl.calls.filter((c) => !c.startsWith("print")).length, 0);
+});
+
+test("setup-new-node: a moved node replaces this tool's hook and reloads the jobs; a hooks.json of its own stays", async () => {
+	const { home, apps } = oldWorld();
+	write(join(home, ".swarmjanitor", "hooks.json"), { onHot: ["/opt/mine.sh"] });
+	const ctl = fakeLaunchctl();
+	await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [apps], ...ctl });
+	const r = await setup({ home, nodePath: "/opt/new/node", scriptPath: SCRIPT, apps: [apps], ...ctl });
+	assert.deepEqual(r.changes, ["loaded the job io.github.swarmjanitor.engine", "loaded the job io.github.swarmjanitor.update", "installed the session-end hook in ~/.claude/settings.json"]);
+	assert.deepEqual(json(claudeSettingsPath(home)).hooks.SessionEnd, [{ hooks: [{ type: "command", command: hookCommand("/opt/new/node", SCRIPT) }] }]);
+	assert.deepEqual(json(join(home, ".swarmjanitor", "hooks.json")), { onHot: ["/opt/mine.sh"] });
+});
+
+test("setup-refuses-broken-files: Claude's settings or settings.json that is not JSON is named and left as it is", async () => {
+	const home = newHome();
+	write(claudeSettingsPath(home), "{ not json");
+	write(join(home, ".swarmjanitor", "settings.json"), "[1]");
+	const ctl = fakeLaunchctl();
+	const r = await setup({ home, nodePath: NODE, scriptPath: SCRIPT, apps: [], ...ctl });
+	assert.equal(r.problems.length, 2);
+	assert.match(r.problems[0], /auto-update not turned on: .*settings\.json is not a JSON object/);
+	assert.match(r.problems[1], /session hook not installed: .*not JSON/);
+	assert.equal(readFileSync(claudeSettingsPath(home), "utf8"), "{ not json");
+	// The jobs still load; no app, no app job.
+	assert.deepEqual([...ctl.loaded].sort(), ["io.github.swarmjanitor.engine", "io.github.swarmjanitor.update"]);
+});
+
+/** A home where both old tools are installed and running, with a week of logs. */
+function installedWorld() {
+	const home = newHome();
+	const virama = [{ at: "2026-12-15T10:00:00.000Z", action: "verdict", verdict: "hot", cause: "memory" }, { at: "2026-12-15T10:04:10.000Z", action: "verdict", verdict: "cool", cause: null }];
+	write(join(home, ".virama", "log.jsonl"), `${virama.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	write(join(home, ".virama", "config.json"), { highMark: 85 });
+	write(join(home, ".trash-panda", "removals.jsonl"), `${JSON.stringify({ at: "2026-12-16T00:00:00.000Z", kind: "worktree", bytes: 2 * 1024 ** 3 })}\n`);
+	write(join(home, ".trash-panda", "history.jsonl"), `${JSON.stringify({ finishedAt: "2026-12-16T00:00:00.000Z", freeBefore: 50 * 1024 ** 3, freeAfter: 52 * 1024 ** 3 })}\n`);
+	write(join(home, ".trash-panda", "history.jsonl.1"), `${JSON.stringify({ finishedAt: "2026-12-14T00:00:00.000Z", freeBefore: 40 * 1024 ** 3, freeAfter: 41 * 1024 ** 3 })}\n`);
+	const jobs = ["dev.virama", "io.github.trash-panda.tick", "io.github.trash-panda.app"];
+	for (const label of jobs) write(agents(home, label), `<plist>${label}</plist>`);
+	write(agents(home, "io.github.swarmjanitor.engine"), "<plist>ours</plist>");
+	write(claudeSettingsPath(home), {
+		hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: OLD_HOOK }] }, { hooks: [OTHER_HOOK] }], SessionEnd: [{ hooks: [{ type: "command", command: hookCommand(NODE, SCRIPT) }] }] },
+	});
+	const apps = join(home, "Applications");
+	for (const app of ["Virama.app", "Trash Panda.app", "Swarm Janitor.app"]) write(join(apps, app, "Contents", "Info.plist"), app);
+	mkdirSync(join(home, ".local", "bin"), { recursive: true });
+	symlinkSync(join(home, ".virama", "app", "bin", "virama.mjs"), join(home, ".local", "bin", "virama"));
+	const packages = new Set(["virama", "@oficiallyakshay/trash-panda", "made-up-other"]);
+	const npmCalls = [];
+	const npm = (args) => {
+		npmCalls.push(args.join(" "));
+		if (args[0] === "ls") return JSON.stringify({ dependencies: Object.fromEntries([...packages].map((p) => [p, { version: "1.0.0" }])) });
+		if (args[0] === "uninstall") packages.delete(args[2]);
+		return "";
+	};
+	const quit = [];
+	const ctl = fakeLaunchctl(new Set([...jobs, "io.github.swarmjanitor.engine"]));
+	return { home, apps, packages, npm, npmCalls, quit, quitApp: (id) => quit.push(id), ctl };
+}
+
+test("retire-removes-old: logs kept first, then the old jobs, hook, apps, packages and link go; a second run changes nothing", async () => {
+	const w = installedWorld();
+	const before = snapshot(w.home);
+	const r = await retire({ home: w.home, apps: [w.apps], npm: w.npm, quitApp: w.quitApp, ...w.ctl });
+	assert.deepEqual(r.problems, []);
+	assert.equal(r.changes[0], "kept .virama/log.jsonl in old/virama/");
+
+	// The logs, byte for byte, kept in ~/.swarmjanitor/old/<tool>/; the old folders stay.
+	for (const [tool, name] of [["virama", "log.jsonl"], ["trash-panda", "removals.jsonl"], ["trash-panda", "history.jsonl"], ["trash-panda", "history.jsonl.1"]]) {
+		assert.equal(readFileSync(keptPath(w.home, tool, name), "utf8"), before[join(w.home, `.${tool}`, name)], name);
+	}
+	assert.ok(existsSync(join(w.home, ".virama", "config.json")));
+
+	// The old jobs unloaded and their files gone; this tool's job untouched.
+	assert.deepEqual([...w.ctl.loaded], ["io.github.swarmjanitor.engine"]);
+	for (const label of ["dev.virama", "io.github.trash-panda.tick", "io.github.trash-panda.app"]) assert.ok(!existsSync(agents(w.home, label)), label);
+	assert.ok(existsSync(agents(w.home, "io.github.swarmjanitor.engine")));
+
+	// Trash Panda's hook gone, with its group; every other hook stays.
+	assert.deepEqual(json(claudeSettingsPath(w.home)).hooks, { SessionStart: [{ hooks: [OTHER_HOOK] }], SessionEnd: [{ hooks: [{ type: "command", command: hookCommand(NODE, SCRIPT) }] }] });
+
+	// The old apps quit and deleted; this tool's app stays.
+	assert.deepEqual(w.quit, ["io.github.virama.app", "io.github.trash-panda.app"]);
+	assert.deepEqual(readdirSync(w.apps), ["Swarm Janitor.app"]);
+
+	// The two old packages uninstalled; another package stays. Virama's link gone.
+	assert.deepEqual([...w.packages], ["made-up-other"]);
+	assert.ok(!existsSync(join(w.home, ".local", "bin", "virama")) && !lstatSyncSafe(join(w.home, ".local", "bin", "virama")));
+
+	// Every file it removed, and no other.
+	const now = snapshot(w.home);
+	const removed = Object.keys(before).filter((p) => !(p in now)).map((p) => p.slice(w.home.length + 1)).sort();
+	assert.deepEqual(removed, [
+		".local/bin/virama",
+		"Applications/Trash Panda.app",
+		"Applications/Trash Panda.app/Contents",
+		"Applications/Trash Panda.app/Contents/Info.plist",
+		"Applications/Virama.app",
+		"Applications/Virama.app/Contents",
+		"Applications/Virama.app/Contents/Info.plist",
+		"Library/LaunchAgents/dev.virama.plist",
+		"Library/LaunchAgents/io.github.trash-panda.app.plist",
+		"Library/LaunchAgents/io.github.trash-panda.tick.plist",
+	]);
+
+	// A second run: no change, no uninstall, no quit.
+	w.npmCalls.length = 0;
+	w.quit.length = 0;
+	const again = await retire({ home: w.home, apps: [w.apps], npm: w.npm, quitApp: w.quitApp, ...w.ctl });
+	assert.deepEqual(again, { changes: [], problems: [] });
+	assert.deepEqual(snapshot(w.home), now);
+	assert.deepEqual(w.npmCalls, ["ls -g --depth=0 --json"]);
+	assert.deepEqual(w.quit, []);
+});
+
+function lstatSyncSafe(p) {
+	try {
+		return lstatSync(p);
+	} catch {
+		return null;
+	}
+}
+
+test("retire-keeps-before-numbers: after retire, with the old folders gone, report --before reads the kept logs", async () => {
+	const w = installedWorld();
+	await retire({ home: w.home, apps: [w.apps], npm: w.npm, quitApp: w.quitApp, ...w.ctl });
+	rmSync(join(w.home, ".virama"), { recursive: true });
+	rmSync(join(w.home, ".trash-panda"), { recursive: true });
+	const out = spawnSync(process.execPath, [BIN, "report", "--before", "--to", "2026-12-21T00:00:00Z"], { encoding: "utf8", env: { ...process.env, HOME: w.home } });
+	assert.equal(out.status, 0, out.stderr);
+	assert.match(out.stdout, /Memory-hot spells: 1, longest 4 min 10 s/);
+	assert.match(out.stdout, /Lowest free disk: 40\.0 GB/);
+	assert.match(out.stdout, /Space freed: 2\.0 GB/);
+	assert.match(out.stdout, /Items removed: 1 \(worktree 1\)/);
+});
+
+test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
+	const dir = newHome();
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	const calls = [];
+	const git = (args) => {
+		calls.push(`git ${args.slice(2).join(" ")}`);
+		return calls.length > 1 ? "Already up to date.\n" : "Updating 1..2\n";
+	};
+	const launchctl = (args) => calls.push(`launchctl ${args.join(" ")}`);
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(calls, []);
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes, ["updated the installed copy and restarted the engine"]);
+	assert.deepEqual(calls, ["git pull --ff-only", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	// Already up to date: no restart.
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.equal(calls.length, 3);
+	// Not a checkout: the package is installed again; a failure is named.
+	const npm = () => {
+		throw new Error("no network");
+	};
+	assert.deepEqual(update({ dir, root: newHome(), npm, launchctl, uid: 501 }), { changes: [], problems: ["update failed: no network"] });
+});
+
+test("update-job: the daily job runs update --auto, every 24 hours, not at load, logged to update.log", () => {
+	const text = jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir: "/Users/me/.swarmjanitor", update: true });
+	assert.match(text, /<string>io\.github\.swarmjanitor\.update<\/string>/);
+	assert.match(text, /exec "\$0" "\$1" update --auto<\/string>/);
+	assert.match(text, /<key>StartInterval<\/key>\s*<integer>86400<\/integer>/);
+	assert.doesNotMatch(text, /RunAtLoad|KeepAlive/);
+	assert.match(text, /\/Users\/me\/\.swarmjanitor\/update\.log/);
+});

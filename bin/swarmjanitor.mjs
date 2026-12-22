@@ -7,7 +7,9 @@
 // and would act on in the last days, from the history log (src/history.mjs).
 // `explain <pid or folder>` prints its rule, owner, verdict and why; `preview` lists what a run would do and does
 // nothing (src/explain.mjs). `services` shows what the services guard has switched off; `services restore` restores
-// all of it now (src/services.mjs).
+// all of it now (src/services.mjs). `setup` moves the old tools' settings in and installs the jobs, the session hook
+// and auto-update; `retire` removes Virama and Trash Panda, keeping their logs; `update [--auto]` updates the
+// installed copy (src/setup.mjs).
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -81,6 +83,22 @@ if (no) {
 		process.stderr.write("swarmjanitor: services takes restore or nothing\n");
 		process.exitCode = 64;
 	}
+} else if (command === "setup" || command === "retire" || command === "update") {
+	const { retire, setup, update } = await import("../src/setup.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const { homedir } = await import("node:os");
+	const { fileURLToPath } = await import("node:url");
+	const home = homedir();
+	const scriptPath = fileURLToPath(import.meta.url);
+	const { changes, problems } =
+		command === "setup"
+			? await setup({ home, scriptPath })
+			: command === "retire"
+				? await retire({ home })
+				: update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto: args.includes("--auto") });
+	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
+	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
+	if (problems.length) process.exitCode = 1;
 } else if (command === "resume") {
 	const { resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");

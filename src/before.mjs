@@ -1,6 +1,6 @@
 // `swarmjanitor report --before`: the numbers of the old tools, Virama and Trash Panda, for one window, read from their
 // own logs, so the week before the swap can be set beside the weeks after it. A number a log does not hold prints as
-// unknown, never as zero.
+// unknown, never as zero. After `swarmjanitor retire` the logs are read from the copies it kept in ~/.swarmjanitor/old/.
 //
 //   Virama       <home>/.virama/log.jsonl (and .1): verdict lines (hot spells and their cause), the processes it ended
 //                or paused, and its safety-check alerts.
@@ -8,7 +8,7 @@
 //                history.jsonl (and .1): one line per run (free space, the warnings it showed as a Mac alert), which
 //                rotates within days; events.jsonl: free space each time it crossed a mark.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const WINDOW_DAYS = 7;
@@ -37,14 +37,16 @@ export function readLog(path) {
 	return out;
 }
 
-/** Reads the two tools' logs under a home folder. */
+/**
+ * Reads the two tools' logs under a home folder: the copies `swarmjanitor retire` kept in ~/.swarmjanitor/old/<tool>/
+ * when they are there, else the tool's own folder.
+ */
 export function readOldLogs(home) {
-	return {
-		virama: readLog(join(home, ".virama", "log.jsonl")),
-		runs: readLog(join(home, ".trash-panda", "history.jsonl")),
-		removals: readLog(join(home, ".trash-panda", "removals.jsonl")),
-		events: readLog(join(home, ".trash-panda", "events.jsonl")),
+	const log = (tool, name) => {
+		const kept = join(home, ".swarmjanitor", "old", tool, name);
+		return readLog(existsSync(kept) ? kept : join(home, `.${tool}`, name));
 	};
+	return { virama: log("virama", "log.jsonl"), runs: log("trash-panda", "history.jsonl"), removals: log("trash-panda", "removals.jsonl"), events: log("trash-panda", "events.jsonl") };
 }
 
 const timeOf = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);

@@ -313,31 +313,31 @@ export async function notify({ title, body }, { execImpl = execFileP } = {}) {
 export const LABEL = "io.github.swarmjanitor.engine";
 // The Mac app's login item: its own file, apart from the engine's job.
 export const APP_LABEL = "io.github.swarmjanitor.app";
-// Runs with $0 = node and $1 = script; when either is gone it logs one line to engine.log and stops.
-const JOB_SCRIPT = 'm=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" run';
+// The daily update job: `swarmjanitor update --auto`, which does nothing while `autoUpdate` is off.
+export const UPDATE_LABEL = "io.github.swarmjanitor.update";
+export const UPDATE_EVERY_SEC = 86_400;
+// Runs with $0 = node and $1 = script; when either is gone it logs one line to its log and stops.
+const jobScript = (command) => `m=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" ${command}`;
 
 const xml = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const agentsDir = (home) => join(home, "Library", "LaunchAgents");
 export const plistPath = (home) => join(agentsDir(home), `${LABEL}.plist`);
 export const appPlistPath = (home) => join(agentsDir(home), `${APP_LABEL}.plist`);
+/** The plist file of job `label` under `home`. */
+export const labelPlistPath = (home, label) => join(agentsDir(home), `${label}.plist`);
 
 /**
  * The job plist text: the one engine process, started at login and started again by launchd whenever it ends
  * (KeepAlive), at most once every 10 seconds; launchd's own PATH. A job whose node or script is gone exits 0 and
- * launchd does not start it again.
+ * launchd does not start it again. With `update`, the daily update job instead: `update --auto` every
+ * UPDATE_EVERY_SEC, its output in update.log.
  */
-export function jobPlist({ nodePath, scriptPath, dir }) {
-	const args = ["/bin/sh", "-c", JOB_SCRIPT, nodePath, scriptPath].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>${LABEL}</string>
-	<key>ProgramArguments</key>
-	<array>
-${args}
-	</array>
-	<key>RunAtLoad</key>
+export function jobPlist({ nodePath, scriptPath, dir, update = false }) {
+	const args = ["/bin/sh", "-c", jobScript(update ? "update --auto" : "run"), nodePath, scriptPath].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
+	const when = update
+		? `	<key>StartInterval</key>
+	<integer>${UPDATE_EVERY_SEC}</integer>`
+		: `	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
 	<dict>
@@ -345,7 +345,18 @@ ${args}
 		<false/>
 	</dict>
 	<key>ThrottleInterval</key>
-	<integer>10</integer>
+	<integer>10</integer>`;
+	const log = xml(join(dir, update ? "update.log" : "engine.log"));
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${update ? UPDATE_LABEL : LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+${args}
+	</array>
+${when}
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -354,9 +365,9 @@ ${args}
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>StandardOutPath</key>
-	<string>${xml(join(dir, "engine.log"))}</string>
+	<string>${log}</string>
 	<key>StandardErrorPath</key>
-	<string>${xml(join(dir, "engine.log"))}</string>
+	<string>${log}</string>
 </dict>
 </plist>
 `;
@@ -415,15 +426,15 @@ export async function stopJob(label, opts = {}) {
 }
 
 /**
- * Write the job file and load it. `old` is the file's earlier text (null: none);
+ * Write the file of job `label` (default the engine's) and load it. `old` is the file's earlier text (null: none);
  * on a failed load it is put back and loaded again. Returns null, or the problem.
  */
-export async function startJob({ file, text, old, ...opts }) {
+export async function startJob({ file, text, old, label = LABEL, ...opts }) {
 	const launchctl = ctl(opts);
 	const uid = uidOf(opts);
 	mkdirSync(dirname(file), { recursive: true });
 	writeFileSync(file, text);
-	await stopJob(LABEL, opts);
+	await stopJob(label, opts);
 	try {
 		await launchctl(["bootstrap", `gui/${uid}`, file]);
 	} catch (e) {
@@ -442,10 +453,10 @@ export async function startJob({ file, text, old, ...opts }) {
 	return null;
 }
 
-/** True when the job is loaded. Reads only. */
-export function jobLoaded(opts = {}) {
+/** True when job `label` (default the engine's) is loaded. Reads only. */
+export function jobLoaded({ label = LABEL, ...opts } = {}) {
 	try {
-		ctl(opts)(["print", `gui/${uidOf(opts)}/${LABEL}`]);
+		ctl(opts)(["print", `gui/${uidOf(opts)}/${label}`]);
 		return true;
 	} catch {
 		return false;

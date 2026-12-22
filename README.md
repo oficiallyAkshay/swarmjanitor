@@ -2,6 +2,26 @@
 One background engine that keeps a Mac's disk, memory and CPU in check while a swarm of agents works.
 It runs on macOS only: on any other system every command prints `not supported` and exits with code 78.
 
+## Setup, and the swap from Virama and Trash Panda
+
+- **`swarmjanitor setup`** copies the old settings into `~/.swarmjanitor/old/virama/config.json` and
+  `old/trash-panda/settings.json`, and moves Virama's scripts (`onHot` and kin) into `hooks.json` and the old metrics
+  choice, when this tool has none of its own yet. It writes and loads the jobs `io.github.swarmjanitor.engine`,
+  `io.github.swarmjanitor.update` (daily) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
+  session-end hook to `~/.claude/settings.json` and sets `"autoUpdate": true` in `settings.json`. The old tools keep
+  running until retire.
+- **`swarmjanitor retire`** first copies the old logs into `~/.swarmjanitor/old/<tool>/`, where `report --before`
+  reads them. Then it unloads and deletes the jobs `dev.virama`, `io.github.trash-panda.tick` and
+  `io.github.trash-panda.app`, removes Trash Panda's session-start hook, quits and deletes `Virama.app` and
+  `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` and deletes
+  `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
+  `/etc/sudoers.d` (the fseventsd guard uses the same one-command rule).
+- **`swarmjanitor update`** pulls the installed git checkout (fast-forward only), or installs the package again, then
+  restarts the engine. The update job runs it with `--auto`, which does nothing unless `settings.json` holds
+  `"autoUpdate": true`: set it to false to turn auto-update off.
+
+Each prints one line per change and changes nothing on a second run.
+
 ## The engine
 
 `swarmjanitor run` is the one background process; launchd starts it at login and again whenever it dies
