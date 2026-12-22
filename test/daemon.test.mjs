@@ -128,7 +128,7 @@ test("hour-line: the engine writes its own CPU as a percent of one core once per
 	// No rule: the engine acts for real, and no walk may reach this Mac's real temp folders.
 	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), marks: { ...MARKS, selfHourMs: 300 }, log: (o) => lines.push(o), guards });
 	try {
-		await waitFor(() => lines.filter((l) => l.selfHour).length >= 2 || lines.some((l) => l.stop));
+		await waitFor(() => (lines.filter((l) => l.selfHour).length >= 2 && lines.some((l) => l.diskHour)) || lines.some((l) => l.stop));
 	} finally {
 		process.emit("SIGTERM");
 	}
@@ -140,6 +140,12 @@ test("hour-line: the engine writes its own CPU as a percent of one core once per
 		assert.equal(s.over, s.pct > 1);
 	}
 	assert.ok(selves[1].cpuMs >= selves[0].cpuMs);
+	const disks = lines.filter((l) => l.diskHour).map((l) => l.diskHour);
+	assert.ok(disks.length >= 1, JSON.stringify(lines));
+	for (const d of disks) {
+		assert.ok(d.freePct > 0 && d.freePct <= 100 && d.minPct <= d.freePct, JSON.stringify(d));
+		assert.equal(d.lowMarkPct, MARKS.diskLowPct);
+	}
 });
 
 test("canary-daemon: the plant runs the slow loop at once and one canary line follows; a halt pauses the slow loop", async () => {

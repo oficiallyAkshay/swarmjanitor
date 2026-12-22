@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { MARKS, cpuSampler, createEngine, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 
@@ -246,6 +246,22 @@ test("self-meter: the self line is Swarm Janitor's own CPU over the window, as a
 	t += MARKS.selfHourMs;
 	assert.equal(await self(), null);
 	assert.equal(MARKS.selfMaxPct, 1);
+});
+
+test("disk-meter: the disk hour line gives free disk now, its lowest in the hour and the seconds under the low mark", () => {
+	let t = 0;
+	const disk = diskMeter({ now: () => t });
+	assert.equal(disk.line(), null, "no reading yet: no line");
+	disk.tick(null);
+	assert.equal(disk.line(), null, "an unknown reading gives no line");
+	for (const pct of [34, 19.5, 18, 21, 33.2]) {
+		disk.tick(pct);
+		t += 60_000;
+	}
+	// Two minutes were read under 20 percent (19.5 and 18), each held for a minute.
+	assert.deepEqual(disk.line(), { freePct: 33.2, minPct: 18, lowSec: 120, lowMarkPct: 20 });
+	disk.tick(40);
+	assert.deepEqual(disk.line(), { freePct: 40, minPct: 33.2, lowSec: 0, lowMarkPct: 20 }, "the next hour starts from the last reading");
 });
 
 test("probe-self: the probe answers the CPU time of its parent and itself in milliseconds, with no program", async (t) => {

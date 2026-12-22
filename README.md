@@ -75,6 +75,9 @@ Each prints one line per change and changes nothing on a second run.
 - **Hour line, every hour:** `{"selfHour":{"cpuMs","windowMs","pct","over"}}`, Swarm Janitor's own CPU over that
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).
   `over` is true above 1 percent.
+- **Disk hour line, every hour:** `{"diskHour":{"freePct","minPct","lowSec","lowMarkPct"}}`, free disk now, its
+  lowest over the hour, and the seconds it spent under the low mark (20 percent), so the log alone shows whether free
+  disk held through a day.
 - **Canary self-test, every hour:** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
   work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
   The slow loop runs at once with the two folders among its candidates. After that run one canary line goes to the

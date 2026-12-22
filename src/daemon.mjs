@@ -61,7 +61,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
@@ -321,6 +321,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		return (user + system) / 1000;
 	};
 	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
+	const disk = diskMeter({ marks });
 	await hour();
 	log({ start: process.pid, probe: probe?.pid ?? null, node: process.execArgv });
 	checkTickets();
@@ -336,6 +337,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			memSpells.update(engine.state.reading?.pressure ?? null);
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
 			diskMark.update(engine.state.diskLow);
+			disk.tick(engine.state.reading?.freePct);
 			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot" });
@@ -346,6 +348,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		hourTimer = setInterval(async () => {
 			const line = await hour();
 			if (line && !stopped) log({ selfHour: line });
+			const free = disk.line();
+			if (free && !stopped) log({ diskHour: free });
 			if (!stopped) checkTickets();
 		}, marks.selfHourMs);
 

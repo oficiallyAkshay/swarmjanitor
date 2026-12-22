@@ -61,6 +61,34 @@ export function selfMeter(read, { now = Date.now, maxPct = MARKS.selfMaxPct } = 
 }
 
 /**
+ * The disk hour line: free disk now, its lowest over the window, and the seconds it spent under the low mark.
+ * `tick(freePct)` takes the watch's reading once a second (null when unknown); `line()` gives the window and starts
+ * the next one, or null when the window had no reading.
+ */
+export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
+	let min = null;
+	let last = null;
+	let lowMs = 0;
+	let lastAt = null;
+	return {
+		tick(freePct) {
+			const t = now();
+			if (lastAt != null && last != null && last < marks.diskLowPct) lowMs += t - lastAt;
+			lastAt = t;
+			last = freePct ?? null;
+			if (last != null) min = min == null ? last : Math.min(min, last);
+		},
+		line() {
+			if (min == null) return null;
+			const out = { freePct: last, minPct: min, lowSec: Math.round(lowMs / 1000), lowMarkPct: marks.diskLowPct };
+			min = last;
+			lowMs = 0;
+			return out;
+		},
+	};
+}
+
+/**
  * The engine's own reading since the last call: resident memory and heap in MB, and its CPU in percent of one core
  * (`process.memoryUsage()`, `process.cpuUsage()`), no program.
  */
