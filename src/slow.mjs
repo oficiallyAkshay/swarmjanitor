@@ -5,8 +5,17 @@
  * candidate's own check is cached with its print; being open is never cached, since it ends without the item changing.
  */
 
+import { realpathSync } from "node:fs";
 import { openFilePaths } from "./probes.mjs";
 import { holdsAny } from "./platform/index.mjs";
+
+function heldOpen(open, path) {
+	let real = path;
+	try {
+		real = realpathSync(path);
+	} catch {}
+	return holdsAny(open, path) || holdsAny(open, real);
+}
 
 /**
  * `finders`: async functions, each giving items `{ path, print(), check() }`: `print()` a string that changes when
@@ -35,7 +44,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const goes = [];
 	for (const { item, print } of fresh) {
 		// The open-file list could not be read: everything is treated as in use.
-		if (open === null || holdsAny(open, item.path)) continue;
+		// The open-file list names real paths: a candidate reached through a link (/var is /private/var) is checked by both.
+		if (open === null || heldOpen(open, item.path)) continue;
 		const keep = await item.check();
 		delete verdicts[item.path];
 		if (keep && print !== null && item.print() === print) verdicts[item.path] = { print, keep, at: now };

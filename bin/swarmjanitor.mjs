@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The swarmjanitor command. With no command it prints its version. `run` is the one background engine process
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
-// once that process has exited. `report --before [--from <date>] [--to <date>]` prints Virama and Trash Panda's
-// numbers for a 7-day window from their logs (src/before.mjs). On a system with no platform part every command prints the refusal and exits 78.
+// once that process has exited; `resume` lifts the stop a lost canary put on removals. `report --before [--from <date>]
+// [--to <date>]` prints Virama and Trash Panda's numbers for a 7-day window from their logs (src/before.mjs).
+// On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
 import { refusal } from "../src/platform/index.mjs";
@@ -33,6 +34,10 @@ if (no) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
 	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+} else if (command === "resume") {
+	const { resume } = await import("../src/canary.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	resume(platform.settingsDir());
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else {

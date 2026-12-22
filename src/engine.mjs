@@ -120,7 +120,8 @@ export function cpuSampler(read = cpus) {
 /**
  * The engine. `sample()` gives `{ pressure, cpuPct, freePct }` (null where unknown); `processes()` one process list;
  * `endedSessions()` the sessions whose process has exited since the last call. `onFast` and `onSlow` get the reason
- * and the reading. `tick()` is the watch's one-second step; `settled()` waits for running loops.
+ * and the reading. `tick()` is the watch's one-second step; `runSlow(reason)` runs the slow loop now; `settled()` waits
+ * for running loops.
  */
 export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, now = Date.now, marks = MARKS, log = () => {} }) {
 	const state = { memHot: false, cpuHot: false, diskLow: false, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
@@ -197,6 +198,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], onFa
 				}
 			}
 		},
+		runSlow: (reason) => slow(reason, state.reading),
 		async settled() {
 			while (running.fast || running.slow) await Promise.all([running.fast, running.slow]);
 		},

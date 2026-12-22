@@ -14,6 +14,9 @@
  * at each change and every 10 seconds), so other tools can run less while the Mac is hot; a file older than a few of
  * those writes means the engine is down.
  *
+ * Each hour the canary self-test (canary.mjs) plants its canaries and runs the slow loop at once; after the run it
+ * logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
+ *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second.
  *
@@ -30,6 +33,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, wri
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
+import { createCanary } from "./canary.mjs";
 import { createGuards } from "./guards.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -117,7 +121,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = () => ({}), marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), guards = createGuards({ dir, log }) } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = () => ({}), marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), guards = createGuards({ dir, log }), canary = createCanary({ dir, log }) } = {}) {
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
@@ -151,13 +155,15 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			log({ loop: "fast", processes: processes?.length ?? null, rules: would });
 		},
 		onSlow: async () => {
+			if (canary.halted()) return log({ loop: "slow", paused: "canary lost; run swarmjanitor resume" });
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
 			const finders = folderFinders(registry.current(), { look, log });
-			const { goes, ...counts } = await slowPass({ finders, cache });
+			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache });
 			cache.save();
+			await canary.afterRun(goes);
 			const byRule = {};
-			for (const g of goes) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
+			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
 			log({ loop: "slow", ...counts, goes: goes.length, rules: byRule });
 		},
 		onVerdict: (verdict) => writeVerdict(dir, verdict),
@@ -180,6 +186,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (stopped) return;
 			engine.tick();
 			guards.tick();
+			if (canary.tick()) engine.runSlow("canary");
 		}, marks.tickMs);
 	if (!stopped)
 		hourTimer = setInterval(async () => {
@@ -204,6 +211,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	process.off("SIGTERM", onSignal);
 	process.off("SIGINT", onSignal);
 	await Promise.all([engine.settled(), guards.settled()]);
+	canary.stop();
 	if (holdsLock(dir)) rmSync(lockFile(dir), { force: true });
 	return code;
 }

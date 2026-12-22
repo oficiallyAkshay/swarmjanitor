@@ -2,7 +2,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -49,5 +49,14 @@ test("slow-kept-cache: a kept verdict is reused until its item changes; an open 
 test("slow-fail-closed: an unreadable open-file list keeps every candidate", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	const r = await slowPass({ finders: [async () => [item("/w/a", { print: "x", keep: null, checks: 0 })]], cache, openFiles: async () => null });
+	assert.deepEqual(r.goes, []);
+});
+
+test("slow-open-through-link: a candidate reached through a link is kept when its real path is open", async () => {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "l-")));
+	const cache = openCache(base);
+	mkdirSync(join(base, "real", "w"), { recursive: true });
+	symlinkSync(join(base, "real"), join(base, "link"));
+	const r = await slowPass({ finders: [async () => [item(join(base, "link", "w"), { print: "x", keep: null, checks: 0 })]], cache, openFiles: async () => [join(base, "real", "w", "f")] });
 	assert.deepEqual(r.goes, []);
 });

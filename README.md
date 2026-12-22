@@ -23,6 +23,12 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
 - **Hour line, every hour:** `{"selfHour":{"cpuMs","windowMs","pct","over"}}`, Swarm Janitor's own CPU over that
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).
   `over` is true above 1 percent.
+- **Canary self-test, every hour:** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
+  work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
+  The slow loop runs at once with the two folders among its candidates. After that run one canary line goes to the
+  log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a
+  notification and writes `~/.swarmjanitor/halt`: the slow loop removes nothing and plants nothing until a person
+  looks and runs `swarmjanitor resume`.
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
 ## Owner readers
