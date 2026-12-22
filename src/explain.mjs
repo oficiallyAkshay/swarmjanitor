@@ -105,6 +105,7 @@ export async function engineView(dir, { now = Date.now() } = {}) {
 	const { createRegistry, rulesFile } = await import("./rules.mjs");
 	const { backstopRoots, engineLook, verdictFile } = await import("./daemon.mjs");
 	const { readProcesses } = await import("./proc.mjs");
+	const { createSettings } = await import("./settings.mjs");
 	const registry = createRegistry({ settings: rulesFile(dir), taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
@@ -116,7 +117,7 @@ export async function engineView(dir, { now = Date.now() } = {}) {
 	try {
 		hot = now - statSync(verdictFile(dir)).mtimeMs < 30_000 && readFileSync(verdictFile(dir), "utf8").trim() === "hot";
 	} catch {}
-	return { view: registry.current(), processes, ctx: { backstopRoots: await backstopRoots() }, look: engineLook, processLook: { cpuHot: hot, memHot: hot } };
+	return { view: registry.current(), processes, ctx: { backstopRoots: await backstopRoots(), boards: createSettings(dir).current().boards }, look: engineLook, processLook: { cpuHot: hot, memHot: hot } };
 }
 
 /** An explanation as lines a person reads. */

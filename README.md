@@ -57,7 +57,10 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
 - **Desktop app sessions:** the Claude desktop app's session records. An archived session is over; a session with no
   process is paused, and keeps its things.
 - **Headless sessions:** Claude's per-process session files (`claude -p` jobs).
-- **Board runs:** the setting `boards`, a list of `{ "db": <the board's records file>, "worktrees": <its run worktrees> }`.
+- **Board runs:** the setting `boards` in `~/.swarmjanitor/settings.json`, a list of
+  `{ "db": <the board's records file>, "worktrees": <its run worktrees> }` (absolute paths). The engine reads it again
+  whenever it changes and gives it to the process rules on each fast-loop pass; an entry that is not two absolute
+  paths is refused and named in the log.
   A running or waiting run keeps its worktree; a done, failed or cancelled run is over.
 - **Owner commands:** the setting `ownerCommands`; each prints `yes`, `no` or `not mine` for a path.
 - **Processes:** from the process list alone. A process whose parent or session process is gone is over, so a record

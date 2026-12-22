@@ -68,6 +68,7 @@ import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { bulkPicker, cpuSpells } from "./heat.mjs";
 import { createReport, procHolder } from "./report.mjs";
+import { createSettings } from "./settings.mjs";
 import { slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
@@ -202,6 +203,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const registry = createRegistry({ dir: rulesDir, settings: rulesFile(dir), taken: JUDGE_KINDS, log });
 	await registry.load();
 	useRules(() => registry.current());
+	// The boards the process rules read board runs from (settings.json), read again when the file changes.
+	const settings = createSettings(dir, { log });
 
 	const cpu = cpuSampler();
 	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean) });
@@ -233,7 +236,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			};
 			memSpells.sawProcesses(processes);
 			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
-			const rules = await processPass(registry.current(), { processes, look, log, onSeen });
+			const rules = await processPass(registry.current(), { processes, ctx: { boards: settings.current().boards }, look, log, onSeen });
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });

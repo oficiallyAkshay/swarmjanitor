@@ -204,3 +204,53 @@ process.stdin.on("end", () => process.exit(0));
 	assert.deepEqual([spell.freedMb, spell.handSteps], [0, []]);
 	assert.equal(existsSync(join(dir, "spell.json")), false);
 });
+
+test("board-apps: with a board set in settings.json, the daemon ends an app left by a finished board job and keeps a live job's app", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "board-daemon-"));
+	const worktrees = join(dir, "wt");
+	const db = join(dir, "board.db");
+	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+	const d = new DatabaseSync(db);
+	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
+	d.exec("INSERT INTO runs VALUES ('run-over', 'done'), ('run-live', 'running')");
+	d.close();
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boards: [{ db, worktrees }] }));
+	const app = (run) => join(worktrees, "demo-repo", run, ".proof", "Proof.app", "Contents", "MacOS", "Proof");
+	const old = Date.now() - 60 * 60_000;
+	const procs = [
+		{ pid: 91700, ppid: 1, uid: process.getuid(), startMs: old, rssKb: 10_240, cpuMs: 5, command: `${app("run-over")} --serve` },
+		{ pid: 91710, ppid: 1, uid: process.getuid(), startMs: old, rssKb: 10_240, cpuMs: 5, command: `${app("run-live")} --serve` },
+	];
+	// A stand-in probe: normal pressure, the two apps on each process-list request.
+	const probe = join(dir, "probe.mjs");
+	writeFileSync(
+		probe,
+		`#!${process.execPath}
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+say({ pressure: 1 });
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: ${JSON.stringify(procs)} }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
+process.stdin.on("end", () => process.exit(0));
+`,
+	);
+	chmodSync(probe, 0o755);
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = probe;
+	const lines = [];
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const running = runDaemon({ dir, log: (o) => lines.push(o), guards });
+	try {
+		await waitFor(() => lines.some((l) => (l.loop === "fast" && l.rules) || l.stop));
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const fast = lines.find((l) => l.loop === "fast" && l.rules);
+	assert.ok(fast, JSON.stringify(lines));
+	assert.deepEqual(fast.rules["gone-job-app"], { candidates: 2, goes: 1 }, JSON.stringify(fast));
+	const ends = lines.filter((l) => l.would === "end").map((l) => l.name);
+	assert.ok(ends.includes(91700), JSON.stringify(lines));
+	assert.ok(!ends.includes(91710), JSON.stringify(lines));
+});
