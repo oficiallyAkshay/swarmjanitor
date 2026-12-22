@@ -519,6 +519,31 @@ test("slow-spent: a walk whose time is up asks no further candidate and hands no
 	assert.deepEqual([late.checked, late.left, got], [1, 6, ["/w/canary"]]);
 });
 
+test("slow-over: a pass that is over ends at the next item, cached or not, and the walk after it judges every candidate", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const kept = Array.from({ length: 50_000 }, () => ({ print: "k", keep: "uncommitted files", checks: 0 }));
+	const free = { print: "f", keep: null, checks: 0 };
+	const all = async () => [...kept.map((k, i) => item(`/w/kept-${i}`, k)), item("/w/free", free)];
+	await slowPass({ finders: [all], cache, openFiles: async () => null });
+	assert.equal(kept.filter((k) => k.checks === 1).length, 50_000);
+	// The pass is over after 1,000 cached candidates: it reads no further item and starts no further rule.
+	let seen = 0;
+	let later = 0;
+	const handed = [];
+	const onRule = (batch) => void handed.push(...batch.map((i) => i.path));
+	const next = Object.assign(async () => (later++, []), { rule: "later" });
+	const pass = await slowPass({ finders: [all, next], cache, openFiles: async () => [], onSeen: () => seen++, over: () => seen >= 1000 && "time", onRule });
+	assert.deepEqual([pass.candidates, pass.cached, pass.checked, pass.rest, pass.stopped, later, handed], [1000, 1000, 0, "time", undefined, 0, []]);
+	// Nothing is lost: the walk after it reuses every kept verdict, the 49,000 not reached among them, and lets the last go.
+	const clear = await slowPass({ finders: [all, next], cache, openFiles: async () => [], onRule });
+	assert.deepEqual([clear.candidates, clear.cached, clear.checked, clear.rest, later, handed], [50_001, 50_000, 1, undefined, 1, ["/w/free"]]);
+	// The canary's rule (`alone`) is judged though the pass is over; the rules after it are not started.
+	const canaries = Object.assign(async () => [item("/w/canary", { print: "c", keep: null, checks: 0 })], { rule: "canary", alone: true });
+	const got = [];
+	const hot = await slowPass({ finders: [canaries, all], cache, openFiles: async () => [], over: () => "memory hot", onRule: (batch) => void got.push(...batch.map((i) => i.path)) });
+	assert.deepEqual([hot.candidates, hot.rest, got], [1, "memory hot", ["/w/canary"]]);
+});
+
 test("slow-going-max: a rule that lets thousands go hands them over a thousand at a time, each after a fresh open-file list", async () => {
 	// `handEveryMs` 0: each rule hands over at its end, as a walk of minutes does.
 	const cache = { data: { verdicts: {} }, save() {} };

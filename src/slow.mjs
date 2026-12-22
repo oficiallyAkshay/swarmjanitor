@@ -237,18 +237,21 @@ export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookK
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
  * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
  * look keep is cached or reused. `hold()` is asked before each item and each hand-over to `onRule`: while memory is
- * hot it gives a promise the walk waits for, so the walk adds nothing to the pressure (src/daemon.mjs); with nothing to
- * wait for it gives nothing. `lowSpace` says space is low, apart from the look: the keeps low space can lift are then
+ * hot it gives a promise the walk waits for, so the walk adds nothing to the pressure (the clearing's, src/daemon.mjs);
+ * with nothing to wait for it gives nothing. `lowSpace` says space is low, apart from the look: the keeps low space can lift are then
  * asked again (lookKeeps), the others reused; `lowLook` is an older engine's print for the look under low space.
  * `spent()` true says the walk's time is up: from then on it asks no candidate and hands nothing over, reuses what is
  * cached, and counts the rest in `left`, for a walk without that limit to judge. With `onRule` the items that may go are
+ * `over()` gives a reason once the pass must end (its time is up for the cached walk too, or memory is hot): the walk
+ * ends at the next item or rule, as a cut walk does, with that reason in `rest`: what it did not reach is the walk
+ * after it's. With `onRule` the items that may go are
  * handed to it, at most `batch` at a time, and not held: `goes` is then empty. It is called at the end of every rule,
  * with what may go only once `handEveryMs` have passed since the last hand-over, at the end of a finder marked `alone`
  * (the canary's: its verdicts are read before anything is removed) and at the end of the walk.
  * `stages` in the result says where the walk's time went, in ms: each rule's finding and judging, the open-file reads
  * (`open`), `onRule` (`act`), and the time given to the event loop and to `hold` (`wait`).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look, lowSpace, lowLook);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -256,10 +259,10 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	// walk's; a save during the walk writes both (cache.mjs `walking`), and a cut walk puts them back together.
 	const fresh = verdictTree();
 	cache.data.walking = fresh;
-	const cut = () => {
+	const cut = (how = { stopped: true }) => {
 		putVerdicts(verdicts, fresh);
 		delete cache.data.walking;
-		return { goes: [], ...done(), stopped: true };
+		return { goes: [], ...done(how) };
 	};
 	// The items that may go by their own checks, with their verdicts, until the open-file list says.
 	let going = [];
@@ -270,6 +273,12 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	let left = 0;
 	let exempt = false;
 	const timeUp = () => !exempt && spent();
+	// The pass is over (`over`): the walk ends here. What might go that was not handed over is asked again after it.
+	const rest = () => {
+		const why = !exempt && over();
+		if (why) left += going.length;
+		return why;
+	};
 	// Where the walk's time went, in ms: each rule's finding and judging, the open-file reads, `onRule`'s acts, and the
 	// time given away (the event loop's turns, and `hold`).
 	const stages = { rules: {}, open: 0, act: 0, wait: 0 };
@@ -332,6 +341,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	for (const [n, find] of finders.entries()) {
 		const name = find.rule ?? String(n);
 		exempt = find.alone === true;
+		let why = rest();
+		if (why) return cut({ rest: why });
 		const t0 = performance.now();
 		// The open-file reads, the acts and what the walk gave away inside a rule are not its own time.
 		const before = stages.open;
@@ -345,6 +356,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			if (held) await held;
 			waited(y);
 			if (stopped()) return cut();
+			if ((why = rest())) return cut({ rest: why });
 			counts.candidates++;
 			const hit = verdicts[item.path];
 			// A look keep holds whatever the item did: every check the judge asks before the look's (protected, the rule's

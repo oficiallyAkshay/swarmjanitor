@@ -730,3 +730,71 @@ test("pass-removes-many: a pass that finds 250 folders to remove ends within its
 	assert.ok(judgedFirst.every((n) => n >= 2), JSON.stringify(judgedFirst.filter((n) => n < 2)));
 	assert.equal(lines.filter((o) => o.act?.act === "remove" && o.act.done).length, COUNT);
 });
+
+/** The board scene with 50,000 more candidates of a rule of their own, each with a kept verdict in the cache. */
+function manyKeptScene() {
+	const scene = boardScene();
+	const many = join(scene.dir, "many");
+	writeFileSync(
+		join(scene.rulesDir, "kept-many.mjs"),
+		`export default {
+	name: "kept-many",
+	about: "50,000 folders an earlier walk kept",
+	subject: "folder",
+	owner: "none",
+	rebuildable: false,
+	act: "remove",
+	on: true,
+	marks: {},
+	find: () => Array.from({ length: 50000 }, (_, i) => ({ path: ${JSON.stringify(many)} + "/k" + i })),
+	idle: () => "changed in the last 30 minutes",
+};
+`,
+	);
+	const cache = openCache(scene.dir);
+	const at = Date.now();
+	for (let i = 0; i < 50_000; i++) cache.data.verdicts[`${many}/k${i}`] = { print: "p", keep: "uncommitted files", at, until: at + 60 * 60_000 };
+	cache.save();
+	return scene;
+}
+
+// The engine runs inside the test's process, which holds the 50,000 verdicts twice: its memory mark is not under test.
+// These two tests are the last of the file for the same reason: a test after them would start over the engine's mark.
+const TEST_MARKS = { ...MARKS, selfMaxMb: 4096 };
+
+const removed = (l) => l.act?.act === "remove" && l.act.done;
+/** True once a folder was removed and the walk that removed it has logged its line. */
+const removedAndEnded = (lines) => lines.slice(lines.findIndex(removed) >>> 0).some((o) => o.ms !== undefined && (o.loop === "slow" || o.loop === "clear"));
+
+/** The first pass of a run's lines and the clearing after it. */
+const passAndClear = (lines) => [lines.find((l) => l.loop === "slow" && l.ms !== undefined), lines.find((l) => l.loop === "clear")];
+
+test("pass-hot-memory: a pass over 50,000 cached candidates that meets hot memory ends within 5 seconds without waiting, and the clearing judges the rest once memory is cool", async () => {
+	const scene = manyKeptScene();
+	// The stand-in probe says warn at once and normal after 6 seconds; the look takes half a second.
+	const text = readFileSync(scene.probe, "utf8");
+	writeFileSync(scene.probe, text.replace("say({ pressure: 1 });", "say({ pressure: 2 });\nsetTimeout(() => say({ pressure: 1 }), 6000);"));
+	const look = async (o) => (await new Promise((r) => setTimeout(r, 500)), engineLook(o));
+	const lines = await runScene(scene, removedAndEnded, { look, marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	const [pass, clear] = passAndClear(lines);
+	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
+	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
+	assert.deepEqual([pass.rest, pass.heldMs], ["memory hot", undefined]);
+	// The rest is judged after it: the clearing waited for cool memory, saw every candidate, and the finished folder went.
+	assert.ok(clear.heldMs > 0 && clear.candidates > 50_000 && clear.cached >= 50_000 && clear.rest === undefined, JSON.stringify(clear));
+	assert.ok(lines.findIndex(removed) > lines.findIndex((l) => l.memorySpell), "nothing was removed while memory was hot");
+	assert.equal(existsSync(join(scene.root, "finished")), false);
+});
+
+test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the clearing judges every candidate", async () => {
+	const scene = manyKeptScene();
+	let looks = 0;
+	const look = async (o) => (await new Promise((r) => setTimeout(r, looks++ ? 0 : 6000)), engineLook(o));
+	const lines = await runScene(scene, removedAndEnded, { look, marks: TEST_MARKS, actDeps: { kill: () => {} } });
+	const [pass, clear] = passAndClear(lines);
+	assert.ok(pass?.ms <= 5000, `the pass took ${pass?.ms} ms: ${JSON.stringify(pass)}`);
+	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
+	assert.equal(pass.rest, "time");
+	assert.ok(clear.candidates > 50_000 && clear.cached >= 50_000 && clear.rest === undefined, JSON.stringify(clear));
+	assert.equal(existsSync(join(scene.root, "finished")), false);
+});

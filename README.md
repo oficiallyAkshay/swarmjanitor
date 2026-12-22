@@ -52,9 +52,10 @@ so merges in a row never cut every walk.
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
   no look at its folder, and after that for as long as the folder's own print (one stat) is the same. A pass asks folders and removes
-  waste for 2.5 seconds, so it ends within 5; what it left then (`left` in its line: folders not asked, waste not
-  removed) is the clearing's, a walk with no such limit that runs at once after it, before any other walk, and is
-  logged as loop `clear`. Each folder is still judged when found and again just before it is removed, one at a time. What may go is
+  waste for 2.5 seconds, and ends whole 3.5 seconds after its start (a look or a walk over kept verdicts takes seconds
+  on a hot Mac) or as soon as memory is hot, so it ends within 5; what it left then (`left` in its line: folders not
+  asked, waste not removed; `rest`: why it ended before it saw every folder) is the clearing's, a walk with no such
+  limit that runs at once after it, before any other walk, and is logged as loop `clear`. Each folder is still judged when found and again just before it is removed, one at a time. What may go is
   removed as the walk goes: within a rule every 1,000 folders, at the end of a rule once 5 seconds have passed since
   the last batch, and at the walk's end, each batch against its own open-file list. A walk that is cut
   so has removed all it judged but its last batch, and one of 43,000 idle temp folders never holds them all. A keep that only says something could not be read is never
@@ -124,8 +125,8 @@ so merges in a row never cut every walk.
 - **Memory heat ends within 5 minutes:** while a spell lasts, idle tool server copies go even under an open session,
   largest first, until memory is cool. Once it has lasted 2 minutes, work with a live owner that a rule matches is
   paused too (never ended), and resumes once memory has been cool for 1 minute. A spell restarted by a new engine counts
-  from its first start at once. While memory is hot the slow loop's walk waits, and goes on once it is cool (its line
-  says `heldMs`). Past 2 minutes a pass with nothing left to end names in `relief.named` the 5 biggest processes kept
+  from its first start at once. While memory is hot a slow pass ends at once (`rest` "memory hot" in its line) and the
+  clearing after it waits, and goes on once memory is cool (its line says `heldMs`). Past 2 minutes a pass with nothing left to end names in `relief.named` the 5 biggest processes kept
   or matched by no rule and why; past 5 minutes the alert "memory stays hot" names them, at most once an hour.
 - **Hour line, every hour:** `{"selfHour":{"cpuMs","windowMs","pct","over"}}`, Swarm Janitor's own CPU over that
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).

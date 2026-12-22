@@ -20,7 +20,8 @@
  * a canary walk.
  * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow). Each run ends in one log line: the
  * loop, its reason, what onFast or onSlow gave back, and its time in ms; a failed run's line has the error and its
- * class (metrics.mjs). A slow pass that left work for after it (`after` in what onSlow gave) is followed by that work
+ * class (metrics.mjs). A slow pass that left work for after it (`after` in what onSlow gave: its time was up, or memory
+ * was hot) is followed by that work
  * and its own line (loop "clear"), before any other walk starts. A verdict change is logged with the reading that caused it.
  */
 
@@ -49,6 +50,9 @@ export const MARKS = {
 	// with no such limit, logged apart (daemon.mjs). With a warm walk of 50,000 folders at 1 to 2 seconds, the pass
 	// stays under 5.
 	passMs: 2500,
+	// When a pass ends, whatever it does then: its look, or its walk over cached verdicts, which take seconds on a hot
+	// Mac. What it did not reach is the clearing's too. The second it leaves is for the save and the status file.
+	passEndMs: 3500,
 	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
 	holdEveryMs: 1000,
 };
