@@ -8,7 +8,7 @@ import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { APP_LABEL, LABEL, appPlistPath, childSizes, jobPlist, plistPath, settingsDir } from "../src/platform/darwin.mjs";
+import { APP_LABEL, LABEL, appPlistPath, childSizes, jobPlist, plistPath, setPriority, settingsDir } from "../src/platform/darwin.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
 test("platform-choice: macOS gets its part, chosen from process.platform; any other system has none", () => {
@@ -61,4 +61,13 @@ test("launchd-keepalive: the job runs the one engine process at login and launch
 	assert.match(text, /exec "\$0" "\$1" run/);
 	assert.match(text, /<string>\/opt\/node<\/string>\s*<string>\/opt\/sj\/bin\/swarmjanitor.mjs<\/string>/);
 	assert.match(text, /engine\.log/);
+});
+
+test("darwin-priority-gone: a priority call on a process that is gone throws with code ESRCH; other failures keep theirs", async () => {
+	const gone = Object.assign(new Error("Command failed: taskpolicy -b -p 4242"), { code: 1, stderr: "taskpolicy: setpriority(): No such process\n" });
+	await assert.rejects(setPriority(4242, "background", { execImpl: async () => Promise.reject(gone) }), (e) => e.code === "ESRCH");
+	const goneRenice = Object.assign(new Error("Command failed"), { code: 1, stderr: "renice: 4242: getpriority: No such process\n" });
+	await assert.rejects(setPriority(4242, "lowest", { execImpl: async () => Promise.reject(goneRenice) }), (e) => e.code === "ESRCH");
+	const other = Object.assign(new Error("Command failed"), { code: 1, stderr: "taskpolicy: Operation not permitted\n" });
+	await assert.rejects(setPriority(4242, "background", { execImpl: async () => Promise.reject(other) }), (e) => e.code === 1);
 });

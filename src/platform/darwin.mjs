@@ -232,11 +232,17 @@ export function diskSpace(volume = DATA_VOLUME, { statfsImpl = statfsSync } = {}
 
 /**
  * Sets the priority of process `pid`: "background" (taskpolicy -b: background priority, held to the efficiency
- * cores), "normal" (taskpolicy -B) or "lowest" (renice 20). Throws when the call fails.
+ * cores), "normal" (taskpolicy -B) or "lowest" (renice 20). Throws when the call fails; with code ESRCH when the
+ * process is gone (it can exit between the list read and the call), as `process.kill` does.
  */
 export async function setPriority(pid, how, { execImpl = execFileP } = {}) {
 	const [bin, args] = how === "lowest" ? [RENICE_BIN, ["-n", "20", "-p", String(pid)]] : [TASKPOLICY_BIN, [how === "background" ? "-b" : "-B", "-p", String(pid)]];
-	await execImpl(bin, args, { timeout: 10_000 });
+	try {
+		await execImpl(bin, args, { timeout: 10_000 });
+	} catch (e) {
+		if (/No such process/i.test(String(e?.stderr ?? "") + String(e?.message ?? ""))) e.code = "ESRCH";
+		throw e;
+	}
 }
 
 /** The listed size of `path` in bytes; 0 when it cannot be read. */

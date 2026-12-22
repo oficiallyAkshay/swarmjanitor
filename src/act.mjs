@@ -101,25 +101,32 @@ export async function removeFolder(item, judged, { remove = platform.removeTree 
 	return { removed: true };
 }
 
+const HOLDS = ["pause", "slow", "lower", "resume"];
+
 /**
  * Pauses, slows, lowers or resumes (`how`) the process `{ pid, startKey }` while its id still belongs to that process.
  * A resume of a slowed process (`was` holds "slow") also gives it normal priority again. Gives `{ held: true }`, or
- * `{ held: false, why }`.
+ * `{ held: false, why }`, also when it exits before the call reaches it.
  */
 export async function holdProcess({ pid, startKey, was = [] }, how, { processes, kill = (p, s) => process.kill(p, s), priority = platform.setPriority }) {
 	const list = await processes();
 	if (!(Array.isArray(list) && samePid(list, pid, startKey))) return { held: false, why: "its id now belongs to another process, or it is gone" };
-	if (how === "pause") kill(pid, "SIGSTOP");
-	else if (how === "slow") await priority(pid, "background");
-	else if (how === "lower") await priority(pid, "lowest");
-	else if (how === "resume") {
-		kill(pid, "SIGCONT");
-		if (was.includes("slow")) await priority(pid, "normal");
-	} else throw new Error(`no act ${how}`);
+	if (!HOLDS.includes(how)) throw new Error(`no act ${how}`);
+	try {
+		if (how === "pause") kill(pid, "SIGSTOP");
+		else if (how === "slow") await priority(pid, "background");
+		else if (how === "lower") await priority(pid, "lowest");
+		else {
+			kill(pid, "SIGCONT");
+			if (was.includes("slow")) await priority(pid, "normal");
+		}
+	} catch (e) {
+		// It exited between the list read and the call: nothing is left to hold, and that is no failure.
+		if (e?.code === "ESRCH") return { held: false, why: "it is gone" };
+		throw e;
+	}
 	return { held: true };
 }
-
-const HOLDS = ["pause", "slow", "lower", "resume"];
 
 /**
  * Runs one act and gives its record to `report.act`: `{ act, subject, target, rule, why, done }`, with `freedBytes`

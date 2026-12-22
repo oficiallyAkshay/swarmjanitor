@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { createActs, endProcess, folderPrint, holdProcess, realAct, removeFolder, STOP_WAIT_MS } from "../src/act.mjs";
 import { UNMATCHED_COPY, workSaved } from "../src/judge.mjs";
 import { readProcesses } from "../src/proc.mjs";
+import { createRelief } from "../src/relief.mjs";
 import { git } from "./_lib/git.mjs";
 
 const execFileP = promisify(execFile);
@@ -179,6 +180,49 @@ test("act-hold-real: a real process is paused, then resumed, by the engine's act
 	} finally {
 		child.kill("SIGKILL");
 	}
+});
+
+test("act-hold-gone: a process that exits between the list read and the call is gone, not a relief error", async () => {
+	// The list still shows the process, but it has exited: the system's priority call says "No such process".
+	const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+	const proc = await (async () => {
+		for (let i = 0; i < 40; i++) {
+			const p = readProcesses().find((q) => q.pid === child.pid);
+			if (p) return p;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		return null;
+	})();
+	assert.ok(proc);
+	const stale = [proc];
+	child.kill("SIGKILL");
+	await new Promise((r) => child.once("exit", r));
+	for (const how of ["slow", "lower", "pause"]) assert.deepEqual(await holdProcess(proc, how, { processes: async () => stale }), { held: false, why: "it is gone" }, how);
+	assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => stale }), { held: false, why: "it is gone" });
+	// Any other failure of the call still throws.
+	const failing = { processes: async () => stale, priority: async () => Promise.reject(Object.assign(new Error("Command failed"), { code: 1 })) };
+	await assert.rejects(holdProcess(proc, "slow", failing), /Command failed/);
+});
+
+test("act-hold-gone-relief: relief logs no error class when the slowed process is already gone", async () => {
+	const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+	let proc = null;
+	for (let i = 0; i < 40 && !proc; i++) {
+		proc = readProcesses().find((q) => q.pid === child.pid) ?? null;
+		if (!proc) await new Promise((r) => setTimeout(r, 50));
+	}
+	assert.ok(proc);
+	child.kill("SIGKILL");
+	await new Promise((r) => child.once("exit", r));
+	const logs = [];
+	const relief = createRelief({ log: (l) => logs.push(l), act: async (item) => {
+			const r = await holdProcess(item, item.act, { processes: async () => [proc] });
+			return r.held ? { slowed: true } : {};
+		},
+	});
+	const out = await relief.run([{ ...proc, act: "slow", waste: true }], { pressed: () => true });
+	assert.equal(out.acted, 0);
+	assert.deepEqual(logs.filter((l) => l.class), []);
 });
 
 // ── the engine's act ────────────────────────────────────────────────────────
