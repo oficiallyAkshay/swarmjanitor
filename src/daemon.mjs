@@ -25,8 +25,12 @@
  * switches rules and sets marks, read again at each loop when it changed. A rule that does not load is refused and
  * named in the log, and the engine runs the rest. One judge decides every candidate by the same questions; every folder
  * in the temp, scratch and code folders is judged even when no rule matches, and a process no rule matches is only
- * named. Nothing acts yet: a loop logs what each rule would do. The fast line also
- * names the largest processes no rule matched (`unmatched`), which are never ended.
+ * named. The fast line also names the largest processes no rule matched (`unmatched`), which are never ended.
+ *
+ * What the judge lets go goes through relief (relief.mjs): all waste on every run, largest first, then rebuildables
+ * only while memory (fast loop) or disk (slow loop) is pressed, until 1 minute back under its mark; paused work
+ * resumes when cool, and what comes back within 10 minutes is only named. Nothing acts yet: each act is logged as
+ * what it would do.
  *
  * After each slow-loop walk it writes `status.json` in the settings folder (status.mjs): per agent, session and kind,
  * the folders clearable now, waiting for the backstop, never clearable, and kept for now, for the light Mac app.
@@ -50,6 +54,7 @@ import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
+import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { createReport, procHolder } from "./report.mjs";
 import { slowPass } from "./slow.mjs";
@@ -171,6 +176,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 
 	const cpu = cpuSampler();
 	const cache = openCache(dir);
+	const memMark = coolMark();
+	const diskMark = coolMark();
+	// Nothing acts yet: each act is logged as what it would do, and does nothing.
+	const relief = createRelief({ dir, log, act: async (item) => {
+			if (item.act !== "name") log({ would: item.act, name: item.path ?? item.pid });
+			return {};
+		},
+	});
 	const engine = createEngine({
 		sample: () => ({ pressure: probe?.pressure() ?? null, cpuPct: cpu(), freePct: platform.diskSpace().freePct }),
 		processes: () => probe?.processes() ?? Promise.resolve(null),
@@ -181,19 +194,23 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
 				if (v.keep !== undefined) seen.kept.push(procHolder(p, kind, v.keep));
 			};
-			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: engine.state.memHot }, log, onSeen });
+			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: memMark.pressed() }, log, onSeen });
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
-			log({ loop: "fast", processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules) });
+			relief.observe({ processes });
+			const relieved = await relief.run(Object.values(rules).flatMap((r) => r.goes), { pressed: memMark.pressed });
+			log({ loop: "fast", processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved });
 		},
 		onSlow: async () => {
 			if (canary.halted()) return log({ loop: "slow", paused: "canary lost; run swarmjanitor resume" });
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
-			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look, log });
+			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look: () => ({ ...look(), lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
 			const seen = { kept: [], unmatched: [] };
+			const verdicts = new Map();
 			const onSeen = (item, v) => {
+				verdicts.set(item, v);
 				status.seen(item, v);
 				if (!item.rule) return;
 				if (item.rule === "no-rule-folder") seen.unmatched.push({ path: item.path, rule: item.rule });
@@ -206,7 +223,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			await canary.afterRun(goes);
 			const byRule = {};
 			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
-			log({ loop: "slow", ...counts, goes: goes.length, rules: byRule });
+			// A lost canary halts every removal: nothing goes through relief.
+			if (canary.halted()) return log({ loop: "slow", ...counts, goes: goes.length, rules: byRule, paused: "canary lost" });
+			relief.observe();
+			const relieved = await relief.run(goes.map((g) => ({ path: g.path, verdict: verdicts.get(g) })), { pressed: diskMark.pressed });
+			log({ loop: "slow", ...counts, goes: goes.length, rules: byRule, relief: relieved });
 		},
 		onVerdict: (verdict) => writeVerdict(dir, verdict),
 		marks,
@@ -227,6 +248,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			self.tick();
 			if (stopped) return;
 			engine.tick();
+			memMark.update(engine.state.memHot || engine.state.cpuHot);
+			diskMark.update(engine.state.diskLow);
+			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e) }));
 			guards.tick();
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot" });
 			if (canary.tick()) engine.runSlow("canary");

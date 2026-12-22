@@ -75,6 +75,22 @@ that the finished item is removed or ended and the one to keep stays; a rule wit
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest. For now a loop logs what each rule would do; it acts on nothing yet.
 
+## Relief
+
+What the judge lets go goes through relief (`src/relief.mjs`), in this order, on every run of either loop:
+
+- **All waste, largest first, hot or cool:** a thing whose owner is over, or that cannot be rebuilt. No per-run cap.
+- **Then, only under pressure, rebuildable things, largest first:** memory pressure or hot CPU for the fast loop, low
+  disk for the slow loop. It stops as soon as the pressure is back under its cool mark; the mark counts only after
+  1 minute back under.
+- **Paused work resumes when cool.** The paused list is kept in `~/.swarmjanitor/paused.json`, so a restart resumes
+  what the last engine left paused.
+- **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
+  removed folder that is there again) is respawning, kept in `~/.swarmjanitor/respawning.json`, and only named from
+  then on.
+
+For now relief logs each act it would make (`{"would": "remove", "name": ...}`) and acts on nothing.
+
 The process rules that ship, each ending what it matches (marks in brackets):
 
 | Rule | Ends | Keeps |
