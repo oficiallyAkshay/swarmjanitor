@@ -19,7 +19,8 @@ concurrency:
 jobs:
   ci:
     runs-on: macos-26
-    timeout-minutes: 30
+    # A green run takes under 4 minutes; a hung test ends the job here instead of holding the runner.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

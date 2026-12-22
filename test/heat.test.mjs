@@ -182,13 +182,23 @@ test("bulk-picker-live: a busy process in the probe's real list is picked as bul
 		busy.kill("SIGKILL");
 		probe.stop();
 	});
+	// The picker reads the probe's real record of the child alone: the runner's other processes, and the test run
+	// above the child (which would lower it at sight), are not this test's to depend on.
+	const child = async () => (await probe.processes())?.filter((q) => q.pid === busy.pid) ?? [];
+	let first = [];
+	for (let i = 0; i < 50 && !first.length; i++) {
+		first = await child();
+		if (!first.length) await new Promise((r) => setTimeout(r, 100));
+	}
+	assert.equal(first.length, 1, "the probe lists the busy child");
 	const pick = bulkPicker({ skip: () => [process.pid, probe.pid] });
-	pick(await probe.processes(), { hot: true, since: Date.now() });
+	assert.deepEqual(pick(first, { hot: true, since: Date.now() }), []);
 	await new Promise((r) => setTimeout(r, 1500));
-	const acts = pick(await probe.processes(), { hot: true, since: Date.now() });
+	const acts = pick(await child(), { hot: true, since: Date.now() });
 	const mine = acts.find((a) => a.pid === busy.pid);
 	assert.ok(mine, `the busy child is picked: ${JSON.stringify(acts.map((a) => a.pid))}`);
 	assert.equal(mine.act, "slow");
+	assert.match(mine.pause, /^bulk work at \d+ percent of one core while CPU is hot/);
 	assert.equal(typeof mine.startKey, "string");
 });
 

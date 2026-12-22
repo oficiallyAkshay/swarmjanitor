@@ -293,7 +293,7 @@ and background jobs `io.github.swarmjanitor.*`.
 
 ```sh
 swift test --package-path mac     # Spotlight helper rules and the probe; builds swarmjanitor-probe
-npm test                          # Node tests; the engine test starts the built probe
+npm test                          # Node tests (test/*.test.mjs); the engine test starts the built probe
 ```
 
 CI runs both on macOS, Swift first.
