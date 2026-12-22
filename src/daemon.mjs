@@ -31,6 +31,10 @@
  * After each slow-loop walk it writes `status.json` in the settings folder (status.mjs): per agent, session and kind,
  * the folders clearable now, waiting for the backstop, never clearable, and kept for now, for the light Mac app.
  *
+ * Each day it logs the day line, and when free disk stays low or the Mac stays hot it sends one alert naming the 5
+ * biggest holders kept and why, at most one an hour (report.mjs). Nothing else alerts but a lost canary: an expected
+ * skip (the lock held, no probe, a kept item) is a log line.
+ *
  * Every hour it logs the hour line: its own CPU as a percent of one core over that hour, the engine's, its reaped
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
@@ -47,6 +51,7 @@ import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
+import { createReport, procHolder } from "./report.mjs";
 import { slowPass } from "./slow.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders } from "./spotlight.mjs";
@@ -59,6 +64,9 @@ export async function backstopRoots(home = homedir()) {
 	const code = (await codeFolders(home)).filter((d) => !existsSync(join(d, ".git")));
 	return [tmpdir(), platform.scratchRoot(), ...code];
 }
+
+/** What the judge reads beside each slow-loop candidate; `swarmjanitor explain` and `preview` read the same. */
+export const engineLook = () => ({});
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
@@ -139,7 +147,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = () => ({}), marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), guards = createGuards({ dir, log }), canary = createCanary({ dir, log }) } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, guards = createGuards({ dir, log }), canary = createCanary({ dir, log, notify }), report = createReport({ log, notify }) } = {}) {
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
@@ -168,7 +176,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		processes: () => probe?.processes() ?? Promise.resolve(null),
 		endedSessions: () => endedSessions(dir),
 		onFast: async ({ processes }) => {
-			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: engine.state.memHot }, log });
+			const seen = { kept: [], unmatched: [] };
+			const onSeen = (p, v, kind) => {
+				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
+				if (v.keep !== undefined) seen.kept.push(procHolder(p, kind, v.keep));
+			};
+			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: engine.state.memHot }, log, onSeen });
+			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			log({ loop: "fast", processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules) });
 		},
@@ -178,7 +192,15 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
 			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look, log });
 			const status = statusRows();
-			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen: status.seen });
+			const seen = { kept: [], unmatched: [] };
+			const onSeen = (item, v) => {
+				status.seen(item, v);
+				if (!item.rule) return;
+				if (item.rule === "no-rule-folder") seen.unmatched.push({ path: item.path, rule: item.rule });
+				if (v.keep) seen.kept.push({ path: item.path, rule: item.rule, why: v.keep });
+			};
+			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen });
+			report.sawSlow(seen);
 			cache.save();
 			writeStatus(dir, status.rows());
 			await canary.afterRun(goes);
@@ -206,6 +228,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (stopped) return;
 			engine.tick();
 			guards.tick();
+			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot" });
 			if (canary.tick()) engine.runSlow("canary");
 		}, marks.tickMs);
 	if (!stopped)
@@ -231,6 +254,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	process.off("SIGTERM", onSignal);
 	process.off("SIGINT", onSignal);
 	await Promise.all([engine.settled(), guards.settled()]);
+	await report.settled();
 	canary.stop();
 	if (holdsLock(dir)) rmSync(lockFile(dir), { force: true });
 	return code;

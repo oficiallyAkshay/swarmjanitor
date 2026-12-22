@@ -1,0 +1,154 @@
+// What the engine tells a person (src/report.mjs): each act logged with what, why and what it freed; a day line
+// that sums acts by rule and names the largest holders no rule matched; one alert, at most an hour apart, when disk
+// stays low or heat stays; and no alert for an expected skip.
+
+import "./_lib/hermetic-env.mjs";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { folderPrint, logAct } from "../src/act.mjs";
+import { runDaemon, takeLock } from "../src/daemon.mjs";
+import { REPORT_MARKS, createReport, procHolder, sizesOf } from "../src/report.mjs";
+
+const MIN = 60_000;
+const clock = (t = 1_000_000) => {
+	const c = () => t;
+	c.add = (ms) => (t += ms);
+	return c;
+};
+const GB = 1024 ** 3;
+
+test("act-log: each act is logged with what, why and the space or memory it freed; a refused act frees nothing", async () => {
+	const root = mkdtempSync(join(tmpdir(), "act-log-"));
+	const path = join(root, "done");
+	mkdirSync(path);
+	writeFileSync(join(path, "f"), "x");
+	const lines = [];
+	const report = createReport({ log: (o) => lines.push(o), notify: async () => assert.fail("no alert") });
+	const item = { path, check: async () => null };
+	const r = await logAct({ act: "remove", item, judged: folderPrint(path), rule: "test-folders", why: "its owner is gone" }, { report, size: async () => 3 * GB });
+	assert.deepEqual(r, { act: "remove", subject: "folder", target: path, rule: "test-folders", why: "its owner is gone", done: true, freedBytes: 3 * GB });
+	assert.equal(existsSync(path), false);
+
+	const proc = { pid: 4242, startKey: "1", rssKb: 512 * 1024, command: "/opt/tool/orphan --serve" };
+	const ended = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: async () => [], kill: () => assert.fail("not signalled") });
+	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", done: false, refused: "its id now belongs to another process, or it is gone" });
+
+	let calls = 0;
+	const procs = async () => (calls++ === 0 ? [{ pid: 4242, startKey: "1" }] : []);
+	const stopped = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: procs, kill: () => {}, sleep: async () => {} });
+	assert.equal(stopped.freedMb, 512);
+	assert.deepEqual(
+		lines.map((l) => [l.act.act, l.act.done]),
+		[
+			["remove", true],
+			["end", false],
+			["end", true],
+		],
+	);
+});
+
+test("day-line: once a day, acts summed by rule and the largest holders no rule matched", async () => {
+	const now = clock();
+	const lines = [];
+	const sizes = async (paths) => new Map(paths.map((p, i) => [p, (i + 1) * GB]));
+	const report = createReport({ log: (o) => lines.push(o), now, sizes });
+	report.act({ act: "remove", rule: "a", done: true, freedBytes: GB });
+	report.act({ act: "remove", rule: "a", done: true, freedBytes: 2 * GB });
+	report.act({ act: "end", rule: "b", done: true, freedMb: 300 });
+	report.act({ act: "remove", rule: "a", done: false, refused: "it changed" });
+	report.sawSlow({ kept: [], unmatched: Array.from({ length: 7 }, (_, i) => ({ path: `/t/f${i}`, rule: "no-rule-folder" })) });
+	report.sawFast({ kept: [], unmatched: [procHolder({ pid: 1, rssKb: 1024, command: "/bin/small" }, "no-rule-process"), procHolder({ pid: 2, rssKb: 900 * 1024, command: "/bin/big" }, "no-rule-process")] });
+	assert.equal(report.tick({ diskLow: false, hot: false }), null);
+	now.add(REPORT_MARKS.dayMs);
+	await report.tick({ diskLow: false, hot: false });
+	const day = lines.find((l) => l.day).day;
+	assert.deepEqual(day.acts, { a: { count: 2, freedBytes: 3 * GB, freedMb: 0 }, b: { count: 1, freedBytes: 0, freedMb: 300 } });
+	assert.deepEqual(
+		day.unmatched.folders.map((f) => f.path),
+		["/t/f6", "/t/f5", "/t/f4", "/t/f3", "/t/f2"],
+	);
+	assert.deepEqual(day.unmatched.processes, [
+		{ pid: 2, name: "big", rssMb: 900 },
+		{ pid: 1, name: "small", rssMb: 1 },
+	]);
+	// The next day starts empty.
+	now.add(REPORT_MARKS.dayMs);
+	await report.tick({ diskLow: false, hot: false });
+	assert.deepEqual(lines.filter((l) => l.day)[1].day.acts, {});
+});
+
+test("stays-alert: one alert names the 5 biggest holders kept and why, only once a state stays, at most once an hour", async () => {
+	const now = clock();
+	const sent = [];
+	const sizes = async (paths) => new Map(paths.map((p, i) => [p, (i + 1) * GB]));
+	const report = createReport({ now, sizes, notify: async (n) => sent.push(n) });
+	report.sawSlow({ kept: Array.from({ length: 6 }, (_, i) => ({ path: `/t/k${i}`, rule: "r", why: `reason ${i}` })), unmatched: [] });
+	report.sawFast({ kept: [procHolder({ pid: 9, rssKb: 2048 * 1024, command: "/bin/hog" }, "r", "its owner is alive")], unmatched: [] });
+	const step = async (ms, state) => {
+		now.add(ms);
+		await report.tick(state);
+	};
+	// A short low spell: no alert.
+	await step(0, { diskLow: true, hot: false });
+	await step(5 * MIN, { diskLow: true, hot: false });
+	await step(1000, { diskLow: false, hot: false });
+	assert.equal(sent.length, 0);
+	// Low for the stays mark: one alert with the 5 biggest kept and why.
+	await step(1000, { diskLow: true, hot: false });
+	await step(REPORT_MARKS.staysMs, { diskLow: true, hot: false });
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0].body, "Free disk stays low. Biggest kept: /t/k5 6.0 GB: reason 5; /t/k4 5.0 GB: reason 4; /t/k3 4.0 GB: reason 3; /t/k2 3.0 GB: reason 2; /t/k1 2.0 GB: reason 1");
+	// Still low, and heat stays too: nothing more inside the hour.
+	await step(1000, { diskLow: true, hot: true });
+	await step(30 * MIN, { diskLow: true, hot: true });
+	assert.equal(sent.length, 1);
+	// An hour after the last: one alert for both.
+	await step(30 * MIN, { diskLow: true, hot: true });
+	assert.equal(sent.length, 2);
+	assert.match(sent[1].body, /^Free disk stays low and the Mac stays hot\. .*hog \(9\) 2048 MB: its owner is alive$/);
+});
+
+test("sizes: one listing per parent folder, never one per path", async () => {
+	const asked = [];
+	const childSizes = async (dir) => {
+		asked.push(dir);
+		return [
+			{ path: dir, bytes: 99 },
+			{ path: `${dir}/a`, bytes: 1 },
+			{ path: `${dir}/b`, bytes: 2 },
+		];
+	};
+	const sizes = await sizesOf(["/x/a", "/x/b", "/y/a"], { childSizes });
+	assert.deepEqual(asked, ["/x", "/y"]);
+	assert.deepEqual([...sizes], [["/x/a", 1], ["/x/b", 2], ["/y/a", 1]]);
+});
+
+test("no-alert-on-skip: a held lock and a missing probe are log lines, never an alert", async () => {
+	const notify = async () => assert.fail("an expected skip alerted");
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const canary = { halted: () => false, tick: () => false, finder: async () => [], afterRun: async () => {}, stop() {} };
+	const saved = process.env.SWARMJANITOR_PROBE;
+	try {
+		// A held lock: another live engine holds it.
+		const held = mkdtempSync(join(tmpdir(), "held-"));
+		assert.equal(takeLock(held, process.ppid), true);
+		const lines = [];
+		assert.equal(await runDaemon({ dir: held, log: (o) => lines.push(o), notify, guards, canary }), 0);
+		assert.equal(lines[0].exit, "already running");
+		// A missing tool: no probe.
+		const dir = mkdtempSync(join(tmpdir(), "no-probe-"));
+		process.env.SWARMJANITOR_PROBE = join(dir, "none");
+		const seen = [];
+		const running = runDaemon({ dir, log: (o) => seen.push(o), notify, guards, canary });
+		while (!seen.some((l) => l.start)) await new Promise((r) => setTimeout(r, 20));
+		process.emit("SIGTERM");
+		assert.equal(await running, 0);
+		assert.ok(seen.some((l) => /no swarmjanitor-probe/.test(l.warn ?? "")));
+	} finally {
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+});

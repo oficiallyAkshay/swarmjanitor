@@ -8,9 +8,11 @@
  *                   which asks again whether its work is saved by its kind (src/judge.mjs workSaved), still lets it go.
  *
  * `createActs()` gives the one queue every act goes through: the next act starts only when the last one has ended.
+ * `logAct()` runs one act and logs it (src/report.mjs): what, why, and the space or memory it freed.
  */
 
 import { lstatSync } from "node:fs";
+import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 import { samePid } from "./proc.mjs";
 
@@ -91,4 +93,26 @@ export async function removeFolder(item, judged, { remove = platform.removeTree 
 	if (folderPrint(item.path) !== before) return { removed: false, why: "it changed while it was checked" };
 	await remove(item.path);
 	return { removed: true };
+}
+
+/**
+ * Runs one act and gives its record to `report.act`: `{ act, subject, target, rule, why, done }`, with `freedBytes`
+ * (a folder's listed size just before it went) or `freedMb` (a process's resident memory), or `refused` (why it did
+ * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder) or `{ act: "end", proc }` for a
+ * process (endProcess), with its `rule` and `why`. Gives the record.
+ */
+export async function logAct(entry, { report, size = platform.duBytes, ...opts }) {
+	const { act, rule, why } = entry;
+	let record;
+	if (act === "remove") {
+		const bytes = await size(entry.item.path);
+		const r = await removeFolder(entry.item, entry.judged, opts);
+		record = { act, subject: "folder", target: entry.item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: bytes } : { refused: r.why }) };
+	} else if (act === "end") {
+		const { proc } = entry;
+		const r = await endProcess(proc, opts);
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, done: Boolean(r.ended), ...(r.ended ? { freedMb: Math.round((proc.rssKb ?? 0) / 1024) } : { refused: r.why }) };
+	} else throw new Error(`no act ${act}`);
+	report.act(record);
+	return record;
 }

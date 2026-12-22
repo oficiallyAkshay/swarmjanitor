@@ -3,6 +3,8 @@
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
 // once that process has exited; `resume` lifts the stop a lost canary put on removals. `report --before [--from <date>]
 // [--to <date>]` prints Virama and Trash Panda's numbers for a 7-day window from their logs (src/before.mjs).
+// `explain <pid or folder>` prints its rule, owner, verdict and why; `preview` lists what a run would do and does
+// nothing (src/explain.mjs).
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -34,6 +36,19 @@ if (no) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
 	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+} else if (command === "explain" || command === "preview") {
+	const { engineView, explainFolder, explainProcess, formatExplain, formatPreview, preview } = await import("../src/explain.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const [what] = args;
+	if (command === "explain" && !what) {
+		process.stderr.write("swarmjanitor: explain needs a process id or a folder\n");
+		process.exitCode = 64;
+	} else {
+		const { processLook, ...parts } = await engineView(platform.settingsDir());
+		if (command === "preview") process.stdout.write(formatPreview(await preview(parts.view, { ...parts, processLook })));
+		else if (/^\d+$/.test(what)) process.stdout.write(formatExplain(await explainProcess(Number(what), { ...parts, look: processLook })));
+		else process.stdout.write(formatExplain(await explainFolder(what, parts)));
+	}
 } else if (command === "resume") {
 	const { resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");

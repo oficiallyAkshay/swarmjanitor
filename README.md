@@ -142,6 +142,22 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **Remove a folder:** only while it is the folder that was judged (the same inode and times), and only when the
   judge, asked again just before, still lets it go, its saved work checked by its kind (question 4).
 
+## Why, and what a run would do
+
+- **`swarmjanitor explain <process id or folder>`** prints the item's rule (or `no-rule-folder`, `no-rule-process`),
+  its owner, its verdict (`clearable`, `pause`, `backstop`, `kept`, `never`, or `not a candidate`) and why, with the
+  number of the judge's question that kept it. It asks the same rules, judge and settings the loops ask.
+- **`swarmjanitor preview`** lists every act one run of both loops would make (act, item, rule, why) and does nothing.
+- **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
+  "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went; a process's memory
+  is its resident size (`src/act.mjs` `logAct`).
+- **Day line, once a day:** `{"day":{"from","to","acts","unmatched"}}`: the acts summed by rule (count, space and
+  memory freed), and the 5 largest folders and processes no rule matched, so new rules get written.
+- **One alert:** when free disk stays under the low mark or the Mac stays hot for 10 minutes, one notification names
+  the 5 biggest holders kept and why, at most one an hour (`src/report.mjs`).
+- **Alerts are for real failures only:** that alert and a lost canary. An expected skip (the lock held by another
+  engine, no probe, a tool that is missing, an item kept) is a log line and never an alert.
+
 ## The old tools' numbers
 
 `swarmjanitor report --before` prints what Virama and Trash Panda did in 7 days, from their logs under the home folder:

@@ -251,9 +251,9 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
  * (`cpuHot`, `memHot`, `protected`, `tcpOf`). Gives `{ [rule]: { candidates, pids, goes: [{ ...proc, act, remove |
  * pause }] } }` (`pids`: every candidate's); a rule whose find throws is named in the log and left out. The processes
  * of this user that no rule found are judged as `no-rule-process`: one whose owner is gone is only named (`act`
- * "name"), never ended.
+ * "name"), never ended. `onSeen(proc, verdict, kind)` gets every candidate's verdict.
  */
-export async function processPass(view, { processes, ctx = {}, look = {}, log = () => {} }) {
+export async function processPass(view, { processes, ctx = {}, look = {}, log = () => {}, onSeen = () => {} }) {
 	const out = {};
 	if (!Array.isArray(processes)) return out;
 	const seen = { ...ctx.look, ...look, procs: processes };
@@ -262,6 +262,7 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 		const goes = [];
 		for (const p of list) {
 			const v = await judge(kind, { ...p, look: seen, now: Date.now() });
+			onSeen(p, v, kind);
 			if (v.keep === undefined) goes.push({ ...p, act: v.act, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
 		}
 		return { candidates: list.length, pids: list.map((p) => p.pid), goes };
