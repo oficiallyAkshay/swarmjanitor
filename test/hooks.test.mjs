@@ -108,11 +108,10 @@ test("hooks: a reading is not delayed by a script", async () => {
 	const lines = [];
 	const observe = createHooks({ settings: fixed({ onCPUHot: ["sh", "-c", "sleep 5"] }, 1), log: (l) => lines.push(l), getuid: () => 501 });
 	observe({ cpuHot: false, memHot: false });
-	const t0 = performance.now();
 	observe({ cpuHot: true, memHot: false });
-	const took = performance.now() - t0;
-	assert.ok(took < 1000, `the reading took ${took} ms`);
+	// The reading returned before the script ended: a clock bound fails on a busy CI runner, where one spawn took 1.5 s.
 	assert.ok(lines.some((l) => l.script.event === "cpu-hot" && l.script.result === "started"));
+	assert.ok(!lines.some((l) => l.script.result?.startsWith?.("ended")), JSON.stringify(lines));
 	await waitFor(() => lines.some((l) => l.script.result === "ended at 1 s"));
 });
 

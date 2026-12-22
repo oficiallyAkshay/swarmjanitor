@@ -45,9 +45,10 @@ so merges in a row never cut every walk.
   Its verdict, `hot` while memory pressure is at warn or critical or CPU stays over 80 percent for 1 minute, else `cool`,
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
-- **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends (at
-  most once in 10 minutes: a session that ends sooner after a walk began waits for those 10 minutes); a session that
-  ends while a walk runs joins that walk. High CPU never starts it. Open files are read only for
+- **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
+  session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
+  minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
+  back to back. High CPU never starts it. Open files are read only for
   candidates, and once more for what may go, so a folder whose file was opened during the walk
   is kept; a kept verdict holds until its item changes. What may go is removed as the walk goes: at the end of each
   rule, and within a rule every 1,000 folders, each batch against its own second open-file list. A walk that is cut
@@ -67,8 +68,10 @@ so merges in a row never cut every walk.
   10 minutes have passed since it began. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
-- **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last hour line,
-  kept in `self-peak.json` across a restart, so a restart cannot hide a peak.
+- **Self line, every minute:** its own resident memory, heap and CPU over that minute (`cpuPct`), its CPU average
+  since the engine started (`avgPct`, CPU time over uptime) and over the last hour (`hourPct`), each a percent of one
+  core, and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
+  hide a peak.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
   is collected once it is 20 percent over what is in use (`--heap-growing-percent=20`: macOS still counts the pages a
@@ -118,8 +121,11 @@ so merges in a row never cut every walk.
   disk held through a day.
 - **Canary self-test, every hour, across restarts (the last plant is kept in `cache.json`):** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
   work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
-  The slow loop runs at once with the two folders among its candidates; a plant made while a walk runs waits for its
-  own walk after that one, logged with reason `canary`. After that run one canary line goes to the
+  The slow loop runs at once on the two folders alone, through the same open-file and keep checks, with a cache of
+  its own: the real folders' verdicts and the status file stay as the last real walk left them, and the canary walk
+  moves neither walk clock, so a restart on new code costs a second, not a full walk. On a first start (no walk on
+  record yet) the canary walk is a full walk, the canaries first, and counts as the first walk. A plant made while a walk runs
+  waits for its own walk after that one, logged with reason `canary`. After that run one canary line goes to the
   log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a
   notification and writes `~/.swarmjanitor/halt`: no act runs in either loop (only a resume of paused or slowed work)
   and nothing is planted until a person looks and runs `swarmjanitor resume`, or until the engine starts on a commit

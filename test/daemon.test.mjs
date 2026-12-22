@@ -205,6 +205,38 @@ test("canary-after-plant: a canary planted while a walk runs is judged only by a
 	assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [] });
 });
 
+test("canary-alone: the canary walk judges the canaries alone, and the real folders' cached verdicts and status stay", async () => {
+	const saved = process.env.SWARMJANITOR_PROBE;
+	const dir = mkdtempSync(join(tmpdir(), "canary-alone-"));
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	// The last real walk began a minute ago and kept one folder: a restart on new code runs only the canary walk.
+	const cache = openCache(dir);
+	cache.data.verdicts["/nowhere/kept-folder"] = { print: "1:2:3", keep: "a git checkout with no remote", question: 4, at: 1 };
+	cache.data.walkedAt = Date.now() - 60_000;
+	cache.save();
+	writeFileSync(statusFile(dir), '{"at":"2026-01-01T00:00:00.000Z","rows":[]}\n');
+	const rulesDir = mkdtempSync(join(tmpdir(), "rules-"));
+	globalThis.canaryAloneFinds = 0;
+	writeFileSync(join(rulesDir, "counted.mjs"), `export default { name: "counted", about: "a rule that counts its finds", subject: "folder", owner: "session", rebuildable: false, act: "remove", on: true, marks: {}, async find() { globalThis.canaryAloneFinds++; return []; }, idle: () => null };\n`);
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const lines = [];
+	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
+	try {
+		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "canary"));
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [] });
+	const walk = lines.find((o) => o.loop === "slow" && o.reason === "canary");
+	assert.equal(globalThis.canaryAloneFinds, 0, "no real rule found anything for the canary walk");
+	assert.equal(walk.candidates, 2, JSON.stringify(walk));
+	assert.ok(openCache(dir).data.verdicts["/nowhere/kept-folder"], "the real folder's kept verdict is still cached");
+	assert.equal(JSON.parse(readFileSync(statusFile(dir), "utf8")).at, "2026-01-01T00:00:00.000Z");
+});
+
 test("canary-daemon: the plant runs the slow loop at once and one canary line follows; a halt pauses the slow loop", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
@@ -227,14 +259,9 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 		assert.ok(lines.some((o) => o.loop === "slow" && o.reason === "canary"), JSON.stringify(lines));
 		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [] });
 		assert.equal(existsSync(join(dir, "canary")), false);
-		// The walk wrote the status file for the Mac app, and the canary's folders are no one's row.
-		const status = JSON.parse(readFileSync(statusFile(dir), "utf8"));
-		assert.ok(Array.isArray(status.rows) && !Number.isNaN(Date.parse(status.at)), JSON.stringify(status));
-		assert.ok(!JSON.stringify(status.rows).includes(join(dir, "canary")));
-
-		// A restart within the hour remembers the plant and the walk: it plants no canary and starts no walk for them.
+		// A restart within the hour remembers the plant: it plants no canary and starts no canary walk.
 		const again = await run(null, (l) => l.some((o) => o.loop === "fast"), dir);
-		assert.deepEqual(again.lines.filter((o) => o.canary || o.loop === "slow"), []);
+		assert.deepEqual(again.lines.filter((o) => o.canary || (o.loop === "slow" && o.reason === "canary")), []);
 
 		const halted = () => {
 			let once = true;
@@ -454,12 +481,12 @@ test("owners-in-look: the slow loop reads session owners, so a finished headless
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const saved = process.env.SWARMJANITOR_PROBE;
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
-	const run = async () => {
+	const run = async (marks) => {
 		const lines = [];
-		const running = runDaemon({ dir, rulesDir, log: (o) => lines.push(o), guards });
+		const running = runDaemon({ dir, rulesDir, marks, log: (o) => lines.push(o), guards });
 		try {
-			// The slow line is written once the walk and its removals are done.
-			await waitFor(() => lines.some((o) => o.loop === "slow" || o.stop));
+			// The slow line is written once the walk and its removals are done; a canary walk judges only the canaries.
+			await waitFor(() => lines.some((o) => (o.loop === "slow" && o.reason !== "canary") || o.stop));
 		} finally {
 			process.emit("SIGTERM");
 			await running;
@@ -467,10 +494,10 @@ test("owners-in-look: the slow loop reads session owners, so a finished headless
 		return lines;
 	};
 	try {
-		// The session runs: the canary's first plant starts a walk, which keeps the folder by its owner's answer.
+		// The session runs: a walk at start (every disk is under a 100 percent mark) keeps the folder by its owner's answer.
 		session(process.pid);
-		const live = await run();
-		const slow = live.find((o) => o.loop === "slow");
+		const live = await run({ ...MARKS, diskLowPct: 100 });
+		const slow = live.find((o) => o.loop === "slow" && o.reason !== "canary");
 		assert.ok(slow, JSON.stringify(live));
 		assert.equal(slow.owners?.headless?.running, 1, JSON.stringify(slow));
 		assert.ok(!live.some((o) => o.owners === "unreadable"), JSON.stringify(live));
@@ -481,7 +508,8 @@ test("owners-in-look: the slow loop reads session owners, so a finished headless
 		const gone = 2 ** 22 + 7;
 		session(gone);
 		noteSessionEnd(dir, gone);
-		const over = await run();
+		// The walk at start began moments ago: no wait between walks here.
+		const over = await run({ ...MARKS, diskLowPct: 0, sessionWalkGapMs: 0 });
 		const removed = over.find((o) => o.act?.act === "remove" && o.act.done);
 		assert.deepEqual([removed?.act.target, removed?.act.rule], [real, "session-scratch"], JSON.stringify(over));
 		assert.equal(existsSync(real), false);
@@ -545,7 +573,8 @@ test("canary-new-code: an engine on a commit not yet self-tested runs the canary
 	const run = async (commit, done) => {
 		const lines = [];
 		process.env.SWARMJANITOR_PROBE = join(dir, "none");
-		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards, commit });
+		// No disk mark: a canary walk records no walk, so a host disk under 20 percent free would start a disk-low walk.
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards, commit });
 		try {
 			await waitFor(() => done(lines));
 		} finally {

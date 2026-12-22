@@ -193,13 +193,13 @@ test("engine-session-gap: sessions that end within 10 minutes of a walk's start 
 	assert.deepEqual(runs, ["session-end", "session-end"]);
 	await tick(4 * 60);
 	assert.deepEqual(runs, ["session-end", "session-end"]);
-	// A walk for another reason sees the sessions that ended before it began: none waits after it.
+	// A canary walk judges only the canaries: a session that ended before it still gets the real walk, once the 10 minutes pass.
 	ended = [4];
 	await tick();
 	engine.runSlow("canary");
 	await engine.settled();
 	await tick(15 * 60);
-	assert.deepEqual(runs, ["session-end", "session-end", "canary", "every-15min"]);
+	assert.deepEqual(runs, ["session-end", "session-end", "canary", "session-end"]);
 });
 
 test("engine-canary-own-run: a canary asked for while a walk runs gets its own walk after it, under reason canary", async () => {
@@ -227,6 +227,89 @@ test("engine-canary-own-run: a canary asked for while a walk runs gets its own w
 	release();
 	await engine.settled();
 	assert.deepEqual(runs, ["session-end", "canary"]);
+});
+
+test("engine-session-join: session ends during a long walk join it, and the next session end waits 10 minutes from its end", async () => {
+	let t = 0;
+	let release = null;
+	const runs = [];
+	let ended = [];
+	const engine = createEngine({
+		now: () => t,
+		sample: () => cool,
+		processes: async () => [],
+		endedSessions: () => ended.splice(0),
+		onSlow: ({ reason }) => {
+			runs.push(`${t / 60_000}m:${reason}`);
+			return new Promise((r) => (release = r));
+		},
+	});
+	const tick = async (seconds) => {
+		for (let i = 0; i < seconds; i++) {
+			t += 1000;
+			engine.tick();
+			await new Promise(setImmediate);
+		}
+	};
+	ended = [1];
+	await tick(1);
+	// The walk runs 11 minutes; a session ends each minute of it.
+	for (let m = 0; m < 11; m++) {
+		ended = [100 + m];
+		await tick(60);
+	}
+	release();
+	release = null;
+	await new Promise(setImmediate);
+	// None of the 11 starts a walk of its own when the walk ends: they were in it.
+	await tick(60);
+	assert.deepEqual(runs, ["0.016666666666666666m:session-end"]);
+	// A session that ends after the walk ended waits 10 minutes from that end, not from its start.
+	ended = [200];
+	await tick(8 * 60);
+	assert.deepEqual(runs, ["0.016666666666666666m:session-end"]);
+	await tick(60);
+	assert.equal(runs.length, 2, JSON.stringify(runs));
+	assert.match(runs[1], /m:session-end$/);
+	release?.();
+});
+
+test("engine-canary-clocks: a canary walk moves no walk clock, and a session that ends during it gets a walk after it", async () => {
+	let t = 0;
+	let release = null;
+	const runs = [];
+	let ended = [];
+	const engine = createEngine({
+		now: () => t,
+		sample: () => cool,
+		processes: async () => [],
+		endedSessions: () => ended.splice(0),
+		onSlow: ({ reason }) => {
+			runs.push(reason);
+			return reason === "canary" ? new Promise((r) => (release = r)) : Promise.resolve();
+		},
+	});
+	// A walk at 0, then a canary walk 11 minutes later; a session ends while the canary walk runs.
+	ended = [1];
+	engine.tick();
+	await engine.settled();
+	t = 11 * 60_000;
+	engine.runSlow("canary");
+	ended = [2];
+	t += 1000;
+	engine.tick();
+	assert.deepEqual(runs, ["session-end", "canary"]);
+	release();
+	await engine.settled();
+	t += 1000;
+	engine.tick();
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end", "canary", "session-end"]);
+	// The 15-minute walk counts from the last real walk (11 minutes in), not from the canary's.
+	t = 11 * 60_000 + 2000 + 15 * 60_000;
+	engine.tick();
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end", "canary", "session-end", "every-15min"]);
 });
 
 test("engine-stopped: after a stop no loop starts, and a slow loop waiting to run again is dropped", async () => {
@@ -363,9 +446,29 @@ test("self-sampler: the engine's own resident memory, heap and CPU since the las
 	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576 }), cpuUsage: () => cpu, now: () => t });
 	cpu = { user: 300_000, system: 300_000 };
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, cpuPct: 1 });
+	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, cpuPct: 1, avgPct: 1, hourPct: 1 });
 	const live = selfSampler()();
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
+});
+
+test("self-average: the self line gives the CPU average since the start and over the last hour", () => {
+	let us = 0;
+	let t = 0;
+	const read = selfSampler({ memoryUsage: () => ({ rss: 0, heapUsed: 0 }), cpuUsage: () => ({ user: us, system: 0 }), now: () => t });
+	// A walk: 30 s of CPU in the first minute, then 0.3 s a minute for 89 minutes.
+	us = 30e6;
+	t = 60_000;
+	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, cpuPct: 50, avgPct: 50, hourPct: 50 });
+	let line;
+	for (let m = 2; m <= 90; m++) {
+		us += 0.3e6;
+		t = m * 60_000;
+		line = read();
+	}
+	assert.equal(line.cpuPct, 0.5);
+	// Since the start: 56.7 s in 90 minutes. The last hour (minutes 30 to 90): 18 s, the walk no longer in it.
+	assert.equal(line.avgPct, 1.05);
+	assert.equal(line.hourPct, 0.5);
 });
 
 test("self-meter: the self line is Swarm Janitor's own CPU over the window, as a percent of one core", async () => {
@@ -478,4 +581,27 @@ test("engine-start-after-walk: a start within 10 minutes of the last walk walks 
 	engine.tick();
 	await engine.settled();
 	assert.deepEqual(runs, ["session-end"]);
+});
+
+test("engine-first-canary: with no walk known the canary walk is a real walk, and with one known it moves no walk clock", async () => {
+	// A session ends a minute after the canary walk; each run is named with its minute.
+	const walks = async (lastSlowAt) => {
+		let t = 0;
+		const runs = [];
+		let ended = [];
+		const marks = { ...MARKS, sessionWalkGapMs: 10 * 60_000 };
+		const engine = createEngine({ now: () => t, lastSlowAt, marks, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(`${reason}@${t / 60_000}`) });
+		engine.runSlow("canary");
+		await engine.settled();
+		for (t = 1000; t <= 15 * 60_000; t += 1000) {
+			if (t === 60_000) ended = [1];
+			engine.tick();
+			await engine.settled();
+		}
+		return runs;
+	};
+	// A first start: the canary walk was the full walk, so the session end waits 10 minutes after it.
+	assert.deepEqual(await walks(null), ["canary@0", "session-end@10"]);
+	// A walk 10 minutes before the start: the canary walk moves no clock, so the session end walks at once.
+	assert.deepEqual(await walks(-10 * 60_000), ["canary@0", "session-end@1"]);
 });

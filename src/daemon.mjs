@@ -17,8 +17,8 @@
  *
  * Each loop run, verdict change, act and error is one log line (stdout, JSON), and the same lines feed the anonymous
  * counts sent to PostHog when metrics are on (metrics.mjs, docs/telemetry.md).
- * Each hour the canary self-test (canary.mjs) plants its canaries and runs the slow loop at once; after the run it
- * logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
+ * Each hour the canary self-test (canary.mjs) plants its canaries and runs the slow loop at once, on the canaries
+ * alone; after the run it logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
  * The engine names the commit it runs in its start and self lines. A start on a commit the canary has not yet tested
  * (an update, kept in the cache as `testedOn`) runs the self-test at once, halted or not; when every canary survives on
  * the new code the halt is lifted and the canary line says so. At start it also brings the update job's file up to
@@ -402,9 +402,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		};
 		// Low space is read once for the walk: it shortens the backstop, so it is part of the look keeps' print.
 		const seen = { ...(await timed("look", () => look({ processes: listProcesses, dir, cache, settings, log }))), lowSpace: diskMark.pressed() };
+		// A canary walk judges the canaries alone, against a cache of its own: after each restart on new code, a full walk for
+		// them cost 6 to 11 minutes at 30 to 60 percent of a core. The real folders wait for the next real walk, whose verdicts
+		// stay cached. An engine with no walk on record (a first start) has no next real walk soon: its canary walk is a
+		// full walk, the canaries first, as the engine counts it (src/engine.mjs). A halted engine's walk is always the
+		// canaries alone.
+		const alone = judging && (cache.data.walkedAt != null || canary.halted());
+		const canaryFinder = Object.assign(() => canary.finder(), { rule: "canary" });
 		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs).
-		const ctx = { backstopRoots: await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}) };
-		const finders = folderFinders(registry.current(), { ctx, look: () => seen, log });
+		const realFinders = async () =>
+			folderFinders(registry.current(), { ctx: { backstopRoots: await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}) }, look: () => seen, log });
+		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
@@ -468,7 +476,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			relieved.left.push(...(done.left ?? []));
 			return true;
 		};
-		const canaryFinder = Object.assign(() => canary.finder(), { rule: "canary" });
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure.
 		let heldMs = 0;
 		const holdForMemory = async () => {
@@ -478,12 +485,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			while (engine.state.memHot && !stopped) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
 			heldMs += Date.now() - from;
 		};
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders: judging ? [canaryFinder, ...finders] : finders, cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
 		const counts = { ...walked, ...(heldMs ? { heldMs } : {}) };
 		// The walk's own stages: each rule's finding and judging, and the open-file reads. Its `act` is the relief and
 		// saves above, and the canary's run.
 		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open });
 		if (lost) return { ...counts, paused: "canary lost", relief: relieved, stages: staged() };
+		// A canary walk saw no real folder: the status file and the report keep the last real walk's.
+		if (alone) return { ...counts, ...(cut && { stopped: true }), stages: staged() };
 		cache.data.walkedAt = engine.state.lastSlowAt;
 		await save();
 		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
