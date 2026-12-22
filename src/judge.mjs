@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { processOwner } from "./owners/process.mjs";
 import { commitsMissingFromLiveRemote, git } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
@@ -53,7 +54,7 @@ export function beginTally(caps = {}) {
 
 /** A remove verdict past its kind's cap is a keep; a path counts once, however often it is judged. */
 function counted(kind, it, v) {
-	const hk = HISTORY_KIND[kind];
+	const hk = HISTORY_KIND[kind] ?? kind;
 	const seen = (tally.removable[hk] ??= new Set());
 	if (!seen.has(it.path)) {
 		const cap = tally.caps[hk];
@@ -72,8 +73,9 @@ export async function judge(kind, item) {
 	const it = { ...item, found: {}, memo: {} };
 	let name = null;
 	try {
-		if (!Object.hasOwn(KINDS, kind)) return { keep: "no rule judges this kind" };
-		for (const [i, check] of KINDS[kind].entries()) {
+		const checks = Object.hasOwn(KINDS, kind) ? KINDS[kind] : ruleChecks(kind);
+		if (!checks) return { keep: "no rule judges this kind" };
+		for (const [i, check] of checks.entries()) {
 			name = check.name || `${kind} check ${i + 1}`;
 			const v = await check(it);
 			if (typeof v === "string") return { keep: v };
@@ -823,6 +825,48 @@ async function matchesPushedCommit(it) {
 
 const plainCopyGoes = ({ found }) => ({ remove: `a plain copy whose files all match commit ${found.commit.slice(0, 12)} on the remote, unchanged since the last restart or for the idle days, and nothing uses it` });
 
+// ── registered rules ────────────────────────────────────────────────────────
+
+/** A process whose parent is gone, as the process owner reader (src/owners/process.mjs) reads the process list. */
+function parentGone({ pid, look }) {
+	if (!Array.isArray(look?.procs)) return PROCESSES_FAILED;
+	const [answer, why] = [processOwner({ procs: look.procs })({ pid })].flat();
+	if (answer === "yes") return null;
+	return answer === "no" ? why : "the process is no longer in the list";
+}
+
+// How a rule's owner is read (its `owner`): the owner readers, the parent process, or nobody.
+const OWNER_CHECKS = { session: [sessionsReadable, sessionOver], parent: [parentGone], none: [] };
+
+let ruleView = () => null;
+
+/**
+ * The judge runs every registered rule (src/rules.mjs): `view()` gives the registry's current
+ * `{ rules: Map(name -> { rule, on, marks }) }`, read at each judgement, so a switch or mark changed by the user's
+ * file counts at once.
+ */
+export function useRules(view) {
+	ruleView = view ?? (() => null);
+}
+
+/** The checks of the registered rule `kind`, or null when none has that name. */
+function ruleChecks(kind) {
+	const entry = ruleView()?.rules?.get(kind);
+	if (!entry) return null;
+	const { rule, on, marks } = entry;
+	const named = (name, fn) => Object.defineProperty(fn, "name", { value: `${kind} ${name}` });
+	return [
+		named("switch", (it) => {
+			it.marks = marks;
+			return on ? null : "its rule is off";
+		}),
+		...OWNER_CHECKS[rule.owner],
+		...(rule.checks ?? []),
+		named("idle", (it) => rule.idle(it, marks)),
+		() => ({ remove: `rule ${kind}: ${rule.about}, its owner is gone or it is idle`, act: rule.act, rebuildable: rule.rebuildable }),
+	];
+}
+
 // ── which checks each kind needs ────────────────────────────────────────────
 
 const KINDS = {
@@ -839,3 +883,6 @@ const KINDS = {
 	temp: [notAnAppName, entryAge, looseAndFree, checkoutsSaved, stillLooseAfterGit],
 	plainCopy: [plainDir, noGitLink, sessionsReadable, sessionOver, copyNotInUse, ({ path, look }) => unreadableInside(path, look.openPaths), plainIdle, noNestedOrLinkOut, matchesPushedCommit, plainCopyGoes],
 };
+
+/** The kinds the judge holds itself: a rule file may not take one of these names. */
+export const JUDGE_KINDS = Object.keys(KINDS);

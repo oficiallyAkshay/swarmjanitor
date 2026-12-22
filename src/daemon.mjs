@@ -17,6 +17,11 @@
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second.
  *
+ * Both loops run every registered rule (src/rules.mjs, one file each in src/rules/): the fast loop the process rules
+ * on each process list, the slow loop the folder rules' finders. The user's `rules.json` in the settings folder
+ * switches rules and sets marks, read again at each loop when it changed. A rule that does not load is refused and
+ * named in the log, and the engine runs the rest. Nothing acts yet: a loop logs what each rule would do.
+ *
  * Every hour it logs the hour line: its own CPU as a percent of one core over that hour, the engine's, its reaped
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
@@ -27,8 +32,10 @@ import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
 import { createGuards } from "./guards.mjs";
 import { platform } from "./platform/index.mjs";
+import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
+import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile } from "./rules.mjs";
 import { slowPass } from "./slow.mjs";
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
@@ -110,7 +117,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), finders = [], marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), guards = createGuards({ dir, log }) } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = () => ({}), marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), guards = createGuards({ dir, log }) } = {}) {
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
@@ -128,6 +135,10 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 	if (bin) probe = startProbe(bin, { onExit: () => stop(1, "probe ended") });
 	else log({ warn: "no swarmjanitor-probe: memory pressure and the process list are unknown" });
 
+	const registry = createRegistry({ dir: rulesDir, settings: rulesFile(dir), taken: JUDGE_KINDS, log });
+	await registry.load();
+	useRules(() => registry.current());
+
 	const cpu = cpuSampler();
 	const cache = openCache(dir);
 	const engine = createEngine({
@@ -135,14 +146,19 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 		processes: () => probe?.processes() ?? Promise.resolve(null),
 		endedSessions: () => endedSessions(dir),
 		onFast: async ({ processes }) => {
-			log({ loop: "fast", processes: processes?.length ?? null });
+			const rules = await processPass(registry.current(), { processes, log });
+			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
+			log({ loop: "fast", processes: processes?.length ?? null, rules: would });
 		},
 		onSlow: async () => {
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
+			const finders = folderFinders(registry.current(), { look, log });
 			const { goes, ...counts } = await slowPass({ finders, cache });
 			cache.save();
-			log({ loop: "slow", ...counts, goes: goes.length });
+			const byRule = {};
+			for (const g of goes) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
+			log({ loop: "slow", ...counts, goes: goes.length, rules: byRule });
 		},
 		onVerdict: (verdict) => writeVerdict(dir, verdict),
 		marks,

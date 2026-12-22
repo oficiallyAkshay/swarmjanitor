@@ -41,6 +41,24 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
 A record that vanished is never taken as over. A reader that cannot read its records keeps everything it would decide.
 A thing no reader knows goes only once it is unchanged since the last restart or for `idleDays` days (7).
 
+## Rules
+
+Each rule is one file in `src/rules/`, and both loops run every one: the fast loop the process rules on each
+process list, the slow loop the folder rules. A rule describes a kind by its shape and ownership, never by a list of
+names. It says what it finds (`find`), how its owner is read (`owner`: the session readers, the parent process, or
+none), when it counts as idle (`idle`), whether it can be rebuilt, what to do (`remove`, `end`, `pause` or `name`),
+its default marks and its default switch. The contract is at the top of `src/rules.mjs`. Adding a rule for everyone
+is one pull request with the rule file and its tests; the engine does not change.
+
+`~/.swarmjanitor/rules.json` switches rules and sets their marks, and is read again whenever it changes:
+
+```json
+{ "orphan-headless-browser": { "on": false, "marks": { "graceMinutes": 10 } } }
+```
+
+A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
+the log; the engine runs the rest. For now a loop logs what each rule would do; it acts on nothing yet.
+
 ## The old tools' numbers
 
 `swarmjanitor report --before` prints what Virama and Trash Panda did in 7 days, from their logs under the home folder:
