@@ -35,6 +35,7 @@ export const MARKS = {
 	selfEveryMs: 60_000,
 	codeEveryMs: 60_000,
 	selfMaxMb: 150,
+	selfGcGrowMb: 20,
 	selfHourMs: 60 * 60_000,
 	selfMaxPct: 1,
 	stopWaitMs: 10_000,
@@ -46,10 +47,10 @@ const MB = 1048576;
  * The node options the engine runs with (`swarmjanitor run` starts itself again in place with them). A 1 MB young
  * generation keeps the memory a walk of 70,000 folders churns through from piling up: its peak falls by about 35 MB.
  * The heap may grow to 20 percent over what is in use before it is collected: by default it grows to a few times that,
- * and macOS still counts the pages a collection frees as resident. A walk of 47,000 candidates then peaks at 100 MB
- * of resident memory in place of 137 to 155.
+ * and macOS still counts the pages a collection frees as resident. `--expose-gc` lets the engine's watch also collect
+ * the garbage a walk leaves once the heap has grown 20 MB past its last collection (selfWatch).
  */
-export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20"];
+export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20", "--expose-gc"];
 
 /**
  * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`
@@ -118,17 +119,39 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 
 /**
  * The engine's watch on itself, ticked once a second: reads its resident memory (`rssMb()`, one system call) each
- * tick, logs one self line a minute (`line()` plus the peak since the last line, so a short slow-loop walk shows),
- * with the commit the engine runs when `commit` is given, and calls `onOver` once when memory goes over `selfMaxMb`.
+ * tick, logs one self line a minute (`line()` plus the peak since the last hourly check, so a short slow-loop walk
+ * shows), with the commit the engine runs when `commit` is given, and calls `onOver` once when memory goes over
+ * `selfMaxMb`. `held` keeps the peak across a restart (`load()` gives `{ peakMb, since }` or null, `save()` takes it
+ * at each new peak): a restart cannot hide a peak. `hour()` starts the next window, at the hour line.
+ * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,
+ * `collect()` (node's gc, with `--expose-gc`) runs, so the garbage of a walk never lifts the resident memory.
  */
-export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit }) {
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, heapMb = () => process.memoryUsage().heapUsed / MB, collect = globalThis.gc }) {
 	let lastAt = -Infinity;
+	let since = now();
 	let peak = 0;
+	try {
+		const kept = held?.load();
+		if (Number.isFinite(kept?.peakMb) && Number.isFinite(kept?.since) && since - kept.since < marks.selfHourMs) ({ peakMb: peak, since } = kept);
+	} catch {}
 	let over = false;
+	let live = collect ? heapMb() : 0;
+	const save = () => {
+		try {
+			held?.save({ peakMb: peak, since });
+		} catch {}
+	};
 	return {
 		tick() {
+			if (collect && heapMb() > live + (marks.selfGcGrowMb ?? MARKS.selfGcGrowMb)) {
+				collect();
+				live = heapMb();
+			}
 			const mb = Math.round(rssMb());
-			peak = Math.max(peak, mb);
+			if (mb > peak) {
+				peak = mb;
+				save();
+			}
 			if (mb > marks.selfMaxMb && !over) {
 				over = true;
 				onOver(mb);
@@ -137,7 +160,11 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 			if (t - lastAt < marks.selfEveryMs) return;
 			lastAt = t;
 			log({ self: { ...line(), peakMb: peak, ...(commit !== undefined && { commit }) } });
-			peak = 0;
+		},
+		hour() {
+			since = now();
+			peak = Math.round(rssMb());
+			save();
 		},
 	};
 }

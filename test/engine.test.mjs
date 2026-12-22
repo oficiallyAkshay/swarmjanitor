@@ -290,6 +290,58 @@ test("self-line: one self line a minute with the engine's own memory and CPU, an
 	assert.deepEqual(lines[1], { self: { rssMb: 60, heapMb: 9, cpuPct: 0.4, peakMb: 140 } });
 });
 
+test("self-peak-kept: the self line's peak is the highest since the last hour line, kept across a restart", () => {
+	let t = 0;
+	let rss = 60;
+	let kept = null;
+	const held = { load: () => kept, save: (o) => (kept = o) };
+	const lines = [];
+	const start = () => selfWatch({ now: () => t, rssMb: () => rss, line: () => ({ rssMb: rss }), log: (o) => lines.push(o.self), held });
+	let watch = start();
+	watch.tick();
+	t += 1000;
+	rss = 148;
+	watch.tick();
+	// The engine stops and starts again: the new one reads the peak the last one held.
+	rss = 60;
+	t += 60_000;
+	watch = start();
+	watch.tick();
+	assert.deepEqual(lines.at(-1), { rssMb: 60, peakMb: 148 });
+	t += 60_000;
+	watch.tick();
+	assert.deepEqual(lines.at(-1), { rssMb: 60, peakMb: 148 }, "a later line still names the peak");
+	// The hour line starts the next window.
+	watch.hour();
+	t += 60_000;
+	watch.tick();
+	assert.deepEqual(lines.at(-1), { rssMb: 60, peakMb: 60 });
+	// A peak held from over an hour ago is not this window's.
+	kept = { peakMb: 149, since: t - MARKS.selfHourMs };
+	start().tick();
+	assert.deepEqual(lines.at(-1), { rssMb: 60, peakMb: 60 });
+});
+
+test("self-gc: the watch collects the heap once it is 20 MB over what the last collection left", () => {
+	let heap = 30;
+	let collected = 0;
+	const watch = selfWatch({ now: () => 0, rssMb: () => 90, line: () => ({}), heapMb: () => heap, collect: () => ((collected += 1), (heap = 34)) });
+	heap = 50;
+	watch.tick();
+	assert.equal(collected, 0);
+	heap = 51;
+	watch.tick();
+	assert.equal(collected, 1);
+	// The next mark is 20 MB over what that collection left (34 MB).
+	heap = 54;
+	watch.tick();
+	assert.equal(collected, 1);
+	heap = 55;
+	watch.tick();
+	assert.equal(collected, 2);
+	assert.equal(MARKS.selfGcGrowMb, 20);
+});
+
 test("self-cap: memory over 150 MB stops the engine once, so launchd starts it again fresh", () => {
 	let rss = 149;
 	const over = [];

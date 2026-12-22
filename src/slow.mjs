@@ -26,6 +26,9 @@ import { holdsAny } from "./platform/index.mjs";
 const HELD = "a process has a file open inside";
 const OPEN_UNKNOWN = "the open-file list could not be read";
 
+// The most items that may go a walk with `onRule` holds before it hands them over.
+export const GOING_MAX = 1000;
+
 // The longest stretch the walk runs without giving the event loop back.
 const SLICE_MS = 50;
 
@@ -145,7 +148,8 @@ const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof
  * `check()` the rule's own keep reason or null, or the judge's whole verdict (`{ keep?, question?, agent?, session? }`).
  * Each item is judged as it comes and then let go, so a walk holds one item at a time, never the whole list; the open
  * files are read once, at the first item the cache does not keep, and once more at the end of the walk when any item may
- * go: an item open in that second list, or with no second list, is kept. Gives the items that may go, and counts for the log.
+ * go: an item open in that second list, or with no second list, is kept. Gives the items that may go (none with
+ * `onRule`, which gets them rule by rule), and counts for the log.
  * `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go); the
  * verdict of an item that may go comes after the second list.
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
@@ -178,7 +182,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			sure.push(item);
 		}
 		going = [];
-		goes.push(...sure);
+		// With `onRule` each rule's finds are handed over and let go: a walk that frees 40,000 folders holds none of them.
+		if (!onRule) goes.push(...sure);
 		return sure;
 	};
 	for (const [n, find] of finders.entries()) {
@@ -229,10 +234,16 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			else if (keep && !error && !transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
 			if (keep) onSeen(item, verdict);
 			else going.push([item, verdict]);
+			// A rule that lets thousands go hands them over a thousand at a time, after their own second open-file list:
+			// held to the rule's end, 40,000 of them would lift the engine past its memory mark.
+			if (onRule && going.length >= GOING_MAX) {
+				const sure = await settle();
+				if (sure === false || (await onRule(sure, n, counts)) === false) return { goes: [], ...counts, stopped: true };
+			}
 		}
-		// With `onRule`, what may go is acted on as soon as its rule is judged: a walk of minutes, or one cut short, still
-		// frees what it has found. `false` from it ends the walk. It also gets the walk's counts so far: no cached verdict
-		// changed while `checked` stayed the same.
+		// With `onRule`, what may go is acted on as soon as its rule is judged (and each GOING_MAX of it): a walk of minutes,
+		// or one cut short, still frees what it has found. `false` from it ends the walk. It also gets the walk's counts so
+		// far: no cached verdict changed while `checked` stayed the same.
 		if (onRule) {
 			const sure = await settle();
 			if (sure === false || (await onRule(sure, n, counts)) === false) return { goes: [], ...counts, stopped: true };

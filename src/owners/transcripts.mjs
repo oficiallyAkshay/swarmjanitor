@@ -16,9 +16,16 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, stat
 import { join } from "node:path";
 
 const CHUNK = 256 * 1024;
+const SHORT_KEY = Buffer.from("scratchpadDirectory");
 const SHORT_RE = /"scratchpadDirectory":"[^"]*?[/\\]s[/\\]+(\d+)[/\\]+scratchpad"/g;
 // Where a name in a path ends inside JSON, a prompt or a command line.
 const NAME_END = /[/"'\\\s`:;,()<>|*?{}[\]]/;
+
+/**
+ * A copy of `s` that holds no piece of the text it was cut from: a name cut out of a piece of a transcript otherwise
+ * keeps that whole piece in memory for as long as the name is kept (the cache keeps it).
+ */
+const unshared = (s) => Buffer.from(s, "utf8").toString("utf8");
 
 /** The folder name Claude derives from a working directory. */
 export const claudeScratchName = (p) => String(p).replace(/[^a-zA-Z0-9]/g, "-");
@@ -28,11 +35,14 @@ export const claudeScratchName = (p) => String(p).replace(/[^a-zA-Z0-9]/g, "-");
 let shared = null;
 
 /**
- * Calls `onText(text)` with the whole lines of `file` from offset `from`, in
- * pieces; returns the offset after the last whole line, or null when the file
- * could not be read. A line longer than a piece is handed over whole.
+ * Calls `onBytes(bytes)` with the whole lines of `file` from offset `from`, in
+ * pieces, as bytes; returns the offset after the last whole line, or null when the
+ * file could not be read. A line longer than a piece is handed over whole. The
+ * bytes are searched as they are: only what is found is made a string. A walk can
+ * read 100 MB of transcripts, and as strings that much garbage lifts the engine's
+ * memory past its mark before it is collected.
  */
-function readLines(file, from, onText) {
+function readLines(file, from, onBytes) {
 	let fd;
 	let buf = (shared ??= Buffer.allocUnsafe(CHUNK));
 	try {
@@ -53,7 +63,7 @@ function readLines(file, from, onText) {
 				held = end;
 				continue;
 			}
-			onText(buf.toString("utf8", 0, cut + 1));
+			onBytes(buf.subarray(0, cut + 1));
 			buf.copyWithin(0, cut + 1, end);
 			held = end - cut - 1;
 		}
@@ -153,17 +163,19 @@ export function shortScratchesOf(ctx, id, cwds) {
 			const found = new Set(hit.all);
 			let last = hit.own;
 			const marker = `"sessionId":"${id}"`;
-			const at = readLines(file, hit.at, (text) => {
-				let i = text.indexOf("scratchpadDirectory");
+			const at = readLines(file, hit.at, (bytes) => {
+				let i = bytes.indexOf(SHORT_KEY);
 				while (i >= 0) {
-					const start = text.lastIndexOf("\n", i) + 1;
-					const end = text.indexOf("\n", i);
-					const line = text.slice(start, end < 0 ? text.length : end);
+					const start = bytes.lastIndexOf(10, i) + 1;
+					let end = bytes.indexOf(10, i);
+					if (end < 0) end = bytes.length;
+					const line = bytes.toString("utf8", start, end);
 					for (const m of line.matchAll(SHORT_RE)) {
-						found.add(m[1]);
-						if (line.includes(marker)) last = m[1];
+						const n = unshared(m[1]);
+						found.add(n);
+						if (line.includes(marker)) last = n;
 					}
-					i = text.indexOf("scratchpadDirectory", end < 0 ? text.length : end);
+					i = bytes.indexOf(SHORT_KEY, end);
 				}
 			});
 			// A file that could not be read says nothing, and is looked at again.
@@ -179,11 +191,18 @@ export function shortScratchesOf(ctx, id, cwds) {
 /** `root` without the `/private` macOS puts before `/var` and `/tmp`; the shorter form is inside the longer. */
 const shortRoot = (root) => root.replace(/^\/private(?=\/(?:var|tmp)\/)/, "").replace(/\/+$/, "");
 
-/** The names (`depth` levels) that the text names directly under `root`. */
-function namesIn(text, root, depth, into) {
-	const prefix = `${root}/`;
-	for (let i = text.indexOf(prefix); i >= 0; i = text.indexOf(prefix, i + prefix.length)) {
-		let at = i + prefix.length;
+// The bytes NAME_END matches but the slash: a name and the names below it end at the first of them.
+const NAME_STOP = new Uint8Array(128).map((_, c) => (c !== 47 && NAME_END.test(String.fromCharCode(c)) ? 1 : 0));
+
+/** The names (`depth` levels) that the bytes name directly under `root`. */
+function namesIn(bytes, root, depth, into) {
+	const prefix = Buffer.from(`${root}/`);
+	for (let i = bytes.indexOf(prefix); i >= 0; i = bytes.indexOf(prefix, i + prefix.length)) {
+		// Only the bytes up to the first that ends every name are made a string; the names are cut from it as before.
+		let stop = i + prefix.length;
+		while (stop < bytes.length && !(bytes[stop] < 128 && NAME_STOP[bytes[stop]])) stop++;
+		const text = bytes.toString("utf8", i + prefix.length, stop);
+		let at = 0;
 		const parts = [];
 		for (let d = 0; d < depth; d++) {
 			let end = at;
@@ -193,7 +212,7 @@ function namesIn(text, root, depth, into) {
 			if (text[end] !== "/") break;
 			at = end + 1;
 		}
-		if (parts.length) into.add(parts.join("/"));
+		if (parts.length) into.add(unshared(parts.join("/")));
 	}
 }
 
@@ -217,8 +236,8 @@ export function mentionIndex(ctx, roots, skip = () => false) {
 		if (hit.at === size) cache.hit?.("mentions");
 		if (hit.at < size) {
 			const found = new Set(hit.names);
-			const at = readLines(f, hit.at, (text) => {
-				for (const r of roots) namesIn(text, shortRoot(r.dir), r.depth, found);
+			const at = readLines(f, hit.at, (bytes) => {
+				for (const r of roots) namesIn(bytes, shortRoot(r.dir), r.depth, found);
 			});
 			// Unreadable: unknown, so every name counts as taken.
 			hit = at === null ? null : { key, at, names: [...found] };

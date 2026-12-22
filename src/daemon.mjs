@@ -30,7 +30,8 @@
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
  * canary before its hour and walks for no low disk within 15 minutes of the last walk.
  *
- * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
+ * Each minute it logs a self line with its own memory and CPU, and the peak since the last hour line, kept in
+ * `self-peak.json` across a restart. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second. A stop ends a running walk at its next item,
  * and a running measure of the biggest holders too, and no loop starts after it. launchd starts the next engine only once
  * this process has gone, so a stop waits at most 10 seconds for what still runs, names what it left, and exits.
@@ -163,6 +164,9 @@ export async function engineLook({ processes = async () => readProcesses(), dir 
 	if (!owners) log({ owners: "unreadable", reader: answers.unreadable[0], error: answers.error });
 	return { cwds: await platform.liveCwds(), openPaths: [], procs, owners, answers };
 }
+
+/** The longest a walk runs between two saves of the cache. */
+const WALK_SAVE_MS = 60_000;
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
@@ -400,13 +404,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// Each rule's finds are removed as soon as it is judged, after the canary, which is judged first: a lost canary
 		// ends the walk before anything is removed.
 		const relieved = { acted: 0, named: [], left: [] };
+		const byRule = {};
+		let gone = 0;
 		let lost = false;
+		let savedAt = Date.now();
 		relief.observe();
 		// How many candidates the walk had asked when the cache was last saved.
-		let savedAt = 0;
+		let savedChecked = 0;
 		const onRule = async (batch, n, { checked }) => {
 			if (judging && n === 0) {
 				await canary.afterRun(batch);
+				gone += batch.length;
 				cache.data.testedOn = tested;
 				cache.save();
 				lost = canary.halted();
@@ -414,18 +422,29 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			}
 			// A lost canary halts every removal: nothing goes through relief.
 			if (canary.halted()) return !(lost = true);
-			// Saved as it goes: a walk cut short does not start from nothing next time. A rule that asked no candidate
-			// changed no verdict, and the whole file is not written again for it.
-			if (checked !== savedAt) cache.save();
-			savedAt = checked;
+			// Saved as it goes, at most once a minute: a walk cut short does not start from nothing next time, and a save
+			// of 90,000 verdicts after each of 15 rules is garbage that lifts the engine's memory past its mark. A rule that
+			// asked no candidate changed no verdict, and the whole file is not written again for it.
+			if (checked !== savedChecked && Date.now() - savedAt >= WALK_SAVE_MS) {
+				savedAt = Date.now();
+				savedChecked = checked;
+				cache.save();
+			}
 			if (!batch.length) return true;
 			const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
+			// Each rule's finds are let go once relief has them: a walk that frees 40,000 folders holds none of them.
+			for (const g of batch) {
+				verdicts.delete(g);
+				prints.delete(g);
+				gone += 1;
+				if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
+			}
 			relieved.acted += done.acted ?? 0;
 			relieved.named.push(...(done.named ?? []));
 			relieved.left.push(...(done.left ?? []));
 			return true;
 		};
-		const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
+		const { goes: _, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
 		if (lost) return { ...counts, paused: "canary lost", relief: relieved };
 		cache.data.walkedAt = engine.state.lastSlowAt;
 		cache.save();
@@ -433,9 +452,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (cut) return { ...counts, stopped: true, relief: relieved };
 		report.sawSlow(held);
 		writeStatus(dir, status.rows());
-		const byRule = {};
-		for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
-		return { ...counts, goes: goes.length, rules: byRule, owners: seen.answers?.readers, relief: relieved };
+		return { ...counts, goes: gone, rules: byRule, owners: seen.answers?.readers, relief: relieved };
 	}
 	const ownCpuMs = () => {
 		const { user, system } = process.cpuUsage();
@@ -450,7 +467,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
 	checkTickets();
 	let codeAt = Date.now();
-	const self = selfWatch({ marks, log, commit, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
+	const peakFile = join(dir, "self-peak.json");
+	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeFileSync(peakFile, `${JSON.stringify(o)}\n`) };
+	const self = selfWatch({ marks, log, commit, held, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {
@@ -483,6 +503,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		hourTimer = setInterval(async () => {
 			const line = await hour();
 			if (line && !stopped) log({ selfHour: line });
+			self.hour();
 			const free = disk.line();
 			if (free && !stopped) log({ diskHour: free });
 			if (!stopped) checkTickets();

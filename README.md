@@ -60,12 +60,15 @@ so merges in a row never cut every walk.
   too: a restart walks for low disk only when no walk began in the last 15 minutes. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
-- **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
+- **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last hour line,
+  kept in `self-peak.json` across a restart, so a restart cannot hide a peak.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
-  itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`) and a heap that
+  itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
   is collected once it is 20 percent over what is in use (`--heap-growing-percent=20`: macOS still counts the pages a
-  late collection frees as resident), and a walk holds one candidate at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders, so a walk of 75,000
-  folders stays far under the mark. A stop ends a running walk at once.
+  late collection frees as resident), and `--expose-gc`: once the heap is 20 MB over what the last collection left,
+  the engine collects it. A walk holds one candidate at a time, hands relief its finds a thousand at a time, and hands
+  the report at most 1,000 kept and 1,000 unmatched folders; the cache is saved at most once a minute during a walk.
+  So a walk of 75,000 folders stays far under the mark. A stop ends a running walk at once.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the

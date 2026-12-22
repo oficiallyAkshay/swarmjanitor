@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { openCache } from "../src/cache.mjs";
 import { MARKS, createEngine } from "../src/engine.mjs";
 import { folderFinders } from "../src/rules.mjs";
-import { AGING_MS, agingUntil, lookPrint, slowPass } from "../src/slow.mjs";
+import { AGING_MS, GOING_MAX, agingUntil, lookPrint, slowPass } from "../src/slow.mjs";
 
 const item = (path, state) => ({ path, print: () => state.print, check: async () => (state.checks++, state.keep) });
 
@@ -367,4 +367,20 @@ test("slow-75000: a repeat walk of 75,000 unchanged folders takes under 5 second
 test("slow-look-low-space: low space is part of the look's print, so keeps cached with room are asked again once space is low", () => {
 	assert.equal(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: false }));
 	assert.notEqual(lookPrint({ owners: [] }), lookPrint({ owners: [], lowSpace: true }));
+});
+
+test("slow-going-max: a rule that lets thousands go hands them over a thousand at a time, each after a fresh open-file list", async () => {
+	const cache = { data: { verdicts: {} }, save() {} };
+	const free = { print: "x", keep: null, checks: 0 };
+	const many = Array.from({ length: 2500 }, (_, i) => item(`/w/many-${i}`, free));
+	let lists = 0;
+	const batches = [];
+	const r = await slowPass({ finders: [async () => many, async () => [item("/w/last", free)]], cache, openFiles: async () => (lists++, []), onRule: async (batch, n) => batches.push([n, batch.length]) });
+	assert.deepEqual(batches, [[0, GOING_MAX], [0, GOING_MAX], [0, 500], [1, 1]]);
+	assert.equal(GOING_MAX, 1000);
+	// With `onRule` the walk keeps none of what went: each batch was handed over.
+	assert.deepEqual(r.goes, []);
+	assert.equal(r.candidates, 2501);
+	// One first list for each rule, and one second list for each batch.
+	assert.equal(lists, 2 + 4);
 });
