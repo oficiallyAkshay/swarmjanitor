@@ -55,6 +55,9 @@ names. It says what it finds (`find`), how its owner is read (`owner`: the sessi
 none), when it counts as idle (`idle`), whether it can be rebuilt, what to do (`remove`, `end`, `pause` or `name`),
 its default marks and its default switch. The contract is at the top of `src/rules.mjs`. Adding a rule for everyone
 is one pull request with the rule file and its tests; the engine does not change.
+Its pull request also adds the rule's planted pair to `test/_lib/planted.mjs`: one finished item and one item to
+keep, made real on the Mac. `test/every-kind.test.mjs` runs each rule's loop on its pair in CI on macOS, and checks
+that the finished item is removed or ended and the one to keep stays; a rule with no pair fails it.
 
 `~/.swarmjanitor/rules.json` switches rules and sets their marks, and is read again whenever it changes:
 
