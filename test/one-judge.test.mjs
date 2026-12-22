@@ -169,6 +169,29 @@ test("one-judge: a process with a live owner is paused when CPU is hot and never
 	}
 });
 
+test("one-judge: only an inSessions rule reaches under an open session, in a memory spell alone, as a rebuildable thing; never the session", async () => {
+	withRules(processRule("p"), processRule("spare", { owner: "none", inSessions: true }));
+	try {
+		const procs = [
+			{ pid: 500, ppid: 1, uid, command: "/opt/claude --resume" },
+			{ pid: 501, ppid: 500, uid, command: "node /srv/spare-server.mjs" },
+		];
+		const p = (pid, l = {}, kind = "p") => judge(kind, { ...procs.find((x) => x.pid === pid), look: { procs, ...l }, now: Date.now() });
+		const guarded = { keep: "on the protected list: open sessions", question: 5 };
+		// Any other rule: the open session guards its tree, however long memory stays hot.
+		assert.deepEqual(await p(501, { memHot: true, memSpell: true, memLong: true }), guarded);
+		// The inSessions rule: guarded under CPU heat, and reached in a memory spell, rebuildable so it goes under pressure alone.
+		assert.deepEqual(await p(501, { cpuHot: true, memHot: true }, "spare"), guarded);
+		const reached = await p(501, { memHot: true, memSpell: true }, "spare");
+		assert.deepEqual([reached.act, reached.waste, reached.rebuildable], ["end", false, true]);
+		assert.match(reached.remove, /under open sessions, it can be rebuilt and memory is hot/);
+		// The session itself is never reached.
+		assert.deepEqual(await p(500, { memHot: true, memSpell: true }, "spare"), guarded);
+	} finally {
+		useRules(null);
+	}
+});
+
 test("one-judge: a process no rule matches is only named, never ended or paused", async () => {
 	const view = withRules(processRule("p", { find: ({ processes }) => processes.filter((x) => x.command === "matched") }));
 	try {

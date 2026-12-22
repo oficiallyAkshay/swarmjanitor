@@ -91,7 +91,7 @@ import { isAlive, readProcesses } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { bulkPicker, cpuSpells } from "./heat.mjs";
-import { REPORT_MARKS, createReport, procHolder } from "./report.mjs";
+import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
@@ -316,6 +316,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
+	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
+	let memLeft = false;
 	// The real acts, one at a time, each read against a fresh process list. A test passes `act` to carry out the acts
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
@@ -345,13 +347,18 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			};
 			// The bulk-work rules act only while the Mac is hot, or only once it is cool again: their finds read the heat.
 			memSpells.sawProcesses(processes);
-			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
+			// memSpell: a memory spell is open (the kernel's pressure, not CPU heat); memLong: it passed its pause mark.
+			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
 			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards }, look, log, onSeen });
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
 			const heat = pickBulk(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot });
 			const relieved = await relief.run([...Object.values(rules).flatMap((r) => r.goes), ...heat], { pressed: memMark.pressed });
+			// A spell past its pause mark that this pass could not relieve names its biggest holders kept and why, and past
+			// its end mark the alert says so (report.mjs).
+			memLeft = look.memLong && relieved.acted === 0 && relieved.left.length === 0;
+			if (memLeft) relieved.named.push(...biggestHeld(seen));
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
@@ -460,7 +467,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return true;
 		};
 		const canaryFinder = Object.assign(() => canary.finder(), { rule: "canary" });
-		const { goes: _, stopped: cut, stages: walk, ...counts } = await slowPass({ finders: judging ? [canaryFinder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
+		// While memory is hot the walk waits: its reads and removals would only add to the pressure.
+		let heldMs = 0;
+		const holdForMemory = async () => {
+			if (!engine.state.memHot || stopped) return;
+			const from = Date.now();
+			log({ loop: "slow", held: "memory hot" });
+			while (engine.state.memHot && !stopped) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
+			heldMs += Date.now() - from;
+		};
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders: judging ? [canaryFinder, ...finders] : finders, cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
+		const counts = { ...walked, ...(heldMs ? { heldMs } : {}) };
 		// The walk's own stages: each rule's finding and judging, and the open-file reads. Its `act` is the relief and
 		// saves above, and the canary's run.
 		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open });
@@ -511,7 +528,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			disk.tick(engine.state.reading?.freePct);
 			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
 			guards.tick(engine.state.reading);
-			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes });
+			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes, memStays: memLeft && memSpells.longerThan(SPELL.endWithinMs) });
 			metrics.tick();
 			if (canary.tick()) {
 				cache.data.canaryAt = Date.now();

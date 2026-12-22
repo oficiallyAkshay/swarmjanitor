@@ -100,8 +100,12 @@ so merges in a row never cut every walk.
   (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
   is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
   the stop and says `"cut":"engine stopped"`.
-- **Memory heat ends within 5 minutes:** once a spell has lasted 2 minutes, work with a live owner that a rule matches
-  is paused too (never ended), and resumes once memory has been cool for 1 minute.
+- **Memory heat ends within 5 minutes:** while a spell lasts, idle tool server copies go even under an open session,
+  largest first, until memory is cool. Once it has lasted 2 minutes, work with a live owner that a rule matches is
+  paused too (never ended), and resumes once memory has been cool for 1 minute. A spell restarted by a new engine counts
+  from its first start at once. While memory is hot the slow loop's walk waits, and goes on once it is cool (its line
+  says `heldMs`). Past 2 minutes a pass with nothing left to end names in `relief.named` the 5 biggest processes kept
+  or matched by no rule and why; past 5 minutes the alert "memory stays hot" names them, at most once an hour.
 - **Hour line, every hour:** `{"selfHour":{"cpuMs","windowMs","pct","over"}}`, Swarm Janitor's own CPU over that
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).
   `over` is true above 1 percent.
@@ -225,7 +229,9 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
   kept, and no setting changes this.
 - **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`src/protected.json`)
   holds the owner's apps (a program in an Applications folder, not started headless), open Claude sessions and the
-  Outcome Factory engine, each session and the engine with every process under it. Add an app in `rules.json`, read
+  Outcome Factory engine, each session and the engine with every process under it. In a memory spell only, a rule
+  marked `inSessions` (idle tool servers) reaches under a session, as a rebuildable thing; the session, the engine
+  and the apps themselves are never touched. Add an app in `rules.json`, read
   again whenever it changes:
 
 ```json

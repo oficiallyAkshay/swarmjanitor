@@ -159,9 +159,10 @@ const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof
  * verdict of an item that may go comes after the second list.
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
  * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
- * look keep is cached or reused.
+ * look keep is cached or reused. `hold()` is awaited before each item and each hand-over to `onRule`: while memory is
+ * hot it waits, so the walk adds nothing to the pressure (src/daemon.mjs).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = async () => {} }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -220,11 +221,10 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		const acted = stages.act;
 		let away = 0;
 		for (const item of await find()) {
-			if (due()) {
-				const y = performance.now();
-				await nextTurn();
-				away += performance.now() - y;
-			}
+			const y = performance.now();
+			if (due()) await nextTurn();
+			await hold();
+			away += performance.now() - y;
 			if (stopped()) return cut();
 			counts.candidates++;
 			const hit = verdicts[item.path];
@@ -285,6 +285,9 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			// A rule that lets thousands go hands them over a thousand at a time, after their own second open-file list:
 			// held to the rule's end, 40,000 of them would lift the engine past its memory mark.
 			if (onRule && going.length >= GOING_MAX) {
+				const h = performance.now();
+				await hold();
+				away += performance.now() - h;
 				const sure = await settle();
 				if (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false) return cut();
 			}
@@ -293,6 +296,10 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		// or one cut short, still frees what it has found. `false` from it ends the walk. The open-file list is read once a
 		// walk, and again by each rule that has items that may go (settle): a file opened since the last list keeps its
 		// folder there. It also gets the walk's counts so far: no cached verdict changed while `checked` stayed the same.
+		// While memory is hot the hand-over waits (hold); that wait is not the rule's own time.
+		const h = performance.now();
+		if (onRule) await hold();
+		away += performance.now() - h;
 		const sure = onRule ? await settle() : null;
 		stages.rules[name] = (stages.rules[name] ?? 0) + performance.now() - t0 - away - (stages.open - before) - (stages.act - acted);
 		if (onRule && (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false)) return cut();

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { folderPrint, logAct } from "../src/act.mjs";
 import { runDaemon, takeLock } from "../src/daemon.mjs";
-import { REPORT_MARKS, createReport, procHolder, sizesOf } from "../src/report.mjs";
+import { REPORT_MARKS, biggestHeld, createReport, procHolder, sizesOf } from "../src/report.mjs";
 
 const MIN = 60_000;
 const clock = (t = 1_000_000) => {
@@ -125,6 +125,34 @@ test("stays-alert: one alert names the 5 biggest holders kept and why, only once
 	await step(30 * MIN, { diskLow: true, hot: true });
 	assert.equal(sent.length, 2);
 	assert.match(sent[1].body, /^Free disk stays low and the Mac stays hot\. .*hog \(9\) 2048 MB: its owner is alive$/);
+});
+
+test("memory-stays-alert: a memory spell past its end mark with nothing left to end alerts once an hour, naming the biggest processes kept and why, beside a disk alert", async () => {
+	const now = clock();
+	const sent = [];
+	const lines = [];
+	const report = createReport({ now, sizes: async () => new Map(), notify: async (n) => sent.push(n), log: (o) => lines.push(o) });
+	const app = procHolder({ pid: 7, rssKb: 600 * 1024, command: "/Applications/Notepad.app/Contents/MacOS/Notepad" }, "no-rule-process", null);
+	const job = procHolder({ pid: 8, rssKb: 300 * 1024, command: "/opt/claude -p" }, "quiet-headless-job", "on the protected list: open sessions");
+	report.sawFast({ kept: [job], unmatched: [app, { ...job }] });
+	assert.deepEqual(biggestHeld({ kept: [job], unmatched: [app, { ...job }] }), ["Notepad (7) 600 MB: no rule matches it, so it is only named", "claude (8) 300 MB: on the protected list: open sessions"]);
+	// A disk alert first: the memory alert keeps its own hour.
+	await report.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await report.tick({ diskLow: true, hot: false });
+	assert.equal(sent.length, 1);
+	now.add(1000);
+	await report.tick({ diskLow: true, hot: false, memStays: true });
+	assert.equal(sent.length, 2);
+	assert.match(sent[1].body, /^Memory stays hot and nothing is left to end\. Biggest kept: Notepad \(7\) 600 MB: .*; claude \(8\) 300 MB: on the protected list: open sessions$/);
+	assert.deepEqual(lines.at(-1).alert.state, "memory stays hot");
+	// At most once an hour.
+	now.add(30 * MIN);
+	await report.tick({ diskLow: false, hot: false, memStays: true });
+	assert.equal(sent.length, 2);
+	now.add(30 * MIN);
+	await report.tick({ diskLow: false, hot: false, memStays: true });
+	assert.equal(sent.length, 3);
 });
 
 test("sizes: one listing per parent folder, never one per path", async () => {

@@ -1022,6 +1022,8 @@ function questions(kind, { rule, marks }) {
 		ask(8, "rebuildable", (it) => (it.memo.owner !== "over" && rule.rebuildable && !it.look[pressureKey] ? `it can be rebuilt, and ${noPressure}` : null)),
 		ask(6, "system flags", (it) => (folder && systemProtected(it.path) ? SYSTEM_PROTECTS : null)),
 		(it) => {
+			// What a rule reaches under a session is rebuildable: it goes under pressure alone.
+			if (it.memo.reach) return { remove: `rule ${kind}: ${rule.about}; under ${it.memo.reach}, it can be rebuilt and memory is hot`, act: rule.act, rebuildable: true, waste: false };
 			// Waste goes on every run; a thing kept only for being rebuildable goes under pressure alone.
 			const waste = it.memo.owner === "over" || !rule.rebuildable;
 			const why = { over: "its owner is gone", alive: "it can be rebuilt and there is pressure", unknown: "no owner is known and it is idle past the backstop", none: "it is idle past its mark" }[it.memo.owner];
@@ -1066,12 +1068,21 @@ export function useRules(view) {
  * no probe, and a never-reached folder (the home folder, Downloads) must not be walked by the questions before it.
  * The verdict is the same as asking it in order: a keep is a keep.
  */
-function untouchable(list) {
+function untouchable(list, rule) {
 	return (it) => {
 		const never = typeof it.path === "string" ? neverReached(it.path) : null;
 		if (never) return `no rule reaches ${never}`;
-		const by = typeof it.pid === "number" ? protectedBy(it, it.look?.procs, list) : null;
-		return by ? `on the protected list: ${by}` : null;
+		if (typeof it.pid !== "number") return null;
+		// What an entry matches itself (a session, an app) is never touched; what is only under one may be, in a memory spell.
+		const own = protectedBy(it, [], list);
+		if (own) return `on the protected list: ${own}`;
+		const by = protectedBy(it, it.look?.procs, list);
+		if (!by) return null;
+		// A rule whose finds are by shape a session's spare parts (`inSessions`) reaches under it in a memory spell (the
+		// kernel's pressure at warn or critical, never CPU heat): what it finds there goes as a rebuildable thing,
+		// largest first, only until memory is cool again.
+		if (rule.inSessions && it.look?.memSpell) return void (it.memo.reach = by);
+		return `on the protected list: ${by}`;
 	};
 }
 
@@ -1098,7 +1109,8 @@ function proven(kind, { rule, marks }) {
 		...(rule.judge ? KINDS[rule.judge] : []),
 		...(rule.checks ?? []),
 		named("idle", (it) => rule.idle(it, marks)),
-		() => ({ remove: `rule ${kind}: ${rule.about}, its owner is gone or it is idle`, act: rule.act, rebuildable: rule.rebuildable, waste: !rule.rebuildable }),
+		// Only the questions reach under a protected session (untouchable above): here it stays protected.
+		(it) => (it.memo.reach ? `on the protected list: ${it.memo.reach}` : { remove: `rule ${kind}: ${rule.about}, its owner is gone or it is idle`, act: rule.act, rebuildable: rule.rebuildable, waste: !rule.rebuildable }),
 	];
 }
 
@@ -1110,7 +1122,7 @@ function ruleChecks(kind) {
 	const { on, marks } = entry;
 	const named = (name, fn) => Object.defineProperty(fn, "name", { value: `${kind} ${name}` });
 	return [
-		Object.assign(named("protected", untouchable(gentle(entry.rule, view?.protected ?? DEFAULT_PROTECTED))), { question: 5 }),
+		Object.assign(named("protected", untouchable(gentle(entry.rule, view?.protected ?? DEFAULT_PROTECTED), entry.rule)), { question: 5 }),
 		named("switch", (it) => {
 			it.marks = marks;
 			return on ? null : "its rule is off";

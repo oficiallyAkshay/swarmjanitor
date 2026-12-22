@@ -9,7 +9,9 @@
  *   disk line   once a minute: `{ disk: { lowestBytes } }`, the lowest free disk read in that minute, so
  *               `swarmjanitor report --since` (src/after.mjs) finds the lowest over any window.
  *   alert       one notification when free disk stays low or the Mac stays hot for `staysMs`, naming the 5 biggest
- *               holders kept and why; at most one an hour.
+ *               holders kept and why; at most one an hour. A memory spell past its end mark (src/spells.mjs) with
+ *               nothing left to end sends its own, "memory stays hot", naming the 5 biggest processes kept or matched
+ *               by no rule and why; at most one an hour, on a clock of its own.
  *
  * Alerts are for real failures only. An expected skip (a held lock, a missing tool, a kept item) is a log line and
  * never an alert: this file is the one way the loops reach `notify`, and it sends only the stays alert.
@@ -43,6 +45,15 @@ const size = (bytes) => (bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math
 /** One process as a holder: `{ pid, name, rssMb, rule, why }`. */
 export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round((p.rssKb ?? 0) / 1024), rule, why });
 
+/** The `count` biggest processes of one fast pass's holders, kept or matched by no rule, each as "<name> (<pid>) <MB> MB: <why>". */
+export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_MARKS.holders) {
+	const by = new Map([...unmatched, ...kept].map((h) => [h.pid, h]));
+	return [...by.values()]
+		.sort((a, b) => b.rssMb - a.rssMb)
+		.slice(0, count)
+		.map((h) => `${h.name} (${h.pid}) ${h.rssMb} MB: ${h.why ?? "no rule matches it, so it is only named"}`);
+}
+
 /**
  * The report part. `act(record)` logs one act and counts it for the day. `sawFast({ kept, unmatched })` and
  * `sawSlow({ kept, unmatched })` hold the last pass's kept holders and those no rule matched: processes as
@@ -57,6 +68,8 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	const last = { fast: { kept: [], unmatched: [] }, slow: { kept: [], unmatched: [] } };
 	const since = { diskLow: null, hot: null };
 	let alertedAt = -Infinity;
+	// The memory-spell alert keeps its own hour, so a disk alert never hides it.
+	let memAlertedAt = -Infinity;
 	let busy = null;
 	const halt = new AbortController();
 	let disk = { from: now(), lowestBytes: null };
@@ -92,6 +105,15 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		await notify({ title: "Swarm Janitor", body });
 	};
 
+	const memAlert = async () => {
+		memAlertedAt = now();
+		const lines = biggestHeld(last.fast);
+		const state = "memory stays hot";
+		log({ alert: { state, holders: lines } });
+		onAlert(state);
+		await notify({ title: "Swarm Janitor", body: `Memory stays hot and nothing is left to end. Biggest kept: ${lines.length ? lines.join("; ") : "none known"}` });
+	};
+
 	const run = (fn) => {
 		busy = (async () => {
 			try {
@@ -120,7 +142,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		sawSlow(seen) {
 			last.slow = seen;
 		},
-		tick({ diskLow, hot, freeBytes }) {
+		tick({ diskLow, hot, freeBytes, memStays = false }) {
 			const t = now();
 			if (Number.isFinite(freeBytes)) disk.lowestBytes = Math.min(disk.lowestBytes ?? freeBytes, freeBytes);
 			if (t - disk.from >= marks.diskEveryMs) {
@@ -133,6 +155,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			if (t - dayFrom >= marks.dayMs) return run(day);
 			const stays = { diskLow: since.diskLow !== null && t - since.diskLow >= marks.staysMs, hot: since.hot !== null && t - since.hot >= marks.staysMs };
 			if ((stays.diskLow || stays.hot) && t - alertedAt >= marks.alertEveryMs) return run(() => alert(stays));
+			if (memStays && t - memAlertedAt >= marks.alertEveryMs) return run(memAlert);
 			return null;
 		},
 		settled: () => busy ?? Promise.resolve(),

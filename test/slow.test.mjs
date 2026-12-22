@@ -125,6 +125,28 @@ test("slow-stopped: a stop ends the walk at the next item, and the walk gives no
 	assert.deepEqual([r.stopped, r.goes.length, r.candidates], [true, 0, 10]);
 });
 
+test("slow-memory-hold: while memory is hot the walk waits before each item and each hand-over, and asks and removes nothing", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const state = { print: "a", keep: null, checks: 0 };
+	let hot = true;
+	let release;
+	const cool = new Promise((r) => (release = r));
+	const held = [];
+	const handed = [];
+	const hold = async () => {
+		held.push(state.checks);
+		if (hot) await cool;
+	};
+	const walk = slowPass({ finders: [async () => [item("/w/a", state), item("/w/b", state)]], cache, openFiles: async () => [], hold, onRule: async (batch) => (handed.push(batch.length), true) });
+	for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+	assert.deepEqual([state.checks, handed.length], [0, 0], "nothing is asked or handed to relief while memory is hot");
+	hot = false;
+	release();
+	const r = await walk;
+	assert.deepEqual([r.candidates, state.checks, handed], [2, 2, [2]], "once cool the walk goes on where it waited");
+	assert.deepEqual(held, [0, 1, 2], "it waits before each item and before the hand-over");
+});
+
 test("slow-transient-keep: a keep that only says something could not be read is never cached; an item keep is", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	const unread = { print: "a1", keep: "its owner cannot be read: session records unreadable", checks: 0 };

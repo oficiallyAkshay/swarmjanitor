@@ -3,7 +3,9 @@
  * each tool server, so a program in many copies that never connected holds memory and does nothing. A copy is idle
  * when it is over 10 minutes old and nothing in its tree ever connected, while another copy of the same command line
  * did: a program with no connected copy may do all its work through its session, so none of its copies counts.
- * The rule goes only while the Mac is hot on CPU or memory.
+ * The rule goes only while the Mac is hot on CPU or memory. While memory is hot it also reaches the copies under an
+ * open Claude session (`inSessions`), which the protected list guards otherwise: the session starts a copy again
+ * when it needs one, so they go as rebuildable things, largest first, until memory is cool.
  */
 
 import { childMap, subtree } from "../proc.mjs";
@@ -15,6 +17,8 @@ export default {
 	subject: "process",
 	owner: "none",
 	rebuildable: false,
+	// Its copies are an open session's spare parts: while memory is hot they go under it too, as rebuildable things.
+	inSessions: true,
 	act: "end",
 	on: true,
 	marks: { idleMinutes: 10, neverTouch: "" },

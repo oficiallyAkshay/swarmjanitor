@@ -90,7 +90,10 @@ test("spells: a spell open when the engine stops goes on in the next engine, or 
 	// Restarted hot: the same spell goes on, from its first start.
 	const b = clocked({ dir });
 	b.at(2 * MIN + 5_000);
+	// Its relief goes on at once: before the first reading it already counts from the first start.
+	assert.equal(b.s.longerThan(SPELL.pauseAfterMs), true);
 	b.s.update("critical");
+	assert.equal(b.s.longerThan(SPELL.pauseAfterMs), true);
 	assert.equal(existsSync(spellFile(dir)), false);
 	b.at(4 * MIN);
 	b.s.update("normal");

@@ -41,6 +41,8 @@ export const MARKS = {
 	stopWaitMs: 10_000,
 	// How often a walk saves the cache as it goes; a whole walk and a stop save it too (daemon.mjs).
 	saveEveryMs: 60_000,
+	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
+	holdEveryMs: 1000,
 };
 
 const MB = 1048576;

@@ -9,6 +9,8 @@
  *               the process list alone) or "none" (no owner: only idle decides)
  *   idle(item, marks)   null when it counts as idle, else the reason it stays
  *   rebuildable true when it can be made again (it then goes only under pressure)
+ *   inSessions  optional, true: its finds are an open session's spare parts, so while memory is hot it reaches under
+ *               a session the protected list guards (never the session itself), and what it finds there is rebuildable
  *   act         what to do with it: "remove", "end", "pause", "lower", "resume" or "name"
  *   marks       its default marks: numbers, true or false, or strings
  *   on          its default switch
@@ -69,6 +71,7 @@ export function ruleFault(rule, file, taken = new Set()) {
 	if (rule.checks !== undefined && !(Array.isArray(rule.checks) && rule.checks.every((c) => typeof c === "function"))) return "checks are not functions";
 	if (rule.judge !== undefined && !Object.hasOwn(JUDGE_CHECKS, rule.judge)) return `judge is not one of ${Object.keys(JUDGE_CHECKS).join(", ")}`;
 	if (rule.ownChecks !== undefined && !(rule.ownChecks === true && rule.owner === "none")) return "ownChecks is set only to true, on a rule with no owner";
+	if (rule.inSessions !== undefined && !(rule.inSessions === true && rule.subject === "process")) return "inSessions is set only to true, on a process rule";
 	return null;
 }
 

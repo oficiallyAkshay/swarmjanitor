@@ -7,6 +7,7 @@ import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import rule from "../src/rules/idle-tool-servers.mjs";
+import { createRelief } from "../src/relief.mjs";
 import { connected, parseLsof, readOpenFiles, toolServers } from "../src/virama.mjs";
 import { pass, recheck, table as rowsTable } from "./_lib/virama-world.mjs";
 
@@ -151,4 +152,20 @@ test("idle-tool-servers: a copy gone before the act is kept", async () => {
 	const c202 = r.items.find((g) => g.pid === 202);
 	assert.equal((await recheck(rule, c202, idleWorld().filter((p) => p.pid !== 202))).keep, "the process is gone");
 	assert.equal((await recheck(rule, c202, idleWorld())).keep, undefined);
+});
+
+test("idle-tool-servers: in a memory spell, copies under a running Claude session go as rebuildable things, largest first, until memory is cool", async () => {
+	const procs = idleWorld("/opt/claude --output-format stream-json");
+	const r = await run({ procs, heat: { memHot: true, memSpell: true }, openFiles: openFilesOf(procs, [201, 305]) });
+	assert.deepEqual(r.goes, [202, 206, 306], "the idle copies under the session, never the session");
+	assert.ok(r.items.every((g) => g.act === "end" && g.waste === false), "rebuildable, so they go only under pressure");
+	// CPU heat alone does not reach under the session.
+	assert.deepEqual((await run({ procs, heat: { cpuHot: true, memHot: true }, openFiles: openFilesOf(procs, [201, 305]) })).goes, []);
+	const sizes = { 202: 30, 206: 90, 306: 60 };
+	const ended = [];
+	const relief = createRelief({ act: async (it) => (ended.push(it.pid), { ended: true }) });
+	const items = r.items.map((g) => ({ ...g, rssKb: sizes[g.pid] * 1024 }));
+	const left = await relief.run(items, { pressed: () => ended.length < 2 });
+	assert.deepEqual(ended, [206, 306], "largest first, and none once memory is back under the cool mark");
+	assert.deepEqual(left.left, ["node /srv/bridge.mjs"]);
 });

@@ -91,7 +91,11 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 		freed(mb) {
 			if (cur && Number.isFinite(mb)) cur.freedMb += mb;
 		},
-		longerThan: (ms) => cur !== null && now() - cur.start >= ms,
+		// A spell carried from the last engine counts from its first start before this engine's first reading.
+		longerThan: (ms) => {
+			const open = cur ?? (carried && now() - carried.lastHot <= marks.carryMs ? carried : null);
+			return open !== null && now() - open.start >= ms;
+		},
 		stop() {
 			if (!cur || !dir) return;
 			// It was hot up to the stop.

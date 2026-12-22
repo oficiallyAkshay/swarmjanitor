@@ -399,6 +399,21 @@ test("real-acts: a default run ends and removes what the judge decides through t
 	assert.ok(!lines.some((l) => "would" in l), "a default run writes no would line");
 });
 
+test("memory-hold-walk: while memory is hot the slow walk waits and removes nothing; once cool it goes on", async () => {
+	const scene = boardScene();
+	// The stand-in probe says warn at once and normal after 2.5 seconds.
+	const text = readFileSync(scene.probe, "utf8");
+	writeFileSync(scene.probe, text.replace("say({ pressure: 1 });", "say({ pressure: 2 });\nsetTimeout(() => say({ pressure: 1 }), 2500);"));
+	const acted = (l, act) => l.act?.act === act && l.act.done;
+	const lines = await runScene(scene, (l) => l.some((o) => acted(o, "remove")), { actDeps: { kill: (pid) => rmSync(join(scene.dir, `alive-${pid}`), { force: true }) } });
+	const at = (pick) => lines.findIndex(pick);
+	const spellEnd = at((l) => l.memorySpell);
+	assert.ok(spellEnd >= 0, JSON.stringify(lines));
+	assert.ok(at((l) => l.loop === "slow" && l.held === "memory hot") < spellEnd, "the walk was held during the spell");
+	assert.ok(at((l) => acted(l, "remove")) > spellEnd, "nothing was removed while memory was hot");
+	assert.equal(existsSync(join(scene.root, "finished")), false);
+});
+
 test("canary-halt-acts: while a lost canary halts the engine no act runs, and after swarmjanitor resume they run again", async () => {
 	const scene = boardScene();
 	const acts = [];
