@@ -110,7 +110,7 @@ if (no) {
 		process.exitCode = 64;
 	}
 } else if (command === "setup" || command === "retire" || command === "update") {
-	const { retire, setup, update } = await import("../src/setup.mjs");
+	const { refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const { homedir } = await import("node:os");
 	const { fileURLToPath } = await import("node:url");
@@ -121,7 +121,12 @@ if (no) {
 			? await setup({ home, scriptPath })
 			: command === "retire"
 				? await retire({ home })
-				: update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto: args.includes("--auto") });
+				: await (async () => {
+						const auto = args.includes("--auto");
+						const moved = update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto });
+						const job = await refreshEngineJob({ home, dir: platform.settingsDir(), auto });
+						return { changes: [...moved.changes, ...job.changes], problems: [...moved.problems, ...job.problems] };
+					})();
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
 	if (problems.length) process.exitCode = 1;

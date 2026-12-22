@@ -18,7 +18,7 @@ test("slow-open-files: no candidate means no open-file pass", async () => {
 	let lists = 0;
 	const r = await slowPass({ finders: [async () => []], cache, openFiles: async () => (lists++, []) });
 	assert.equal(lists, 0);
-	assert.deepEqual(r, { goes: [], candidates: 0, cached: 0, checked: 0 });
+	assert.deepEqual(r, { goes: [], candidates: 0, cached: 0, checked: 0, stages: { rules: {}, open: 0, act: 0 } });
 });
 
 test("slow-kept-cache: a kept verdict is reused until its item changes; an open item is not cached", async () => {
@@ -381,8 +381,8 @@ test("slow-going-max: a rule that lets thousands go hands them over a thousand a
 	// With `onRule` the walk keeps none of what went: each batch was handed over.
 	assert.deepEqual(r.goes, []);
 	assert.equal(r.candidates, 2501);
-	// One first list for each rule, and one second list for each batch.
-	assert.equal(lists, 2 + 4);
+	// One first list for the walk, and one second list for each batch: the newest list serves the next rule.
+	assert.equal(lists, 1 + 4);
 });
 
 test("slow-restart-keeps-cache: a walk cut by a stop and saved keeps every verdict it had, and the next engine's walk reuses them", async () => {
@@ -401,7 +401,7 @@ test("slow-restart-keeps-cache: a walk cut by a stop and saved keeps every verdi
 	assert.ok(states.every((s) => s.checks === 1), "each item was judged once, by the first walk");
 });
 
-test("cache-walking: a save during a walk writes the verdicts the walk holds apart with the rest, as one JSON object", async () => {
+test("cache-walking: a save during a walk writes the verdicts the walk holds apart with the rest, in the verdict lines", async () => {
 	const { readFileSync } = await import("node:fs");
 	const dir = mkdtempSync(join(tmpdir(), "c-"));
 	const cache = openCache(dir);
@@ -409,9 +409,9 @@ test("cache-walking: a save during a walk writes the verdicts the walk holds apa
 	cache.data.walking = { "/w/seen": [1, 2] };
 	cache.data.walkedAt = 5;
 	cache.save();
-	const whole = JSON.parse(readFileSync(join(dir, "cache.json"), "utf8"));
-	assert.equal(whole.walking, undefined);
-	assert.equal(Object.keys(whole.verdicts).length, 2501);
+	const [head, ...parts] = readFileSync(join(dir, "cache.json"), "utf8").split("\n").map((l) => JSON.parse(l));
+	assert.equal(head.walking, undefined);
+	assert.equal(parts.reduce((n, part) => n + Object.values(part).reduce((m, names) => m + Object.keys(names).length, 0), 0), 2501);
 	const again = openCache(dir).data;
 	assert.deepEqual([again.walkedAt, again.verdicts["/w/2499"], again.verdicts["/w/seen"]], [5, [0, 2499], [1, 2]]);
 });

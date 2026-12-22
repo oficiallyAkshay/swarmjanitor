@@ -5,9 +5,9 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir, uptime } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { guardedGit, protectedBranches } from "./judge.mjs";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
@@ -28,7 +28,90 @@ export function seams(ctx = {}) {
 		scratchRoot: ctx.scratchRoot === undefined ? platform.scratchRoot() : ctx.scratchRoot,
 		uid: ctx.uid ?? platform.userId(),
 		cache: ctx.cache,
+		gitMemo: ctx.gitMemo,
 	};
+}
+
+/** A file's change print, "-" when it is missing. */
+function statPrint(path) {
+	try {
+		const st = lstatSync(path);
+		return `${st.mtimeMs}:${st.ino}`;
+	} catch {
+		return "-";
+	}
+}
+
+/**
+ * What git reads to say which worktrees a repository has, their branches and flags, and its remote default branch:
+ * `.git/HEAD`, the remote HEAD, the worktree folder of `.git`, and in it each worktree's HEAD, gitdir, lock and whether
+ * the folder its gitdir names is still there (git calls a worktree prunable once it is gone). Null when `.git` is no
+ * folder (a worktree's `.git` file): its answers are then asked of git every time. The commit each worktree is at is
+ * not in it: nothing reads that from these answers (the judge asks git about each worktree it judges).
+ */
+export function gitStamp(realRepo) {
+	const dotGit = join(realRepo, ".git");
+	try {
+		if (!lstatSync(dotGit).isDirectory()) return null;
+	} catch {
+		return null;
+	}
+	const admin = join(dotGit, "worktrees");
+	const parts = [statPrint(join(dotGit, "HEAD")), statPrint(join(dotGit, "refs", "remotes", "origin", "HEAD")), statPrint(admin)];
+	let names = [];
+	try {
+		names = readdirSync(admin).sort();
+	} catch {}
+	for (const name of names) {
+		const dir = join(admin, name);
+		let to = "";
+		try {
+			to = readFileSync(join(dir, "gitdir"), "utf8").trim();
+		} catch {}
+		parts.push(name, statPrint(join(dir, "HEAD")), statPrint(join(dir, "gitdir")), existsSync(join(dir, "locked")) ? "L" : "", to && existsSync(resolve(dir, to)) ? "" : "P");
+	}
+	return parts.join("|");
+}
+
+/** What git's answer for a remote default branch's top-level names reads: the remote HEAD, the ref it names, packed refs. */
+function topStamp(realRepo) {
+	const dotGit = join(realRepo, ".git");
+	let ref;
+	try {
+		ref = /^ref: (refs\/remotes\/\S+)$/m.exec(readFileSync(join(dotGit, "refs", "remotes", "origin", "HEAD"), "utf8"))?.[1];
+	} catch {}
+	return ref ? `${ref}|${statPrint(join(dotGit, ref))}|${statPrint(join(dotGit, "packed-refs"))}` : null;
+}
+
+/** Git answers unused for this long leave the memo: their repository is no longer found. */
+const MEMO_DAYS_MS = 24 * 60 * 60_000;
+
+/**
+ * Git's answers for a repository (`{ defaultBranch, records }`), asked of git only when `memo` (kept in the engine's
+ * cache: a restart keeps it) holds none under the repository's current gitStamp. A walk of tens of repositories so
+ * runs git only for those that changed. Throws when it is no git repository.
+ */
+export async function repoAnswers(realRepo, execImpl, memo = null, now = Date.now()) {
+	const stamp = memo ? gitStamp(realRepo) : null;
+	const hit = stamp ? memo[realRepo] : undefined;
+	if (hit?.stamp === stamp) {
+		hit.used = now;
+		return hit;
+	}
+	await git(["-C", realRepo, "rev-parse", "--git-common-dir"], execImpl);
+	let defaultBranch = null;
+	try {
+		defaultBranch = (await git(["-C", realRepo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], execImpl)).replace(/^origin\//, "");
+	} catch {
+		// no origin HEAD: main and master stay protected regardless
+	}
+	const records = parseWorktreePorcelain(await git(["-C", realRepo, "worktree", "list", "--porcelain"], execImpl));
+	const answers = { stamp, defaultBranch, records, used: now };
+	if (stamp) {
+		memo[realRepo] = answers;
+		for (const k of Object.keys(memo)) if (!(now - memo[k].used < MEMO_DAYS_MS)) delete memo[k];
+	}
+	return answers;
 }
 
 /** The `repoRoots` mark as a list: "" means the known repositories' parent folders (null), "none" means no search. */
@@ -38,22 +121,16 @@ export function rootsOf(mark) {
 }
 
 /** One repository, resolved and checked, or null when it does not qualify. */
-export async function resolveRepo(baseRepo, { home, execImpl }) {
+export async function resolveRepo(baseRepo, { home, execImpl, gitMemo = null }) {
 	try {
 		const realRepo = realpathSync(baseRepo);
 		if (!isInside(realRepo, realpathSync(home))) return null;
 		const wtRoot = join(realRepo, ".claude", "worktrees");
 		// A repository with no session-copy folder still has its worktrees judged.
 		const realWtRoot = existsSync(wtRoot) && lstatSync(wtRoot).isDirectory() ? realpathSync(wtRoot) : null;
-		await git(["-C", realRepo, "rev-parse", "--git-common-dir"], execImpl);
-		let defaultBranch = null;
-		try {
-			defaultBranch = (await git(["-C", realRepo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], execImpl)).replace(/^origin\//, "");
-		} catch {
-			// no origin HEAD: main and master stay protected regardless
-		}
-		const records = parseWorktreePorcelain(await git(["-C", realRepo, "worktree", "list", "--porcelain"], execImpl));
-		return { realRepo, realWtRoot, defaultBranch, protectedBranches: protectedBranches(defaultBranch), records };
+		const { defaultBranch, records } = await repoAnswers(realRepo, execImpl, gitMemo);
+		// The memo rides along unlisted, for the remote's top-level names (remoteTopNames).
+		return Object.defineProperty({ realRepo, realWtRoot, defaultBranch, protectedBranches: protectedBranches(defaultBranch), records }, "memo", { value: gitMemo });
 	} catch {
 		return null;
 	}
@@ -187,11 +264,16 @@ export function linkedCopies(scan, { anywhere, idleDays }) {
 // The top-level names of a repository's remote default branch, read once per scan.
 async function remoteTopNames(repo, execImpl) {
 	if (repo.topNames !== undefined) return repo.topNames;
+	// Kept in the memo while the remote branch it was read from is unchanged.
+	const stamp = repo.memo?.[repo.realRepo] ? topStamp(repo.realRepo) : null;
+	const held = repo.memo?.[repo.realRepo];
+	if (stamp && held.top?.stamp === stamp) return (repo.topNames = held.top.names);
 	const run = guardedGit(execImpl);
 	// No remote branch, or a git that fails: nothing is a copy of it.
 	const ask = (args) => git(["-C", repo.realRepo, ...args], run).catch(() => "");
 	const ref = (await ask(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])) || (await ask(["for-each-ref", "--count=1", "--sort=-committerdate", "--format=%(refname)", "refs/remotes"]));
 	repo.topNames = ref ? (await ask(["ls-tree", "--name-only", ref])).split("\n").filter(Boolean) : null;
+	if (stamp) held.top = { stamp, names: repo.topNames };
 	return repo.topNames;
 }
 

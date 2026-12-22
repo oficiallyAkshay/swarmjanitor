@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, refreshUpdateJob, retire, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, refreshEngineJob, refreshUpdateJob, retire, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const NODE = "/opt/made-up/bin/node";
@@ -483,5 +483,36 @@ test("update-job-refresh: an engine start rewrites an older update job with the 
 	assert.deepEqual(calls, ["bootout", "bootstrap"]);
 	calls.length = 0;
 	assert.deepEqual(await refreshUpdateJob({ home, dir, launchctl, uid: 501 }), { changed: false });
+	assert.deepEqual(calls, []);
+});
+
+test("engine-job-priority: the engine runs at standard priority, niced, never as background work; the update job stays background work", () => {
+	const engine = jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir: "/Users/me/.swarmjanitor" });
+	assert.match(engine, /<key>ProcessType<\/key>\s*<string>Standard<\/string>\s*<key>Nice<\/key>\s*<integer>10<\/integer>/);
+	assert.doesNotMatch(engine, /Background/);
+	assert.match(jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir: "/Users/me/.swarmjanitor", update: true }), /<key>ProcessType<\/key>\s*<string>Background<\/string>/);
+});
+
+test("engine-job-refresh: an update rewrites and reloads an engine job an older setup wrote as background work, once; with --auto only while auto-update is on", async () => {
+	const home = newHome();
+	const dir = join(home, ".swarmjanitor");
+	const calls = [];
+	const launchctl = (args) => calls.push(args.slice(0, 1).join(" "));
+	assert.deepEqual(await refreshEngineJob({ home, dir, launchctl, uid: 501 }), { changes: [], problems: [] });
+	const file = join(home, "Library", "LaunchAgents", "io.github.swarmjanitor.engine.plist");
+	mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+	const now = jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir });
+	const older = now.replace(/<key>ProcessType<\/key>[\s\S]*?<integer>10<\/integer>/, "<key>ProcessType</key>\n\t<string>Background</string>");
+	assert.notEqual(older, now);
+	writeFileSync(file, older);
+	// Auto-update off: the job stays as it is.
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.equal(readFileSync(file, "utf8"), older);
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, launchctl, uid: 501 }), { changes: ["rewrote the engine job and started the engine again"], problems: [] });
+	assert.equal(readFileSync(file, "utf8"), now);
+	assert.deepEqual(calls, ["bootout", "bootstrap"]);
+	calls.length = 0;
+	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, launchctl, uid: 501 }), { changes: [], problems: [] });
 	assert.deepEqual(calls, []);
 });

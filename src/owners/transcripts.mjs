@@ -75,6 +75,11 @@ function readLines(file, from, onBytes) {
 	}
 }
 
+// The folders of the history folder as last read, by path: `{ print, subdirs, files }`. A folder whose change print
+// still holds has the same entries, so it is not read again: a Mac with thousands of session folders lists only the
+// few that changed since the last walk.
+const folders = new Map();
+
 /**
  * Every transcript under `dir`, held small: a Mac that ran swarms has tens of thousands of them. `names[i]` is the
  * file's name and `dirs[dirOf[i]]` its folder; `stat(i)` gives its `{ mtimeMs, size }` (null when it is gone), read
@@ -84,24 +89,38 @@ function transcriptFiles(dir) {
 	const dirs = [];
 	const names = [];
 	const dirOf = [];
+	const seen = new Set();
 	const walk = (d, depth) => {
-		let ents;
-		try {
-			ents = readdirSync(d, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		let at = -1;
-		for (const e of ents) {
-			if (e.isDirectory() && depth > 0) walk(join(d, e.name), depth - 1);
-			else if (e.isFile() && e.name.endsWith(".jsonl")) {
-				if (at < 0) at = dirs.push(d) - 1;
-				names.push(e.name);
-				dirOf.push(at);
+		const st = statSync(d, { throwIfNoEntry: false });
+		if (!st?.isDirectory()) return;
+		const print = `${st.mtimeMs}:${st.ino}`;
+		let known = folders.get(d);
+		if (known?.print !== print) {
+			let ents;
+			try {
+				ents = readdirSync(d, { withFileTypes: true });
+			} catch {
+				return;
 			}
+			known = { print, subdirs: [], files: [] };
+			for (const e of ents) {
+				if (e.isDirectory()) known.subdirs.push(e.name);
+				else if (e.isFile() && e.name.endsWith(".jsonl")) known.files.push(e.name);
+			}
+			folders.set(d, known);
+		}
+		seen.add(d);
+		if (depth > 0) for (const name of known.subdirs) walk(join(d, name), depth - 1);
+		if (!known.files.length) return;
+		const at = dirs.push(d) - 1;
+		for (const name of known.files) {
+			names.push(name);
+			dirOf.push(at);
 		}
 	};
 	walk(dir, 3);
+	// A folder no longer under the history folder is let go.
+	for (const d of folders.keys()) if (!seen.has(d) && (d === dir || d.startsWith(`${dir}/`))) folders.delete(d);
 	const stats = new Map();
 	const file = (i) => join(dirs[dirOf[i]], names[i]);
 	const stat = (i) => {

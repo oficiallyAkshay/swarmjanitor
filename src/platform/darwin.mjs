@@ -381,6 +381,15 @@ export const labelPlistPath = (home, label) => join(agentsDir(home), `${label}.p
  * launchd does not start it again. With `update`, the update job instead: `update --auto` every
  * UPDATE_EVERY_SEC, its output in update.log.
  */
+// The update job runs as background work. The engine runs at standard priority, a nice of 10 below the agents' work:
+// as background work macOS keeps it on the efficiency cores, where a walk of seconds took minutes while the Mac was busy.
+const BACKGROUND = `	<key>ProcessType</key>
+	<string>Background</string>`;
+const ENGINE_PRIORITY = `	<key>ProcessType</key>
+	<string>Standard</string>
+	<key>Nice</key>
+	<integer>10</integer>`;
+
 export function jobPlist({ nodePath, scriptPath, dir, update = false }) {
 	const args = ["/bin/sh", "-c", jobScript(update ? "update --auto" : "run"), nodePath, scriptPath].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
 	const when = update
@@ -411,8 +420,7 @@ ${when}
 		<key>PATH</key>
 		<string>${JOB_PATH}</string>
 	</dict>
-	<key>ProcessType</key>
-	<string>Background</string>
+${update ? BACKGROUND : ENGINE_PRIORITY}
 	<key>StandardOutPath</key>
 	<string>${log}</string>
 	<key>StandardErrorPath</key>

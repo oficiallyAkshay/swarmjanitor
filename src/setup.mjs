@@ -179,16 +179,30 @@ async function ensureJob(home, label, text, opts) {
  * Rewrites and reloads the update job's file when setup installed one whose text differs from this code's (an older
  * interval), with the node and script it already names. Gives `{ changed }` or `{ error }`; no file: nothing to do.
  */
-export async function refreshUpdateJob({ home, dir = settingsDir(home), launchctl, uid }) {
-	const file = labelPlistPath(home, UPDATE_LABEL);
+export const refreshUpdateJob = (opts) => refreshJob({ ...opts, label: UPDATE_LABEL });
+
+/** The same for job `label`, the engine's or the update job's: reloading the engine's starts it again. */
+export async function refreshJob({ home, dir = settingsDir(home), label, launchctl, uid }) {
+	const file = labelPlistPath(home, label);
 	const old = readJob(file);
 	const args = [...(old ?? "").matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
 	const at = args.indexOf("/bin/sh");
 	if (old === null || at < 0 || args.length < at + 5) return { changed: false };
-	const text = jobPlist({ nodePath: args[at + 3], scriptPath: args[at + 4], dir, update: true });
+	const text = jobPlist({ nodePath: args[at + 3], scriptPath: args[at + 4], dir, update: label === UPDATE_LABEL });
 	if (text === old) return { changed: false };
-	const problem = await startJob({ file, text, old, label: UPDATE_LABEL, launchctl, uid });
-	return problem ? { error: `${UPDATE_LABEL}: ${problem}` } : { changed: true };
+	const problem = await startJob({ file, text, old, label, launchctl, uid });
+	return problem ? { error: `${label}: ${problem}` } : { changed: true };
+}
+
+/**
+ * `update`'s last step: the engine's job file is rewritten and reloaded when an older setup wrote it (the engine as
+ * background work), so a merged change to the job reaches the Mac with the next update run. With `auto`, only while
+ * settings.json holds `"autoUpdate": true`.
+ */
+export async function refreshEngineJob({ home, dir = settingsDir(home), auto = false, launchctl, uid }) {
+	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	const r = await refreshJob({ home, dir, label: LABEL, launchctl, uid });
+	return { changes: r.changed ? ["rewrote the engine job and started the engine again"] : [], problems: r.error ? [r.error] : [] };
 }
 
 /** The real swift; a release build of the probe takes about half a minute. */

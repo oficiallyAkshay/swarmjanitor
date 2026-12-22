@@ -245,7 +245,9 @@ const folderItem = (c, kind, look) => ({
  */
 export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {} } = {}) {
 	const found = new Set();
-	const finders = onRules(view, "folder").map(({ rule, marks }) => async () => {
+	// Each finder carries its rule's name, for the walk's stage times.
+	const named = (rule, find) => Object.assign(find, { rule });
+	const finders = onRules(view, "folder").map(({ rule, marks }) => named(rule.name, async () => {
 		let items;
 		try {
 			items = await rule.find(ctx, marks);
@@ -256,12 +258,12 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 		items = Array.isArray(items) ? items : [];
 		for (const c of items) found.add(c.path);
 		return items.map((c) => folderItem(c, rule.name, look));
-	});
+	}));
 	const roots = ctx.backstopRoots ?? [];
 	function* unruled() {
 		for (const path of foldersIn(roots)) if (!found.has(path) && !roots.includes(path)) yield folderItem({ path }, "no-rule-folder", look);
 	}
-	if (roots.length) finders.push(async () => unruled());
+	if (roots.length) finders.push(named("no-rule-folder", async () => unruled()));
 	return finders;
 }
 

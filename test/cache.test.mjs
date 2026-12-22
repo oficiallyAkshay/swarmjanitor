@@ -1,12 +1,13 @@
-// The cache file is read a piece at a time (src/cache.mjs readCacheFile) and must give what JSON.parse gives of the
-// whole file, wherever a piece ends: inside a path, an escape, a character of several bytes or a nested verdict.
+// The cache file is read a piece at a time (src/cache.mjs readCache, and readCacheFile for a file of the format before)
+// and must give what was saved, wherever a piece ends: inside a path, an escape, a character of several bytes or a
+// nested verdict.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openCache, readCacheFile } from "../src/cache.mjs";
+import { openCache, readCache, readCacheFile } from "../src/cache.mjs";
 
 const folder = () => mkdtempSync(join(tmpdir(), "cache-"));
 
@@ -25,12 +26,16 @@ function filled(dir, count) {
 	return join(dir, "cache.json");
 }
 
-test("cache-read-pieces: the file read in pieces of any size is what JSON.parse gives of the whole file", () => {
-	const file = filled(folder(), 500);
-	const whole = JSON.parse(readFileSync(file, "utf8"));
-	assert.equal(Object.keys(whole.verdicts).length, 500);
-	for (const piece of [1, 2, 3, 7, 64, 1000, 65536]) assert.deepEqual(readCacheFile(file, piece), whole, `in pieces of ${piece} bytes`);
-	assert.deepEqual(openCache(join(file, "..")).data, whole);
+test("cache-read-pieces: the file read in pieces of any size is the cache that was saved", () => {
+	const dir = folder();
+	const file = filled(dir, 500);
+	const plain = (data) => ({ ...data, verdicts: { ...data.verdicts } });
+	const saved = plain(openCache(dir).data);
+	assert.equal(Object.keys(saved.verdicts).length, 500);
+	assert.deepEqual(saved.verdicts["/tmp/t/snow☃man-6"], 0);
+	assert.deepEqual(saved.verdicts['/tmp/t/quote"d-1'], [0, 1_700_000_000_001]);
+	assert.deepEqual(saved.records["/r/a \"verdicts\":{ b.json"].paths, ["/w/{x}"]);
+	for (const piece of [1, 2, 3, 7, 64, 1000, 65536]) assert.deepEqual(plain(readCache(file, piece)), saved, `in pieces of ${piece} bytes`);
 });
 
 test("cache-read-pieces: a cache with no verdict, and a file written another way, read the same", () => {
@@ -51,7 +56,7 @@ test("cache-read-pieces: a file cut short is an empty cache, never half of one",
 	for (const cut of [text.length - 1, text.length - 2, Math.floor(text.length / 2), text.indexOf('"verdicts":{', text.indexOf('"keeps"')) + 12]) {
 		const dir = folder();
 		writeFileSync(join(dir, "cache.json"), text.slice(0, cut));
-		assert.throws(() => readCacheFile(join(dir, "cache.json"), 50), SyntaxError, `cut at ${cut} of ${text.length}`);
+		assert.throws(() => readCache(join(dir, "cache.json"), 50), SyntaxError, `cut at ${cut} of ${text.length}`);
 		assert.deepEqual(openCache(dir).data.verdicts, {});
 	}
 });

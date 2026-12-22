@@ -14,8 +14,8 @@ import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
 import { platform, isInside } from "./platform/index.mjs";
-import { git, pathKeys } from "./probes.mjs";
-import { parseWorktreePorcelain } from "./worktree-git.mjs";
+import { pathKeys } from "./probes.mjs";
+import { repoAnswers } from "./worktrees-find.mjs";
 
 export const execFileP = promisify(execFile);
 
@@ -67,12 +67,11 @@ export const execOf = (ctx) => ctx.execImpl ?? execFileP;
 
 // ── the repositories to visit ───────────────────────────────────────────────
 
-async function resolveRepo(baseRepo, { home, execImpl }) {
+async function resolveRepo(baseRepo, { home, execImpl, gitMemo }) {
 	try {
 		const realRepo = realpathSync(baseRepo);
 		if (!isInside(realRepo, realpathSync(home))) return null;
-		await git(["-C", realRepo, "rev-parse", "--git-common-dir"], execImpl);
-		const records = parseWorktreePorcelain(await git(["-C", realRepo, "worktree", "list", "--porcelain"], execImpl));
+		const { records } = await repoAnswers(realRepo, execImpl, gitMemo);
 		return { realRepo, records };
 	} catch {
 		return null;
@@ -142,11 +141,11 @@ export async function visited(ctx = {}) {
 	if (reg.ok) {
 		listedKeys = new Set(reg.entries.flatMap((e) => (typeof e.path === "string" ? pathKeys(e.path) : [])));
 		for (const base of new Set(reg.entries.map((e) => e.baseRepo).filter((r) => typeof r === "string"))) {
-			const repo = await resolveRepo(base, { home, execImpl });
+			const repo = await resolveRepo(base, { home, execImpl, gitMemo: ctx.gitMemo });
 			if (repo) repos.set(repo.realRepo, repo);
 		}
 		for (const p of findCodeRepos(ctx.repoRoots ?? defaultRepoRoots([...repos.values()], home))) {
-			const repo = await resolveRepo(p, { home, execImpl });
+			const repo = await resolveRepo(p, { home, execImpl, gitMemo: ctx.gitMemo });
 			if (repo && !repos.has(repo.realRepo)) repos.set(repo.realRepo, repo);
 		}
 	}

@@ -360,6 +360,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				return await walk();
 			} finally {
 				if (!stopped) record();
+				// What the walk held is let go at once, in full: macOS counts every page the heap grew to as resident.
+				globalThis.gc?.();
 			}
 		},
 		onVerdict: (verdict) => {
@@ -380,9 +382,21 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (canary.halted() && !judging) return { paused: "canary lost; run swarmjanitor resume" };
 		// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 		if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
+		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
+		const stages = { look: 0, roots: 0, save: 0, relief: 0, status: 0 };
+		const timed = async (stage, work) => {
+			const t0 = performance.now();
+			try {
+				return await work();
+			} finally {
+				stages[stage] += Math.round(performance.now() - t0);
+			}
+		};
 		// Low space is read once for the walk: it shortens the backstop, so it is part of the look keeps' print.
-		const seen = { ...(await look({ processes: listProcesses, dir, cache, settings, log })), lowSpace: diskMark.pressed() };
-		const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await walkRoots() }, look: () => seen, log });
+		const seen = { ...(await timed("look", () => look({ processes: listProcesses, dir, cache, settings, log }))), lowSpace: diskMark.pressed() };
+		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs).
+		const ctx = { backstopRoots: await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}) };
+		const finders = folderFinders(registry.current(), { ctx, look: () => seen, log });
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
@@ -409,6 +423,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		let lost = false;
 		let savedAt = Date.now();
 		relief.observe();
+		const save = () => timed("save", () => cache.save());
 		// How many candidates the walk had asked when the cache was last saved.
 		let savedChecked = 0;
 		const onRule = async (batch, n, { checked }) => {
@@ -426,12 +441,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// every verdict (11 MB for 90,000), so one for each rule churned through more memory than the walk itself. A rule
 			// that asked no candidate changed no verdict, and the whole file is not written again for it.
 			if (checked !== savedChecked && Date.now() - savedAt >= (marks.saveEveryMs ?? MARKS.saveEveryMs)) {
-				cache.save();
+				await save();
 				savedAt = Date.now();
 				savedChecked = checked;
 			}
 			if (!batch.length) return true;
-			const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
+			const done = await timed("relief", () => relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed }));
 			// Each rule's finds are let go once relief has them: a walk that frees 40,000 folders holds none of them.
 			for (const g of batch) {
 				verdicts.delete(g);
@@ -444,15 +459,19 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			relieved.left.push(...(done.left ?? []));
 			return true;
 		};
-		const { goes: _, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
-		if (lost) return { ...counts, paused: "canary lost", relief: relieved };
+		const canaryFinder = Object.assign(() => canary.finder(), { rule: "canary" });
+		const { goes: _, stopped: cut, stages: walk, ...counts } = await slowPass({ finders: judging ? [canaryFinder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
+		// The walk's own stages: each rule's finding and judging, and the open-file reads. Its `act` is the relief and
+		// saves above, and the canary's run.
+		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open });
+		if (lost) return { ...counts, paused: "canary lost", relief: relieved, stages: staged() };
 		cache.data.walkedAt = engine.state.lastSlowAt;
-		cache.save();
+		await save();
 		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
-		if (cut) return { ...counts, stopped: true, relief: relieved };
+		if (cut) return { ...counts, stopped: true, relief: relieved, stages: staged() };
 		report.sawSlow(held);
-		writeStatus(dir, status.rows());
-		return { ...counts, goes: gone, rules: byRule, owners: seen.answers?.readers, relief: relieved };
+		await timed("status", () => writeStatus(dir, status.rows()));
+		return { ...counts, goes: gone, rules: byRule, owners: seen.answers?.readers, relief: relieved, stages: staged() };
 	}
 	const ownCpuMs = () => {
 		const { user, system } = process.cpuUsage();

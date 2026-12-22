@@ -15,7 +15,9 @@ import { openCache } from "../src/cache.mjs";
 import { boardOwner, runFolder } from "../src/owners/board.mjs";
 import { loadOwners, newAnswers } from "../src/owners/index.mjs";
 import { processOwner } from "../src/owners/process.mjs";
-import { shortScratchesOf } from "../src/owners/transcripts.mjs";
+import { mentionIndex, shortScratchesOf } from "../src/owners/transcripts.mjs";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 
@@ -144,4 +146,33 @@ test("owners: a transcript line longer than one read piece is read whole, and on
 	writeFileSync(file, `${line(11, 700_000)}${line(22)}${line(33)}${line(44, 300_000)}`);
 	assert.deepEqual(shortScratchesOf({ historyDir: root, cache }, "one", ["/w"]), { own: "44", all: ["11", "22", "33", "44"] });
 	assert.equal(cache.data.short[file].at, Buffer.byteLength(line(11, 700_000) + line(22) + line(33) + line(44, 300_000)));
+});
+
+test("owners: the names and numbers kept from transcripts hold none of the text they were read from", () => {
+	setFlagsFromString("--expose-gc");
+	const gc = runInNewContext("gc");
+	const root = mkdtempSync(join(tmpdir(), "sj-held-"));
+	const cache = openCache(join(root, "cache"));
+	mkdirSync(join(root, "-w"));
+	// 40 transcripts of 1 MB each, every one naming one folder under /w/many and one short scratch number.
+	const FILES = 40;
+	// Names and numbers longer than 12 characters: a shorter piece is copied anyway.
+	const number = (i) => String(1_000_000_000_000_000 + i);
+	for (let i = 0; i < FILES; i++) {
+		const pad = JSON.stringify({ sessionId: `s${i}`, pad: "x".repeat(1_000_000) });
+		writeFileSync(join(root, "-w", `s${i}.jsonl`), `${pad}\n${JSON.stringify({ sessionId: `s${i}`, cwd: `/w/many/a-long-folder-name-${i}`, scratchpadDirectory: `/t/s/${number(i)}/scratchpad` })}\n`);
+	}
+	gc();
+	const before = process.memoryUsage().heapUsed;
+	const named = mentionIndex({ historyDir: root, cache }, [{ dir: "/w/many", depth: 1 }]);
+	// A folder no transcript names: every transcript is read.
+	assert.equal(named("/w/many/never-named", 0), false);
+	assert.equal(named("/w/many/a-long-folder-name-3", 0), true);
+	for (let i = 0; i < FILES; i++) assert.deepEqual(shortScratchesOf({ historyDir: root, cache }, `s${i}`, ["/w"]).all, [number(i)]);
+	gc();
+	const grew = (process.memoryUsage().heapUsed - before) / 2 ** 20;
+	// Text held by a kept name would be about 40 MB.
+	assert.ok(grew < 8, `the heap grew ${grew.toFixed(1)} MB`);
+	// The index is still in use: what it holds counts.
+	assert.ok(named);
 });

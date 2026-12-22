@@ -8,7 +8,7 @@ engine's log file). These lines stay on your Mac.
 | Line | When | Fields |
 |---|---|---|
 | Start | the engine starts | `start` (its process id), `commit` (the commit of its code folder, null for a package install), `probe`, `node` (its node options) |
-| Loop run | each fast or slow loop run ends | `loop`, `reason`, `ms`; fast: `processes`; slow: `candidates`, `cached`, `checked`, `goes`, or `paused`, or `stopped` (a stop cut the walk) |
+| Loop run | each fast or slow loop run ends | `loop`, `reason`, `ms`; fast: `processes`; slow: `candidates`, `cached`, `checked`, `goes`, or `paused`, or `stopped` (a stop cut the walk), and `stages`: the ms of each stage (`look` the owner readers, `roots`, `rules` each rule's finding and judging, `open` the open-file reads, `act`, `relief`, `save` the cache writes, `status`), so a slow walk names its slow stage |
 | Verdict change | hot becomes cool, or cool becomes hot | `verdict`, `was`, `memory`, `cpuPct` |
 | Act | fseventsd is restarted, or folders go to the Spotlight helper | `action`, `result`; `guard`, `added`, `result` |
 | Error | anything fails | `error` (the message), `class`; a removal refused for want of permission adds `next` (when it is tried again); a probe that ended adds `ended` (its exit code or signal, or `TimeoutError`) |

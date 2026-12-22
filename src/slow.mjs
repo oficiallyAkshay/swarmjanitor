@@ -20,6 +20,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { eachVerdict, putVerdicts, verdictTree } from "./cache.mjs";
 import { openFilePaths } from "./probes.mjs";
 import { holdsAny } from "./platform/index.mjs";
 
@@ -32,13 +33,17 @@ export const GOING_MAX = 1000;
 // The longest stretch the walk runs without giving the event loop back.
 const SLICE_MS = 50;
 
-/** A function that waits for the next event-loop turn once SLICE_MS has gone since the last one. */
+/**
+ * A function that gives true once SLICE_MS has gone since the last true: the walk then waits for the next event-loop
+ * turn. Asked at every item, so it makes no promise when the time is not up.
+ */
 function slicer() {
 	let since = Date.now();
-	return async () => {
-		if (Date.now() - since < SLICE_MS) return;
-		await nextTurn();
-		since = Date.now();
+	return () => {
+		const t = Date.now();
+		if (t - since < SLICE_MS) return false;
+		since = t;
+		return true;
 	};
 }
 
@@ -86,8 +91,8 @@ export function agingUntil(path, now) {
 	return now + Math.round((AGING_MS / 2) * (1 + (h >>> 0) / 2 ** 32));
 }
 
-/** True when the cached keep `hit` still holds: its item still prints `print()`. A transient or passing keep an older engine cached is asked again. */
-const reusable = (hit, print) => typeof hit === "object" && hit !== null && !transientKeep(hit.keep) && !passingKeep(hit) && print() !== null && hit.print === print();
+/** True when the cached keep `hit` still holds: its item still prints `print`. A transient or passing keep an older engine cached is asked again. */
+const reusable = (hit, print) => !transientKeep(hit.keep) && !passingKeep(hit) && print !== null && hit.print === print;
 
 /**
  * The look keeps of a cache (`cache.data.keeps`: `[{ look, rule, verdict }]`): a look keep is cached as the number of
@@ -118,13 +123,13 @@ function lookKeeps(cache, look) {
 		// After a whole walk: only the entries its verdicts name, numbered again.
 		compact(verdicts) {
 			const kept = new Map();
-			for (const p in verdicts) {
-				const v = verdicts[p];
+			for (const [names, key] of eachVerdict(verdicts)) {
+				const v = names[key];
 				const n = Array.isArray(v) ? v[0] : v;
 				if (typeof n !== "number") continue;
 				if (!kept.has(n)) kept.set(n, kept.size);
 				if (Array.isArray(v)) v[0] = kept.get(n);
-				else verdicts[p] = kept.get(n);
+				else names[key] = kept.get(n);
 			}
 			cache.data.keeps = [...kept.keys()].map((n) => list[n]);
 		},
@@ -159,27 +164,40 @@ const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof
 export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look);
-	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache. Each verdict moves out
-	// of `verdicts` as its item is seen, so a walk holds each path once, not the cache's copy and the walk's (12 MB of
-	// 90,000 paths); a save during the walk writes both (cache.mjs `walking`), and a cut walk puts them back together.
-	const fresh = {};
+	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
+	// verdict moves out of `verdicts` as its item is seen, so a walk holds each path once, not the cache's copy and the
+	// walk's; a save during the walk writes both (cache.mjs `walking`), and a cut walk puts them back together.
+	const fresh = verdictTree();
 	cache.data.walking = fresh;
 	const cut = () => {
-		Object.assign(verdicts, fresh);
+		putVerdicts(verdicts, fresh);
 		delete cache.data.walking;
-		return { goes: [], ...counts, stopped: true };
+		return { goes: [], ...done(), stopped: true };
 	};
 	// The items that may go by the first open-file list, with their verdicts, until the second list says.
 	let going = [];
 	const goes = [];
 	const counts = { candidates: 0, cached: 0, checked: 0 };
+	// Where the walk's time went, in ms: each rule's finding and judging, the open-file reads, and `onRule`'s acts.
+	const stages = { rules: {}, open: 0, act: 0 };
+	const timed = async (stage, work) => {
+		const t0 = performance.now();
+		try {
+			return await work();
+		} finally {
+			stages[stage] += performance.now() - t0;
+		}
+	};
+	const readOpen = () => timed("open", openFiles);
+	const done = (extra = {}) => ({ ...counts, ...extra, stages: rounded(stages) });
 	let open;
-	const yieldTurn = slicer();
+	const due = slicer();
 	// The open files now, read after the items that may go were found: a file opened during the walk keeps its folder.
-	// Gives false when the walk was stopped meanwhile.
+	// Gives false when the walk was stopped meanwhile. That list is the newest, so the next rule's items are asked against it.
 	const settle = async () => {
-		const late = going.length ? await openFiles() : undefined;
+		const late = going.length ? await readOpen() : undefined;
 		if (stopped()) return false;
+		if (late !== undefined) open = late ?? undefined;
 		const sure = [];
 		for (const [item, verdict] of going) {
 			if (late === null || heldOpen(late, item.path)) {
@@ -195,22 +213,41 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		return sure;
 	};
 	for (const [n, find] of finders.entries()) {
+		const name = find.rule ?? String(n);
+		const t0 = performance.now();
+		// The open-file reads and the yields to the event loop inside a rule are not its own time.
+		const before = stages.open;
+		const acted = stages.act;
+		let away = 0;
 		for (const item of await find()) {
-			await yieldTurn();
+			if (due()) {
+				const y = performance.now();
+				await nextTurn();
+				away += performance.now() - y;
+			}
 			if (stopped()) return cut();
 			counts.candidates++;
 			const hit = verdicts[item.path];
 			// A look keep holds whatever the item did: every check the judge asks before the look's (protected, the rule's
 			// switch, a plain folder) can only keep it too. So its print is not read.
 			const byLook = keeps.of(hit, item.rule, now);
+			// The item's print, read once: only a kept verdict of its own (an object) is checked against it before the check.
 			let printed;
 			const printOf = () => (printed === undefined ? (printed = item.print()) : printed);
-			if (byLook || (!Array.isArray(hit) && reusable(hit, printOf))) {
+			if (byLook) {
 				cache.hit?.("verdicts");
 				counts.cached++;
 				fresh[item.path] = hit;
 				delete verdicts[item.path];
-				const { print: _, at, ...verdict } = byLook ?? hit;
+				onSeen(item, byLook);
+				continue;
+			}
+			if (typeof hit === "object" && hit !== null && !Array.isArray(hit) && reusable(hit, printOf())) {
+				cache.hit?.("verdicts");
+				counts.cached++;
+				fresh[item.path] = hit;
+				delete verdicts[item.path];
+				const { print: _, at, ...verdict } = hit;
 				onSeen(item, verdict);
 				continue;
 			}
@@ -228,7 +265,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 				}
 			}
 			const print = printOf();
-			if (open === undefined) open = await openFiles();
+			if (open === undefined) open = await readOpen();
 			// The open-file list could not be read: everything is treated as in use.
 			// The open-file list names real paths: a candidate reached through a link (/var is /private/var) is checked by both.
 			if (open === null || heldOpen(open, item.path)) {
@@ -249,22 +286,28 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			// held to the rule's end, 40,000 of them would lift the engine past its memory mark.
 			if (onRule && going.length >= GOING_MAX) {
 				const sure = await settle();
-				if (sure === false || (await onRule(sure, n, counts)) === false) return { goes: [], ...counts, stopped: true };
+				if (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false) return cut();
 			}
 		}
 		// With `onRule`, what may go is acted on as soon as its rule is judged (and each GOING_MAX of it): a walk of minutes,
-		// or one cut short, still frees what it has found. `false` from it ends the walk. It also gets the walk's counts so
-		// far: no cached verdict changed while `checked` stayed the same.
-		if (onRule) {
-			const sure = await settle();
-			if (sure === false || (await onRule(sure, n, counts)) === false) return cut();
-		}
-		// The open-file list is read again for the next rule: an old one would miss a file opened since.
-		if (onRule) open = undefined;
+		// or one cut short, still frees what it has found. `false` from it ends the walk. The open-file list is read once a
+		// walk, and again by each rule that has items that may go (settle): a file opened since the last list keeps its
+		// folder there. It also gets the walk's counts so far: no cached verdict changed while `checked` stayed the same.
+		const sure = onRule ? await settle() : null;
+		stages.rules[name] = (stages.rules[name] ?? 0) + performance.now() - t0 - away - (stages.open - before) - (stages.act - acted);
+		if (onRule && (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false)) return cut();
 	}
 	if (!onRule && (await settle()) === false) return cut();
 	cache.data.verdicts = fresh;
 	delete cache.data.walking;
 	keeps.compact(fresh);
-	return { goes, ...counts };
+	return { goes, ...done() };
+}
+
+/** Stage times to whole ms, rules under 1 ms left out. */
+function rounded({ rules, ...rest }) {
+	const out = { rules: {} };
+	for (const [k, ms] of Object.entries(rules)) if (ms >= 1) out.rules[k] = Math.round(ms);
+	for (const [k, ms] of Object.entries(rest)) out[k] = Math.round(ms);
+	return out;
 }
