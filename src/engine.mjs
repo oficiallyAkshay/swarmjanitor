@@ -27,9 +27,29 @@ export const MARKS = {
 	slowEveryMs: 15 * 60_000,
 	selfEveryMs: 60_000,
 	selfMaxMb: 150,
+	selfHourMs: 60 * 60_000,
+	selfMaxPct: 1,
 };
 
 const MB = 1048576;
+
+/**
+ * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`
+ * gives its CPU time so far in milliseconds (null when unknown). The first call only sets the start.
+ */
+export function selfMeter(read, { now = Date.now, maxPct = MARKS.selfMaxPct } = {}) {
+	let last = null;
+	return async () => {
+		const cpuMs = await read();
+		const at = now();
+		if (cpuMs == null) return null;
+		const before = last;
+		last = { cpuMs, at };
+		if (!before || at <= before.at) return null;
+		const pct = Math.round(((cpuMs - before.cpuMs) / (at - before.at)) * 100 * 1000) / 1000;
+		return { cpuMs, windowMs: at - before.at, pct, over: pct > maxPct };
+	};
+}
 
 /**
  * The engine's own reading since the last call: resident memory and heap in MB, and its CPU in percent of one core

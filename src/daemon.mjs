@@ -16,12 +16,15 @@
  *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second.
+ *
+ * Every hour it logs the hour line: its own CPU as a percent of one core over that hour, the engine's, its reaped
+ * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
 import { createGuards } from "./guards.mjs";
 import { platform } from "./platform/index.mjs";
 import { probePath, startProbe } from "./probe.mjs";
@@ -115,6 +118,7 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 	const bin = probePath();
 	let probe = null;
 	let timer = null;
+	let hourTimer = null;
 	let code = 0;
 	let stopped = false;
 	let done;
@@ -144,6 +148,12 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 		marks,
 		log,
 	});
+	const ownCpuMs = () => {
+		const { user, system } = process.cpuUsage();
+		return (user + system) / 1000;
+	};
+	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
+	await hour();
 	log({ start: process.pid, probe: probe?.pid ?? null });
 	const self = selfWatch({ marks, log, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	self.tick();
@@ -155,6 +165,11 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 			engine.tick();
 			guards.tick();
 		}, marks.tickMs);
+	if (!stopped)
+		hourTimer = setInterval(async () => {
+			const line = await hour();
+			if (line && !stopped) log({ selfHour: line });
+		}, marks.selfHourMs);
 
 	function stop(c, why) {
 		if (stopped) return;
@@ -162,6 +177,7 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 		code = c;
 		log({ stop: why });
 		clearInterval(timer);
+		clearInterval(hourTimer);
 		probe?.stop();
 		done();
 	}

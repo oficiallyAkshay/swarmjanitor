@@ -11,6 +11,25 @@ public enum Probe {
         return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 ? level : nil
     }
 
+    /// Milliseconds per mach time unit: task and rusage times count in it.
+    static let tickMs: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return Double(tb.numer) / Double(tb.denom) / 1_000_000
+    }()
+
+    /// CPU time of process `pid` in milliseconds, user and system: its own and that of its children it has reaped.
+    /// Nil when the kernel does not give it (another user's process, or gone).
+    public static func cpuMs(_ pid: pid_t) -> (own: Double, children: Double)? {
+        var info = rusage_info_v2()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        guard ok == 0 else { return nil }
+        return (Double(info.ri_user_time + info.ri_system_time) * tickMs,
+                Double(info.ri_child_user_time + info.ri_child_system_time) * tickMs)
+    }
+
     public struct Proc: Encodable, Equatable {
         public let pid: Int32
         public let ppid: Int32
@@ -59,9 +78,6 @@ public enum Probe {
         guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
         let got = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        var tb = mach_timebase_info_data_t()
-        mach_timebase_info(&tb)
-        let tickMs = Double(tb.numer) / Double(tb.denom) / 1_000_000
         var out: [Proc] = []
         for pid in pids.prefix(Int(max(got, 0))) where pid > 0 {
             var bsd = proc_bsdinfo()

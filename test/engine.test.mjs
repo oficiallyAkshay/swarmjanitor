@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { MARKS, cpuSampler, createEngine, selfSampler, selfWatch } from "../src/engine.mjs";
+import { MARKS, cpuSampler, createEngine, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 
@@ -197,6 +197,37 @@ test("self-sampler: the engine's own resident memory, heap and CPU since the las
 	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, cpuPct: 1 });
 	const live = selfSampler()();
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
+});
+
+test("self-meter: the self line is Swarm Janitor's own CPU over the window, as a percent of one core", async () => {
+	let t = 0;
+	let cpuMs = 1000;
+	const self = selfMeter(() => cpuMs, { now: () => t });
+	assert.equal(await self(), null, "the first call only sets the start");
+	t += MARKS.selfHourMs;
+	cpuMs += 18_000; // 18 s of CPU in one hour: 0.5 percent of one core
+	assert.deepEqual(await self(), { cpuMs: 19_000, windowMs: MARKS.selfHourMs, pct: 0.5, over: false });
+	t += MARKS.selfHourMs;
+	cpuMs += 72_000; // 72 s in the next hour: 2 percent, over the 1 percent mark
+	assert.deepEqual(await self(), { cpuMs: 91_000, windowMs: MARKS.selfHourMs, pct: 2, over: true });
+	cpuMs = null; // unknown: no line, and the start stays
+	t += MARKS.selfHourMs;
+	assert.equal(await self(), null);
+	assert.equal(MARKS.selfMaxPct, 1);
+});
+
+test("probe-self: the probe answers the CPU time of its parent and itself in milliseconds, with no program", async (t) => {
+	const bin = probePath();
+	if (!bin && !process.env.CI) return t.skip("swarmjanitor-probe is not built (swift build --package-path mac)");
+	const probe = startProbe(bin);
+	t.after(() => probe.stop());
+	for (let i = 0; i < 3e7; i++);
+	const { user, system } = process.cpuUsage();
+	const own = (user + system) / 1000;
+	const [cpuMs, procs] = await Promise.all([probe.cpuMs(), probe.processes()]);
+	// This process's time is in it, and it is milliseconds: not microseconds, not mach ticks.
+	assert.ok(cpuMs >= own - 50 && cpuMs < own + 60_000, `${cpuMs} vs ${own}`);
+	assert.ok(procs.some((p) => p.pid === process.pid), "requests of both kinds are answered in order");
 });
 
 const SPAWNERS = ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"];

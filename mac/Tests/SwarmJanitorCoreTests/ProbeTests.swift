@@ -26,4 +26,20 @@ import Testing
         #expect(me.rssKb > 0)
         #expect(!me.command.isEmpty)
     }
+
+    @Test func cpuTimeOfThisProcessMatchesItsOwnRusage() throws {
+        var x = 0.0
+        for i in 0..<20_000_000 { x += Double(i).squareRoot() }
+        #expect(x > 0)
+        var ru = rusage()
+        getrusage(RUSAGE_SELF, &ru)
+        let before = Double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000 + Double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000
+        let cpu = try #require(Probe.cpuMs(getpid()))
+        getrusage(RUSAGE_SELF, &ru)
+        let after = Double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000 + Double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000
+        // Same clock, read between two rusage readings: the units are milliseconds, not mach ticks.
+        #expect(cpu.own >= before - 1 && cpu.own <= after + 1)
+        #expect(cpu.children >= 0)
+        #expect(Probe.cpuMs(-1) == nil)
+    }
 }

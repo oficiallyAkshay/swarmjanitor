@@ -108,3 +108,23 @@ test("self-over: the engine stops with code 75 when its own memory goes over the
 	assert.ok(lines.some((l) => /^memory \d+ MB is over 1 MB$/.test(l.stop ?? "")), JSON.stringify(lines));
 	assert.equal(existsSync(join(dir, "engine.pid")), false);
 });
+
+test("hour-line: the engine writes its own CPU as a percent of one core once per window", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "self-"));
+	const lines = [];
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const running = runDaemon({ dir, marks: { ...MARKS, selfHourMs: 300 }, log: (o) => lines.push(o), guards });
+	try {
+		await waitFor(() => lines.filter((l) => l.selfHour).length >= 2 || lines.some((l) => l.stop));
+	} finally {
+		process.emit("SIGTERM");
+	}
+	assert.equal(await running, 0, JSON.stringify(lines));
+	const selves = lines.filter((l) => l.selfHour).map((l) => l.selfHour);
+	for (const s of selves) {
+		assert.ok(s.windowMs >= 250 && s.windowMs < 5000, String(s.windowMs));
+		assert.ok(Number.isFinite(s.pct) && s.pct >= 0, String(s.pct));
+		assert.equal(s.over, s.pct > 1);
+	}
+	assert.ok(selves[1].cpuMs >= selves[0].cpuMs);
+});
