@@ -9,7 +9,9 @@ It runs on macOS only: on any other system every command prints `not supported` 
   choice, when this tool has none of its own yet. It writes and loads the jobs `io.github.swarmjanitor.engine`,
   `io.github.swarmjanitor.update` (daily) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
   session-end hook to `~/.claude/settings.json` and sets `"autoUpdate": true` in `settings.json`. The old tools keep
-  running until retire.
+  running until retire. On the maintainer's Mac only, whose `settings.json` holds `errorTickets`, it also loads the
+  hourly error-ticket job `dev.swarmjanitor.error-tickets`, and the engine checks that job every hour
+  ([docs/telemetry.md](docs/telemetry.md)).
 - **`swarmjanitor retire`** first copies the old logs into `~/.swarmjanitor/old/<tool>/`, where `report --before`
   reads them. Then it unloads and deletes the jobs `dev.virama`, `io.github.trash-panda.tick` and
   `io.github.trash-panda.app`, removes Trash Panda's session-start hook, quits and deletes `Virama.app` and

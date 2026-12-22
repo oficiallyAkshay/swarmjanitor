@@ -15,8 +15,9 @@ engine's log file). These lines stay on your Mac.
 | Self | each minute | `self`: `rssMb`, `heapMb`, `cpuPct`, `peakMb` |
 
 An error's class is `<place>:<kind>`. The place is one of `fast-loop`, `slow-loop`, `verdict`, `guard-fseventsd`,
-`guard-spotlight`, `guard-services`, `probe`, `relief`, `report` or `engine`. The kind is a system or Node error code (`ENOENT`, `ERR_INVALID_ARG_TYPE`),
-else a standard error name (`TypeError`), else `Error`.
+`guard-spotlight`, `guard-services`, `probe`, `relief`, `report`, `error-tickets` or `engine`. The kind is a system or Node error code (`ENOENT`, `ERR_INVALID_ARG_TYPE`),
+else a standard error name (`TypeError`), else `Error`; the error-ticket watch adds `NotLoaded`, `PassFailed` and
+`Stale`.
 
 ## Metrics
 
@@ -114,3 +115,11 @@ maintainer's own machine, never on yours: it reads, with a read-only key, the er
 Janitor, and files one ticket for each class that has none. The ticket's title holds the class marker
 `[sj-error <class>]`, so a class that comes back is not filed again. Only a value of the `<place>:<kind>` shape is
 filed. The loop holds no key: it reads both keys when it runs.
+
+The maintainer's `settings.json` turns it on:
+`"errorTickets": { "parent": "<issue>", "posthogKeyRef": "<op ref>", "linearKeyFile": "<absolute path>", "env": "NAME=value" }`
+(`env` is optional). `swarmjanitor setup` then loads the job `dev.swarmjanitor.error-tickets`, and the engine checks
+it at start and every hour: it loads a missing or unloaded job again, and logs an unloaded job, a failed pass and no
+pass for 3 hours as the classes `error-tickets:NotLoaded`, `error-tickets:PassFailed` and `error-tickets:Stale`. Each
+goes to PostHog like any other class, so the loop files its ticket, or the class stays unticketed where the
+maintainer's proof check counts it. A Mac with no `errorTickets` runs no part of this.

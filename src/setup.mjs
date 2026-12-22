@@ -7,7 +7,9 @@
  *         carries Virama's scripts into hooks.json and the old metrics choice when this tool has none yet, writes and
  *         loads the io.github.swarmjanitor.* jobs (the engine, the daily update job, the app's login item when the
  *         Mac app is installed), adds the session-end hook to Claude's settings and sets `"autoUpdate": true` in
- *         settings.json. The old folders keep their files: Virama and Trash Panda run until retire.
+ *         settings.json. On the maintainer's Mac (settings.json holds `errorTickets`) it also loads the hourly
+ *         error-ticket job (error-tickets-job.mjs). The old folders keep their files: Virama and Trash Panda run until
+ *         retire.
  * retire  first copies the old logs into old/<tool>/ of the settings folder (the report reads them there), then
  *         unloads and deletes the old jobs, removes Trash Panda's session-start hook, quits and deletes the old Mac
  *         apps and uninstalls the old packages. The old folders and their files stay; so do Virama's root rules in
@@ -21,6 +23,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
 import { APP_LABEL, LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
@@ -197,6 +200,12 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		const r = await ensureJob(home, label, text, opts);
 		if (r.error) problems.push(r.error);
 		else if (r.changed) changes.push(`loaded the job ${label}`);
+	}
+	const tickets = errorTicketsConfig(dir);
+	if (tickets) {
+		const r = await ensureErrorTicketsJob({ home, root: dirname(dirname(scriptPath)), config: tickets, nodePath, ...opts });
+		if (r.error) problems.push(r.error);
+		else if (r.changed || r.reloaded) changes.push(`loaded the job ${ERROR_TICKETS_LABEL}`);
 	}
 
 	const command = hookCommand(nodePath, scriptPath);

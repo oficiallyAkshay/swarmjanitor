@@ -59,10 +59,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
+import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
@@ -183,7 +185,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {} } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
@@ -191,6 +193,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	guards ??= createGuards({ dir, log });
 	canary ??= createCanary({ dir, log, notify });
+	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
+	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
+	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
 	// A CPU-hot spell notes any alert raised during it as a hand step (heat.mjs).
 	const spells = cpuSpells({ log });
 	report ??= createReport({ log, notify, onAlert: (state) => spells.handStep(`alert: ${state}`) });
@@ -318,6 +323,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
 	await hour();
 	log({ start: process.pid, probe: probe?.pid ?? null, node: process.execArgv });
+	checkTickets();
 	const self = selfWatch({ marks, log, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	self.tick();
 	if (!stopped)
@@ -340,6 +346,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		hourTimer = setInterval(async () => {
 			const line = await hour();
 			if (line && !stopped) log({ selfHour: line });
+			if (!stopped) checkTickets();
 		}, marks.selfHourMs);
 
 	function stop(c, why) {
