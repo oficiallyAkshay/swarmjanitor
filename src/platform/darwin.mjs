@@ -10,7 +10,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -112,8 +112,40 @@ export function findGo({ existsSyncImpl = existsSync } = {}) {
 /** The folder `npm install --global --prefix <prefix>` puts packages in. */
 export const globalModulesDir = (prefix) => join(prefix, "lib", "node_modules");
 
-/** Delete one folder and everything in it. */
-export const removeTree = (path) => rm(path, { recursive: true, force: false });
+/**
+ * Delete one folder and everything in it. Some tools leave their own folders read-only (the Go module cache keeps
+ * every folder at 0555), so a plain delete fails with EACCES on the first file inside. Then every folder in the tree
+ * that this user owns gets its owner's read, write and search bits back, and the delete runs once more. A folder the
+ * user does not own, or the parent of `path`, is never changed: its EACCES still reaches the caller.
+ */
+export async function removeTree(path, { remove = rm, uid = process.getuid?.() } = {}) {
+	try {
+		await remove(path, { recursive: true, force: false });
+	} catch (e) {
+		if (e?.code !== "EACCES") throw e;
+		await ownFoldersWritable(path, uid);
+		await remove(path, { recursive: true, force: false });
+	}
+}
+
+/** Adds u+rwx to every folder under `path` (itself included) that `uid` owns. Never follows a link; best effort. */
+async function ownFoldersWritable(path, uid) {
+	let st;
+	try {
+		st = await lstat(path);
+	} catch {
+		return;
+	}
+	if (!st.isDirectory() || st.uid !== uid) return;
+	if ((st.mode & 0o700) !== 0o700) await chmod(path, (st.mode & 0o7777) | 0o700).catch(() => {});
+	let names;
+	try {
+		names = await readdir(path);
+	} catch {
+		return;
+	}
+	for (const name of names) await ownFoldersWritable(join(path, name), uid);
+}
 
 /** npm run by the given Node when npm sits beside it, so a job with a bare PATH finds it. */
 export function npmCommand(nodePath) {

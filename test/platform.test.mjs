@@ -6,9 +6,12 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { APP_LABEL, LABEL, appPlistPath, childSizes, jobPlist, plistPath, setPriority, settingsDir } from "../src/platform/darwin.mjs";
+import { APP_LABEL, LABEL, appPlistPath, childSizes, jobPlist, plistPath, removeTree, setPriority, settingsDir } from "../src/platform/darwin.mjs";
+import { createRelief } from "../src/relief.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
 test("platform-choice: macOS gets its part, chosen from process.platform; any other system has none", () => {
@@ -70,4 +73,47 @@ test("darwin-priority-gone: a priority call on a process that is gone throws wit
 	await assert.rejects(setPriority(4242, "lowest", { execImpl: async () => Promise.reject(goneRenice) }), (e) => e.code === "ESRCH");
 	const other = Object.assign(new Error("Command failed"), { code: 1, stderr: "taskpolicy: Operation not permitted\n" });
 	await assert.rejects(setPriority(4242, "background", { execImpl: async () => Promise.reject(other) }), (e) => e.code === 1);
+});
+
+/** A tree laid out like the Go module cache: every folder read-only (0555), so a plain delete fails with EACCES. */
+function readOnlyTree() {
+	const base = mkdtempSync(join(tmpdir(), "ro-tree-"));
+	const root = join(base, "cache");
+	mkdirSync(join(root, "mod", "example.test", "pkg@v1.0.0"), { recursive: true });
+	writeFileSync(join(root, "mod", "example.test", "pkg@v1.0.0", "go.mod"), "module example.test/pkg\n");
+	for (const d of [join(root, "mod", "example.test", "pkg@v1.0.0"), join(root, "mod", "example.test"), join(root, "mod"), root]) chmodSync(d, 0o555);
+	return { base, root };
+}
+
+test("remove-read-only: a folder whose own folders are read-only is removed, where a plain delete fails with EACCES", async () => {
+	const { base, root } = readOnlyTree();
+	const { rm } = await import("node:fs/promises");
+	await assert.rejects(rm(root, { recursive: true, force: false }), (e) => e.code === "EACCES");
+	await removeTree(root);
+	assert.equal(existsSync(root), false);
+	assert.equal(statSync(base).mode & 0o777, 0o700, "the parent is left as it was");
+});
+
+test("remove-read-only-relief: relief removes the read-only folder and logs no relief:EACCES error", async () => {
+	const { root } = readOnlyTree();
+	const lines = [];
+	const relief = createRelief({ log: (o) => lines.push(o), act: async (item) => (await removeTree(item.path), { removed: true }) });
+	const r = await relief.run([{ path: root, verdict: { waste: true, bytes: 1 } }]);
+	assert.deepEqual([r.acted, r.named], [1, []]);
+	assert.deepEqual(lines, []);
+	assert.equal(existsSync(root), false);
+});
+
+test("remove-not-ours: a read-only folder another user owns, or a read-only parent, is never changed and its EACCES stays", async () => {
+	const other = readOnlyTree();
+	await assert.rejects(removeTree(other.root, { uid: process.getuid() + 1 }), (e) => e.code === "EACCES");
+	assert.equal(statSync(other.root).mode & 0o777, 0o555);
+	chmodSync(other.root, 0o755);
+
+	const base = mkdtempSync(join(tmpdir(), "ro-parent-"));
+	mkdirSync(join(base, "inner"));
+	chmodSync(base, 0o555);
+	await assert.rejects(removeTree(join(base, "inner")), (e) => e.code === "EACCES");
+	assert.equal(statSync(base).mode & 0o777, 0o555);
+	chmodSync(base, 0o755);
 });
