@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { processOwner } from "./owners/process.mjs";
+import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
 import { commitsMissingFromLiveRemote, git } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
@@ -849,13 +850,28 @@ export function useRules(view) {
 	ruleView = view ?? (() => null);
 }
 
+/**
+ * What no rule touches, asked before any rule's own checks (src/protected.mjs): a folder in or holding one the rules
+ * never reach, in code, and a process on the protected list, from the rules config.
+ */
+function untouchable(list) {
+	return (it) => {
+		const never = typeof it.path === "string" ? neverReached(it.path) : null;
+		if (never) return `no rule reaches ${never}`;
+		const by = typeof it.pid === "number" ? protectedBy(it, it.look?.procs, list) : null;
+		return by ? `on the protected list: ${by}` : null;
+	};
+}
+
 /** The checks of the registered rule `kind`, or null when none has that name. */
 function ruleChecks(kind) {
-	const entry = ruleView()?.rules?.get(kind);
+	const view = ruleView();
+	const entry = view?.rules?.get(kind);
 	if (!entry) return null;
 	const { rule, on, marks } = entry;
 	const named = (name, fn) => Object.defineProperty(fn, "name", { value: `${kind} ${name}` });
 	return [
+		named("protected", untouchable(view.protected ?? DEFAULT_PROTECTED)),
 		named("switch", (it) => {
 			it.marks = marks;
 			return on ? null : "its rule is off";

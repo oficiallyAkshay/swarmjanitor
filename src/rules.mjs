@@ -18,17 +18,21 @@
  * A file that does not load or breaks this contract is refused and named; the others still run. The user's file
  * `rules.json` in the settings folder sets a rule's switch and marks: `{ "<rule>": { "on": false, "marks": { ... } } }`.
  * It is read again whenever it changes; a part of it that does not fit is refused and named, and the rest holds.
+ * Its `protected` part adds apps to the protected list (src/protected.mjs); a rule may not take that name.
  */
 
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { judge } from "./judge.mjs";
+import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
 export const RULES_DIR = fileURLToPath(new URL("./rules/", import.meta.url));
 export const SUBJECTS = ["folder", "process"];
 export const OWNERS = ["session", "parent", "none"];
 export const ACTS = ["remove", "end", "pause", "name"];
+/** The key of the user's file that holds the apps the user adds to the protected list. */
+export const PROTECTED_KEY = "protected";
 /** The user's file of switches and marks, in the settings folder. */
 export const rulesFile = (dir) => join(dir, "rules.json");
 
@@ -41,6 +45,7 @@ export function ruleFault(rule, file, taken = new Set()) {
 	const name = basename(file, ".mjs");
 	if (rule.name !== name) return `its name is not ${name}`;
 	if (taken.has(name)) return "a kind the judge already has";
+	if (name === PROTECTED_KEY) return "the rules config keeps this name for the protected list";
 	if (typeof rule.about !== "string" || !rule.about.trim()) return "no about line";
 	if ("names" in rule) return "a rule describes a kind by its shape, never by a list of names";
 	if (!SUBJECTS.includes(rule.subject)) return `subject is not one of ${SUBJECTS.join(", ")}`;
@@ -86,12 +91,14 @@ export async function loadRules(dir = RULES_DIR, taken = []) {
 
 /**
  * Each rule with its switch and marks: the rule's defaults, then what `user` (the parsed rules.json) sets. A part of
- * the user's file that fits no rule, mark or type is named in `refused` and left out.
+ * the user's file that fits no rule, mark or type is named in `refused` and left out. `protected` is the shipped
+ * protected list with the user's apps added.
  */
 export function applySettings(rules, user = {}) {
-	const refused = [];
+	const added = userProtected(user[PROTECTED_KEY]);
+	const refused = added.refused.map((why) => ({ file: "rules.json", why }));
 	const byName = new Map(rules.map((r) => [r.name, r]));
-	for (const name of Object.keys(user)) if (!byName.has(name)) refused.push({ file: "rules.json", why: `no rule named ${name}` });
+	for (const name of Object.keys(user)) if (name !== PROTECTED_KEY && !byName.has(name)) refused.push({ file: "rules.json", why: `no rule named ${name}` });
 	const active = rules.map((rule) => {
 		const set = user[rule.name];
 		const marks = { ...rule.marks };
@@ -113,12 +120,12 @@ export function applySettings(rules, user = {}) {
 		if ("marks" in set && !isObject(set.marks)) refused.push({ file: "rules.json", why: `${rule.name}.marks is not an object` });
 		return { rule, on, marks };
 	});
-	return { active, refused };
+	return { active, refused, protected: [...DEFAULT_PROTECTED, ...added.entries] };
 }
 
 /**
  * The registry the engine runs. `load()` reads the rule files once; `current()` gives
- * `{ rules: Map(name -> { rule, on, marks }), refused }` and reads the user's file again when it changed (one stat).
+ * `{ rules: Map(name -> { rule, on, marks }), protected, refused }` and reads the user's file again when it changed (one stat).
  * A user file that cannot be read as JSON is refused and named, and the last good settings hold.
  */
 export function createRegistry({ dir = RULES_DIR, settings, taken = [], log = () => {} } = {}) {
@@ -153,8 +160,8 @@ export function createRegistry({ dir = RULES_DIR, settings, taken = [], log = ()
 	};
 
 	const build = () => {
-		const { active, refused } = applySettings(loaded.rules, user);
-		view = { rules: new Map(active.map((a) => [a.rule.name, a])), refused: [...loaded.refused, ...(userFault ? [userFault] : []), ...refused] };
+		const { active, refused, protected: list } = applySettings(loaded.rules, user);
+		view = { rules: new Map(active.map((a) => [a.rule.name, a])), protected: list, refused: [...loaded.refused, ...(userFault ? [userFault] : []), ...refused] };
 		log({ rules: { on: active.filter((a) => a.on).map((a) => a.rule.name), off: active.filter((a) => !a.on).map((a) => a.rule.name), refused: view.refused } });
 	};
 

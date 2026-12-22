@@ -68,6 +68,25 @@ that the finished item is removed or ended and the one to keep stays; a rule wit
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest. For now a loop logs what each rule would do; it acts on nothing yet.
 
+## What no rule touches
+
+The judge asks both before any rule's own checks (`src/protected.mjs`).
+
+- **Never reached, in code:** the Downloads folder, the Trash, browser profiles, app data (`~/Library/Application
+  Support`, `Containers`, `Group Containers`) and Claude's session history. A folder inside one, or holding one, is
+  kept, and no setting changes this.
+- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`src/protected.json`)
+  holds the owner's apps (a program in an Applications folder, not started headless), open Claude sessions and the
+  Outcome Factory engine, each session and the engine with every process under it. Add an app in `rules.json`, read
+  again whenever it changes:
+
+```json
+{ "protected": ["Notes Plus", "modelserver"] }
+```
+
+  A name matches a program inside `<name>.app` or a program named `<name>`. The file only adds to the shipped list, so
+  quitting the owner's own apps is never an act.
+
 ## The old tools' numbers
 
 `swarmjanitor report --before` prints what Virama and Trash Panda did in 7 days, from their logs under the home folder:
