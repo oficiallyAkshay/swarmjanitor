@@ -117,6 +117,12 @@ test("engine-restart-walk: a start with free disk already low walks at once only
 	assert.deepEqual((await rig().run(1, low)).filter((l) => l.startsWith("slow")), ["slow:disk-low"]);
 });
 
+test("engine-start-waits: a start long after the last walk, with free disk, walks over every folder only 15 minutes later", async () => {
+	const old = rig({ lastSlowAt: -60 * 60_000 });
+	assert.deepEqual((await old.run(15 * 60 - 1)).filter((l) => l.startsWith("slow")), []);
+	assert.deepEqual((await old.run(1)).filter((l) => l.startsWith("slow")), ["slow:every-15min"]);
+});
+
 test("engine-session-end: a session whose process exited starts the slow loop", async () => {
 	let ended = [];
 	const r = rig({ ended: () => ended.splice(0) });
@@ -170,7 +176,9 @@ test("engine-session-gap: sessions that end within 10 minutes of a walk's start 
 	let t = 0;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({ now: () => t, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
+	const marks = { ...MARKS, slowEveryMs: 60 * 60_000 };
+	const engine = createEngine({ now: () => t, marks, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
 	const tick = async (n = 1) => {
 		for (let i = 0; i < n; i++) {
 			t += 1000;
@@ -236,6 +244,8 @@ test("engine-session-join: session ends during a long walk join it, and the next
 	let ended = [];
 	const engine = createEngine({
 		now: () => t,
+		// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
+		marks: { ...MARKS, slowEveryMs: 60 * 60_000 },
 		sample: () => cool,
 		processes: async () => [],
 		endedSessions: () => ended.splice(0),
@@ -589,7 +599,8 @@ test("engine-first-canary: with no walk known the canary walk is a real walk, an
 		let t = 0;
 		const runs = [];
 		let ended = [];
-		const marks = { ...MARKS, sessionWalkGapMs: 10 * 60_000 };
+		// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
+		const marks = { ...MARKS, sessionWalkGapMs: 10 * 60_000, slowEveryMs: 60 * 60_000 };
 		const engine = createEngine({ now: () => t, lastSlowAt, marks, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(`${reason}@${t / 60_000}`) });
 		engine.runSlow("canary");
 		await engine.settled();
@@ -677,4 +688,17 @@ test("engine-own-cpu: the engine's own CPU time is its user and system time in m
 	await engine.settled();
 	const [{ cpuMs }] = lines.filter((o) => o.loop === "slow");
 	assert.ok(Number.isInteger(cpuMs) && cpuMs >= 20 && cpuMs <= ownCpuMs() - before + 1, `cpuMs ${cpuMs}`);
+});
+
+test("engine-session-scope: a session end's walk does not move the 15-minute walk over every folder", async () => {
+	let ended = [];
+	// The last whole walk began just before this start.
+	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0 });
+	const walks = [];
+	for (let minute = 1; minute <= 16; minute++) {
+		// A session ends each minute; its walks come at most once in 10 minutes.
+		ended = [4000 + minute];
+		walks.push(...(await r.run(60)).filter((l) => l.startsWith("slow")));
+	}
+	assert.deepEqual(walks, ["slow:session-end", "slow:every-15min"]);
 });

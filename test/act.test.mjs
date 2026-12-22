@@ -264,6 +264,65 @@ test("act-real: the engine's act runs each item through one queue, logs each act
 	);
 });
 
+test("act-many: many folder removals are one act: one delete for all, one write of their act lines, each check kept", async () => {
+	const root = scratch("many");
+	const folders = ["a", "b", "kept", "stuck"].map((n) => join(root, n));
+	for (const f of folders) mkdirSync(f);
+	const deletes = [];
+	const alone = [];
+	const writes = [];
+	const report = { act: () => assert.fail("one line each"), acts: (records) => writes.push(records) };
+	// The real rm for all, but "stuck" it cannot delete: that one is deleted alone, as removeTree would.
+	const removeMany = async (paths) => {
+		deletes.push(paths.map((p) => p.slice(root.length + 1)));
+		for (const p of paths) if (!p.endsWith("stuck")) rmSync(p, { recursive: true });
+		return paths.filter((p) => p.endsWith("stuck"));
+	};
+	const remove = async (p) => {
+		alone.push(p.slice(root.length + 1));
+		rmSync(p, { recursive: true });
+	};
+	const act = realAct({ report, removeMany, remove, size: async () => 10 });
+	const item = (f) => ({ path: f, rule: "old", verdict: { remove: "old" }, item: { path: f, check: async () => (f.endsWith("kept") ? "work not saved" : {}) }, judged: folderPrint(f) });
+	const results = await act.many(folders.map(item));
+	assert.deepEqual(results, [{ removed: true, bytes: 10 }, { removed: true, bytes: 10 }, {}, { removed: true, bytes: 10 }]);
+	assert.deepEqual(deletes, [["a", "b", "stuck"]]);
+	assert.deepEqual(alone, ["stuck"]);
+	assert.deepEqual(folders.map(existsSync), [false, false, true, false]);
+	assert.equal(writes.length, 1);
+	assert.deepEqual(writes[0].map((r) => [r.target.slice(root.length + 1), r.done, r.refused ?? r.freedBytes]), [["a", true, 10], ["b", true, 10], ["kept", false, "work not saved"], ["stuck", true, 10]]);
+
+	// A folder changed after its own check, by a later one, stays; one whose delete alone fails gives its error.
+	const [c, d] = ["c", "d"].map((n) => join(root, n));
+	for (const f of [c, d]) mkdirSync(f);
+	const changes = { path: c, rule: "old", item: { path: c, check: async () => ({}) }, judged: folderPrint(c) };
+	const touches = { path: d, rule: "old", item: { path: d, check: async () => (writeFileSync(join(c, "new"), ""), {}) }, judged: folderPrint(d) };
+	const failing = realAct({ report, removeMany: async (paths) => paths, remove: async () => { throw new Error("rm failed"); }, size: async () => 1 });
+	const [kept, broke] = await failing.many([changes, touches]);
+	assert.deepEqual(kept, {});
+	assert.equal(broke.error.message, "rm failed");
+	assert.equal(writes.at(-1)[0].refused, "it changed while it was checked");
+});
+
+test("act-many-relief: relief hands its folder removals to the batch act, a hundred at a time, and a failed delete is a relief error", async () => {
+	const calls = [];
+	const lines = [];
+	const actMany = async (items) => {
+		calls.push(items.length);
+		return items.map((it) => (it.path === "/x/9" ? { error: Object.assign(new Error("denied"), { code: "EACCES" }) } : { removed: true }));
+	};
+	const relief = createRelief({ log: (o) => lines.push(o), act: async () => assert.fail("no single act"), actMany });
+	const goes = Array.from({ length: 150 }, (_, i) => ({ path: `/x/${i}`, verdict: { remove: "old", bytes: 1000 - i } }));
+	const done = await relief.run(goes);
+	assert.deepEqual(calls, [100, 50]);
+	assert.equal(done.acted, 149);
+	assert.deepEqual(lines.map((l) => [l.relief, l.name, l.error]), [["remove", "/x/9", "denied"]]);
+	// A batch act that throws fails each of its folders as a single act's throw does.
+	const thrown = createRelief({ log: (o) => lines.push(o), act: async () => ({}), actMany: async () => { throw new Error("queue broke"); } });
+	assert.equal((await thrown.run(goes.slice(0, 2))).acted, 0);
+	assert.equal(lines.filter((l) => l.error === "queue broke").length, 2);
+});
+
 // ── saved work, by kind, with plain git ─────────────────────────────────────
 
 /** A bare remote at a local path, a clone of it with one pushed commit. */

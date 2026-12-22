@@ -40,6 +40,8 @@ export function holdsBytes(path, want) {
 
 /** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
 const DENIED = new Set(["EACCES", "EPERM"]);
+/** How many folder removals one `actMany` call takes: one rm, and one write of their act lines. */
+export const MANY_AT_ONCE = 100;
 
 /**
  * The cool mark: `update(hot)` with each reading; `pressed()` is true while hot and until the reading has stayed
@@ -82,9 +84,10 @@ function writeList(file, list) {
 /**
  * `act(item)` runs one act (`item.act`: remove, end, pause, slow or resume, a resume's `was` the pauses and slows
  * it undoes) and gives its result (`removed`, `ended`, `paused`, `slowed`, `lowered`, `resumed`); a result without them did
- * nothing. `dir` keeps the paused list and the respawning names.
+ * nothing. `actMany(items)`, when given, removes many folders as one act and gives one such result for each, in
+ * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
-export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
+export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
 	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
@@ -129,14 +132,30 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 		try {
 			r = (await act({ ...item, act: what })) ?? {};
 		} catch (e) {
-			const refused = DENIED.has(e?.code);
-			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : {}) });
-			if (refused) {
-				denied.set(keyOf(item), now());
-				save();
-			}
-			return false;
+			return failed(item, what, e);
 		}
+		return took(item, r);
+	};
+	// Many folder removals as one act (`actMany`), each result handled as `one` handles its own.
+	const many = async (items) => {
+		let results;
+		try {
+			results = await actMany(items.map((item) => ({ ...item, act: "remove" })));
+		} catch (e) {
+			return items.map((item) => failed(item, "remove", e));
+		}
+		return items.map((item, i) => (results[i]?.error ? failed(item, "remove", results[i].error) : took(item, results[i] ?? {})));
+	};
+	const failed = (item, what, e) => {
+		const refused = DENIED.has(e?.code);
+		log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : {}) });
+		if (refused) {
+			denied.set(keyOf(item), now());
+			save();
+		}
+		return false;
+	};
+	const took = (item, r) => {
 		// A slow at sight (`stays`) lasts until the process exits: it is not kept for the resume.
 		if (r.paused || (r.slowed && !item.stays)) {
 			const how = r.paused ? "pause" : "slow";
@@ -175,10 +194,25 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			}
 			let acted = 0;
 			let waiting = 0;
+			// Folder removals go to `actMany` together, at most MANY_AT_ONCE at a time, in the same order.
+			let going = [];
+			const flush = async () => {
+				if (!going.length) return;
+				acted += (await many(going)).filter(Boolean).length;
+				going = [];
+			};
 			for (const item of waste.sort(bySize)) {
+				if (actMany && isFolder(item) && actOf(item) === "remove") {
+					if (!going.length && spent()) waiting++;
+					else going.push(item);
+					if (going.length >= MANY_AT_ONCE) await flush();
+					continue;
+				}
+				await flush();
 				if (spent()) waiting++;
 				else if (await one(item)) acted++;
 			}
+			await flush();
 			const left = [];
 			for (const item of rebuildable.sort(bySize)) {
 				if (left.length || spent() || !pressed()) left.push(keyOf(item));

@@ -261,6 +261,12 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	let walkBeganAt = lastSlowAt;
 	// When the last walk ended (null until one ends here: a restart counts from when the one before began).
 	let walkEndedAt = null;
+	// The same for the last whole walk: a session end's walk reads only the folders of sessions (src/daemon.mjs), so it
+	// never moves the 15-minute clock of the walk over every folder. A start after a longer gap counts that clock from the
+	// start: the cached verdicts on disk stand for the folders until then, and a whole walk with its clearing at once cost
+	// most of the 20 s of CPU the first minutes took. A low disk still walks at once.
+	let wholeBeganAt = walked ? state.lastSlowAt : now();
+	let wholeEndedAt = null;
 	let sessionEnded = false;
 	// The walk that runs: "real", "canary" (the canaries alone), or null when none runs.
 	let walking = null;
@@ -285,6 +291,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 		// canary walk is a full walk (src/daemon.mjs), so it is a real one.
 		const real = reason !== "canary" || walkBeganAt === null;
 		if (real) state.lastSlowAt = now();
+		if (real && reason !== "session-end") wholeBeganAt = state.lastSlowAt;
 		if (running.slow) {
 			// A canary planted during a walk is judged by the next walk, under its own reason: the one running began before it.
 			if (reason === "canary" || !slowAgain) slowAgain = reason;
@@ -319,6 +326,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 				running.slow = null;
 				state.slowSince = null;
 				if (walking === "real") walkEndedAt = now();
+				if (walking === "real" && reason !== "session-end") wholeEndedAt = walkEndedAt;
 				walking = null;
 				if (slowAgain) {
 					const again = slowAgain;
@@ -351,7 +359,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			const lastWalkAt = walkEndedAt ?? walkBeganAt;
 			if (diskLow && !state.diskLow) slow("disk-low", reading);
 			else if (sessionEnded && walking === null && (lastWalkAt === null || t - lastWalkAt >= marks.sessionWalkGapMs)) slow("session-end", reading);
-			else if (walking === null && t - Math.max(state.lastSlowAt, walkEndedAt ?? -Infinity) >= marks.slowEveryMs) slow("every-15min", reading);
+			else if (walking === null && t - Math.max(wholeBeganAt, wholeEndedAt ?? -Infinity) >= marks.slowEveryMs) slow("every-15min", reading);
 
 			Object.assign(state, { memHot, cpuHot, diskLow });
 

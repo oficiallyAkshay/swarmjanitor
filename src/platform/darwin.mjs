@@ -147,6 +147,22 @@ export async function removeTree(path, { remove = rmTree, uid = process.getuid?.
 	}
 }
 
+/** How many folders one `rm` deletes: its argument list stays far under the system's limit. */
+export const TREES_AT_ONCE = 200;
+
+/**
+ * Deletes every folder of `paths` with one `rm -rf` for each TREES_AT_ONCE of them, not one each: a clearing that
+ * removed 1,308 folders on the dev Mac spent most of its 12 s starting a process for each. Gives the paths that are
+ * still there (rm could not delete them); the caller deletes each of those alone with removeTree, which knows the fix
+ * for read-only folders and says why it failed.
+ */
+export async function removeTrees(paths, { execImpl = execFileP } = {}) {
+	for (let i = 0; i < paths.length; i += TREES_AT_ONCE) await execImpl(RM_BIN, ["-rf", "--", ...paths.slice(i, i + TREES_AT_ONCE)]).catch(() => {});
+	const left = [];
+	for (const path of paths) await lstat(path).then(() => left.push(path), () => {});
+	return left;
+}
+
 /** Adds u+rwx to every folder under `path` (itself included) that `uid` owns. Never follows a link; best effort. */
 async function ownFoldersWritable(path, uid) {
 	let st;

@@ -48,7 +48,7 @@ so merges in a row never cut every walk.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
   session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
   minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
-  back to back. High CPU never starts it. Open files are read only for
+  back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. Open files are read only for
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
   no look at its folder, and after that for as long as the folder's own print (one stat) is the same. A pass asks folders and removes
@@ -57,7 +57,8 @@ so merges in a row never cut every walk.
   or waste not yet removed after 2.5 seconds, or the 3.5 seconds or hot memory) hands over to the clearing: the pass's
   line says how far it came and why it ended (`rest`), and the same walk goes on from there with no such limit, before
   any other walk, so no folder is read twice and the owners are read once. It is logged as loop `clear`, with what it
-  did since the hand-over. Each folder is still judged when found and again just before it is removed, one at a time. What may go is
+  did since the hand-over. Each folder is still judged when found and again just before it is removed; up to 100 that may go are then
+  deleted by one `rm` and their act lines written in one write, not one process and one write each. What may go is
   removed as the walk goes: within a rule every 1,000 folders, at the end of a rule once 5 seconds have passed since
   the last batch, and at the walk's end, each batch against its own open-file list. A walk that is cut
   so has removed all it judged but its last batch, and one of 43,000 idle temp folders never holds them all. A keep that only says something could not be read is never
@@ -80,7 +81,8 @@ so merges in a row never cut every walk.
   in `transcripts.list` (written at most once an hour), so a new engine reads only the folders that changed, not all
   20,000 of them (3 seconds of its first walk). When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
-  10 minutes have passed since it began. The code folders a walk judges
+  10 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its
+  start, not at once, unless the disk is low: until then the cached verdicts stand. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap, the memory outside the heap that node knows of

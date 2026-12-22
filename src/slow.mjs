@@ -235,7 +235,8 @@ export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookK
  * `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go); the
  * verdict of an item that may go comes after the open-file list.
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
- * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
+ * cached verdict, a whole one keeps only those of the candidates it saw, and one of some rules only (`part`) keeps
+ * every other verdict too. `look` is the walk's lookPrint(): without it no
  * look keep is cached or reused. `hold()` is asked before each item and each hand-over to `onRule`: while memory is
  * hot it gives a promise the walk waits for, so the walk adds nothing to the pressure (the clearing's, src/daemon.mjs);
  * with nothing to wait for it gives nothing. `lowSpace` says space is low, apart from the look: the keeps low space can lift are then
@@ -255,7 +256,7 @@ export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookK
  * `stages` in the result says where the walk's time went, in ms: each rule's finding and judging, the open-file reads
  * (`open`), `onRule` (`act`), and the time given to the event loop and to `hold` (`wait`).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false, carry = null }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false, carry = null, part = false }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look, lowSpace, lowLook);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -459,6 +460,12 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		if (onRule && (sure === false || (await timed("act", () => onRule(sure, n, counts, goesOn))) === false)) return cut();
 	}
 	if (!onRule && (await settle()) === false) return cut();
+	// A walk of some rules only (`part`) saw only their candidates: the cache keeps every other verdict, as a cut walk does.
+	if (part) {
+		putVerdicts(verdicts, fresh);
+		delete cache.data.walking;
+		return { goes, ...done() };
+	}
 	cache.data.verdicts = fresh;
 	delete cache.data.walking;
 	keeps.compact(fresh);

@@ -664,7 +664,7 @@ test("daemon-stop-saves: a walk saves the cache as it goes, and a stop saves it 
 	const lines = [];
 	const look = async () => ({ cwds: [], openPaths: [], procs: null });
 	// Saved after each rule (no minute to wait), and the stop's own save after the walk.
-	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 0, saveEveryMs: 0 }, log: (o) => lines.push(o), guards, act: async () => ({}) });
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 100, saveEveryMs: 0 }, log: (o) => lines.push(o), guards, act: async () => ({}) });
 	try {
 		await waitFor(() => lines.some((o) => o.loop === "slow"));
 	} finally {
@@ -706,7 +706,7 @@ test("pass-removes-many: a pass that finds 250 folders to remove ends within its
 		rmSync(path, { recursive: true });
 		running--;
 	};
-	const engine = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 0, passMs: 1000 }, log: (o) => lines.push(o), guards, canary, actDeps: { remove } });
+	const engine = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 100, passMs: 1000 }, log: (o) => lines.push(o), guards, canary, actDeps: { remove } });
 	try {
 		await waitFor(() => lines.some((o) => o.loop === "clear" || o.stop));
 	} finally {

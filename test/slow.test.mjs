@@ -619,3 +619,16 @@ test("cache-walking: a save during a walk writes the verdicts the walk holds apa
 	const again = openCache(dir).data;
 	assert.deepEqual([again.walkedAt, again.verdicts["/w/2499"], again.verdicts["/w/seen"]], [5, [0, 2499], [1, 2]]);
 });
+
+test("slow-part-walk: a walk of some rules only keeps the cached verdicts of every other rule's candidates", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const a = { print: "a1", keep: "uncommitted files", checks: 0 };
+	const b = { print: "b1", keep: "uncommitted files", checks: 0 };
+	const now = 1_000_000;
+	await slowPass({ finders: [async () => [item("/w/a", a)], async () => [item("/w/b", b)]], cache, now });
+	// A session end's walk asks only the first rule: /w/b's verdict stays, so the next whole walk reads nothing of it.
+	const part = await slowPass({ finders: [async () => [item("/w/a", a)]], cache, now, part: true });
+	assert.deepEqual([part.candidates, part.cached], [1, 1]);
+	const whole = await slowPass({ finders: [async () => [item("/w/a", a)], async () => [item("/w/b", b)]], cache, now });
+	assert.deepEqual([whole.cached, whole.checked, b.checks], [2, 0, 1]);
+});

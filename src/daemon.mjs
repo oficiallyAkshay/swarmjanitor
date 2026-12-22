@@ -257,15 +257,25 @@ export function runningCommit(root = fileURLToPath(new URL("..", import.meta.url
 	}
 }
 
+/** The engine's log: one JSON line each on standard output, and many lines in one write with `.many`. */
+const lineOf = (o) => `${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`;
+const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many: (list) => process.stdout.write(list.map(lineOf).join("")) });
+
 /**
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
 		metrics.see(o);
+	};
+	// Many lines in one write, where the writer takes them so (the act lines of many removals, src/report.mjs).
+	log.many = (list) => {
+		if (write.many) write.many(list);
+		else list.forEach(write);
+		list.forEach((o) => metrics.see(o));
 	};
 	const cache = openCache(dir);
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
@@ -329,7 +339,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
 	act ??= realAct({ report, processes: listProcesses, ...actDeps });
-	const relief = createRelief({ dir, log, act: async (item) => {
+	const relief = createRelief({ dir, log, actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
 			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
 			// A stop ends a batch of removals at its next folder, so the walk ends, and saves its verdicts, within the stop's wait.
 			if ((stopped || canary.halted()) && item.act !== "resume") return {};
@@ -369,7 +379,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (memLeft) relieved.named.push(...biggestHeld(seen));
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
-		onSlow: async () => {
+		onSlow: async ({ reason } = {}) => {
+			// A session end's walk reads only the folders of sessions (the rules whose owner is a session) and the cached
+			// verdicts it has, never the whole list of tens of thousands: the 15-minute walk reads that. It hands over to no
+			// clearing; what it leaves is the next walk's. Under low space it is a whole walk.
+			if (reason === "session-end" && !diskMark.pressed()) {
+				const out = await guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, scope: true }));
+				return { scope: "sessions", ...out };
+			}
 			// A pass has passMs for judging and removing, and ends at passEndMs or when memory is hot. A walk that is not
 			// whole then hands over to the clearing: the pass's line says how far it came, and the same walk goes on from
 			// there with no such limit, so no candidate is read twice. The engine logs the clearing apart, after the pass's
@@ -418,7 +435,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// (a pass) also ends when memory is hot, and never waits. With `onPass` it does not end there: `onPass` gets what the
 	// pass did (its line, with why in `rest`), the limits are lifted, and the walk goes on as the clearing. What it gives
 	// at its end is then what the clearing did: the counts, removals and stages since the hand-over.
-	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null } = {}) {
+	// `scope`: the walk asks only the rules whose owner is a session, and keeps every other cached verdict.
+	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false } = {}) {
 		const began = performance.now();
 		// What the pass had done when it handed over to the clearing (null: no hand-over).
 		let handed = null;
@@ -498,7 +516,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs);
 		// the walk's process list tells a finder which processes to ask (src/rules/uv-cache-entries.mjs).
 		const realFinders = async () =>
-			folderFinders(registry.current(), { ctx: { backstopRoots: await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log });
+			folderFinders(registry.current(), { ctx: { backstopRoots: scope ? [] : await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
@@ -566,7 +584,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The walk's time for asking and removing is up, or the pass is over.
 		const spent = () => limited() && (performance.now() - began >= budgetMs || Boolean(over()));
 		const lookRules = [rulesPrint(registry.current()), bootMinute()];
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry });
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope });
 		// What this walk left for the clearing: candidates it did not ask, and waste it did not remove.
 		const left = (walked.left ?? 0) + waiting;
 		// After a hand-over the line is the clearing's: what the walk did since, the pass's part taken off.
@@ -592,7 +610,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
 		if (cut) return { ...counts, stopped: true, relief: cleared(), stages: staged() };
 		// A pass that left candidates unasked saw only part of the folders: the clearing after it writes the status.
-		if (!walked.left && !walked.rest) {
+		if (!walked.left && !walked.rest && !scope) {
 			report.sawSlow(held);
 			await timed("status", () => writeStatus(dir, status.rows()));
 		}

@@ -12,7 +12,8 @@
  *
  * `createActs()` gives the one queue every act goes through: the next act starts only when the last one has ended.
  * `logAct()` runs one act and logs it (src/report.mjs): what, why, and the space or memory it freed.
- * `realAct()` is the engine's act: each item relief gives goes through one queue and `logAct`.
+ * `realAct()` is the engine's act: each item relief gives goes through one queue and `logAct`; `realAct().many()` takes
+ * many folder removals as one act, one rm for each 200 folders and their act lines written together.
  */
 
 import { lstatSync } from "node:fs";
@@ -86,8 +87,19 @@ export function folderPrint(path) {
  * it is undefined.
  */
 export async function removeFolder(item, judged, { remove = platform.removeTree, size = null } = {}) {
+	const ready = await mayRemove(item, judged, { size });
+	if (!ready.go) return ready.result;
+	await remove(item.path);
+	return ready.result;
+}
+
+/**
+ * removeFolder's checks without the delete: `{ go: true, before, result }` when the folder may go now (`before` its
+ * print, `result` what removeFolder gives once it went), else `{ go: false, result }` with why it stays.
+ */
+async function mayRemove(item, judged, { size = null } = {}) {
 	const before = folderPrint(item.path);
-	if (judged == null || before !== judged) return { removed: false, why: "it changed since it was judged, or is gone" };
+	if (judged == null || before !== judged) return { go: false, result: { removed: false, why: "it changed since it was judged, or is gone" } };
 	let keep;
 	let bytes;
 	try {
@@ -98,12 +110,42 @@ export async function removeFolder(item, judged, { remove = platform.removeTree,
 	} catch (e) {
 		keep = String(e?.message ?? e);
 	}
-	if (keep) return { removed: false, why: keep };
+	if (keep) return { go: false, result: { removed: false, why: keep } };
 	if (bytes === undefined && size) bytes = await size(item.path);
 	// The check reads git and the disk: the folder must still be the one it read.
-	if (folderPrint(item.path) !== before) return { removed: false, why: "it changed while it was checked" };
-	await remove(item.path);
-	return { removed: true, ...(bytes === undefined ? {} : { bytes }) };
+	if (folderPrint(item.path) !== before) return { go: false, result: { removed: false, why: "it changed while it was checked" } };
+	return { go: true, before, result: { removed: true, ...(bytes === undefined ? {} : { bytes }) } };
+}
+
+/**
+ * removeFolder for many folders at once (`[{ item, judged }]`): each is checked as removeFolder checks it, and those
+ * that may go are deleted together by `removeMany` (one rm for each 200, src/platform/darwin.mjs), each read once
+ * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
+ * order: removeFolder's, or `{ error }` when its delete failed.
+ */
+export async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null } = {}) {
+	const ready = [];
+	for (const { item, judged } of entries) ready.push(await mayRemove(item, judged, { size }));
+	const going = [];
+	ready.forEach((r, i) => {
+		if (!r.go) return;
+		if (folderPrint(entries[i].item.path) === r.before) going.push(entries[i].item.path);
+		else ready[i] = { go: false, result: { removed: false, why: "it changed while it was checked" } };
+	});
+	const left = new Set(going.length ? await removeMany(going) : []);
+	const out = [];
+	for (const [i, r] of ready.entries()) {
+		if (r.go && left.has(entries[i].item.path)) {
+			try {
+				await remove(entries[i].item.path);
+			} catch (error) {
+				out.push({ error });
+				continue;
+			}
+		}
+		out.push(r.result);
+	}
+	return out;
 }
 
 const HOLDS = ["pause", "slow", "lower", "resume"];
@@ -144,10 +186,8 @@ export async function holdProcess({ pid, startKey, was = [] }, how, { processes,
 export async function logAct(entry, { report, size = platform.duBytes, ...opts }) {
 	const { act, rule, why } = entry;
 	let record;
-	if (act === "remove") {
-		const r = await removeFolder(entry.item, entry.judged, { ...opts, size });
-		record = { act, subject: "folder", target: entry.item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null } : { refused: r.why }) };
-	} else if (act === "end") {
+	if (act === "remove") record = folderRecord(entry, await removeFolder(entry.item, entry.judged, { ...opts, size }));
+	else if (act === "end") {
 		const { proc } = entry;
 		const r = await endProcess(proc, opts);
 		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, done: Boolean(r.ended), ...(r.ended ? { freedMb: Math.round((proc.rssKb ?? 0) / 1024) } : { refused: r.why }) };
@@ -159,6 +199,9 @@ export async function logAct(entry, { report, size = platform.duBytes, ...opts }
 	report.act(record);
 	return record;
 }
+
+/** The act line of the removal `entry` (logAct's), from removeFolder's result `r`. */
+const folderRecord = ({ act, item, rule, why }, r) => ({ act, subject: "folder", target: item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null } : { refused: r.why }) });
 
 /** What relief reads from each act's record (src/relief.mjs). */
 const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed", lower: "lowered", resume: "resumed" };
@@ -172,15 +215,36 @@ const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed
  */
 export function realAct({ report, ...deps }) {
 	const queue = createActs();
-	return (item) => {
-		if (item.act === "name") return Promise.resolve({});
+	const entryOf = (item) => {
 		const rule = item.rule ?? "heat";
 		const why = item.verdict?.remove ?? item.remove ?? item.pause ?? null;
-		const entry = item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why } : { act: item.act, proc: item, rule, why };
+		return item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why } : { act: item.act, proc: item, rule, why };
+	};
+	// A removal gives the bytes it freed: relief tells a folder that grew back from one made again empty.
+	const resultOf = (act, record) => (record.done ? { [RESULT[act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : {});
+	const one = (item) => {
+		if (item.act === "name") return Promise.resolve({});
+		const entry = entryOf(item);
+		return queue.run(async () => resultOf(entry.act, await logAct(entry, { report, ...deps })));
+	};
+	// Many folder removals as one act (removeFolders): one rm for each 200, and their act lines written together. A
+	// removal whose delete failed gives `{ error }`, which relief handles as the throw of a single act.
+	one.many = (items) => {
+		const entries = items.map(entryOf);
 		return queue.run(async () => {
-			const record = await logAct(entry, { report, ...deps });
-			// A removal gives the bytes it freed: relief tells a folder that grew back from one made again empty.
-			return record.done ? { [RESULT[entry.act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : {};
+			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
+			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
+			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany });
+			const records = [];
+			const out = results.map((r, i) => {
+				if (r.error) return r;
+				const record = folderRecord(entries[i], r);
+				records.push(record);
+				return resultOf("remove", record);
+			});
+			report.acts ? report.acts(records) : records.forEach((r) => report.act(r));
+			return out;
 		});
 	};
+	return one;
 }

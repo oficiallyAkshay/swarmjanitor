@@ -50,6 +50,25 @@ test("act-log: each act is logged with what, why and the space or memory it free
 	);
 });
 
+test("report-acts: many act lines go to the log in one write, and are counted for the day as single ones are", async () => {
+	const now = clock();
+	const writes = [];
+	const log = Object.assign(() => assert.fail("one write"), { many: (list) => writes.push(list) });
+	const report = createReport({ log, now, sizes: async () => new Map() });
+	report.acts([
+		{ act: "remove", rule: "a", done: true, freedBytes: GB },
+		{ act: "remove", rule: "a", done: false, refused: "it changed" },
+	]);
+	assert.deepEqual(writes.map((w) => w.map((l) => l.act.done)), [[true, false]]);
+	const lines = [];
+	const single = createReport({ log: (o) => lines.push(o), now, sizes: async () => new Map() });
+	single.acts([{ act: "remove", rule: "a", done: true, freedBytes: GB }]);
+	assert.deepEqual(lines.map((l) => l.act.rule), ["a"]);
+	now.add(REPORT_MARKS.dayMs);
+	await single.tick({ diskLow: false, hot: false });
+	assert.deepEqual(lines.find((l) => l.day).day.acts, { a: { count: 1, freedBytes: GB, freedMb: 0 } });
+});
+
 test("day-line: once a day, acts summed by rule and the largest holders no rule matched", async () => {
 	const now = clock();
 	const lines = [];

@@ -185,15 +185,26 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		return busy;
 	};
 
+	const count = (record) => {
+		if (!record.done) return;
+		const sum = (acts[record.rule] ??= { count: 0, freedBytes: 0, freedMb: 0 });
+		sum.count++;
+		sum.freedBytes += record.freedBytes ?? 0;
+		sum.freedMb += record.freedMb ?? 0;
+		unsaved = true;
+	};
+
 	return {
 		act(record) {
 			log({ act: record });
-			if (!record.done) return;
-			const sum = (acts[record.rule] ??= { count: 0, freedBytes: 0, freedMb: 0 });
-			sum.count++;
-			sum.freedBytes += record.freedBytes ?? 0;
-			sum.freedMb += record.freedMb ?? 0;
-			unsaved = true;
+			count(record);
+		},
+		/** Many act lines written together (`log.many`, one write), each counted as `act` counts it. */
+		acts(records) {
+			if (!records.length) return;
+			if (log.many) log.many(records.map((record) => ({ act: record })));
+			else for (const record of records) log({ act: record });
+			records.forEach(count);
 		},
 		sawFast(seen) {
 			last.fast = seen;

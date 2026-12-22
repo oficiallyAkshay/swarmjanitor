@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createServer } from "node:http";
-import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, postJson, readJob, removeTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, postJson, readJob, removeTree, removeTrees, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
 import { createRelief } from "../src/relief.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
@@ -93,6 +95,21 @@ test("remove-read-only: a folder whose own folders are read-only is removed, whe
 	await removeTree(root);
 	assert.equal(existsSync(root), false);
 	assert.equal(statSync(base).mode & 0o777, 0o700, "the parent is left as it was");
+});
+
+test("remove-trees: many folders go with one rm for each 200, and what rm could not delete is named", async () => {
+	const { base, root } = readOnlyTree();
+	const folders = Array.from({ length: 250 }, (_, i) => join(base, `f${i}`));
+	for (const f of folders) mkdirSync(join(f, "inner"), { recursive: true });
+	const runs = [];
+	const execImpl = (bin, args) => {
+		runs.push(args.length - 2);
+		return promisify(execFile)(bin, args);
+	};
+	assert.deepEqual(await removeTrees([...folders, root], { execImpl }), [root]);
+	assert.deepEqual(runs, [200, 51]);
+	assert.equal(folders.some((f) => existsSync(f)), false);
+	await removeTree(root);
 });
 
 test("remove-read-only-relief: relief removes the read-only folder and logs no relief:EACCES error", async () => {

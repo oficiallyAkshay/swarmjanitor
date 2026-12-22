@@ -248,11 +248,12 @@ const folderItem = (c, kind, look) => ({
  * Last, every folder right inside `ctx.backstopRoots` (the temp, scratch and code folders) that no rule found is
  * judged as `no-rule-folder`: by the owner questions and the backstop alone.
  */
-export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {} } = {}) {
+export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {}, only = null } = {}) {
 	const found = new Set();
 	// Each finder carries its rule's name, for the walk's stage times.
 	const named = (rule, find) => Object.assign(find, { rule });
-	const finders = onRules(view, "folder").map(({ rule, marks }) => named(rule.name, async () => {
+	// `only(rule)`: the rules this walk asks (a session end's walk: the rules whose owner is a session), and no backstop.
+	const finders = onRules(view, "folder").filter(({ rule }) => !only || only(rule)).map(({ rule, marks }) => named(rule.name, async () => {
 		let items;
 		try {
 			items = await rule.find(ctx, marks);
@@ -264,7 +265,7 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 		for (const c of items) found.add(c.path);
 		return items.map((c) => folderItem(c, rule.name, look));
 	}));
-	const roots = ctx.backstopRoots ?? [];
+	const roots = only ? [] : (ctx.backstopRoots ?? []);
 	function* unruled() {
 		for (const path of foldersIn(roots)) if (!found.has(path) && !roots.includes(path)) yield folderItem({ path }, "no-rule-folder", look);
 	}
