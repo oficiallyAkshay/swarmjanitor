@@ -6,6 +6,8 @@
  * The walk gives the event loop back every 50 ms, so the fast loop's tick still runs during a walk of thousands of items,
  * and it holds one item at a time: a walk of 70,000 items stays under the engine's memory mark. A whole walk leaves in the
  * cache only the kept verdicts of the candidates it saw, so the cache never outgrows one walk's keeps.
+ * A walk of 75,000 items takes about a minute, so a file opened during it is not in its first open-file list: what may go
+ * is asked once more against a second list, read after every item was found, and only then goes.
  */
 
 import { realpathSync } from "node:fs";
@@ -49,8 +51,10 @@ export const transientKeep = (keep) => /unreadable|could not be (read|checked)|c
  * at a time): `print()` a string that changes when the item changes (null when it cannot be read: never cached),
  * `check()` the rule's own keep reason or null, or the judge's whole verdict (`{ keep?, question?, agent?, session? }`).
  * Each item is judged as it comes and then let go, so a walk holds one item at a time, never the whole list; the open
- * files are read once, at the first item the cache does not keep. Gives the items that may go, and counts for the log.
- * `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go).
+ * files are read once, at the first item the cache does not keep, and once more at the end of the walk when any item may
+ * go: an item open in that second list, or with no second list, is kept. Gives the items that may go, and counts for the log.
+ * `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go); the
+ * verdict of an item that may go comes after the second list.
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
  * cached verdict, a whole one keeps only those of the candidates it saw.
  */
@@ -58,6 +62,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const verdicts = cache.data.verdicts;
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache.
 	const fresh = {};
+	// The items that may go by the first open-file list, with their verdicts, until the second list says.
+	const going = [];
 	const goes = [];
 	const counts = { candidates: 0, cached: 0, checked: 0 };
 	let open;
@@ -91,9 +97,20 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			const keep = verdict.keep ?? null;
 			delete verdicts[item.path];
 			if (keep && !error && !transientKeep(keep) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
-			onSeen(item, verdict);
-			if (!keep) goes.push(item);
+			if (keep) onSeen(item, verdict);
+			else going.push([item, verdict]);
 		}
+	}
+	// The open files now, read after every item that may go was found: a file opened during the walk keeps its folder.
+	const late = going.length ? await openFiles() : undefined;
+	if (stopped()) return { goes: [], ...counts, stopped: true };
+	for (const [item, verdict] of going) {
+		if (late === null || heldOpen(late, item.path)) {
+			onSeen(item, { keep: late === null ? OPEN_UNKNOWN : HELD, question: 3 });
+			continue;
+		}
+		onSeen(item, verdict);
+		goes.push(item);
 	}
 	cache.data.verdicts = fresh;
 	return { goes, ...counts };

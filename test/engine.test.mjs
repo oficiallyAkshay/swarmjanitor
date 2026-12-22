@@ -155,6 +155,33 @@ test("engine-one-at-a-time: a reason that comes while the slow loop runs starts 
 	assert.deepEqual(runs, ["session-end", "session-end"]);
 });
 
+test("engine-canary-own-run: a canary asked for while a walk runs gets its own walk after it, under reason canary", async () => {
+	let release;
+	const runs = [];
+	let ended = [];
+	const engine = createEngine({
+		now: () => 0,
+		sample: () => cool,
+		processes: async () => [],
+		endedSessions: () => ended.splice(0),
+		onSlow: ({ reason }) => {
+			runs.push(reason);
+			return runs.length === 1 ? new Promise((r) => (release = r)) : Promise.resolve();
+		},
+	});
+	ended = [1];
+	engine.tick();
+	// A second session ends while the first walk runs, then the canary is planted: the walk after is the canary's.
+	ended = [2];
+	engine.tick();
+	engine.runSlow("canary");
+	ended = [3];
+	engine.tick();
+	release();
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end", "canary"]);
+});
+
 test("engine-stopped: after a stop no loop starts, and a slow loop waiting to run again is dropped", async () => {
 	let t = 0;
 	let release;

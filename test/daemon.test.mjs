@@ -171,6 +171,35 @@ test("hour-line: the engine writes its own CPU as a percent of one core once per
 	}
 });
 
+test("canary-after-plant: a canary planted while a walk runs is judged only by a walk that starts after the plant", async () => {
+	const saved = process.env.SWARMJANITOR_PROBE;
+	const dir = mkdtempSync(join(tmpdir(), "canary-late-"));
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	// A session that has ended: the first tick starts a session-end walk, and the canary is planted in the same tick, after it began.
+	noteSessionEnd(dir, spawnSync("/usr/bin/true").pid);
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const lines = [];
+	// Each walk notes whether a canary was planted when it began, and the canary line names the walk it came in.
+	const walks = [];
+	const look = async () => {
+		walks.push(existsSync(join(dir, "canary")));
+		return { cwds: [], openPaths: [], procs: [] };
+	};
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), look, log: (o) => lines.push(o), guards });
+	try {
+		await waitFor(() => lines.some((o) => o.canary));
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const order = lines.filter((o) => o.loop === "slow" || o.canary).map((o) => (o.canary ? "canary-line" : `slow:${o.reason}`));
+	assert.deepEqual(order.slice(0, 3), ["slow:session-end", "canary-line", "slow:canary"], JSON.stringify(lines));
+	assert.deepEqual(walks.slice(0, 2), [false, true]);
+	assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [] });
+});
+
 test("canary-daemon: the plant runs the slow loop at once and one canary line follows; a halt pauses the slow loop", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
@@ -203,7 +232,7 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 
 		const halted = () => {
 			let once = true;
-			return { halted: () => true, tick: () => once && !(once = false), finder: async () => [], afterRun: async () => {}, stop() {} };
+			return { halted: () => true, tick: () => once && !(once = false), planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
 		};
 		const paused = await run(halted, (l) => l.some((o) => o.paused));
 		assert.equal(paused.lines.find((o) => o.paused).paused, "canary lost; run swarmjanitor resume");
@@ -375,7 +404,7 @@ test("canary-halt-acts: while a lost canary halts the engine no act runs, and af
 	// The real halt file: written as a lost canary writes it, lifted as the command lifts it.
 	writeFileSync(haltFile(scene.dir), "canary lost\n");
 	let once = true;
-	const canary = { halted: () => isHalted(scene.dir), tick: () => once && !(once = false), finder: async () => [], afterRun: async () => {}, stop() {} };
+	const canary = { halted: () => isHalted(scene.dir), tick: () => once && !(once = false), planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
 	const marks = { ...MARKS, procsEveryMs: 300 };
 	const halted = await runScene(scene, (l) => l.filter((o) => o.loop === "fast" && o.rules?.["gone-job-app"]?.goes).length >= 2 && l.some((o) => o.paused), { act, canary, marks });
 	assert.ok(halted.some((l) => l.paused === "canary lost; run swarmjanitor resume"), JSON.stringify(halted));

@@ -278,6 +278,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
+			// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
+			// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
+			const judging = canary.planted().length > 0;
 			if (canary.halted()) return { paused: "canary lost; run swarmjanitor resume" };
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
@@ -301,14 +304,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 				if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 			};
-			const { goes, stopped: cut, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen, stopped: () => stopped });
+			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [...finders, canary.finder] : finders, cache, onSeen, stopped: () => stopped });
 			cache.data.walkedAt = engine.state.lastSlowAt;
 			cache.save();
 			// A stop ends the walk at once: a cut walk writes no status, checks no canary and removes nothing.
 			if (cut) return { ...counts, stopped: true };
 			report.sawSlow(held);
 			writeStatus(dir, status.rows());
-			await canary.afterRun(goes);
+			if (judging) await canary.afterRun(goes);
 			const byRule = {};
 			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
 			// A lost canary halts every removal: nothing goes through relief.

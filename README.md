@@ -36,7 +36,8 @@ Each prints one line per change and changes nothing on a second run.
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
-  High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes,
+  High CPU never starts it. Open files are read only for candidates, and once more at the end of the walk for what
+  may go, so a folder whose file was opened during the walk is kept; a kept verdict holds until its item changes,
   except a keep that only says something could not be read (its owner, open files, the process list), which is
   never cached. A whole walk leaves in `cache.json` only the kept verdicts of the candidates it saw. When the last
   walk began is kept there too: a restart walks for low disk only when no walk began in the last 15 minutes. A
@@ -83,7 +84,8 @@ Each prints one line per change and changes nothing on a second run.
   disk held through a day.
 - **Canary self-test, every hour, across restarts (the last plant is kept in `cache.json`):** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
   work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
-  The slow loop runs at once with the two folders among its candidates. After that run one canary line goes to the
+  The slow loop runs at once with the two folders among its candidates; a plant made while a walk runs waits for its
+  own walk after that one, logged with reason `canary`. After that run one canary line goes to the
   log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a
   notification and writes `~/.swarmjanitor/halt`: no act runs in either loop (only a resume of paused or slowed work)
   and nothing is planted until a person looks and runs `swarmjanitor resume`.

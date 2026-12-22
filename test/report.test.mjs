@@ -145,7 +145,7 @@ test("sizes: one listing per parent folder, never one per path", async () => {
 test("no-alert-on-skip: a held lock and a missing probe are log lines, never an alert", async () => {
 	const notify = async () => assert.fail("an expected skip alerted");
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-	const canary = { halted: () => false, tick: () => false, finder: async () => [], afterRun: async () => {}, stop() {} };
+	const canary = { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} };
 	const saved = process.env.SWARMJANITOR_PROBE;
 	try {
 		// A held lock: another live engine holds it.

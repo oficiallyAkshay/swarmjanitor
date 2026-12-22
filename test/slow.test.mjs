@@ -2,7 +2,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -30,7 +30,8 @@ test("slow-kept-cache: a kept verdict is reused until its item changes; an open 
 	const finders = [async () => [item("/w/a", kept), item("/w/b", open)], async () => [item("/w/c", free)]];
 	const one = await slowPass({ finders, cache, openFiles });
 	assert.deepEqual(one.goes.map((i) => i.path), ["/w/c"]);
-	assert.deepEqual([one.candidates, one.cached, one.checked, lists, kept.checks, open.checks], [3, 0, 3, 1, 1, 0]);
+	// Two lists: the first for the candidates, the second for /w/c, which may go.
+	assert.deepEqual([one.candidates, one.cached, one.checked, lists, kept.checks, open.checks], [3, 0, 3, 2, 1, 0]);
 
 	// Same prints: /w/a is kept from the cache; /w/b is asked again, as being open ends on its own.
 	const two = await slowPass({ finders, cache, openFiles });
@@ -38,7 +39,7 @@ test("slow-kept-cache: a kept verdict is reused until its item changes; an open 
 
 	// Only /w/a left, unchanged: no open-file pass at all.
 	const three = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles });
-	assert.deepEqual([three.cached, three.checked, lists], [1, 0, 2]);
+	assert.deepEqual([three.cached, three.checked, lists], [1, 0, 4]);
 
 	// /w/a changed: checked again.
 	kept.print = "a2";
@@ -62,6 +63,38 @@ test("slow-open-through-link: a candidate reached through a link is kept when it
 	assert.deepEqual(r.goes, []);
 });
 
+test("slow-opened-during-walk: a folder whose file is opened after the walk's first open-file list is never in goes", async () => {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "o-")));
+	const cache = openCache(base);
+	const early = join(base, "early");
+	const late = join(base, "late");
+	mkdirSync(early);
+	mkdirSync(late);
+	// The real system: the in-use folder's file is opened after the first list was read, while the walk goes on.
+	let held = null;
+	let lists = 0;
+	const openFiles = async () => (lists++, held ? [join(late, "held.txt")] : []);
+	const free = { print: null, keep: null, checks: 0 };
+	const opening = { path: late, print: () => null, check: async () => ((held = openSync(join(late, "held.txt"), "w")), null) };
+	const seen = new Map();
+	try {
+		const r = await slowPass({ finders: [async () => [item(early, free)], async () => [opening]], cache, openFiles, onSeen: (i, v) => seen.set(i.path, v) });
+		assert.deepEqual(r.goes.map((i) => i.path), [early]);
+		assert.equal(lists, 2);
+		assert.equal(seen.get(late).keep, "a process has a file open inside");
+		assert.deepEqual(seen.get(early), {});
+	} finally {
+		if (held !== null) closeSync(held);
+	}
+});
+
+test("slow-second-list-unread: when the second open-file list cannot be read, nothing goes", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	let lists = 0;
+	const r = await slowPass({ finders: [async () => [item("/w/a", { print: "x", keep: null, checks: 0 })]], cache, openFiles: async () => (lists++ === 0 ? [] : null) });
+	assert.deepEqual([r.goes, lists], [[], 2]);
+});
+
 test("slow-yields: a walk of many slow items gives the event loop back, so a 1-second tick still runs", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	// Each check busy-waits 5 ms with no real wait, so 400 of them are 2 seconds of one unbroken stretch without the yield.
@@ -83,11 +116,11 @@ test("slow-yields: a walk of many slow items gives the event loop back, so a 1-s
 
 test("slow-stopped: a stop ends the walk at the next item, and the walk gives nothing that may go", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
-	let seen = 0;
+	const state = { print: "x", keep: null, checks: 0 };
 	const many = function* () {
-		for (let i = 0; i < 1000; i++) yield item(`/w/${i}`, { print: String(i), keep: null, checks: 0 });
+		for (let i = 0; i < 1000; i++) yield item(`/w/${i}`, state);
 	};
-	const r = await slowPass({ finders: [async () => many()], cache, openFiles: async () => [], onSeen: () => seen++, stopped: () => seen >= 10 });
+	const r = await slowPass({ finders: [async () => many()], cache, openFiles: async () => [], stopped: () => state.checks >= 10 });
 	assert.deepEqual([r.stopped, r.goes.length, r.candidates], [true, 0, 10]);
 });
 
