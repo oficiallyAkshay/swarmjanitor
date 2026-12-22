@@ -4,7 +4,11 @@
  * `not mine`, as a string or as `[answer, why]`. An item is
  * `{ path, id?, shortScratch? }`. The readers are the only files that know how
  * a product keeps its records: add one here, or list a command in the setting
- * `ownerCommands`.
+ * `ownerCommands`. They read the desktop app's session records (desktop.mjs),
+ * headless sessions (headless.mjs), board runs (board.mjs, setting `boards`)
+ * and owner commands (command.mjs). Who owns a process is read from the
+ * process list alone (process.mjs), apart from this set, so a record reader
+ * that fails never blocks memory relief.
  *
  * Each reader carries its name (`desktop`, `headless`, `command 1`, ...), and
  * every answer is counted in `answers` (a run's history line shows them): over,
@@ -12,6 +16,7 @@
  * is named in `answers.unreadable`.
  */
 
+import { boardOwner } from "./board.mjs";
 import { commandOwner } from "./command.mjs";
 import { desktopOwner } from "./desktop.mjs";
 import { headlessOwner } from "./headless.mjs";
@@ -40,8 +45,12 @@ function counted(name, ask, answers) {
 }
 
 /** Every reader, loaded once for one look, or null when one of them cannot read its records. */
-export function loadOwners({ commands = [], execImpl, answers = newAnswers(), ...ctx }) {
-	const makers = [["desktop", () => desktopOwner(ctx)], ["headless", () => headlessOwner(ctx)], ...commands.map((c, i) => [`command ${i + 1}`, () => commandOwner(c, { execImpl })])];
+export function loadOwners({ commands = [], boards = [], execImpl, answers = newAnswers(), ...ctx }) {
+	const makers = [
+		["desktop", () => desktopOwner(ctx)],
+		["headless", () => headlessOwner(ctx)],
+		...(boards.length ? [["board", () => boardOwner({ boards })]] : []),
+		...commands.map((c, i) => [`command ${i + 1}`, () => commandOwner(c, { execImpl })])];
 	const owners = [];
 	for (const [name, make] of makers) {
 		try {

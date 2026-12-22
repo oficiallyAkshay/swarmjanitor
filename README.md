@@ -25,6 +25,22 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
   `over` is true above 1 percent.
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
+## Owner readers
+
+Every rule and the judge ask the same readers (`src/owners/`) whether a thing's owner is over: yes, no or not mine.
+
+- **Desktop app sessions:** the Claude desktop app's session records. An archived session is over; a session with no
+  process is paused, and keeps its things.
+- **Headless sessions:** Claude's per-process session files (`claude -p` jobs).
+- **Board runs:** the setting `boards`, a list of `{ "db": <the board's records file>, "worktrees": <its run worktrees> }`.
+  A running or waiting run keeps its worktree; a done, failed or cancelled run is over.
+- **Owner commands:** the setting `ownerCommands`; each prints `yes`, `no` or `not mine` for a path.
+- **Processes:** from the process list alone. A process whose parent or session process is gone is over, so a record
+  reader that fails never blocks memory relief.
+
+A record that vanished is never taken as over. A reader that cannot read its records keeps everything it would decide.
+A thing no reader knows goes only once it is unchanged since the last restart or for `idleDays` days (7).
+
 ## The old tools' numbers
 
 `swarmjanitor report --before` prints what Virama and Trash Panda did in 7 days, from their logs under the home folder:
