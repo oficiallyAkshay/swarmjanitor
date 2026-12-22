@@ -16,14 +16,14 @@ import { slowPass } from "../src/slow.mjs";
 
 const MIN = 60_000;
 
-// A rule for everyone, as a pull request would add it: a folder that holds a git checkout, under a root the
-// finder is handed, idle once unchanged for `idleMinutes`.
+// A rule for everyone, as a pull request would add it: a folder that holds a build stamp, under a root the finder
+// is handed, idle once unchanged for `idleMinutes`. (A git checkout would be kept: it may hold work saved nowhere else.)
 const CHECKOUT_RULE = `
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 export default {
 	name: "idle-checkout",
-	about: "a folder that holds a git checkout",
+	about: "a folder that holds a build stamp",
 	subject: "folder",
 	owner: "none",
 	rebuildable: false,
@@ -31,7 +31,7 @@ export default {
 	on: true,
 	marks: { idleMinutes: 60 },
 	find({ root }) {
-		return readdirSync(root).map((n) => ({ path: join(root, n) })).filter((c) => existsSync(join(c.path, ".git")));
+		return readdirSync(root).map((n) => ({ path: join(root, n) })).filter((c) => existsSync(join(c.path, "build.stamp")));
 	},
 	idle({ path, now }, { idleMinutes }) {
 		return now - lstatSync(path).mtimeMs >= idleMinutes * 60000 ? null : "changed within the idle minutes";
@@ -79,25 +79,29 @@ test("rules-one-file: a new rule file is found and judged by the slow loop with 
 	const root = mkdtempSync(join(tmpdir(), "code-"));
 	const old = join(root, "old");
 	const fresh = join(root, "fresh");
-	for (const p of [old, fresh]) mkdirSync(join(p, ".git"), { recursive: true });
-	mkdirSync(join(root, "no-checkout"));
+	for (const p of [old, fresh]) {
+		mkdirSync(p);
+		writeFileSync(join(p, "build.stamp"), "");
+	}
+	mkdirSync(join(root, "no-stamp"));
 	const t = new Date(Date.now() - 120 * MIN);
 	utimesSync(old, t, t);
+	const look = { cwds: [], openPaths: [], procs: [] };
 	const settings = mkdtempSync(join(tmpdir(), "settings-"));
 	const registry = createRegistry({ dir: rulesDir({ "idle-checkout.mjs": CHECKOUT_RULE }), settings: rulesFile(settings), taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
 	try {
-		const finders = folderFinders(registry.current(), { ctx: { root } });
+		const finders = folderFinders(registry.current(), { ctx: { root }, look: () => look });
 		const r = await slowPass({ finders, cache: openCache(settings), openFiles: async () => [] });
 		assert.equal(r.candidates, 2);
 		assert.deepEqual(
 			r.goes.map((g) => [g.path, g.rule]),
 			[[old, "idle-checkout"]],
 		);
-		const v = await judge("idle-checkout", { path: old, now: Date.now() });
+		const v = await judge("idle-checkout", { path: old, look, now: Date.now() });
 		assert.equal(v.act, "remove");
-		assert.equal((await judge("idle-checkout", { path: fresh, now: Date.now() })).keep, "changed within the idle minutes");
+		assert.equal((await judge("idle-checkout", { path: fresh, look, now: Date.now() })).keep, "changed within the idle minutes");
 	} finally {
 		useRules(null);
 	}
@@ -106,7 +110,8 @@ test("rules-one-file: a new rule file is found and judged by the slow loop with 
 test("rules-switch-and-marks: the user's file turns a rule off and sets its marks, read again when it changes", async () => {
 	const root = mkdtempSync(join(tmpdir(), "code-"));
 	const item = join(root, "c");
-	mkdirSync(join(item, ".git"), { recursive: true });
+	mkdirSync(item);
+	writeFileSync(join(item, "build.stamp"), "");
 	const t = new Date(Date.now() - 120 * MIN);
 	utimesSync(item, t, t);
 	const settings = rulesFile(mkdtempSync(join(tmpdir(), "settings-")));
@@ -114,7 +119,7 @@ test("rules-switch-and-marks: the user's file turns a rule off and sets its mark
 	const registry = createRegistry({ dir: rulesDir({ "idle-checkout.mjs": CHECKOUT_RULE }), settings, taken: JUDGE_KINDS, log: (o) => lines.push(o) });
 	await registry.load();
 	useRules(() => registry.current());
-	const ask = () => judge("idle-checkout", { path: item, now: Date.now() });
+	const ask = () => judge("idle-checkout", { path: item, look: { cwds: [], openPaths: [], procs: [] }, now: Date.now() });
 	const write = (o, ago) => {
 		writeFileSync(settings, typeof o === "string" ? o : JSON.stringify(o));
 		// A stamp the file has not had yet, so each write counts as a change.
@@ -162,12 +167,13 @@ test("orphan-headless-browser: the fast loop ends one whose parent is gone, and 
 	try {
 		const now = Date.now();
 		const cmd = (p) => `/opt/Chromium.app/Contents/MacOS/Chromium --headless --user-data-dir=/tmp/${p}`;
+		const uid = process.getuid();
 		const processes = [
-			{ pid: 500, ppid: 1, started: now - 60 * MIN, command: cmd("orphan") },
-			{ pid: 501, ppid: 1, started: now - MIN, command: cmd("young") },
-			{ pid: 502, ppid: 400, started: now - 60 * MIN, command: cmd("owned") },
-			{ pid: 400, ppid: 1, started: now - 60 * MIN, command: "/usr/bin/node runner.js" },
-			{ pid: 503, ppid: 999, started: now - 60 * MIN, command: cmd("parent-gone") },
+			{ pid: 500, ppid: 1, uid, started: now - 60 * MIN, command: cmd("orphan") },
+			{ pid: 501, ppid: 1, uid, started: now - MIN, command: cmd("young") },
+			{ pid: 502, ppid: 400, uid, started: now - 60 * MIN, command: cmd("owned") },
+			{ pid: 400, ppid: 1, uid, started: now - 60 * MIN, command: "/usr/bin/node runner.js" },
+			{ pid: 503, ppid: 999, uid, started: now - 60 * MIN, command: cmd("parent-gone") },
 		];
 		const r = (await processPass(registry.current(), { processes, ctx: { tempRoots: ["/tmp"] } }))["orphan-headless-browser"];
 		assert.equal(r.candidates, 4);

@@ -89,7 +89,8 @@ test("never-reached: an item planted in Downloads, the Trash, a browser profile,
 	try {
 		const settings = mkdtempSync(join(tmpdir(), "settings-"));
 		const view = registry.current();
-		const r = await slowPass({ finders: folderFinders(view, { ctx: { paths } }), cache: openCache(settings), openFiles: async () => [] });
+		const look = () => ({ cwds: [], openPaths: [], procs: [] });
+		const r = await slowPass({ finders: folderFinders(view, { ctx: { paths }, look }), cache: openCache(settings), openFiles: async () => [] });
 		assert.equal(r.candidates, paths.length);
 		// Only the free folder goes; every planted item, and a folder that holds one, stays.
 		assert.deepEqual(
@@ -157,13 +158,15 @@ test("protected-list: the shipped list holds the owner's apps, open sessions and
 test("protected-list: no process rule ends or pauses a protected process, and the user adds an app in rules.json, read again live", async () => {
 	const { registry, settings } = await registryWith({ "end-all.mjs": GREEDY_PROCESS_RULE });
 	const now = Date.now();
+	// Each is this user's: the judge never touches a process of another user.
+	const uid = process.getuid();
 	const processes = [
-		{ pid: 10, ppid: 1, started: now - 60 * MIN, command: "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus" },
-		{ pid: 20, ppid: 1, started: now - 60 * MIN, command: "claude" },
-		{ pid: 21, ppid: 20, started: now - 60 * MIN, command: "/usr/bin/node /work/run-tests.mjs" },
-		{ pid: 30, ppid: 1, started: now - 60 * MIN, command: "/opt/models/bin/modelserver serve" },
-		{ pid: 31, ppid: 1, started: now - 60 * MIN, command: "/opt/Paint Box.app/Contents/MacOS/Paint Box" },
-		{ pid: 40, ppid: 1, started: now - 60 * MIN, command: "/usr/bin/node /tmp/stray.mjs" },
+		{ pid: 10, ppid: 1, uid, started: now - 60 * MIN, command: "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus" },
+		{ pid: 20, ppid: 1, uid, started: now - 60 * MIN, command: "claude" },
+		{ pid: 21, ppid: 20, uid, started: now - 60 * MIN, command: "/usr/bin/node /work/run-tests.mjs" },
+		{ pid: 30, ppid: 1, uid, started: now - 60 * MIN, command: "/opt/models/bin/modelserver serve" },
+		{ pid: 31, ppid: 1, uid, started: now - 60 * MIN, command: "/opt/Paint Box.app/Contents/MacOS/Paint Box" },
+		{ pid: 40, ppid: 1, uid, started: now - 60 * MIN, command: "/usr/bin/node /tmp/stray.mjs" },
 	];
 	const goes = async () => (await processPass(registry.current(), { processes }))["end-all"].goes.map((g) => g.pid);
 	try {

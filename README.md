@@ -87,6 +87,27 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
   A name matches a program inside `<name>.app` or a program named `<name>`. The file only adds to the shipped list, so
   quitting the owner's own apps is never an act.
 
+## The judge
+
+One judge decides every candidate, folder or process, by the same questions in order. The first keep wins, and a
+check that fails or cannot run keeps. Each verdict carries its reason and the number of the question that kept it.
+
+1. Can its owner be read?
+2. Is its owner alive? (No owner known: the backstop decides at question 7.)
+3. Is it in use now? (A process inside, a file open inside, a process that names it, a lock.)
+4. Does it hold work saved nowhere else? (A git checkout with changes, no remote, or commits its live remote lacks.)
+5. Is it protected? (What no rule touches, above; asked first, since it costs no probe.)
+6. Is it safe to touch? (A plain folder, the user's own files, nothing the system protects, nothing on another volume;
+   a process of this user, never the system's.)
+7. Has it been idle past its rule's mark? With no owner known, a folder must also be unchanged since the last restart
+   or for `idleDays` days.
+8. Can it be rebuilt? Then it goes only under pressure (low space for a folder, hot memory for a process).
+
+Waste (its owner gone, or idle with nothing unsaved) goes on every run. A process whose owner is alive is never ended,
+even when rebuildable: it is paused while CPU is hot, else kept. Every folder right inside the temp folder, Claude's
+scratch folder and the code folders is judged even when no rule matches (`no-rule-folder`, by the owner questions and
+the backstop); a process of this user that no rule matches is only named (`no-rule-process`).
+
 ## The old tools' numbers
 
 `swarmjanitor report --before` prints what Virama and Trash Panda did in 7 days, from their logs under the home folder:

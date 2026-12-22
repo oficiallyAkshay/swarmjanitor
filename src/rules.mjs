@@ -13,7 +13,12 @@
  *   marks       its default marks: numbers, true or false, or strings
  *   on          its default switch
  *   find(ctx, marks)    the candidates: `{ path, ... }` for a folder, a process record for a process
- *   checks      optional: more judge checks, run after the owner and before idle (src/judge.mjs)
+ *   checks      optional: more judge checks, run after "is it safe to touch?" and before idle (src/judge.mjs)
+ *
+ * The one judge (src/judge.mjs) asks every candidate the same questions in order, and the first keep wins: can its
+ * owner be read, is its owner alive, is it in use, does it hold work saved nowhere else, is it protected, is it safe
+ * to touch, is it idle past its mark, can it be rebuilt. Waste goes on every run; a rebuildable thing only under
+ * pressure; a process with a live owner is paused when CPU is hot and never ended.
  *
  * A file that does not load or breaks this contract is refused and named; the others still run. The user's file
  * `rules.json` in the settings folder sets a rule's switch and marks: `{ "<rule>": { "on": false, "marks": { ... } } }`.
@@ -194,51 +199,84 @@ function folderPrint(path) {
 	}
 }
 
+/** The folders right inside each root, links left out; a root that cannot be read gives none. */
+function foldersIn(roots) {
+	const out = [];
+	for (const root of roots) {
+		try {
+			for (const e of readdirSync(root, { withFileTypes: true })) if (e.isDirectory()) out.push(join(root, e.name));
+		} catch {}
+	}
+	return out;
+}
+
+/** A slow-loop item: its print, and its check, the judge's keep reason or null. */
+const folderItem = (c, kind, look) => ({
+	...c,
+	rule: kind,
+	print: () => folderPrint(c.path),
+	check: async () => (await judge(kind, { ...c, look: look(), now: Date.now() })).keep ?? null,
+});
+
 /**
  * The slow loop's finders, one per switched-on folder rule: each gives the items slowPass (src/slow.mjs) takes, and
  * an item's check is the judge's verdict on it. A finder that throws is named in the log and finds nothing; the
  * other rules still run. `look()` gives what the judge reads (owner readers, process lists) at the time of a check.
+ * Last, every folder right inside `ctx.backstopRoots` (the temp, scratch and code folders) that no rule found is
+ * judged as `no-rule-folder`: by the owner questions and the backstop alone.
  */
 export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {} } = {}) {
-	return onRules(view, "folder").map(({ rule, marks }) => async () => {
-		let found;
+	const found = new Set();
+	const finders = onRules(view, "folder").map(({ rule, marks }) => async () => {
+		let items;
 		try {
-			found = await rule.find(ctx, marks);
+			items = await rule.find(ctx, marks);
 		} catch (e) {
 			log({ rule: rule.name, error: String(e?.message ?? e) });
 			return [];
 		}
-		return (Array.isArray(found) ? found : []).map((c) => ({
-			...c,
-			rule: rule.name,
-			print: () => folderPrint(c.path),
-			check: async () => (await judge(rule.name, { ...c, look: look(), now: Date.now() })).keep ?? null,
-		}));
+		items = Array.isArray(items) ? items : [];
+		for (const c of items) found.add(c.path);
+		return items.map((c) => folderItem(c, rule.name, look));
 	});
+	const roots = ctx.backstopRoots ?? [];
+	if (roots.length) finders.push(async () => foldersIn(roots).filter((p) => !found.has(p) && !roots.includes(p)).map((path) => folderItem({ path }, "no-rule-folder", look)));
+	return finders;
 }
 
 /**
  * The fast loop's pass over the process list: each switched-on process rule finds its candidates in `processes`, and
- * the judge decides each. Gives `{ [rule]: { candidates, goes: [{ ...proc, act, remove }] } }`; a rule whose find
- * throws is named in the log and left out.
+ * the judge decides each. `look` adds what the judge reads beside the list (`cpuHot`, `memHot`, `protected`). Gives
+ * `{ [rule]: { candidates, goes: [{ ...proc, act, remove | pause }] } }`; a rule whose find throws is named in the log
+ * and left out. The processes of this user that no rule found are judged as `no-rule-process`: one whose owner is
+ * gone is only named (`act` "name"), never ended.
  */
-export async function processPass(view, { processes, ctx = {}, log = () => {} }) {
+export async function processPass(view, { processes, ctx = {}, look = {}, log = () => {} }) {
 	const out = {};
 	if (!Array.isArray(processes)) return out;
+	const seen = { ...look, procs: processes };
+	const found = new Set();
+	const decide = async (kind, list) => {
+		const goes = [];
+		for (const p of list) {
+			const v = await judge(kind, { ...p, look: seen, now: Date.now() });
+			if (v.keep === undefined) goes.push({ ...p, act: v.act, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
+		}
+		return { candidates: list.length, goes };
+	};
 	for (const { rule, marks } of onRules(view, "process")) {
-		let found;
+		let list;
 		try {
-			found = await rule.find({ ...ctx, processes }, marks);
+			list = await rule.find({ ...ctx, processes }, marks);
 		} catch (e) {
 			log({ rule: rule.name, error: String(e?.message ?? e) });
 			continue;
 		}
-		const goes = [];
-		for (const p of Array.isArray(found) ? found : []) {
-			const v = await judge(rule.name, { ...p, look: { procs: processes }, now: Date.now() });
-			if (v.keep === undefined) goes.push({ ...p, act: v.act, remove: v.remove });
-		}
-		out[rule.name] = { candidates: found?.length ?? 0, goes };
+		list = Array.isArray(list) ? list : [];
+		for (const p of list) found.add(p.pid);
+		out[rule.name] = await decide(rule.name, list);
 	}
+	const uid = ctx.uid ?? process.getuid?.();
+	out["no-rule-process"] = await decide("no-rule-process", processes.filter((p) => !found.has(p.pid) && p.uid === uid));
 	return out;
 }

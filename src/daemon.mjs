@@ -23,13 +23,16 @@
  * Both loops run every registered rule (src/rules.mjs, one file each in src/rules/): the fast loop the process rules
  * on each process list, the slow loop the folder rules' finders. The user's `rules.json` in the settings folder
  * switches rules and sets marks, read again at each loop when it changed. A rule that does not load is refused and
- * named in the log, and the engine runs the rest. Nothing acts yet: a loop logs what each rule would do.
+ * named in the log, and the engine runs the rest. One judge decides every candidate by the same questions; every folder
+ * in the temp, scratch and code folders is judged even when no rule matches, and a process no rule matches is only
+ * named. Nothing acts yet: a loop logs what each rule would do.
  *
  * Every hour it logs the hour line: its own CPU as a percent of one core over that hour, the engine's, its reaped
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
@@ -41,6 +44,16 @@ import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile } from "./rules.mjs";
 import { slowPass } from "./slow.mjs";
+import { codeFolders } from "./spotlight.mjs";
+
+/**
+ * The folders whose every folder the slow loop judges, a rule matching it or not: the temp folder, Claude's scratch
+ * folder, and each code folder that holds checkouts (a worktree root, a folder of repositories), not a checkout itself.
+ */
+export async function backstopRoots(home = homedir()) {
+	const code = (await codeFolders(home)).filter((d) => !existsSync(join(d, ".git")));
+	return [tmpdir(), platform.scratchRoot(), ...code];
+}
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
@@ -150,7 +163,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		processes: () => probe?.processes() ?? Promise.resolve(null),
 		endedSessions: () => endedSessions(dir),
 		onFast: async ({ processes }) => {
-			const rules = await processPass(registry.current(), { processes, log });
+			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: engine.state.memHot }, log });
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			log({ loop: "fast", processes: processes?.length ?? null, rules: would });
 		},
@@ -158,7 +171,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (canary.halted()) return log({ loop: "slow", paused: "canary lost; run swarmjanitor resume" });
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
-			const finders = folderFinders(registry.current(), { look, log });
+			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look, log });
 			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache });
 			cache.save();
 			await canary.afterRun(goes);

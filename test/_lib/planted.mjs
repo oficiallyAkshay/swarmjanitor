@@ -17,6 +17,7 @@ import { openCache } from "../../src/cache.mjs";
 import { JUDGE_KINDS, useRules } from "../../src/judge.mjs";
 import { probePath, startProbe } from "../../src/probe.mjs";
 import { isAlive, readProcesses } from "../../src/proc.mjs";
+import { liveCwds } from "../../src/worktree-liveness.mjs";
 import { createRegistry, folderFinders, processPass, rulesFile } from "../../src/rules.mjs";
 import { slowPass } from "../../src/slow.mjs";
 
@@ -95,7 +96,9 @@ export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 		if (rule.subject === "process") {
 			goes = (await processPass(registry.current(), { processes: await processList(), ctx }))[rule.name]?.goes ?? [];
 		} else {
-			const finders = folderFinders(registry.current(), { ctx, look: pair.look ?? (() => ({})) });
+			// What the judge reads, from this Mac: the live working folders and the process list (slowPass reads the open files).
+			const seen = { cwds: await liveCwds(), openPaths: [], procs: await processList() };
+			const finders = folderFinders(registry.current(), { ctx, look: pair.look ?? (() => seen) });
 			goes = (await slowPass({ finders, cache: openCache(settings) })).goes.filter((g) => g.rule === rule.name);
 		}
 		const go = goes.find((g) => same(g, finished));

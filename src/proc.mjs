@@ -3,9 +3,10 @@
 import { execFileSync } from "node:child_process";
 import { splitExe } from "./names.mjs";
 
-const PS_ARGS = ["-axww", "-o", "pid=,ppid=,stat=,pcpu=,rss=,lstart=,command="];
-// lstart looks like "Wed Nov 25 21:19:03 2026" (5 fields).
-const LINE = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
+const PS_ARGS = ["-axww", "-o", "pid=,ppid=,uid=,stat=,pcpu=,rss=,lstart=,command="];
+// The user id is optional (the judge reads it: a process of another user is never touched); stat starts with a
+// letter. lstart looks like "Wed Nov 25 21:19:03 2026" (5 fields).
+const LINE = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+)?([A-Za-z<]\S*)\s+([\d.]+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
 
 /** Parse `ps` output into process records. Lines that do not parse are skipped. */
 export function parsePs(text) {
@@ -13,16 +14,17 @@ export function parsePs(text) {
 	for (const line of text.split("\n")) {
 		const m = LINE.exec(line);
 		if (!m) continue;
-		const started = Date.parse(m[6]);
+		const started = Date.parse(m[7]);
 		out.push({
 			pid: Number(m[1]),
 			ppid: Number(m[2]),
-			stat: m[3],
-			cpu: Number(m[4]),
-			rssKb: m[5] ? Number(m[5]) : 0,
+			...(m[3] ? { uid: Number(m[3]) } : {}),
+			stat: m[4],
+			cpu: Number(m[5]),
+			rssKb: m[6] ? Number(m[6]) : 0,
 			started: Number.isFinite(started) ? started : 0,
-			startKey: m[6].replace(/\s+/g, " "),
-			command: m[7],
+			startKey: m[7].replace(/\s+/g, " "),
+			command: m[8],
 		});
 	}
 	return out;

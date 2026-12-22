@@ -99,3 +99,13 @@ test("a pid counts as the same process only while its start time matches", () =>
 	assert.equal(samePid(procs, 700, T2), false, "a reused pid is another process");
 	assert.equal(samePid(procs, 701, T1), false);
 });
+
+test("parsePs: reads the user id when ps gives it, and leaves it out when not", () => {
+	const [withUid] = parsePs("  412     1   501 Ss    0.0  2048 Mon Dec 21 09:00:00 2026 /usr/bin/node worker.mjs");
+	assert.equal(withUid.uid, 501);
+	assert.equal(withUid.stat, "Ss");
+	assert.equal(withUid.command, "/usr/bin/node worker.mjs");
+	const [without] = parsePs("  412     1 Ss    0.0  2048 Mon Dec 21 09:00:00 2026 /usr/bin/node worker.mjs");
+	assert.equal(without.uid, undefined);
+	assert.equal(without.stat, "Ss");
+});

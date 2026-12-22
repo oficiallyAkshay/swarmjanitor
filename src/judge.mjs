@@ -18,10 +18,11 @@
  * remove.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
 import { commitsMissingFromLiveRemote, git } from "./probes.mjs";
@@ -73,19 +74,21 @@ function counted(kind, it, v) {
 export async function judge(kind, item) {
 	const it = { ...item, found: {}, memo: {} };
 	let name = null;
+	let question;
 	try {
 		const checks = Object.hasOwn(KINDS, kind) ? KINDS[kind] : ruleChecks(kind);
 		if (!checks) return { keep: "no rule judges this kind" };
 		for (const [i, check] of checks.entries()) {
 			name = check.name || `${kind} check ${i + 1}`;
+			question = check.question;
 			const v = await check(it);
-			if (typeof v === "string") return { keep: v };
+			if (typeof v === "string") return check.question ? { keep: v, question: check.question } : { keep: v };
 			if (v) return counted(kind, it, { ...it.found, ...v });
 		}
 		return counted(kind, it, { ...it.found, remove: true });
 	} catch (e) {
 		if (name) tally.checksFailed[name] = (tally.checksFailed[name] ?? 0) + 1;
-		return { keep: e.message, error: e };
+		return question ? { keep: e.message, error: e, question } : { keep: e.message, error: e };
 	}
 }
 
@@ -826,18 +829,144 @@ async function matchesPushedCommit(it) {
 
 const plainCopyGoes = ({ found }) => ({ remove: `a plain copy whose files all match commit ${found.commit.slice(0, 12)} on the remote, unchanged since the last restart or for the idle days, and nothing uses it` });
 
-// ── registered rules ────────────────────────────────────────────────────────
+// ── registered rules: the eight questions ───────────────────────────────────
 
-/** A process whose parent is gone, as the process owner reader (src/owners/process.mjs) reads the process list. */
-function parentGone({ pid, look }) {
-	if (!Array.isArray(look?.procs)) return PROCESSES_FAILED;
-	const [answer, why] = [processOwner({ procs: look.procs })({ pid })].flat();
-	if (answer === "yes") return null;
-	return answer === "no" ? why : "the process is no longer in the list";
+const execFileP = promisify(execFile);
+
+// A lock a program holds in a folder: never a package manager's lockfile, which only lists versions.
+const LOCK_NAME = /(?:\.lock|^lock|^singletonlock)$/i;
+function lockInside(path) {
+	return readdirSync(path).some((n) => LOCK_NAME.test(n) && !LOCKFILES.includes(n)) ? "a lock is held inside" : null;
 }
 
-// How a rule's owner is read (its `owner`): the owner readers, the parent process, or nobody.
-const OWNER_CHECKS = { session: [sessionsReadable, sessionOver], parent: [parentGone], none: [] };
+/** The git checkouts and bare repositories inside a folder, its top included; no link is followed. */
+function gitCopiesIn(path) {
+	const checkouts = [];
+	const bares = [];
+	const stack = [path];
+	while (stack.length) {
+		const at = stack.pop();
+		const ents = readdirSync(at, { withFileTypes: true });
+		const lower = new Set(ents.map((e) => e.name.toLowerCase()));
+		if (basename(at).toLowerCase() !== ".git" && BARE_PARTS.every((n) => lower.has(n))) bares.push(at);
+		for (const e of ents) {
+			if (e.name.toLowerCase() === ".git") checkouts.push(at);
+			else if (e.isDirectory()) stack.push(join(at, e.name));
+		}
+	}
+	return { checkouts, bares };
+}
+
+/** What the pressure on a subject is read from, and how it is named in a reason. */
+const PRESSURE = { folder: ["lowSpace", "space is not low"], process: ["memHot", "memory is not hot"] };
+
+/** True when `entry` of the protected list covers the item: a path holds it or sits in it, a name is in its command. */
+function protects(entry, it, folder) {
+	if (typeof entry !== "string" || !entry) return false;
+	if (folder) return entry.startsWith("/") && (within(it.path, entry) || within(entry, it.path));
+	return typeof it.command === "string" && it.command.includes(entry);
+}
+
+/**
+ * The questions the one judge asks of every rule's candidate, in order; the first keep wins, and a check that fails
+ * or cannot run keeps. Each answers null to go on, a string to keep, or a verdict. `memo.owner` carries what the owner
+ * questions found: "over", "alive", "unknown" (the backstop decides) or "none" (the rule says it has no owner).
+ */
+function questions(kind, { rule, marks }) {
+	const folder = rule.subject === "folder";
+	const [pressureKey, noPressure] = PRESSURE[rule.subject];
+	const ask = (n, name, fn) => Object.defineProperty(Object.assign(fn, { question: n }), "name", { value: `${kind} ${name}` });
+	return [
+		ask(1, "owner readable", ({ look }) => {
+			if (rule.owner === "session") return Array.isArray(look?.owners) ? null : "its owner cannot be read: session records unreadable";
+			if (rule.owner === "parent") return Array.isArray(look?.procs) ? null : "its owner cannot be read: the process list is unknown";
+			return null;
+		}),
+		ask(2, "owner alive", async (it) => {
+			let answer;
+			let why;
+			if (rule.owner === "none") answer = "none";
+			else if (rule.owner === "parent") [answer, why] = [processOwner({ procs: it.look.procs })({ pid: it.pid, sessionPid: it.sessionPid })].flat();
+			else {
+				for (const [item, proves] of [[{ path: it.path, id: it.id, shortScratch: it.shortScratch }, true], [folder && scratchSessionOf(it.path, it.scratchRoot), false]]) {
+					if (!item) continue;
+					const said = await askOwners(it.look.owners, item);
+					if (said.answer === "no") [answer, why] = ["no", said.why];
+					else if (proves) answer = said.answer;
+					if (answer === "no") break;
+				}
+			}
+			if (answer === "not mine" && !folder) return "the process is no longer in the list";
+			if (answer === "no") {
+				// A process with a live owner is never ended: it is paused when CPU is hot, else kept (asked after 6).
+				// A folder with a live owner is kept, unless it can be rebuilt: then only pressure lets it go.
+				if (folder && !rule.rebuildable) return `its owner is alive: ${why ?? "its session is not over"}`;
+				it.memo.ownerWhy = why;
+			}
+			it.memo.owner = { yes: "over", no: "alive", none: "none" }[answer] ?? "unknown";
+			return null;
+		}),
+		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
+		ask(4, "unsaved work", async (it) => {
+			if (!folder) return null;
+			it.memo.seen = gitCopiesIn(it.path);
+			if (!it.memo.seen.checkouts.length && !it.memo.seen.bares.length) return null;
+			return checkoutsSaved({ ...it, realRoot: it.realRoot ?? realpathSync(it.path), execImpl: it.execImpl ?? execFileP });
+		}),
+		ask(5, "protected", (it) => {
+			const list = it.look.protected ?? [];
+			if (!Array.isArray(list)) return "the protected list cannot be read";
+			const hit = list.find((e) => protects(e, it, folder));
+			return hit ? `it is protected (${hit})` : null;
+		}),
+		ask(6, "safe to touch", (it) => {
+			const uid = it.uid ?? platform.userId();
+			if (folder) return plainDir(it) ?? inspect(it.path, Number.POSITIVE_INFINITY, uid).keep ?? null;
+			if (!(it.pid > 1)) return "a system process";
+			if (it.uid === undefined) return "its user cannot be read";
+			return it.uid === platform.userId() ? null : "a process of another user";
+		}),
+		...(rule.checks ?? []).map((c) => Object.assign(c, { question: c.question ?? 6 })),
+		ask(6, "busy", (it) => {
+			if (folder || it.memo.owner !== "alive") return null;
+			const why = it.memo.ownerWhy ?? "its parent process runs";
+			if (!it.look.cpuHot || rule.act === "name") return `its owner is alive: ${why}`;
+			return { pause: `its owner is alive (${why}) and CPU is hot: paused, never ended`, act: "pause" };
+		}),
+		ask(7, "idle", (it) => {
+			const own = rule.idle(it, marks);
+			if (own) return own;
+			if (folder && it.memo.owner === "unknown" && changedSince(it.path, backstopOf(it))) return "no owner is known, and it changed since the last restart and within the idle days";
+			return null;
+		}),
+		ask(8, "rebuildable", (it) => (it.memo.owner !== "over" && rule.rebuildable && !it.look[pressureKey] ? `it can be rebuilt, and ${noPressure}` : null)),
+		(it) => {
+			// Waste goes on every run; a thing kept only for being rebuildable goes under pressure alone.
+			const waste = it.memo.owner === "over" || !rule.rebuildable;
+			const why = { over: "its owner is gone", alive: "it can be rebuilt and there is pressure", unknown: "no owner is known and it is idle past the backstop", none: "it is idle past its mark" }[it.memo.owner];
+			const rest = folder ? ", nothing uses it, nothing in it is saved only here, it is not protected and it is safe to touch" : "";
+			return { remove: `rule ${kind}: ${rule.about}; ${why}${rest}`, act: rule.act, rebuildable: rule.rebuildable, waste };
+		},
+	];
+}
+
+/**
+ * What no rule matches: a folder in the temp, scratch and code folders is judged by the owner questions and the
+ * backstop alone; a process is only named, since ending an unknown process is unsafe.
+ */
+export const NO_RULE = {
+	"no-rule-folder": {
+		name: "no-rule-folder",
+		about: "a folder no rule matches",
+		subject: "folder",
+		owner: "session",
+		rebuildable: false,
+		act: "remove",
+		idle: () => null,
+		checks: [Object.defineProperty(({ path }) => (isAppName(basename(path)) ? "an app's own name" : null), "name", { value: "no-rule-folder app name" })],
+	},
+	"no-rule-process": { name: "no-rule-process", about: "a process no rule matches", subject: "process", owner: "parent", rebuildable: false, act: "name", idle: () => null },
+};
 
 let ruleView = () => null;
 
@@ -851,8 +980,10 @@ export function useRules(view) {
 }
 
 /**
- * What no rule touches, asked before any rule's own checks (src/protected.mjs): a folder in or holding one the rules
- * never reach, in code, and a process on the protected list, from the rules config.
+ * What no rule touches (src/protected.mjs): a folder in or holding one the rules never reach, in code, and a process
+ * on the protected list, from the rules config. It is question 5, "is it protected?", but it is asked first: it costs
+ * no probe, and a never-reached folder (the home folder, Downloads) must not be walked by the questions before it.
+ * The verdict is the same as asking it in order: a keep is a keep.
  */
 function untouchable(list) {
 	return (it) => {
@@ -863,23 +994,20 @@ function untouchable(list) {
 	};
 }
 
-/** The checks of the registered rule `kind`, or null when none has that name. */
+/** The questions for the registered rule `kind` (or a NO_RULE kind), or null when none has that name. */
 function ruleChecks(kind) {
 	const view = ruleView();
-	const entry = view?.rules?.get(kind);
+	const entry = view?.rules?.get(kind) ?? (Object.hasOwn(NO_RULE, kind) ? { rule: NO_RULE[kind], on: true, marks: {} } : null);
 	if (!entry) return null;
-	const { rule, on, marks } = entry;
+	const { on, marks } = entry;
 	const named = (name, fn) => Object.defineProperty(fn, "name", { value: `${kind} ${name}` });
 	return [
-		named("protected", untouchable(view.protected ?? DEFAULT_PROTECTED)),
+		Object.assign(named("protected", untouchable(view?.protected ?? DEFAULT_PROTECTED)), { question: 5 }),
 		named("switch", (it) => {
 			it.marks = marks;
 			return on ? null : "its rule is off";
 		}),
-		...OWNER_CHECKS[rule.owner],
-		...(rule.checks ?? []),
-		named("idle", (it) => rule.idle(it, marks)),
-		() => ({ remove: `rule ${kind}: ${rule.about}, its owner is gone or it is idle`, act: rule.act, rebuildable: rule.rebuildable }),
+		...questions(kind, entry),
 	];
 }
 
@@ -901,4 +1029,4 @@ const KINDS = {
 };
 
 /** The kinds the judge holds itself: a rule file may not take one of these names. */
-export const JUDGE_KINDS = Object.keys(KINDS);
+export const JUDGE_KINDS = [...Object.keys(KINDS), ...Object.keys(NO_RULE)];
