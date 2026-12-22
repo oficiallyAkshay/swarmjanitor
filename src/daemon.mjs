@@ -402,7 +402,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const relieved = { acted: 0, named: [], left: [] };
 		let lost = false;
 		relief.observe();
-		const onRule = async (batch, n) => {
+		// How many candidates the walk had asked when the cache was last saved.
+		let savedAt = 0;
+		const onRule = async (batch, n, { checked }) => {
 			if (judging && n === 0) {
 				await canary.afterRun(batch);
 				cache.data.testedOn = tested;
@@ -412,8 +414,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			}
 			// A lost canary halts every removal: nothing goes through relief.
 			if (canary.halted()) return !(lost = true);
-			// Saved as it goes: a walk cut short does not start from nothing next time.
-			cache.save();
+			// Saved as it goes: a walk cut short does not start from nothing next time. A rule that asked no candidate
+			// changed no verdict, and the whole file is not written again for it.
+			if (checked !== savedAt) cache.save();
+			savedAt = checked;
 			if (!batch.length) return true;
 			const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
 			relieved.acted += done.acted ?? 0;

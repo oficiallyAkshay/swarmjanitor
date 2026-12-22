@@ -129,7 +129,7 @@ function* withParents(path) {
 	}
 }
 
-export function desktopOwner({ sessionsDir, registryPath, historyDir, cache }) {
+export function desktopOwner({ sessionsDir, registryPath, historyDir, cache, once }) {
 	const all = readRecords(appFolderCopies(sessionsDir), cache);
 	const reg = readWorktreeRegistry(registryPath);
 	if (!reg.ok && registryPath !== null && !reg.missing) throw new Error(reg.reason);
@@ -156,7 +156,7 @@ export function desktopOwner({ sessionsDir, registryPath, historyDir, cache }) {
 			short = new Map();
 			for (const r of all) {
 				if (!r.cli || (r.archived && r.side)) continue;
-				const { own, all: every } = shortScratchesOf({ historyDir, cache }, r.cli, r.cwds);
+				const { own, all: every } = shortScratchesOf({ historyDir, cache, once }, r.cli, r.cwds);
 				// Every number a session names keeps; only its own, last one can say it is over.
 				if (!r.archived) for (const number of every) note(short, number, true);
 				else if (own) note(short, own, false);

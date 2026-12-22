@@ -46,6 +46,8 @@ function counted(name, ask, answers) {
 
 /** Every reader, loaded once for one look, or null when one of them cannot read its records. */
 export function loadOwners({ commands = [], boards = [], execImpl, answers = newAnswers(), ...ctx }) {
+	// What one look reads once and lets go with its readers: the listing of the transcripts (transcripts.mjs).
+	ctx.once = {};
 	const makers = [
 		["desktop", () => desktopOwner(ctx)],
 		["headless", () => headlessOwner(ctx)],

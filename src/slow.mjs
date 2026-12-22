@@ -231,10 +231,11 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			else going.push([item, verdict]);
 		}
 		// With `onRule`, what may go is acted on as soon as its rule is judged: a walk of minutes, or one cut short, still
-		// frees what it has found. `false` from it ends the walk.
+		// frees what it has found. `false` from it ends the walk. It also gets the walk's counts so far: no cached verdict
+		// changed while `checked` stayed the same.
 		if (onRule) {
 			const sure = await settle();
-			if (sure === false || (await onRule(sure, n)) === false) return { goes: [], ...counts, stopped: true };
+			if (sure === false || (await onRule(sure, n, counts)) === false) return { goes: [], ...counts, stopped: true };
 		}
 		// The open-file list is read again for the next rule: an old one would miss a file opened since.
 		if (onRule) open = undefined;

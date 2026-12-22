@@ -15,6 +15,7 @@ import { openCache } from "../src/cache.mjs";
 import { boardOwner, runFolder } from "../src/owners/board.mjs";
 import { loadOwners, newAnswers } from "../src/owners/index.mjs";
 import { processOwner } from "../src/owners/process.mjs";
+import { shortScratchesOf } from "../src/owners/transcripts.mjs";
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 
@@ -112,4 +113,35 @@ test("owners: the loaded set asks board runs beside the desktop and headless rea
 		loadOwners({ headlessDir: root, historyDir: root, sessionsDir: join(root, "records"), registryPath: null, cache: openCache(join(root, "cache2")), alive: () => false }).map((o) => o.reader),
 		["desktop", "headless"],
 	);
+});
+
+test("owners: each look lists the transcripts again, so one made after an engine's first walk still keeps the folder it names", { skip: process.platform === "win32" && "paths in transcripts are slashes" }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "sj-relist-"));
+	const wt = join(root, "w", "job");
+	const history = join(root, "projects", "-w");
+	mkdirSync(wt, { recursive: true });
+	mkdirSync(history, { recursive: true });
+	writeFileSync(join(root, "7.json"), JSON.stringify({ pid: 7, sessionId: "over", cwd: wt, entrypoint: "sdk-cli" }));
+	writeFileSync(join(history, "over.jsonl"), `${JSON.stringify({ cwd: wt })}\n`);
+	// The engine holds one cache for as long as it runs; each walk loads the readers again.
+	const cache = openCache(join(root, "cache"));
+	const look = () => loadOwners({ headlessDir: root, historyDir: join(root, "projects"), sessionsDir: join(root, "records"), registryPath: null, cache, alive: () => false });
+	const headless = (owners) => owners.find((o) => o.reader === "headless");
+	assert.equal(await headless(look())({ path: wt }), "yes", "only its own transcript names it");
+	writeFileSync(join(history, "other.jsonl"), `${JSON.stringify({ cwd: wt })}\n`);
+	assert.equal(await headless(look())({ path: wt }), "not mine", "another session's transcript, made since the first look, names it");
+});
+
+test("owners: a transcript line longer than one read piece is read whole, and only what was added is read next time", () => {
+	const root = mkdtempSync(join(tmpdir(), "sj-long-"));
+	const file = join(root, "-w", "one.jsonl");
+	mkdirSync(join(root, "-w"));
+	const line = (n, pad = 0) => `${JSON.stringify({ sessionId: "one", pad: "x".repeat(pad), scratchpadDirectory: `/t/s/${n}/scratchpad` })}\n`;
+	// The first number is behind 700,000 characters on its own line; the last line has no end yet.
+	writeFileSync(file, `${line(11, 700_000)}${line(22)}${line(33).slice(0, -1)}`);
+	const cache = openCache(join(root, "cache"));
+	assert.deepEqual(shortScratchesOf({ historyDir: root, cache }, "one", ["/w"]), { own: "22", all: ["11", "22"] });
+	writeFileSync(file, `${line(11, 700_000)}${line(22)}${line(33)}${line(44, 300_000)}`);
+	assert.deepEqual(shortScratchesOf({ historyDir: root, cache }, "one", ["/w"]), { own: "44", all: ["11", "22", "33", "44"] });
+	assert.equal(cache.data.short[file].at, Buffer.byteLength(line(11, 700_000) + line(22) + line(33) + line(44, 300_000)));
 });

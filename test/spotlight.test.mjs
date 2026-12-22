@@ -1,10 +1,12 @@
 // The Spotlight folder finder (src/spotlight.mjs): the code folders the Spotlight helper keeps out of the index.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ENGINE_NODE_FLAGS } from "../src/engine.mjs";
 import { appProgram, codeFolders, excludeList, findApp, HELPER_FLAG, HELPER_OFF, spotlightCheck } from "../src/spotlight.mjs";
 
 const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), "swarmjanitor-spot-")));
@@ -98,4 +100,19 @@ test("with no app, or its helper off, the check only names the indexed folders a
 	// Every folder already out of Spotlight: the helper is not called.
 	const none = await check({ indexedNow: [] });
 	assert.deepEqual([none.runs, none.lines], [[], [{ guard: "spotlight", folders: 8, indexed: [] }]]);
+});
+
+// A home folder as a swarm leaves it: 40,000 folders on one level, 5 levels down, none a checkout but the last one made.
+// The search must not hold that level: before, each path on it took about 800 bytes and the search took 59 MB on the dev Mac.
+const SEARCH_BUDGET_MB = 32;
+
+test("spotlight-memory: a search of a home folder with 40,000 folders on one level stays within its memory budget", { timeout: 5 * 60_000 }, (t) => {
+	const home = scratch();
+	for (let a = 0; a < 40; a++) for (let b = 0; b < 40; b++) for (let c = 0; c < 25; c++) mkdirSync(join(home, "runs", `job-${a}`, `tree-${b}`, "work", `part-${c}`), { recursive: true });
+	const [repo] = dirs(home, "runs/job-39/tree-39/work/part-24/.git").map((p) => join(p, ".."));
+	const out = execFileSync(process.execPath, [...ENGINE_NODE_FLAGS, new URL("./_lib/code-folders-child.mjs", import.meta.url).pathname, home], { encoding: "utf8" });
+	const { found, beforeMb, peakMb } = JSON.parse(out);
+	assert.deepEqual(found, [repo]);
+	t.diagnostic(`the search took ${Math.round(peakMb - beforeMb)} MB of resident memory on top of ${Math.round(beforeMb)} MB`);
+	assert.ok(peakMb - beforeMb <= SEARCH_BUDGET_MB, `the search took ${Math.round(peakMb - beforeMb)} MB of resident memory, over the budget of ${SEARCH_BUDGET_MB} MB`);
 });

@@ -62,8 +62,9 @@ so merges in a row never cut every walk.
   system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
-  itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), and a walk holds
-  one candidate at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders, so a walk of 75,000
+  itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`) and a heap that
+  is collected once it is 20 percent over what is in use (`--heap-growing-percent=20`: macOS still counts the pages a
+  late collection frees as resident), and a walk holds one candidate at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders, so a walk of 75,000
   folders stays far under the mark. A stop ends a running walk at once.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks

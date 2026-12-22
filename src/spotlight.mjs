@@ -4,14 +4,40 @@
 // finds the folders, and the engine's hourly guard (spotlightCheck) hands the ones Spotlight still indexes to the app.
 
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { existsSync, opendirSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 const DEPTH = 6; // how far below the home folder a checkout is looked for
 // Never walked: no repositories there, or the folder is excluded whole.
 const SKIP = new Set(["node_modules", "Library", "Pictures", "Music", "Movies", ".Trash", ".git", ".claude", ".npm", ".cache"]);
+
+/**
+ * The names of the folders right inside `dir`, read one entry at a time, or null when it cannot be read. The entries
+ * of a whole folder at once, files and all, for each of the 80,000 folders under a busy home folder, took the engine
+ * 59 MB of resident memory at every start, on top of what a walk takes.
+ */
+function subfolders(dir) {
+	let open;
+	try {
+		open = opendirSync(dir);
+	} catch {
+		return null;
+	}
+	const names = [];
+	try {
+		for (let e; (e = open.readSync()) !== null; ) if (e.isDirectory()) names.push(e.name);
+	} catch {
+	} finally {
+		open.closeSync();
+	}
+	return names;
+}
+
+// The longest stretch the search runs without giving the event loop back.
+const SLICE_MS = 50;
 
 /**
  * The code folders under the home folder: a folder whose subfolders are all git checkouts (a worktree root, a
@@ -19,27 +45,30 @@ const SKIP = new Set(["node_modules", "Library", "Pictures", "Music", "Movies", 
  */
 export async function codeFolders(home) {
 	const found = [];
-	let level = [home];
-	for (let depth = 0; depth <= DEPTH && level.length; depth++) {
-		const next = [];
-		for (const dir of level) {
-			let entries;
-			try {
-				entries = await readdir(dir, { withFileTypes: true });
-			} catch {
-				continue;
-			}
-			const subs = entries.filter((e) => e.isDirectory()).map((e) => ({ e, path: join(dir, e.name) }));
-			// A .git folder, or the .git file of a linked worktree.
-			const checkouts = subs.filter((s) => existsSync(join(s.path, ".git"))).map((s) => s.path);
-			if (checkouts.length && checkouts.length === subs.length && dir !== home) found.push(dir);
-			else found.push(...checkouts);
-			// A checkout is excluded whole; a .noindex folder is skipped by Spotlight already.
-			for (const { e, path } of subs) if (!checkouts.includes(path) && !SKIP.has(e.name) && !e.name.endsWith(".noindex")) next.push(path);
+	// Depth first: the folders still to read are those beside the path being read, never one whole level of the home
+	// folder (30,000 paths on a busy Mac).
+	const todo = [[home, 0]];
+	let since = Date.now();
+	while (todo.length) {
+		const [dir, depth] = todo.pop();
+		if (Date.now() - since >= SLICE_MS) {
+			await nextTurn();
+			since = Date.now();
 		}
-		level = next;
+		const names = subfolders(dir);
+		if (names === null) continue;
+		// Each path is its folder's path and one name, never path.join's: that builds a path from a piece for each of
+		// its parts, about 800 bytes a path.
+		// A .git folder, or the .git file of a linked worktree.
+		const checkouts = new Set(names.filter((name) => existsSync(`${dir}${sep}${name}${sep}.git`)));
+		if (checkouts.size && checkouts.size === names.length && dir !== home) found.push(dir);
+		else for (const name of checkouts) found.push(`${dir}${sep}${name}`);
+		if (depth === DEPTH) continue;
+		// A checkout is excluded whole; a .noindex folder is skipped by Spotlight already.
+		for (const name of names) if (!checkouts.has(name) && !SKIP.has(name) && !name.endsWith(".noindex")) todo.push([`${dir}${sep}${name}`, depth + 1]);
 	}
-	return found;
+	// In path order, whatever order the folders were read in.
+	return found.sort();
 }
 
 /**

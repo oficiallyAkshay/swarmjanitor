@@ -21,7 +21,7 @@ import { mentionIndex, shortScratchesOf } from "./transcripts.mjs";
 
 const isHeadless = (entrypoint) => typeof entrypoint === "string" && entrypoint.startsWith("sdk");
 
-export function headlessOwner({ headlessDir, historyDir, cache, alive }) {
+export function headlessOwner({ headlessDir, historyDir, cache, once, alive }) {
 	const running = [];
 	const over = new Map();
 	const files = existsSync(headlessDir) ? readdirSync(headlessDir).filter((n) => n.endsWith(".json")) : [];
@@ -51,7 +51,7 @@ export function headlessOwner({ headlessDir, historyDir, cache, alive }) {
 	const runningNames = (item, keys) => {
 		if (ids.has(item.id) || paths.some((p) => keys.some((k) => within(p, k)))) return true;
 		if (!item.shortScratch) return false;
-		short ??= new Set(running.flatMap((s) => (s.cwd ? shortScratchesOf({ historyDir, cache }, s.id, s.cwd).all : [])));
+		short ??= new Set(running.flatMap((s) => (s.cwd ? shortScratchesOf({ historyDir, cache, once }, s.id, s.cwd).all : [])));
 		return short.has(item.shortScratch);
 	};
 
@@ -70,7 +70,7 @@ export function headlessOwner({ headlessDir, historyDir, cache, alive }) {
 		return v;
 	};
 	const namedByOther = (item) => {
-		named ??= mentionIndex({ historyDir, cache }, [...new Set(overRaw.filter((p) => existsSync(p)).map(dirname))].map((dir) => ({ dir, depth: 1 })), isOwn);
+		named ??= mentionIndex({ historyDir, cache, once }, [...new Set(overRaw.filter((p) => existsSync(p)).map(dirname))].map((dir) => ({ dir, depth: 1 })), isOwn);
 		try {
 			return named(item.path, lstatSync(item.path).birthtimeMs);
 		} catch {

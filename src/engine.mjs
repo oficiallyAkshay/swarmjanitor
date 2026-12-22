@@ -45,8 +45,11 @@ const MB = 1048576;
 /**
  * The node options the engine runs with (`swarmjanitor run` starts itself again in place with them). A 1 MB young
  * generation keeps the memory a walk of 70,000 folders churns through from piling up: its peak falls by about 35 MB.
+ * The heap may grow to 20 percent over what is in use before it is collected: by default it grows to a few times that,
+ * and macOS still counts the pages a collection frees as resident. A walk of 47,000 candidates then peaks at 100 MB
+ * of resident memory in place of 137 to 155.
  */
-export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1"];
+export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20"];
 
 /**
  * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`

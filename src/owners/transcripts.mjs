@@ -13,15 +13,19 @@
  */
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
-const CHUNK = 2 * 1024 * 1024;
+const CHUNK = 256 * 1024;
 const SHORT_RE = /"scratchpadDirectory":"[^"]*?[/\\]s[/\\]+(\d+)[/\\]+scratchpad"/g;
 // Where a name in a path ends inside JSON, a prompt or a command line.
 const NAME_END = /[/"'\\\s`:;,()<>|*?{}[\]]/;
 
 /** The folder name Claude derives from a working directory. */
 export const claudeScratchName = (p) => String(p).replace(/[^a-zA-Z0-9]/g, "-");
+
+// One buffer serves every read: a new one for each piece is memory outside the heap, which is given back late, and
+// a walk that reads many transcripts would hold tens of MB of them at once.
+let shared = null;
 
 /**
  * Calls `onText(text)` with the whole lines of `file` from offset `from`, in
@@ -30,26 +34,30 @@ export const claudeScratchName = (p) => String(p).replace(/[^a-zA-Z0-9]/g, "-");
  */
 function readLines(file, from, onText) {
 	let fd;
+	let buf = (shared ??= Buffer.allocUnsafe(CHUNK));
 	try {
 		fd = openSync(file, "r");
 		const size = fstatSync(fd).size;
 		let at = from;
-		let carry = Buffer.alloc(0);
+		// The bytes at the start of `buf` that belong to a line whose end is not read yet.
+		let held = 0;
 		while (at < size) {
-			const buf = Buffer.alloc(Math.min(CHUNK, size - at));
-			const n = readSync(fd, buf, 0, buf.length, at);
+			// A line longer than the buffer: a larger one for this file alone.
+			if (held === buf.length) buf = Buffer.concat([buf], buf.length * 2);
+			const n = readSync(fd, buf, held, Math.min(buf.length - held, size - at), at);
 			if (n <= 0) break;
 			at += n;
-			const all = carry.length ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n);
-			const cut = all.lastIndexOf(10);
+			const end = held + n;
+			const cut = buf.subarray(0, end).lastIndexOf(10);
 			if (cut < 0) {
-				carry = all;
+				held = end;
 				continue;
 			}
-			onText(all.toString("utf8", 0, cut + 1));
-			carry = Buffer.from(all.subarray(cut + 1));
+			onText(buf.toString("utf8", 0, cut + 1));
+			buf.copyWithin(0, cut + 1, end);
+			held = end - cut - 1;
 		}
-		return at - carry.length;
+		return at - held;
 	} catch {
 		return null;
 	} finally {
@@ -57,42 +65,67 @@ function readLines(file, from, onText) {
 	}
 }
 
-/** Every transcript under `dir`, as `{ file, mtimeMs, size }`. */
-function transcriptFiles(dir, depth = 3) {
-	const out = [];
-	let ents;
-	try {
-		ents = readdirSync(dir, { withFileTypes: true });
-	} catch {
-		return out;
-	}
-	for (const e of ents) {
-		const p = join(dir, e.name);
-		if (e.isDirectory() && depth > 0) out.push(...transcriptFiles(p, depth - 1));
-		else if (e.isFile() && e.name.endsWith(".jsonl")) {
-			// gone since the listing: nothing to list
-			const st = statSync(p, { throwIfNoEntry: false });
-			if (st) out.push({ file: p, mtimeMs: st.mtimeMs, size: st.size });
+/**
+ * Every transcript under `dir`, held small: a Mac that ran swarms has tens of thousands of them. `names[i]` is the
+ * file's name and `dirs[dirOf[i]]` its folder; `stat(i)` gives its `{ mtimeMs, size }` (null when it is gone), read
+ * once, at the first ask.
+ */
+function transcriptFiles(dir) {
+	const dirs = [];
+	const names = [];
+	const dirOf = [];
+	const walk = (d, depth) => {
+		let ents;
+		try {
+			ents = readdirSync(d, { withFileTypes: true });
+		} catch {
+			return;
 		}
-	}
-	return out;
+		let at = -1;
+		for (const e of ents) {
+			if (e.isDirectory() && depth > 0) walk(join(d, e.name), depth - 1);
+			else if (e.isFile() && e.name.endsWith(".jsonl")) {
+				if (at < 0) at = dirs.push(d) - 1;
+				names.push(e.name);
+				dirOf.push(at);
+			}
+		}
+	};
+	walk(dir, 3);
+	const stats = new Map();
+	const file = (i) => join(dirs[dirOf[i]], names[i]);
+	const stat = (i) => {
+		let st = stats.get(i);
+		if (st === undefined) {
+			const { mtimeMs, size } = statSync(file(i), { throwIfNoEntry: false }) ?? {};
+			stats.set(i, (st = mtimeMs === undefined ? null : { mtimeMs, size }));
+		}
+		return st;
+	};
+	return { names, file, stat };
 }
 
-/** One listing of the history folder per cache, per run. */
+/**
+ * One listing of the history folder per look (`once`, the object loadOwners makes for each look), so the engine, which
+ * holds one cache for as long as it runs, lists the transcripts again at each walk: a transcript made or changed since
+ * the last walk is read, and the list is let go with the look. Without `once`, per cache.
+ */
 const listings = new WeakMap();
-const listing = (historyDir, cache) => {
-	let l = listings.get(cache);
-	if (!l) listings.set(cache, (l = transcriptFiles(historyDir)));
+const listing = ({ historyDir, cache, once = cache }) => {
+	let l = listings.get(once);
+	if (!l) listings.set(once, (l = transcriptFiles(historyDir)));
 	return l;
 };
 
 /** The transcripts of session `id`: in the folders of its working directories, or anywhere with its name. */
-function transcriptsOf({ historyDir, cache }, id, cwds) {
+function transcriptsOf(ctx, id, cwds) {
+	const { historyDir } = ctx;
 	const direct = cwds.filter(Boolean).map((c) => join(historyDir, claudeScratchName(c), `${id}.jsonl`)).filter((f) => existsSync(f));
 	if (direct.length) return [...new Set(direct)];
-	return listing(historyDir, cache)
-		.filter((t) => basename(t.file) === `${id}.jsonl`)
-		.map((t) => t.file);
+	const { names, file } = listing(ctx);
+	const found = [];
+	for (let i = names.indexOf(`${id}.jsonl`); i >= 0; i = names.indexOf(`${id}.jsonl`, i + 1)) found.push(file(i));
+	return found;
 }
 
 /**
@@ -170,25 +203,29 @@ function namesIn(text, root, depth, into) {
  * `{ dir, depth }` folders whose children are asked about, all listed up front
  * so each file is read once; `skip` says which files to leave out.
  */
-export function mentionIndex({ historyDir, cache }, roots, skip = () => false) {
+export function mentionIndex(ctx, roots, skip = () => false) {
+	const { cache } = ctx;
 	const key = roots.map((r) => `${shortRoot(r.dir)}:${r.depth}`).join("|");
+	const { file, stat, names: listed } = listing(ctx);
 	const byFile = new Map();
-	const names = (t) => {
-		if (byFile.has(t.file)) return byFile.get(t.file);
-		let hit = cache.data.mentions[t.file];
-		if (!hit || hit.key !== key || hit.at > t.size) hit = { key, at: 0, names: [] };
-		if (hit.at === t.size) cache.hit?.("mentions");
-		if (hit.at < t.size) {
+	// The names transcript `i` holds, of size `size`: a Set, or null when it cannot be read.
+	const names = (i, size) => {
+		if (byFile.has(i)) return byFile.get(i);
+		const f = file(i);
+		let hit = cache.data.mentions[f];
+		if (!hit || hit.key !== key || hit.at > size) hit = { key, at: 0, names: [] };
+		if (hit.at === size) cache.hit?.("mentions");
+		if (hit.at < size) {
 			const found = new Set(hit.names);
-			const at = readLines(t.file, hit.at, (text) => {
+			const at = readLines(f, hit.at, (text) => {
 				for (const r of roots) namesIn(text, shortRoot(r.dir), r.depth, found);
 			});
 			// Unreadable: unknown, so every name counts as taken.
 			hit = at === null ? null : { key, at, names: [...found] };
-			if (hit) cache.data.mentions[t.file] = hit;
+			if (hit) cache.data.mentions[f] = hit;
 		}
 		const set = hit && new Set(hit.names);
-		byFile.set(t.file, set);
+		byFile.set(i, set);
 		return set;
 	};
 	return (path, since) => {
@@ -198,9 +235,11 @@ export function mentionIndex({ historyDir, cache }, roots, skip = () => false) {
 			if (!p.startsWith(`${root}/`)) continue;
 			const parts = p.slice(root.length + 1).split("/").slice(0, r.depth);
 			const want = parts.map((s) => s.split(NAME_END)[0]).join("/");
-			for (const t of listing(historyDir, cache)) {
-				if (t.mtimeMs < since || skip(t.file)) continue;
-				const hit = names(t);
+			for (let i = 0; i < listed.length; i++) {
+				const st = stat(i);
+				// Gone since the listing: it names nothing.
+				if (st === null || st.mtimeMs < since || skip(file(i))) continue;
+				const hit = names(i, st.size);
 				if (hit === null || hit.has(want)) return true;
 			}
 			return false;
