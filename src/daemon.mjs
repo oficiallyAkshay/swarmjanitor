@@ -19,6 +19,8 @@
  * counts sent to PostHog when metrics are on (metrics.mjs, docs/telemetry.md).
  * Each hour the canary self-test (canary.mjs) plants its canaries and runs the slow loop at once; after the run it
  * logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
+ * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
+ * canary before its hour and walks for no low disk within 15 minutes of the last walk.
  *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second. A stop ends a running walk at its next item,
@@ -75,7 +77,7 @@ import { isAlive, readProcesses } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { bulkPicker, cpuSpells } from "./heat.mjs";
-import { createReport, procHolder } from "./report.mjs";
+import { REPORT_MARKS, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
 import { slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
@@ -192,7 +194,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		metrics.see(o);
 	};
 	guards ??= createGuards({ dir, log });
-	canary ??= createCanary({ dir, log, notify });
+	const cache = openCache(dir);
+	canary ??= createCanary({ dir, log, notify, lastAt: cache.data.canaryAt });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -232,7 +235,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The person's scripts for the Mac turning hot or cold (hooks.json in the settings folder) run on the verdict's changes.
 	const hooks = createHooks({ settings: hooksSettings(hooksFile(dir), { log }), log });
 	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean) });
-	const cache = openCache(dir);
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
@@ -256,6 +258,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		},
 		processes: () => probe?.processes() ?? Promise.resolve(null),
 		endedSessions: () => endedSessions(dir),
+		lastSlowAt: cache.data.walkedAt ?? null,
 		onFast: async ({ processes }) => {
 			const seen = { kept: [], unmatched: [] };
 			const onSeen = (p, v, kind) => {
@@ -281,6 +284,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await roots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
 			const held = { kept: [], unmatched: [] };
+			// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
+			const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
 			// Only what may go is held past its verdict, so a walk of 70,000 kept folders holds none of them.
 			const verdicts = new Map();
 			const prints = new Map();
@@ -292,10 +297,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				}
 				status.seen(item, v);
 				if (!item.rule) return;
-				if (item.rule === "no-rule-folder") held.unmatched.push({ path: item.path, rule: item.rule });
-				if (v.keep) held.kept.push({ path: item.path, rule: item.rule, why: v.keep });
+				if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
+				if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 			};
 			const { goes, stopped: cut, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen, stopped: () => stopped });
+			cache.data.walkedAt = engine.state.lastSlowAt;
 			cache.save();
 			// A stop ends the walk at once: a cut walk writes no status, checks no canary and removes nothing.
 			if (cut) return { ...counts, stopped: true };
@@ -345,7 +351,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes });
 			metrics.tick();
-			if (canary.tick()) engine.runSlow("canary");
+			if (canary.tick()) {
+				cache.data.canaryAt = Date.now();
+				engine.runSlow("canary");
+			}
 		}, marks.tickMs);
 	if (!stopped)
 		hourTimer = setInterval(async () => {

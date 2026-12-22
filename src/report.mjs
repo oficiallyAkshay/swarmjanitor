@@ -20,7 +20,9 @@ import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 
-export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, diskEveryMs: 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5 };
+// heldMax: the most kept and unmatched folders one walk hands the report, the first it saw (the rules' finds come
+// before the folders no rule found), so a walk of 70,000 folders never holds them all.
+export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, diskEveryMs: 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5, heldMax: 1000 };
 
 const MB = 1048576;
 const GB = 1024 * MB;

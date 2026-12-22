@@ -38,11 +38,14 @@ Each prints one line per change and changes nothing on a second run.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
   High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes,
   except a keep that only says something could not be read (its owner, open files, the process list), which is
-  never cached. A removal the system refuses for want of permission (EACCES) is only named for a day after.
+  never cached. A whole walk leaves in `cache.json` only the kept verdicts of the candidates it saw. When the last
+  walk began is kept there too: a restart walks for low disk only when no walk began in the last 15 minutes. A
+  removal the system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), and a walk holds
-  one candidate at a time, so a walk of 70,000 folders stays far under the mark. A stop ends a running walk at once.
+  one candidate at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders, so a walk of 70,000
+  folders stays far under the mark. A stop ends a running walk at once.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the
@@ -78,7 +81,7 @@ Each prints one line per change and changes nothing on a second run.
 - **Disk hour line, every hour:** `{"diskHour":{"freePct","minPct","lowSec","lowMarkPct"}}`, free disk now, its
   lowest over the hour, and the seconds it spent under the low mark (20 percent), so the log alone shows whether free
   disk held through a day.
-- **Canary self-test, every hour:** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
+- **Canary self-test, every hour, across restarts (the last plant is kept in `cache.json`):** it plants three canaries in `~/.swarmjanitor/canary/`: a folder with unsaved
   work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
   The slow loop runs at once with the two folders among its candidates. After that run one canary line goes to the
   log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a

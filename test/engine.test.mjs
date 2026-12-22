@@ -12,7 +12,7 @@ import { probePath, startProbe } from "../src/probe.mjs";
 const cool = { pressure: "normal", cpuPct: 10, freePct: 50 };
 
 /** An engine on a fake clock; `run(seconds, reading)` ticks once a second and returns the loops started, in order. */
-function rig({ ended = () => [] } = {}) {
+function rig({ ended = () => [], lastSlowAt } = {}) {
 	let t = 0;
 	let reading = cool;
 	const started = [];
@@ -22,6 +22,7 @@ function rig({ ended = () => [] } = {}) {
 		sample: () => reading,
 		processes: async () => [],
 		endedSessions: ended,
+		lastSlowAt,
 		onFast: async ({ reason }) => started.push(`fast:${reason}`),
 		onSlow: async ({ reason }) => started.push(`slow:${reason}`),
 		onVerdict: (v) => verdicts.push(`${t / 1000}s:${v}`),
@@ -102,6 +103,18 @@ test("engine-disk: free space under 20 percent starts the slow loop at once; eve
 	assert.deepEqual(quarter, ["slow:every-15min"]);
 	// At 20 percent exactly the disk is not low.
 	assert.deepEqual((await r.run(1, { ...cool, freePct: 20 })).filter((l) => l.startsWith("slow")), []);
+});
+
+test("engine-restart-walk: a start with free disk already low walks at once only when no walk ran in the last 15 minutes", async () => {
+	const low = { ...cool, freePct: 10 };
+	// The last walk began 5 minutes before this start: none now, the next at 15 minutes after that walk.
+	const recent = rig({ lastSlowAt: -5 * 60_000 });
+	assert.deepEqual((await recent.run(60, low)).filter((l) => l.startsWith("slow")), []);
+	assert.deepEqual((await recent.run(9 * 60, low)).filter((l) => l.startsWith("slow")), ["slow:every-15min"]);
+	const old = rig({ lastSlowAt: -15 * 60_000 });
+	assert.deepEqual((await old.run(1, low)).filter((l) => l.startsWith("slow")), ["slow:disk-low"]);
+	// A first start, with no walk remembered, walks at once too.
+	assert.deepEqual((await rig().run(1, low)).filter((l) => l.startsWith("slow")), ["slow:disk-low"]);
 });
 
 test("engine-session-end: a session whose process exited starts the slow loop", async () => {

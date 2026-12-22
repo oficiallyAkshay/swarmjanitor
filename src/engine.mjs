@@ -156,12 +156,15 @@ export function cpuSampler(read = cpus) {
 
 /**
  * The engine. `sample()` gives `{ pressure, cpuPct, freePct }` (null where unknown); `processes()` one process list;
- * `endedSessions()` the sessions whose process has exited since the last call. `onFast` and `onSlow` get the reason
+ * `endedSessions()` the sessions whose process has exited since the last call; `lastSlowAt` when the last walk began, kept
+ * across restarts: a start within 15 minutes of it walks for no low disk until the next 15-minute walk. `onFast` and `onSlow` get the reason
  * and the reading. `tick()` is the watch's one-second step; `runSlow(reason)` runs the slow loop now; `settled()` waits
  * for running loops. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, marks = MARKS, log = () => {} }) {
-	const state = { memHot: false, cpuHot: false, diskLow: false, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
+export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, marks = MARKS, log = () => {} }) {
+	// A walk that began less than 15 minutes ago saw the disk as it is: a low disk at the first tick is no new crossing.
+	const walked = lastSlowAt !== null && now() - lastSlowAt < marks.slowEveryMs;
+	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	let slowAgain = null;
 

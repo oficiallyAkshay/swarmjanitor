@@ -127,3 +127,17 @@ test("cache-chunks: a cache of more verdicts than one written piece reads back w
 	assert.deepEqual(back.verdicts[join(dir, "f1999")], { print: "p1999", keep: 'a "quoted" reason', at: 1999 });
 	assert.deepEqual(back.seen, { s: { cwd: "/w" } });
 });
+
+test("slow-cache-bounded: a whole walk keeps only the kept verdicts of the candidates it saw; a cut walk drops none", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	cache.data.verdicts["/w/old"] = { print: "o1", keep: "uncommitted files", at: 1 };
+	const kept = { print: "a1", keep: "uncommitted files", checks: 0 };
+	const cut = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles: async () => [], stopped: () => true });
+	assert.equal(cut.stopped, true);
+	assert.deepEqual(Object.keys(cache.data.verdicts), ["/w/old"]);
+	await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles: async () => [] });
+	assert.deepEqual(Object.keys(cache.data.verdicts), ["/w/a"]);
+	// The kept verdict seen from the cache stays for the next walk.
+	const again = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles: async () => [] });
+	assert.deepEqual([again.cached, kept.checks, Object.keys(cache.data.verdicts).length], [1, 1, 1]);
+});

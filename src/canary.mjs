@@ -38,13 +38,13 @@ function saved(path) {
 }
 
 /**
- * The canary part. `tick()` plants when an hour has passed since the last plant and none waits for its run, and gives
- * true when it planted (the engine then runs the slow loop). `finder` gives the planted folders to the slow pass.
+ * The canary part. `tick()` plants when an hour has passed since the last plant (`lastAt`, kept by the engine across
+ * restarts) and none waits for its run, and gives true when it planted (the engine then runs the slow loop). `finder` gives the planted folders to the slow pass.
  * `afterRun(goes)` checks, logs, alerts and cleans up after a pass. `stop()` removes what is planted.
  */
-export function createCanary({ dir, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS }) {
+export function createCanary({ dir, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity }) {
 	const root = join(dir, "canary");
-	let last = -Infinity;
+	let last = lastAt;
 	let held = null;
 
 	const cleanup = () => {

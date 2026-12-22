@@ -112,3 +112,13 @@ test("canary-restart: canaries left by an engine that died are removed at the ne
 	again.stop();
 	assert.equal(existsSync(join(dir, "canary")), false);
 });
+
+test("canary-remembered: a start within the hour after the last plant plants nothing until the hour is over", () => {
+	const s = setup({ lastAt: -10 * 60_000 });
+	assert.equal(s.canary.tick(), false);
+	s.later(CANARY_EVERY_MS - 10 * 60_000 - 1);
+	assert.equal(s.canary.tick(), false);
+	s.later(1);
+	assert.equal(s.canary.tick(), true);
+	s.canary.stop();
+});

@@ -4,7 +4,8 @@
  * rest are asked for open files, in one pass, and that pass runs only when any are left. A keep found by a
  * candidate's own check is cached with its print; being open is never cached, since it ends without the item changing.
  * The walk gives the event loop back every 50 ms, so the fast loop's tick still runs during a walk of thousands of items,
- * and it holds one item at a time: a walk of 70,000 items stays under the engine's memory mark.
+ * and it holds one item at a time: a walk of 70,000 items stays under the engine's memory mark. A whole walk leaves in the
+ * cache only the kept verdicts of the candidates it saw, so the cache never outgrows one walk's keeps.
  */
 
 import { realpathSync } from "node:fs";
@@ -50,10 +51,13 @@ export const transientKeep = (keep) => /unreadable|could not be (read|checked)|c
  * Each item is judged as it comes and then let go, so a walk holds one item at a time, never the whole list; the open
  * files are read once, at the first item the cache does not keep. Gives the items that may go, and counts for the log.
  * `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go).
- * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go.
+ * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
+ * cached verdict, a whole one keeps only those of the candidates it saw.
  */
 export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false }) {
 	const verdicts = cache.data.verdicts;
+	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache.
+	const fresh = {};
 	const goes = [];
 	const counts = { candidates: 0, cached: 0, checked: 0 };
 	let open;
@@ -69,6 +73,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			if (print !== null && hit?.print === print && !transientKeep(hit.keep)) {
 				cache.hit?.("verdicts");
 				counts.cached++;
+				fresh[item.path] = hit;
 				const { print: _, at, ...verdict } = hit;
 				onSeen(item, verdict);
 				continue;
@@ -85,10 +90,11 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			const { error, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 			const keep = verdict.keep ?? null;
 			delete verdicts[item.path];
-			if (keep && !error && !transientKeep(keep) && print !== null && item.print() === print) verdicts[item.path] = { print, ...verdict, at: now };
+			if (keep && !error && !transientKeep(keep) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
 			onSeen(item, verdict);
 			if (!keep) goes.push(item);
 		}
 	}
+	cache.data.verdicts = fresh;
 	return { goes, ...counts };
 }

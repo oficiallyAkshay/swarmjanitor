@@ -2,7 +2,8 @@
  * src/cache.mjs — what one run may reuse from the last: `cache.json` in the
  * settings folder (~/.swarmjanitor). It holds only paths, ids, flags and keep reasons, never
  * anything a session said, only offsets into transcripts and names found there. A missing or broken file is an empty cache, and a
- * failed write costs only the time to look again.
+ * failed write costs only the time to look again. The engine also keeps here when the last walk (`walkedAt`) and the
+ * last canary plant (`canaryAt`) began, so a restart does not run them again early.
  */
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";

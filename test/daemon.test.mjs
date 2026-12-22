@@ -151,8 +151,7 @@ test("hour-line: the engine writes its own CPU as a percent of one core once per
 test("canary-daemon: the plant runs the slow loop at once and one canary line follows; a halt pauses the slow loop", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-	const run = async (canary, done) => {
-		const dir = mkdtempSync(join(tmpdir(), "canary-daemon-"));
+	const run = async (canary, done, dir = mkdtempSync(join(tmpdir(), "canary-daemon-"))) => {
 		const lines = [];
 		process.env.SWARMJANITOR_PROBE = join(dir, "none");
 		// No rule: the walk is the canary's alone, never this Mac's real temp folders.
@@ -174,6 +173,10 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 		const status = JSON.parse(readFileSync(statusFile(dir), "utf8"));
 		assert.ok(Array.isArray(status.rows) && !Number.isNaN(Date.parse(status.at)), JSON.stringify(status));
 		assert.ok(!JSON.stringify(status.rows).includes(join(dir, "canary")));
+
+		// A restart within the hour remembers the plant and the walk: it plants no canary and starts no walk for them.
+		const again = await run(null, (l) => l.some((o) => o.loop === "fast"), dir);
+		assert.deepEqual(again.lines.filter((o) => o.canary || o.loop === "slow"), []);
 
 		const halted = () => {
 			let once = true;
