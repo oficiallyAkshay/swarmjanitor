@@ -370,24 +370,40 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 				if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 			};
-			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [...finders, canary.finder] : finders, cache, onSeen, stopped: () => stopped, look: lookPrint(seen, rulesPrint(registry.current())) });
+			// Each rule's finds are removed as soon as it is judged, after the canary, which is judged first: a lost canary
+			// ends the walk before anything is removed.
+			const relieved = { acted: 0, named: [], left: [] };
+			let lost = false;
+			relief.observe();
+			const onRule = async (batch, n) => {
+				if (judging && n === 0) {
+					await canary.afterRun(batch);
+					cache.data.testedOn = tested;
+					cache.save();
+					lost = canary.halted();
+					return !lost;
+				}
+				// A lost canary halts every removal: nothing goes through relief.
+				if (canary.halted()) return !(lost = true);
+				// Saved as it goes: a walk cut short does not start from nothing next time.
+				cache.save();
+				if (!batch.length) return true;
+				const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
+				relieved.acted += done.acted ?? 0;
+				relieved.named.push(...(done.named ?? []));
+				relieved.left.push(...(done.left ?? []));
+				return true;
+			};
+			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, rulesPrint(registry.current())) });
+			if (lost) return { ...counts, paused: "canary lost", relief: relieved };
 			cache.data.walkedAt = engine.state.lastSlowAt;
 			cache.save();
-			// A stop ends the walk at once: a cut walk writes no status, checks no canary and removes nothing.
-			if (cut) return { ...counts, stopped: true };
+			// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
+			if (cut) return { ...counts, stopped: true, relief: relieved };
 			report.sawSlow(held);
 			writeStatus(dir, status.rows());
-			if (judging) {
-				await canary.afterRun(goes);
-				cache.data.testedOn = tested;
-				cache.save();
-			}
 			const byRule = {};
 			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
-			// A lost canary halts every removal: nothing goes through relief.
-			if (canary.halted()) return { ...counts, goes: goes.length, rules: byRule, paused: "canary lost" };
-			relief.observe();
-			const relieved = await relief.run(goes.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
 			return { ...counts, goes: goes.length, rules: byRule, owners: seen.answers?.readers, relief: relieved };
 		},
 		onVerdict: (verdict) => {

@@ -219,6 +219,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** What an item nothing proves or attributes must have been unchanged since: the later of the last restart and `idleDays` days ago. */
 const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS);
 
+/** True when the folder `path` itself changed after `since` (ms); nothing inside it is read. */
+function changedAtTop(path, since) {
+	try {
+		const st = lstatSync(path);
+		return st.isDirectory() && Math.max(st.mtimeMs, st.ctimeMs) > since;
+	} catch {
+		return false;
+	}
+}
+
 /** True when `path` or anything inside it but `skip` changed after `since` (ms), or could not be read. No link is followed. */
 function changedSince(path, since, skip) {
 	try {
@@ -938,6 +948,9 @@ function questions(kind, { rule, marks }) {
 			it.memo.owner = { yes: "over", no: "alive", none: "none" }[answer] ?? "unknown";
 			return null;
 		}),
+		// Most of a walk is folders no owner knows that changed lately: the folder's own times say so in one stat, before
+		// the open-file, process and git questions that would only keep it too.
+		ask(7, "changed lately", (it) => (folder && it.memo.owner === "unknown" && changedAtTop(it.path, backstopOf(it)) ? BACKSTOP_KEEP : null)),
 		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
 		ask(4, "unsaved work", (it) => (folder ? workSaved(it) : null)),
 		ask(5, "protected", (it) => {

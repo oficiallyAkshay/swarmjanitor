@@ -150,18 +150,36 @@ const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof
  * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
  * look keep is cached or reused.
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache.
 	const fresh = {};
 	// The items that may go by the first open-file list, with their verdicts, until the second list says.
-	const going = [];
+	let going = [];
 	const goes = [];
 	const counts = { candidates: 0, cached: 0, checked: 0 };
 	let open;
 	const yieldTurn = slicer();
-	for (const find of finders) {
+	// The open files now, read after the items that may go were found: a file opened during the walk keeps its folder.
+	// Gives false when the walk was stopped meanwhile.
+	const settle = async () => {
+		const late = going.length ? await openFiles() : undefined;
+		if (stopped()) return false;
+		const sure = [];
+		for (const [item, verdict] of going) {
+			if (late === null || heldOpen(late, item.path)) {
+				onSeen(item, { keep: late === null ? OPEN_UNKNOWN : HELD, question: 3 });
+				continue;
+			}
+			onSeen(item, verdict);
+			sure.push(item);
+		}
+		going = [];
+		goes.push(...sure);
+		return sure;
+	};
+	for (const [n, find] of finders.entries()) {
 		for (const item of await find()) {
 			await yieldTurn();
 			if (stopped()) return { goes: [], ...counts, stopped: true };
@@ -210,18 +228,16 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			if (keep) onSeen(item, verdict);
 			else going.push([item, verdict]);
 		}
-	}
-	// The open files now, read after every item that may go was found: a file opened during the walk keeps its folder.
-	const late = going.length ? await openFiles() : undefined;
-	if (stopped()) return { goes: [], ...counts, stopped: true };
-	for (const [item, verdict] of going) {
-		if (late === null || heldOpen(late, item.path)) {
-			onSeen(item, { keep: late === null ? OPEN_UNKNOWN : HELD, question: 3 });
-			continue;
+		// With `onRule`, what may go is acted on as soon as its rule is judged: a walk of minutes, or one cut short, still
+		// frees what it has found. `false` from it ends the walk.
+		if (onRule) {
+			const sure = await settle();
+			if (sure === false || (await onRule(sure, n)) === false) return { goes: [], ...counts, stopped: true };
 		}
-		onSeen(item, verdict);
-		goes.push(item);
+		// The open-file list is read again for the next rule: an old one would miss a file opened since.
+		if (onRule) open = undefined;
 	}
+	if (!onRule && (await settle()) === false) return { goes: [], ...counts, stopped: true };
 	cache.data.verdicts = fresh;
 	keeps.compact(fresh);
 	return { goes, ...counts };

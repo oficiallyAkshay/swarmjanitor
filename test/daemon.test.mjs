@@ -222,7 +222,8 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 		return { dir, lines };
 	};
 	try {
-		const { dir, lines } = await run(null, (l) => l.some((o) => o.canary));
+		// The canary line comes as soon as the canary is judged, so wait for the walk to end too.
+		const { dir, lines } = await run(null, (l) => l.some((o) => o.canary) && l.some((o) => o.loop === "slow" && o.reason === "canary"));
 		assert.ok(lines.some((o) => o.loop === "slow" && o.reason === "canary"), JSON.stringify(lines));
 		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [] });
 		assert.equal(existsSync(join(dir, "canary")), false);
