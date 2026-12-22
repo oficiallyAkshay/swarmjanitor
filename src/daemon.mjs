@@ -75,7 +75,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, diskMeter, selfMeter, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, packHeap, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
@@ -391,8 +391,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			out = await run();
 		} finally {
 			if (!stopped) record();
-			// What the walk held is let go at once, in full: macOS counts every page the heap grew to as resident.
-			globalThis.gc?.();
+			// What the walk held is let go at once, in full, and the heap packed: macOS counts every page the heap grew to,
+			// and every page left with one live object, as resident.
+			packHeap?.();
 		}
 		// What no stage timed (the engine's record, that collection, the walk's own bookkeeping), so the stages add up
 		// to the line's `ms` and the slow part of any walk can be named from its line.

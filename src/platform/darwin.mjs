@@ -8,7 +8,7 @@
  * returns null ("could not verify"), and every caller treats null like "in use".
  */
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -34,6 +34,7 @@ const GETCONF_BIN = "/usr/bin/getconf";
 const LAUNCHCTL_BIN = "/bin/launchctl";
 const SW_VERS_BIN = "/usr/bin/sw_vers";
 const OPEN_BIN = "/usr/bin/open";
+const CURL_BIN = "/usr/bin/curl";
 // launchd's own PATH for the scheduled job.
 const JOB_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -361,6 +362,25 @@ export async function notify({ title, body }, { execImpl = execFileP } = {}) {
 	} catch {
 		return false;
 	}
+}
+
+// ── one web request ─────────────────────────────────────────────────────────
+
+/**
+ * POSTs `body` (JSON text) to `url` by curl, a program of its own that ends with the request, and follows no
+ * redirect. The engine's own `fetch` loads the HTTP client and TLS into the engine: it then held 9 MB more from its
+ * first request on and 30 MB more from a later one, for as long as it ran. Rejects when curl fails or `timeoutMs` passes.
+ */
+export function postJson(url, body, { timeoutMs = 5000, spawnImpl = spawn } = {}) {
+	return new Promise((done, fail) => {
+		// -q: no curlrc of the person changes the request. The body goes in by stdin, never on the command line.
+		const args = ["-q", "-sS", "-o", "/dev/null", "--max-time", String(Math.ceil(timeoutMs / 1000)), "-H", "content-type: application/json", "--data-binary", "@-", url];
+		const child = spawnImpl(CURL_BIN, args, { stdio: ["pipe", "ignore", "ignore"], timeout: timeoutMs + 1000 });
+		child.on("error", fail);
+		child.on("exit", (code) => (code === 0 ? done() : fail(new Error(`curl ended with ${code}`))));
+		child.stdin.on("error", () => {});
+		child.stdin.end(body);
+	});
 }
 
 // ── the background job ──────────────────────────────────────────────────────

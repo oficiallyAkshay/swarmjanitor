@@ -75,10 +75,41 @@ function readLines(file, from, onBytes) {
 	}
 }
 
-// The folders of the history folder as last read, by path: `{ print, subdirs, files }`. A folder whose change print
-// still holds has the same entries, so it is not read again: a Mac with thousands of session folders lists only the
-// few that changed since the last walk.
-const folders = new Map();
+// The history folders as last read, by history folder: a tree of `{ ms, ino, subs, kids, files }`, each folder under
+// its parent by name alone. A folder whose change print (`ms`, `ino`) still holds has the same entries, so it is not
+// read again: a Mac with thousands of session folders lists only the few that changed since the last walk. The tree
+// stays for as long as the engine runs, so it holds each name once and no whole path: held by path, with a print as
+// text, 20,000 folders cost the engine 16 MB between walks, and so a third of this.
+const trees = new Map();
+const NONE = Object.freeze([]);
+// How many levels of folders below a history folder are listed.
+const DEPTH = 3;
+
+/**
+ * The folder `path` as it is now: `known` when its print still holds, else read again, keeping the folders below that
+ * are still there. Null when it is no folder or cannot be read. `depth` is how many levels below it are listed.
+ */
+function readFolder(path, known, depth) {
+	const st = statSync(path, { throwIfNoEntry: false });
+	if (!st?.isDirectory()) return null;
+	if (known?.ms === st.mtimeMs && known.ino === st.ino) return known;
+	let ents;
+	try {
+		ents = readdirSync(path, { withFileTypes: true });
+	} catch {
+		return null;
+	}
+	const subs = [];
+	const files = [];
+	for (const e of ents) {
+		if (e.isDirectory()) depth > 0 && subs.push(e.name);
+		else if (e.isFile() && e.name.endsWith(".jsonl")) files.push(e.name);
+	}
+	const was = new Map(known?.subs.map((name, k) => [name, known.kids[k]]));
+	const kids = subs.map((name) => was.get(name) ?? null);
+	// Each list is cut to its length: a list that grew by pushes holds room for 16 more names.
+	return { ms: st.mtimeMs, ino: st.ino, subs: subs.length ? subs.slice() : NONE, kids: kids.length ? kids : NONE, files: files.length ? files.slice() : NONE };
+}
 
 // How often the folders are written to the list beside the cache, and the list's format.
 const KEEP_EVERY_MS = 60 * 60_000;
@@ -98,11 +129,16 @@ function loadKept(dir, store) {
 	keptAt.set(dir, null);
 	const [head, ...rows] = store.read() ?? [];
 	if (head?.format !== KEPT_FORMAT || head.dir !== dir || !Number.isFinite(head.at)) return;
+	const nodes = new Map();
 	for (const row of rows) {
 		if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || !Array.isArray(row[2]) || !Array.isArray(row[3])) return;
-		const d = row[0] ? join(dir, row[0]) : dir;
-		if (!folders.has(d)) folders.set(d, { print: row[1], subdirs: row[2], files: row[3] });
+		const cut = row[1].lastIndexOf(":");
+		// A folder at the lowest level listed has no folders below it in the tree.
+		const subs = row[0].split("/").length < DEPTH || !row[0] ? row[2] : NONE;
+		nodes.set(row[0], { ms: Number(row[1].slice(0, cut)), ino: Number(row[1].slice(cut + 1)), subs: subs.length ? subs : NONE, kids: subs.length ? subs.map(() => null) : NONE, files: row[3].length ? row[3] : NONE });
 	}
+	for (const [rel, node] of nodes) for (let k = 0; k < node.subs.length; k++) node.kids[k] = nodes.get(rel ? `${rel}/${node.subs[k]}` : node.subs[k]) ?? null;
+	if (nodes.has("") && !trees.has(dir)) trees.set(dir, nodes.get(""));
 	keptAt.set(dir, head.at);
 }
 
@@ -113,7 +149,11 @@ function keep(dir, store, changed, now) {
 	keptAt.set(dir, now);
 	store.write((function* () {
 		yield { format: KEPT_FORMAT, dir, at: now };
-		for (const [d, f] of folders) if (d === dir || d.startsWith(`${dir}/`)) yield [d.slice(dir.length + 1), f.print, f.subdirs, f.files];
+		const rows = function* (rel, node) {
+			yield [rel, `${node.ms}:${node.ino}`, node.subs, node.files];
+			for (let k = 0; k < node.subs.length; k++) if (node.kids[k]) yield* rows(rel ? `${rel}/${node.subs[k]}` : node.subs[k], node.kids[k]);
+		};
+		if (trees.has(dir)) yield* rows("", trees.get(dir));
 	})());
 }
 
@@ -127,44 +167,25 @@ function transcriptFiles(dir, store = null, now = Date.now()) {
 	const dirs = [];
 	const names = [];
 	const dirOf = [];
-	const seen = new Set();
 	let changed = false;
-	const walk = (d, depth) => {
-		const st = statSync(d, { throwIfNoEntry: false });
-		if (!st?.isDirectory()) return;
-		const print = `${st.mtimeMs}:${st.ino}`;
-		let known = folders.get(d);
-		if (known?.print !== print) {
-			let ents;
-			try {
-				ents = readdirSync(d, { withFileTypes: true });
-			} catch {
-				return;
+	const walk = (d, known, depth) => {
+		const node = readFolder(d, known, depth);
+		if (node !== known) changed = true;
+		if (!node) return null;
+		for (let k = 0; k < node.subs.length; k++) node.kids[k] = walk(join(d, node.subs[k]), node.kids[k], depth - 1);
+		if (node.files.length) {
+			const at = dirs.push(d) - 1;
+			for (const name of node.files) {
+				names.push(name);
+				dirOf.push(at);
 			}
-			known = { print, subdirs: [], files: [] };
-			for (const e of ents) {
-				if (e.isDirectory()) known.subdirs.push(e.name);
-				else if (e.isFile() && e.name.endsWith(".jsonl")) known.files.push(e.name);
-			}
-			folders.set(d, known);
-			changed = true;
 		}
-		seen.add(d);
-		if (depth > 0) for (const name of known.subdirs) walk(join(d, name), depth - 1);
-		if (!known.files.length) return;
-		const at = dirs.push(d) - 1;
-		for (const name of known.files) {
-			names.push(name);
-			dirOf.push(at);
-		}
+		return node;
 	};
-	walk(dir, 3);
-	// A folder no longer under the history folder is let go.
-	for (const d of folders.keys()) {
-		if (seen.has(d) || !(d === dir || d.startsWith(`${dir}/`))) continue;
-		folders.delete(d);
-		changed = true;
-	}
+	const tree = walk(dir, trees.get(dir), DEPTH);
+	// A history folder that is gone is let go.
+	if (tree) trees.set(dir, tree);
+	else trees.delete(dir);
 	if (store) keep(dir, store, changed, now);
 	const stats = new Map();
 	const file = (i) => join(dirs[dirOf[i]], names[i]);

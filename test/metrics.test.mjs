@@ -5,6 +5,7 @@ import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -183,6 +184,27 @@ test("a send that fails is dropped and never throws", async () => {
 	const m = createMetrics({ dir, on: true, version: "0.0.0", fetchImpl: async () => Promise.reject(new Error("offline")), now: () => 0 });
 	m.see({ start: 1, probe: null });
 	await m.flush();
+});
+
+test("send-by-curl: a send with no stand-in goes out by a curl run, and the engine's own fetch never runs", async (t) => {
+	const seen = [];
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (d) => (body += d));
+		req.on("end", () => {
+			seen.push({ method: req.method, url: req.url, body: JSON.parse(body) });
+			res.end("{}");
+		});
+	});
+	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	t.after(() => server.close());
+	// The engine's own fetch loads the HTTP client and TLS into the engine, which then holds tens of MB for good.
+	const fetched = t.mock.method(globalThis, "fetch", async () => ({ ok: true }));
+	const m = createMetrics({ dir: mkdtempSync(join(tmpdir(), "curl-")), on: true, version: "0.0.0", endpoint: `http://127.0.0.1:${server.address().port}/batch/` });
+	m.see({ start: 1, probe: null });
+	await m.flush();
+	assert.equal(fetched.mock.callCount(), 0, "the engine's own fetch ran");
+	assert.deepEqual(seen.map((r) => [r.method, r.url, r.body.api_key, r.body.batch.map((e) => e.event)]), [["POST", "/batch/", KEY, ["engine_started", "usage_hourly"]]]);
 });
 
 test("docs: docs/telemetry.md lists every event and field of EVENTS, and no other", () => {

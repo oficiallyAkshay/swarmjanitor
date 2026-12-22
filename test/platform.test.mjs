@@ -10,7 +10,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, readJob, removeTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
+import { createServer } from "node:http";
+import { APP_LABEL, BOOTSTRAP_TRIES, LABEL, appPlistPath, childSizes, defaultLaunchctl, jobPlist, plistPath, postJson, readJob, removeTree, setPriority, settingsDir, startJob } from "../src/platform/darwin.mjs";
 import { createRelief } from "../src/relief.mjs";
 import { PLATFORM_ENV, choosePlatform, platform, refusal, systemKey } from "../src/platform/index.mjs";
 
@@ -163,4 +164,32 @@ test("launchctl-error-text: a failed launchctl call carries launchctl's own erro
 		seen = o.stdio;
 	});
 	assert.deepEqual(seen, ["ignore", "ignore", "pipe"]);
+});
+
+test("post-by-curl: one POST goes out by a curl run with the body on its stdin, follows no redirect, and a failed one rejects", async (t) => {
+	const seen = [];
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (d) => (body += d));
+		req.on("end", () => {
+			seen.push({ method: req.method, url: req.url, type: req.headers["content-type"], body });
+			if (req.url === "/moved") res.writeHead(302, { location: "/batch/" });
+			res.end("{}");
+		});
+	});
+	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	t.after(() => server.close());
+	const at = `http://127.0.0.1:${server.address().port}`;
+	const body = JSON.stringify({ batch: [{ event: "made-up" }], text: "x".repeat(300_000) });
+	await postJson(`${at}/batch/`, body);
+	assert.deepEqual(seen, [{ method: "POST", url: "/batch/", type: "application/json", body }]);
+	await postJson(`${at}/moved`, "{}");
+	assert.deepEqual(seen.map((r) => r.url), ["/batch/", "/moved"], "the redirect is not followed");
+	server.close();
+	await assert.rejects(postJson(`${at}/batch/`, "{}", { timeoutMs: 2000 }), /curl ended with/);
+	// The body is never an argument: another user could read it in the process list.
+	let args;
+	const child = { on() {}, stdin: { on() {}, end() {} } };
+	postJson("https://example.invalid/", "{\"secret\":1}", { spawnImpl: (_bin, a) => ((args = a), child) });
+	assert.ok(args.at(-1) === "https://example.invalid/" && !args.join(" ").includes("secret"), args.join(" "));
 });

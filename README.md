@@ -88,7 +88,9 @@ so merges in a row never cut every walk.
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
   is collected once it is 20 percent over what is in use (`--heap-growing-percent=20`: macOS still counts the pages a
   late collection frees as resident), `--optimize-for-size`, and `--expose-gc`: once the heap is 20 MB over what the
-  last collection left, the engine collects it. A walk holds one candidate at a time, each path once, hands relief its
+  last collection left, and after each walk, the engine collects it and packs what is left into whole pages, so its
+  memory between walks stays near its level at the start. For the same reason a metrics send is one `curl` run, never
+  the engine's own HTTP client, and the list of transcript folders it keeps between walks holds each name once. A walk holds one candidate at a time, each path once, hands relief its
   finds a thousand at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders; the cache is saved
   at most once a minute during a walk. So a walk of 92,000 folders stays under the mark. A stop ends a running walk at
   once, and a batch of removals at its next folder.

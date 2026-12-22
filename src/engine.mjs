@@ -63,9 +63,18 @@ const MB = 1048576;
  * of resident memory in place of 137 to 155. Optimizing for size makes the old generation collect sooner still: on a
  * dev Mac with 92,000 candidates a walk peaked at 160 to 180 MB without it and at 130 to 140 MB with it, for about
  * 0.5 s more CPU a walk. `--expose-gc` lets the engine's watch also collect the garbage a walk leaves once the heap
- * has grown 20 MB past its last collection (selfWatch).
+ * has grown 20 MB past its last collection (selfWatch), and pack the heap after each walk (packHeap).
  */
 export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20", "--optimize-for-size", "--expose-gc"];
+
+/**
+ * Collects the heap and packs what is left into whole pages (node's gc with `--expose-gc`, its last-resort kind);
+ * undefined without that option. A plain collection frees the garbage but keeps every page that still holds one live
+ * object, and macOS counts the whole page as resident: after each walk the engine kept 10 MB or more of such pages, and
+ * its memory between walks crept up. In a test a heap that fell from 100 MB in use to 15 MB still held 97 MB of pages
+ * after a plain collection and 15 MB after this one, for the same 20 ms.
+ */
+export const packHeap = globalThis.gc && (() => globalThis.gc({ type: "major", execution: "sync", flavor: "last-resort" }));
 
 /**
  * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`
@@ -149,9 +158,9 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
  * `selfMaxMb`. `held` keeps the peak across a restart (`load()` gives `{ peakMb, since }` or null, `save()` takes it
  * at each new peak): a restart cannot hide a peak. `hour()` starts the next window, at the hour line.
  * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,
- * `collect()` (node's gc, with `--expose-gc`) runs, so the garbage of a walk never lifts the resident memory.
+ * `collect()` (packHeap) runs, so the garbage of a walk never lifts the resident memory.
  */
-export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, heapMb = () => process.memoryUsage().heapUsed / MB, collect = globalThis.gc }) {
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap }) {
 	let lastAt = -Infinity;
 	let since = now();
 	let peak = 0;

@@ -4,7 +4,7 @@
  * `<root>` alone, its rules are those of `<rules folder>` or the named rules of src/rules/ (none when none are named), it
  * has no probe, and every act is a stand-in that does nothing. Each log line goes to stdout; the exit code is the engine's.
  * The parent sets HOME and TMPDIR (test/_lib/hermetic-env.mjs). A session's end walks at once (no 10-minute gap after the
- * last walk), so the test's second walk comes whether or not the disk is low.
+ * last walk), so the test's second walk comes whether or not the disk is low. `ENGINE_CHILD_MARKS` (JSON) sets more marks.
  * With `gone`, every folder's owner is over, so each one goes, and the acts are the engine's own: a folder cannot be
  * given an old change time, which is what lets a folder with no owner go.
  */
@@ -28,6 +28,6 @@ process.exitCode = await runDaemon({
 	roots: async () => [root],
 	guards,
 	// The memory tests measure a whole walk with no time limit: the clearing's walk (src/daemon.mjs).
-	marks: { ...MARKS, sessionWalkGapMs: 0, passMs: Number.POSITIVE_INFINITY },
+	marks: { ...MARKS, sessionWalkGapMs: 0, passMs: Number.POSITIVE_INFINITY, ...JSON.parse(process.env.ENGINE_CHILD_MARKS ?? "{}") },
 	...(gone ? { look: async (o) => ({ ...(await engineLook(o)), owners: [() => "yes"] }) } : { act: async () => ({}) }),
 });

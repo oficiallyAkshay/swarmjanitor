@@ -9,12 +9,14 @@
  * EVENTS lists every field and the only values it may hold; `clean` drops anything else, so no path, name or message
  * can leave. docs/telemetry.md lists the same fields and a test compares the two.
  *
- * Network: one host, PostHog Cloud US. A send that fails is dropped and never tried again.
+ * Network: one host, PostHog Cloud US. A send that fails is dropped and never tried again. A send is one curl run
+ * (platform `postJson`), so the engine itself never loads an HTTP client.
  */
 
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { platform } from "./platform/index.mjs";
 
 export const ENDPOINT = "https://us.i.posthog.com/batch/";
 // PostHog's public, write-only project key: anyone may read it, and it can only add events.
@@ -143,7 +145,7 @@ const zero = () => Object.fromEntries(COUNTS.map((c) => [c, 0]));
  * one-second watch, never waiting); `flush()` sends what is left at a stop; `sent()` waits for a running send.
  * Off (`on` false): it counts nothing and sends nothing.
  */
-export function createMetrics({ dir, on = metricsOn(dir), version, fetchImpl = fetch, now = Date.now, marks = METRIC_MARKS }) {
+export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.now, marks = METRIC_MARKS, endpoint = ENDPOINT, fetchImpl = (url, { body }) => platform.postJson(url, body, { timeoutMs: marks.sendTimeoutMs }) }) {
 	let counts = zero();
 	let since = now();
 	let lastSendAt = now();
@@ -175,7 +177,7 @@ export function createMetrics({ dir, on = metricsOn(dir), version, fetchImpl = f
 			const id = installId(dir);
 			if (!id) return;
 			try {
-				await fetchImpl(ENDPOINT, {
+				await fetchImpl(endpoint, {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ api_key: KEY, batch: batch.map((e) => ({ ...e, distinct_id: id })) }),
