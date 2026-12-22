@@ -44,6 +44,18 @@ export function isAlive(pid) {
 	}
 }
 
+const pidMaps = new WeakMap();
+
+/**
+ * The processes of the list `procs` by process id, built once per list (a list of the same length): the fast loop asks it
+ * for each of about 700 processes, and a map built on each ask cost most of the loop's CPU.
+ */
+export function pidMap(procs) {
+	let hit = pidMaps.get(procs);
+	if (!hit || hit.length !== procs.length) pidMaps.set(procs, (hit = { length: procs.length, map: new Map(procs.map((p) => [p.pid, p])) }));
+	return hit.map;
+}
+
 export function childMap(procs) {
 	const kids = new Map();
 	for (const p of procs) {

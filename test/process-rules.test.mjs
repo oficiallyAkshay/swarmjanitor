@@ -192,6 +192,24 @@ test("orphan-test-run: a test run whose runner is gone ends; one whose runner ru
 	assert.deepEqual(goes(r, "orphan-test-run"), [[1000, "end"]]);
 });
 
+test("fast-loop-cpu: one pass of every rule over 700 processes, 35 with 7,600-character command lines, stays far under the engine's CPU budget", async () => {
+	// The fast loop runs every 30 seconds; at 1 percent of one core the whole engine has 300 ms of CPU for each of them.
+	// One pass took 120 ms on such a list (a map of every process built for each process asked, and a pattern tried again
+	// at every place of a long command line); it may take a fifth of the budget.
+	const flags = Array.from({ length: 120 }, (_, i) => `--enable-feature-number-${i}=AlphaBetaGammaDelta${i},EpsilonZeta${i}`).join(" ");
+	const list = Array.from({ length: 700 }, (_, i) => proc(1000 + i, 1, i % 20 === 0 ? `/Applications/Some Helper.app/Contents/MacOS/Some Helper --type=renderer ${flags}` : `/usr/libexec/daemon${i} -flag value`));
+	await pass(list);
+	// The least of 5 passes: a collection or another thread that happens to run during one pass is not the pass's cost.
+	let msPerPass = Infinity;
+	for (let k = 0; k < 5; k++) {
+		const before = process.cpuUsage();
+		await pass(list);
+		const { user, system } = process.cpuUsage(before);
+		msPerPass = Math.min(msPerPass, (user + system) / 1000);
+	}
+	assert.ok(msPerPass <= 60, `one pass used ${msPerPass.toFixed(1)} ms of CPU`);
+});
+
 test("idle-simulator: a simulator no session used for 30 minutes ends; one a session used stays", async () => {
 	const dev = (id) => `/Users/foo/Library/Developer/CoreSimulator/Devices/${id}/data`;
 	const A = "11111111-2222-3333-4444-555555555555";

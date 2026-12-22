@@ -16,7 +16,7 @@ const FORMAT = 3;
 // Sessions that are gone are remembered up to this many, newest last.
 const REMEMBERED = 5000;
 
-// Verdicts written in one piece of the file: a cache of 70,000 verdicts is never one string in memory.
+// Verdicts written in one piece of the file: a cache of 90,000 verdicts is never one string in memory.
 const CHUNK = 1000;
 
 // The file is read this many bytes at a time, and its verdicts parsed about this many characters at a time.
@@ -125,19 +125,22 @@ export function openCache(dir) {
 				mkdirSync(dir, { recursive: true });
 				const fd = openSync(tmp, "w", 0o600);
 				try {
-					const { verdicts, ...rest } = data;
+					// A walk that runs holds the verdicts it has seen apart (`walking`, src/slow.mjs): both are written.
+					const { verdicts, walking = {}, ...rest } = data;
 					writeSync(fd, `${JSON.stringify(rest).slice(0, -1)},"verdicts":{`);
 					let part = [];
-					const flush = (last) => {
-						if (part.length) writeSync(fd, part.join(","));
+					let first = true;
+					const flush = () => {
+						if (part.length) writeSync(fd, `${first ? "" : ","}${part.join(",")}`);
+						first &&= !part.length;
 						part = [];
-						if (!last) writeSync(fd, ",");
 					};
-					for (const p in verdicts) {
-						if (part.length === CHUNK) flush(false);
-						part.push(`${JSON.stringify(p)}:${JSON.stringify(verdicts[p])}`);
-					}
-					flush(true);
+					for (const all of [verdicts, walking])
+						for (const p in all) {
+							if (part.length === CHUNK) flush();
+							part.push(`${JSON.stringify(p)}:${JSON.stringify(all[p])}`);
+						}
+					flush();
 					writeSync(fd, "}}");
 				} finally {
 					closeSync(fd);

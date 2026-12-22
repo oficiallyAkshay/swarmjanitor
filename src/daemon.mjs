@@ -165,9 +165,6 @@ export async function engineLook({ processes = async () => readProcesses(), dir 
 	return { cwds: await platform.liveCwds(), openPaths: [], procs, owners, answers };
 }
 
-/** The longest a walk runs between two saves of the cache. */
-const WALK_SAVE_MS = 60_000;
-
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -422,13 +419,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			}
 			// A lost canary halts every removal: nothing goes through relief.
 			if (canary.halted()) return !(lost = true);
-			// Saved as it goes, at most once a minute: a walk cut short does not start from nothing next time, and a save
-			// of 90,000 verdicts after each of 15 rules is garbage that lifts the engine's memory past its mark. A rule that
-			// asked no candidate changed no verdict, and the whole file is not written again for it.
-			if (checked !== savedChecked && Date.now() - savedAt >= WALK_SAVE_MS) {
+			// Saved as it goes, once a minute at most: a walk cut short does not start from nothing next time. A save writes
+			// every verdict (11 MB for 90,000), so one for each rule churned through more memory than the walk itself. A rule
+			// that asked no candidate changed no verdict, and the whole file is not written again for it.
+			if (checked !== savedChecked && Date.now() - savedAt >= (marks.saveEveryMs ?? MARKS.saveEveryMs)) {
+				cache.save();
 				savedAt = Date.now();
 				savedChecked = checked;
-				cache.save();
 			}
 			if (!batch.length) return true;
 			const done = await relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
@@ -535,6 +532,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	const reported = report.stop?.() ?? report.settled();
 	await settle("loops", Promise.all([engine.settled(), guards.settled()]).then(() => {}));
+	// What a walk still running has judged is kept, and when it began: the next engine reuses its verdicts and does not
+	// walk again at once.
+	if (engine.state.slowSince !== null) cache.data.walkedAt = engine.state.slowSince;
+	cache.save();
 	// Everything the services guard paused or switched off comes back at a stop (services.mjs).
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));

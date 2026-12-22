@@ -39,6 +39,8 @@ export const MARKS = {
 	selfHourMs: 60 * 60_000,
 	selfMaxPct: 1,
 	stopWaitMs: 10_000,
+	// How often a walk saves the cache as it goes; a whole walk and a stop save it too (daemon.mjs).
+	saveEveryMs: 60_000,
 };
 
 const MB = 1048576;
@@ -47,10 +49,13 @@ const MB = 1048576;
  * The node options the engine runs with (`swarmjanitor run` starts itself again in place with them). A 1 MB young
  * generation keeps the memory a walk of 70,000 folders churns through from piling up: its peak falls by about 35 MB.
  * The heap may grow to 20 percent over what is in use before it is collected: by default it grows to a few times that,
- * and macOS still counts the pages a collection frees as resident. `--expose-gc` lets the engine's watch also collect
- * the garbage a walk leaves once the heap has grown 20 MB past its last collection (selfWatch).
+ * and macOS still counts the pages a collection frees as resident. A walk of 47,000 candidates then peaks at 100 MB
+ * of resident memory in place of 137 to 155. Optimizing for size makes the old generation collect sooner still: on a
+ * dev Mac with 92,000 candidates a walk peaked at 160 to 180 MB without it and at 130 to 140 MB with it, for about
+ * 0.5 s more CPU a walk. `--expose-gc` lets the engine's watch also collect the garbage a walk leaves once the heap
+ * has grown 20 MB past its last collection (selfWatch).
  */
-export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20", "--expose-gc"];
+export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20", "--optimize-for-size", "--expose-gc"];
 
 /**
  * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`
@@ -203,9 +208,10 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	let slowAgain = null;
-	// When this engine's last walk began (null: none yet, so the first session end after a start walks at once), and
-	// whether a session ended that no walk since has seen.
-	let walkBeganAt = null;
+	// When the last walk began, this engine's or the one before a restart (null: none known, so the first session end
+	// walks at once), and whether a session ended that no walk since has seen. A restart so never walks again at once:
+	// a walk costs seconds of CPU, and the walk before it saw the same folders.
+	let walkBeganAt = lastSlowAt;
 	let sessionEnded = false;
 
 	const fast = (reason, reading) => {

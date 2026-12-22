@@ -15,9 +15,11 @@
  * No list throws, which keeps every process.
  */
 
+import { pidMap } from "../proc.mjs";
+
 export function processOwner({ procs }) {
 	if (!Array.isArray(procs)) throw new Error("no process list");
-	const byPid = new Map(procs.map((p) => [p.pid, p]));
+	const byPid = pidMap(procs);
 	return (item) => {
 		const p = byPid.get(item.pid);
 		if (!p) return "not mine";

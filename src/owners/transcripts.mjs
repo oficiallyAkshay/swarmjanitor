@@ -127,15 +127,28 @@ const listing = ({ historyDir, cache, once = cache }) => {
 	return l;
 };
 
+/** The listing's file numbers by name, built once per listing: a walk asks it for each of about 1,500 sessions. */
+const byNames = new WeakMap();
+const byName = (l) => {
+	let m = byNames.get(l);
+	if (!m) {
+		byNames.set(l, (m = new Map()));
+		l.names.forEach((name, i) => {
+			const at = m.get(name);
+			if (at) at.push(i);
+			else m.set(name, [i]);
+		});
+	}
+	return m;
+};
+
 /** The transcripts of session `id`: in the folders of its working directories, or anywhere with its name. */
 function transcriptsOf(ctx, id, cwds) {
 	const { historyDir } = ctx;
 	const direct = cwds.filter(Boolean).map((c) => join(historyDir, claudeScratchName(c), `${id}.jsonl`)).filter((f) => existsSync(f));
 	if (direct.length) return [...new Set(direct)];
-	const { names, file } = listing(ctx);
-	const found = [];
-	for (let i = names.indexOf(`${id}.jsonl`); i >= 0; i = names.indexOf(`${id}.jsonl`, i + 1)) found.push(file(i));
-	return found;
+	const l = listing(ctx);
+	return (byName(l).get(`${id}.jsonl`) ?? []).map(l.file);
 }
 
 /**

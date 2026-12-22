@@ -159,8 +159,16 @@ const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof
 export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look);
-	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache.
+	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache. Each verdict moves out
+	// of `verdicts` as its item is seen, so a walk holds each path once, not the cache's copy and the walk's (12 MB of
+	// 90,000 paths); a save during the walk writes both (cache.mjs `walking`), and a cut walk puts them back together.
 	const fresh = {};
+	cache.data.walking = fresh;
+	const cut = () => {
+		Object.assign(verdicts, fresh);
+		delete cache.data.walking;
+		return { goes: [], ...counts, stopped: true };
+	};
 	// The items that may go by the first open-file list, with their verdicts, until the second list says.
 	let going = [];
 	const goes = [];
@@ -189,7 +197,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	for (const [n, find] of finders.entries()) {
 		for (const item of await find()) {
 			await yieldTurn();
-			if (stopped()) return { goes: [], ...counts, stopped: true };
+			if (stopped()) return cut();
 			counts.candidates++;
 			const hit = verdicts[item.path];
 			// A look keep holds whatever the item did: every check the judge asks before the look's (protected, the rule's
@@ -201,6 +209,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 				cache.hit?.("verdicts");
 				counts.cached++;
 				fresh[item.path] = hit;
+				delete verdicts[item.path];
 				const { print: _, at, ...verdict } = byLook ?? hit;
 				onSeen(item, verdict);
 				continue;
@@ -212,7 +221,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 				said = await item.check();
 				const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 				if (agingKeep(verdict, error)) {
-					verdicts[item.path] = fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
+					delete verdicts[item.path];
+					fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
 					onSeen(item, verdict);
 					continue;
 				}
@@ -229,9 +239,10 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 			const keep = verdict.keep ?? null;
 			delete verdicts[item.path];
-			if (keep && !error && look !== null && lookKeep(keep)) verdicts[item.path] = fresh[item.path] = keeps.add(item.rule, verdict);
-			else if (look !== null && agingKeep(verdict, error)) verdicts[item.path] = fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
-			else if (keep && !error && !transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
+			delete fresh[item.path];
+			if (keep && !error && look !== null && lookKeep(keep)) fresh[item.path] = keeps.add(item.rule, verdict);
+			else if (look !== null && agingKeep(verdict, error)) fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
+			else if (keep && !error && !transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) fresh[item.path] = { print, ...verdict, at: now };
 			if (keep) onSeen(item, verdict);
 			else going.push([item, verdict]);
 			// A rule that lets thousands go hands them over a thousand at a time, after their own second open-file list:
@@ -246,13 +257,14 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		// far: no cached verdict changed while `checked` stayed the same.
 		if (onRule) {
 			const sure = await settle();
-			if (sure === false || (await onRule(sure, n, counts)) === false) return { goes: [], ...counts, stopped: true };
+			if (sure === false || (await onRule(sure, n, counts)) === false) return cut();
 		}
 		// The open-file list is read again for the next rule: an old one would miss a file opened since.
 		if (onRule) open = undefined;
 	}
-	if (!onRule && (await settle()) === false) return { goes: [], ...counts, stopped: true };
+	if (!onRule && (await settle()) === false) return cut();
 	cache.data.verdicts = fresh;
+	delete cache.data.walking;
 	keeps.compact(fresh);
 	return { goes, ...counts };
 }

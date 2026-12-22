@@ -1,11 +1,13 @@
-// The engine stays under its own memory mark on a Mac with 75,000 slow-loop candidates: the whole engine runs in a
-// process of its own, with the node options `swarmjanitor run` gives it, on a planted tree of 75,000 folders, and its own watch stops it with code 75 the second its
-// memory passes 150 MB. The test fails on that stop line, on a walk that does not see every folder, on a second walk
-// that judges them again or takes over 5 seconds, on a verdict file left older than 30 seconds during the walk, and on a
-// status file that grows with the folder count.
+// The engine stays under its own memory mark on a Mac with 92,000 slow-loop candidates (the dev Mac's count): the whole
+// engine runs in a process of its own, with the node options `swarmjanitor run` gives it, on a planted tree of 92,000
+// folders, and its own watch stops it with code 75 the second its memory passes 150 MB. It walks three times (the
+// canary's walk and two session ends), is stopped, and starts again on the cache it saved, as after a restart. The test
+// fails on a stop line in either engine, on a start after the restart over 110 MB, on a walk that does not see every folder, on a repeat walk or the walk after the
+// restart that judges them again or takes over 5 seconds, on a verdict file left older than 30 seconds during the walks,
+// and on a status file that grows with the folder count.
 // A second test starts the engine as a restart finds it on a busy Mac: on a cache file of 12 MB that holds 100,000 kept
-// verdicts, 45,000 of them of planted folders, which 15 planted rules find, so the walk saves the cache after each rule
-// as a live walk does. It reads the engine's resident memory from outside, 5 times a second, and fails when the start and
+// verdicts, 45,000 of them of planted folders, which 15 planted rules find, so the walk saves the cache as it goes as a
+// live walk does. It reads the engine's resident memory from outside, 5 times a second, and fails when the start and
 // one whole walk take it past the budget.
 
 import "./_lib/hermetic-env.mjs";
@@ -20,49 +22,70 @@ import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { noteSessionEnd, verdictFile } from "../src/daemon.mjs";
 import { statusFile } from "../src/status.mjs";
 
-const FOLDERS = 75_000;
+const FOLDERS = 92_000;
 const CHILD = new URL("./_lib/engine-child.mjs", import.meta.url).pathname;
 
-test("engine-memory-75k: the engine walks 75,000 candidates twice under its memory mark, the second within 5 seconds, with a fresh verdict", { timeout: 10 * 60_000 }, async (t) => {
+/**
+ * One engine in its own process on `dir` and `root`, until it has logged `walks` walks: its log lines. Before each walk
+ * after its first, and before the first when `endFirst`, a session ends. A process id above macOS's highest (99998)
+ * never lives: its session has ended.
+ */
+async function engineRun(dir, root, walks, { endFirst = false } = {}) {
+	if (endFirst) noteSessionEnd(dir, 99_999);
+	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
+	const lines = [];
+	const exited = new Promise((r) => child.on("exit", (code) => r(code)));
+	const done = () => lines.filter((o) => o.loop === "slow").length;
+	try {
+		for await (const text of createInterface({ input: child.stdout })) {
+			const o = JSON.parse(text);
+			lines.push(o);
+			if (o.stop || done() === walks) break;
+			if (o.loop === "slow") noteSessionEnd(dir, 99_999);
+		}
+	} finally {
+		child.kill("SIGTERM");
+	}
+	const code = await exited;
+	const stop = lines.find((o) => o.stop && o.stop !== "signal");
+	assert.ok(!stop, `the engine stopped: ${stop?.stop}`);
+	assert.equal(code, 0);
+	return lines;
+}
+
+test("engine-memory-92k: the engine walks 92,000 candidates three times under its memory mark, and after a restart reuses every kept verdict", { timeout: 15 * 60_000 }, async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "many-"));
 	for (let i = 0; i < FOLDERS; i++) mkdirSync(join(root, `desk-test-${String(i).padStart(6, "0")}`));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
-	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
-	const lines = [];
 	let oldest = 0;
 	const watch = setInterval(() => {
 		try {
 			oldest = Math.max(oldest, Date.now() - statSync(verdictFile(dir)).mtimeMs);
 		} catch {}
 	}, 1000);
-	const exited = new Promise((r) => child.on("exit", (code) => r(code)));
-	const walks = () => lines.filter((o) => o.loop === "slow");
+	let first;
+	let again;
 	try {
-		for await (const text of createInterface({ input: child.stdout })) {
-			const o = JSON.parse(text);
-			lines.push(o);
-			if (o.stop) break;
-			// The canary's walk judges every folder: no owner can be read. The second walk, at a session's end, reuses that
-			// keep, cached with the look's print, for every folder.
-			// A process id above macOS's highest (99998) never lives: its session has ended.
-			if (walks().length === 1 && o.loop === "slow") noteSessionEnd(dir, 99_999);
-			if (walks().length === 2) break;
-		}
+		// The canary's walk judges every folder: no owner can be read. The walks at a session's end reuse that keep, cached
+		// with the look's print, for every folder.
+		first = await engineRun(dir, root, 3);
+		again = await engineRun(dir, root, 1, { endFirst: true });
 	} finally {
 		clearInterval(watch);
-		child.kill("SIGTERM");
 	}
-	const code = await exited;
-	const stop = lines.find((o) => o.stop);
-	assert.ok(!stop || stop.stop === "signal", `the engine stopped: ${stop?.stop}`);
-	assert.equal(code, 0);
-	const [first, second] = walks();
-	const peak = Math.max(0, ...lines.filter((o) => o.self).map((o) => o.self.peakMb ?? 0));
-	t.diagnostic(`walks: ${first.ms} ms, then ${second.ms} ms (${second.cached} of ${second.candidates} cached); peak ${peak} MB on the self lines`);
-	assert.ok(first.candidates >= FOLDERS, JSON.stringify(first));
-	assert.ok(second.candidates >= FOLDERS, JSON.stringify(second));
-	assert.ok(second.cached >= FOLDERS, JSON.stringify(second));
-	assert.ok(second.ms <= 5000, `the second walk took ${second.ms} ms`);
+	// The engine after the restart reads 92,000 verdicts at its start. Read as one string, they cost it 30 MB it never gave
+	// back (120 MB at start); a dev Mac's engine also holds its owner records and transcripts (about 40 MB), so a start
+	// keeps that much under the mark.
+	const startMb = again.find((o) => o.self)?.self.rssMb;
+	assert.ok(startMb <= 110, `the engine after the restart held ${startMb} MB at its start`);
+	const walks = [...first, ...again].filter((o) => o.loop === "slow");
+	const peak = Math.max(0, ...[...first, ...again].filter((o) => o.self).map((o) => o.self.peakMb ?? 0));
+	t.diagnostic(`walks: ${walks.map((w) => `${w.ms} ms (${w.cached} of ${w.candidates} cached)`).join(", ")}; peak ${peak} MB on the self lines`);
+	for (const w of walks) assert.ok(w.candidates >= FOLDERS, JSON.stringify(w));
+	for (const w of walks.slice(1)) {
+		assert.ok(w.cached >= FOLDERS, JSON.stringify(w));
+		assert.ok(w.ms <= 5000, `a repeat walk took ${w.ms} ms`);
+	}
 	assert.ok(oldest < 30_000, `the verdict file was ${oldest} ms old`);
 	assert.ok(statSync(statusFile(dir)).size < 64 * 1024, `status.json is ${statSync(statusFile(dir)).size} bytes`);
 	assert.equal(MARKS.selfMaxMb, 150);

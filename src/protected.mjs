@@ -22,6 +22,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { splitExe } from "./names.mjs";
+import { pidMap } from "./proc.mjs";
 
 // ── never reached ───────────────────────────────────────────────────────────
 
@@ -149,7 +150,7 @@ export function protectedBy(proc, procs = [], list = DEFAULT_PROTECTED, { home =
 	if (own) return own;
 	const trees = list.filter((e) => e.tree);
 	if (!trees.length || !Array.isArray(procs)) return null;
-	const byPid = new Map(procs.map((p) => [p.pid, p]));
+	const byPid = pidMap(procs);
 	const seen = new Set([proc.pid]);
 	for (let cur = byPid.get(proc.ppid); cur && cur.pid > 1 && !seen.has(cur.pid); cur = byPid.get(cur.ppid)) {
 		seen.add(cur.pid);

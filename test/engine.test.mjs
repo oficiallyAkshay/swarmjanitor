@@ -463,3 +463,19 @@ test("engine-no-program: the fast loop reads pressure, CPU, disk and the process
 	assert.equal(lists.length, 3);
 	for (const procs of lists) assert.ok(procs.some((p) => p.pid === process.pid && p.ppid === process.ppid && p.rssKb > 0), "the list holds this test");
 });
+
+test("engine-start-after-walk: a start within 10 minutes of the last walk walks for no session end until those 10 minutes pass", async () => {
+	// The engine before a restart began its walk at 0; this one starts 5 minutes later with a session ended.
+	let t = 5 * 60_000;
+	const runs = [];
+	let ended = [1];
+	const engine = createEngine({ now: () => t, lastSlowAt: 0, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	for (; t < 10 * 60_000; t += 1000) {
+		engine.tick();
+		await engine.settled();
+	}
+	assert.deepEqual(runs, [], "no walk in the 10 minutes after the last one began");
+	engine.tick();
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end"]);
+});

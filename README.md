@@ -55,9 +55,12 @@ so merges in a row never cut every walk.
   open-file list while it still holds; the backstop's keep (no owner is known and it changed lately) is held so until
   that change is the idle days old, or the Mac restarts. A live owner's keep is never cached. The file flags that
   forbid removal (one `find` of the folder) are read last, only for a folder about to go. A repeat walk of 90,000
-  folders so takes about 5 seconds of CPU, and the first walk after a start about 85. A whole
-  walk leaves in `cache.json` only the kept verdicts of the candidates it saw. When the last walk began is kept there
-  too: a restart walks for low disk only when no walk began in the last 15 minutes. The code folders a walk judges
+  folders so takes about 4 seconds of CPU, and the first walk with no cache about 85. A whole
+  walk leaves in `cache.json` only the kept verdicts of the candidates it saw. A walk saves the cache at most once a
+  minute as it goes, and a stop saves it too, so the next engine judges nothing again. The file holds one line for
+  each 1,000 verdicts and is read one line at a time. When the last walk began is kept there
+  too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
+  10 minutes have passed since it began. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last hour line,
@@ -65,13 +68,14 @@ so merges in a row never cut every walk.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
   is collected once it is 20 percent over what is in use (`--heap-growing-percent=20`: macOS still counts the pages a
-  late collection frees as resident), and `--expose-gc`: once the heap is 20 MB over what the last collection left,
-  the engine collects it. A walk holds one candidate at a time, hands relief its finds a thousand at a time, and hands
-  the report at most 1,000 kept and 1,000 unmatched folders; the cache is saved at most once a minute during a walk.
-  So a walk of 75,000 folders stays far under the mark. A stop ends a running walk at once.
+  late collection frees as resident), `--optimize-for-size`, and `--expose-gc`: once the heap is 20 MB over what the
+  last collection left, the engine collects it. A walk holds one candidate at a time, each path once, hands relief its
+  finds a thousand at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders; the cache is saved
+  at most once a minute during a walk. So a walk of 92,000 folders stays under the mark. A stop ends a running walk at
+  once.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
-  for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the
+  for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. A minute after start and every hour the
   code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
 - **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory

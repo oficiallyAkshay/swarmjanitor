@@ -606,3 +606,30 @@ test("code-moved: the engine names its commit at start, and stops with code 75 o
 	assert.ok(lines.some((o) => o.stop === "code moved from aaa1 to bbb2"), JSON.stringify(lines));
 	assert.equal(existsSync(join(dir, "engine.pid")), false);
 });
+
+test("daemon-stop-saves: a walk saves the cache as it goes, and a stop saves it again, so the next engine reuses every verdict", async () => {
+	const saved = process.env.SWARMJANITOR_PROBE;
+	const dir = mkdtempSync(join(tmpdir(), "stop-saves-"));
+	const root = mkdtempSync(join(tmpdir(), "stop-saves-root-"));
+	for (let i = 0; i < 200; i++) mkdirSync(join(root, `f${i}`));
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	noteSessionEnd(dir, spawnSync("/usr/bin/true").pid);
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const lines = [];
+	const look = async () => ({ cwds: [], openPaths: [], procs: null });
+	// Saved after each rule (no minute to wait), and the stop's own save after the walk.
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), roots: async () => [root], look, marks: { ...MARKS, diskLowPct: 0, saveEveryMs: 0 }, log: (o) => lines.push(o), guards, act: async () => ({}) });
+	try {
+		await waitFor(() => lines.some((o) => o.loop === "slow"));
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const walk = lines.find((o) => o.loop === "slow");
+	const cache = openCache(dir).data;
+	const kept = Object.keys(cache.verdicts).filter((p) => p.startsWith(root)).length;
+	assert.equal(kept, 200, JSON.stringify(walk));
+	assert.equal(typeof cache.walkedAt, "number");
+});

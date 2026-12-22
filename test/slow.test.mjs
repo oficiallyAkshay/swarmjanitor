@@ -384,3 +384,34 @@ test("slow-going-max: a rule that lets thousands go hands them over a thousand a
 	// One first list for each rule, and one second list for each batch.
 	assert.equal(lists, 2 + 4);
 });
+
+test("slow-restart-keeps-cache: a walk cut by a stop and saved keeps every verdict it had, and the next engine's walk reuses them", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "c-"));
+	const states = Array.from({ length: 3000 }, (_, i) => ({ print: `p${i}`, keep: "uncommitted files", checks: 0 }));
+	const finders = [async () => states.map((s, i) => item(`/w/${i}`, s))];
+	const first = openCache(dir);
+	await slowPass({ finders, cache: first, openFiles: async () => [] });
+	// The second walk is stopped two thirds of the way, and the stop saves the cache (src/daemon.mjs).
+	let seen = 0;
+	const cut = await slowPass({ finders, cache: first, openFiles: async () => [], onSeen: () => seen++, stopped: () => seen >= 2000 });
+	assert.equal(cut.stopped, true);
+	first.save();
+	const after = await slowPass({ finders, cache: openCache(dir), openFiles: async () => [] });
+	assert.deepEqual([after.cached, after.checked], [3000, 0]);
+	assert.ok(states.every((s) => s.checks === 1), "each item was judged once, by the first walk");
+});
+
+test("cache-walking: a save during a walk writes the verdicts the walk holds apart with the rest, as one JSON object", async () => {
+	const { readFileSync } = await import("node:fs");
+	const dir = mkdtempSync(join(tmpdir(), "c-"));
+	const cache = openCache(dir);
+	for (let i = 0; i < 2500; i++) cache.data.verdicts[`/w/${i}`] = [0, i];
+	cache.data.walking = { "/w/seen": [1, 2] };
+	cache.data.walkedAt = 5;
+	cache.save();
+	const whole = JSON.parse(readFileSync(join(dir, "cache.json"), "utf8"));
+	assert.equal(whole.walking, undefined);
+	assert.equal(Object.keys(whole.verdicts).length, 2501);
+	const again = openCache(dir).data;
+	assert.deepEqual([again.walkedAt, again.verdicts["/w/2499"], again.verdicts["/w/seen"]], [5, [0, 2499], [1, 2]]);
+});

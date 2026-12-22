@@ -7,7 +7,9 @@
 import { isScriptHost, roots } from "../shapes.mjs";
 
 // A test by its shape: the --test flag, a test or spec file, a `test` command word, or a test runner's worker file.
-const TEST = /(?:^|\s)--test(?:\s|=|$)|[^\s/]+\.(?:test|spec)\.[cm]?[jt]sx?(?:\s|$)|(?:^|\/)test_[^\s/]+\.py(?:\s|$)|[^\s/]+_test\.(?:py|go)(?:\s|$)|\s(?:test|tests)(?:\s|$)|\/node_modules\/\S*\/(?:workers?|forks?|child)[^\s/]*\.[cm]?js(?:\s|$)|\.xctest(?:\/|\s|$)/;
+// One name character before `.test.` or `_test.` is enough: a `[^\s/]+` there is tried again at every place of a long
+// command line, 30 ms for one process list.
+const TEST = /(?:^|\s)--test(?:\s|=|$)|[^\s/]\.(?:test|spec)\.[cm]?[jt]sx?(?:\s|$)|(?:^|\/)test_[^\s/]+\.py(?:\s|$)|[^\s/]_test\.(?:py|go)(?:\s|$)|\s(?:test|tests)(?:\s|$)|\/node_modules\/\S*\/(?:workers?|forks?|child)[^\s/]*\.[cm]?js(?:\s|$)|\.xctest(?:\/|\s|$)/;
 
 /** True when `command` is a test process: a script host, a package's own program or a test bundle, running a test. */
 export function testShaped(command) {

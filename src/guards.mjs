@@ -4,7 +4,7 @@
  *   fseventsd: one `top` reading a minute gives its memory, compressed memory included; past 200 MB it is
  *   restarted (fseventsd.mjs, the one root command, through the sudo rule `/usr/bin/killall fseventsd`), and the
  *   slow loop's deletes pause while it stays over 200 MB.
- *   Spotlight: at start and every hour the code folders are found again and the ones Spotlight still indexes go to
+ *   Spotlight: a minute after start and every hour the code folders are found again and the ones Spotlight still indexes go to
  *   the app's named helper, or are named in the log where no helper is on (spotlight.mjs).
  *   Services: a little before the Mac is hot the unused Apple services are switched off, paused or slowed, and once
  *   it has been cool for 5 unbroken minutes they are restored (services.mjs); it reads the watch's own reading.
@@ -25,6 +25,9 @@ import { spotlightCheck } from "./spotlight.mjs";
 export const GUARD_MARKS = {
 	readEveryMs: 60_000,
 	spotlightEveryMs: 60 * 60_000,
+	// The first Spotlight check waits this long after a start: finding the code folders costs about a second of CPU, and
+	// a start keeps its first minute light.
+	spotlightFirstMs: 60_000,
 	fseventsdRestartMb: 200,
 	fseventsdLogMb: 100,
 	fseventsdRestartMinGapSec: 3600,
@@ -77,7 +80,7 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 	const cfg = { logPath: join(dir, "engine.log"), dryRun: false, fseventsdRestart: true, ...marks };
 	const fseventsd = createFseventsd(cfg, { sys, log, readMb, now, ...(later ? { later } : {}) });
 	services ??= servicesGuard({ dir, now, log });
-	const last = { fseventsd: -Infinity, spotlight: -Infinity };
+	const last = { fseventsd: -Infinity, spotlight: now() - marks.spotlightEveryMs + (marks.spotlightFirstMs ?? 0) };
 	const running = { fseventsd: null, spotlight: null };
 	const start = (name, job) => {
 		last[name] = now();
