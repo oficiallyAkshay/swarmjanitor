@@ -59,10 +59,12 @@
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
 
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
@@ -71,6 +73,7 @@ import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
+import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
@@ -96,21 +99,28 @@ export async function backstopRoots(home = homedir()) {
 
 /**
  * What the judge reads beside each slow-loop candidate, read once for a walk: the working folder of every live
- * process and the process list (`processes()`, null when it cannot be read: every folder is then kept). The open
- * files are the walk's own check (slow.mjs). No owner reader is given yet: a folder whose rule asks its session is
- * kept. `swarmjanitor explain` and `preview` read the same.
+ * process, the process list (`processes()`, null when it cannot be read: every folder is then kept), and the owner
+ * readers (`owners`, src/owners/): the desktop app's session records and worktree registry, the headless session
+ * files, the boards and owner commands of settings.json, with the cache. When one reader cannot read its records
+ * `owners` is null, so every folder whose rule asks its session is kept, and one log line names that reader. The open
+ * files are the walk's own check (slow.mjs). `swarmjanitor explain` and `preview` read the same.
  */
-export async function engineLook({ processes = async () => readProcesses() } = {}) {
+export async function engineLook({ processes = async () => readProcesses(), dir = platform.settingsDir(), cache = openCache(dir), settings = createSettings(dir), alive = isAlive, log = () => {} } = {}) {
 	let procs = null;
 	try {
 		procs = await processes();
 	} catch {}
-	return { cwds: await platform.liveCwds(), openPaths: [], procs };
+	const { boards, ownerCommands } = settings.current();
+	const answers = newAnswers();
+	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
+	if (!owners) log({ owners: "unreadable", reader: answers.unreadable[0], error: answers.error });
+	return { cwds: await platform.liveCwds(), openPaths: [], procs, owners, answers };
 }
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const execFileP = promisify(execFile);
 const NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const lockFile = (dir) => join(dir, "engine.pid");
 const noticeDir = (dir) => join(dir, "ended");
@@ -284,7 +294,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (canary.halted()) return { paused: "canary lost; run swarmjanitor resume" };
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
-			const seen = await look({ processes: listProcesses });
+			const seen = await look({ processes: listProcesses, dir, cache, settings, log });
 			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await roots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
 			const held = { kept: [], unmatched: [] };
@@ -318,7 +328,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (canary.halted()) return { ...counts, goes: goes.length, rules: byRule, paused: "canary lost" };
 			relief.observe();
 			const relieved = await relief.run(goes.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
-			return { ...counts, goes: goes.length, rules: byRule, relief: relieved };
+			return { ...counts, goes: goes.length, rules: byRule, owners: seen.answers?.readers, relief: relieved };
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);

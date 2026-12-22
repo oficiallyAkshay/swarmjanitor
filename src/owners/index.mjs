@@ -13,7 +13,7 @@
  * Each reader carries its name (`desktop`, `headless`, `command 1`, ...), and
  * every answer is counted in `answers` (a run's history line shows them): over,
  * running or paused, not mine, failed. A reader that cannot read its records
- * is named in `answers.unreadable`.
+ * is named in `answers.unreadable`, and why in `answers.error`.
  */
 
 import { boardOwner } from "./board.mjs";

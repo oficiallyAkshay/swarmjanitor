@@ -2,7 +2,8 @@
  * src/slow.mjs — one walk of the slow loop. The finders (one per rule) name the candidates; a candidate whose kept
  * verdict is cached and whose print (what changes when the item changes) still matches is kept at once; only the
  * rest are asked for open files, in one pass, and that pass runs only when any are left. A keep found by a
- * candidate's own check is cached with its print; being open is never cached, since it ends without the item changing.
+ * candidate's own check is cached with its print; being open, a live owner and a recent change are never cached, since
+ * they end without the item changing.
  * The walk gives the event loop back every 50 ms, so the fast loop's tick still runs during a walk of thousands of items,
  * and it holds one item at a time: a walk of 70,000 items stays under the engine's memory mark. A whole walk leaves in the
  * cache only the kept verdicts of the candidates it saw, so the cache never outgrows one walk's keeps.
@@ -47,6 +48,13 @@ function heldOpen(open, path) {
 export const transientKeep = (keep) => /unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
 
 /**
+ * A keep that a session's end (question 2, its owner is alive) or the passing of time (question 7, it changed too
+ * recently) lifts while the item stays the same is never cached: cached, it would hold the item for as long as the item
+ * does not change, and the tens of thousands of recent temp folders would carry the cache past the engine's memory mark.
+ */
+export const passingKeep = (verdict) => verdict.question === 2 || verdict.question === 7;
+
+/**
  * `finders`: async functions, each giving items `{ path, print(), check() }` (an array or any iterable, read one item
  * at a time): `print()` a string that changes when the item changes (null when it cannot be read: never cached),
  * `check()` the rule's own keep reason or null, or the judge's whole verdict (`{ keep?, question?, agent?, session? }`).
@@ -75,8 +83,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			counts.candidates++;
 			const print = item.print();
 			const hit = verdicts[item.path];
-			// A transient keep an older engine cached is asked again (and so dropped), never reused.
-			if (print !== null && hit?.print === print && !transientKeep(hit.keep)) {
+			// A transient or passing keep an older engine cached is asked again (and so dropped), never reused.
+			if (print !== null && hit?.print === print && !transientKeep(hit.keep) && !passingKeep(hit)) {
 				cache.hit?.("verdicts");
 				counts.cached++;
 				fresh[item.path] = hit;
@@ -96,7 +104,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			const { error, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 			const keep = verdict.keep ?? null;
 			delete verdicts[item.path];
-			if (keep && !error && !transientKeep(keep) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
+			if (keep && !error && !transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
 			if (keep) onSeen(item, verdict);
 			else going.push([item, verdict]);
 		}

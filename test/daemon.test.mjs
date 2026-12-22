@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -415,4 +415,74 @@ test("canary-halt-acts: while a lost canary halts the engine no act runs, and af
 	resume(scene.dir);
 	await runScene(scene, () => acts.includes("end"), { act, canary, marks });
 	assert.ok(acts.includes("end"), JSON.stringify(acts));
+});
+
+test("owners-in-look: the slow loop reads session owners, so a finished headless session's scratch folder goes and a live one's stays", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "owners-daemon-"));
+	const rulesDir = join(dir, "rules");
+	mkdirSync(rulesDir);
+	writeFileSync(join(rulesDir, "session-scratch.mjs"), `export { default } from ${JSON.stringify(new URL("../src/rules/session-scratch.mjs", import.meta.url).href)};\n`);
+	// A headless session's scratch folder, named by its id, in Claude's scratch root of this test.
+	const id = "0f1e2d3c-4b5a-4968-8778-a1b2c3d4e5f6";
+	const folder = join(process.env.CLAUDE_CODE_TMPDIR, `claude-${process.getuid()}`, "-w-demo-repo", id);
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, "notes.txt"), "x".repeat(4096));
+	const sessions = join(process.env.HOME, ".claude", "sessions");
+	mkdirSync(sessions, { recursive: true });
+	const session = (pid) => writeFileSync(join(sessions, "4242.json"), JSON.stringify({ pid, sessionId: id, cwd: "/w/demo-repo", entrypoint: "sdk-cli" }));
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	const run = async () => {
+		const lines = [];
+		const running = runDaemon({ dir, rulesDir, log: (o) => lines.push(o), guards });
+		try {
+			// The slow line is written once the walk and its removals are done.
+			await waitFor(() => lines.some((o) => o.loop === "slow" || o.stop));
+		} finally {
+			process.emit("SIGTERM");
+			await running;
+		}
+		return lines;
+	};
+	try {
+		// The session runs: the canary's first plant starts a walk, which keeps the folder by its owner's answer.
+		session(process.pid);
+		const live = await run();
+		const slow = live.find((o) => o.loop === "slow");
+		assert.ok(slow, JSON.stringify(live));
+		assert.equal(slow.owners?.headless?.running, 1, JSON.stringify(slow));
+		assert.ok(!live.some((o) => o.owners === "unreadable"), JSON.stringify(live));
+		assert.ok(existsSync(folder));
+
+		// Its process is gone, and its end notice starts the next walk: the folder goes as its session is over.
+		const real = realpathSync(folder);
+		const gone = 2 ** 22 + 7;
+		session(gone);
+		noteSessionEnd(dir, gone);
+		const over = await run();
+		const removed = over.find((o) => o.act?.act === "remove" && o.act.done);
+		assert.deepEqual([removed?.act.target, removed?.act.rule], [real, "session-scratch"], JSON.stringify(over));
+		assert.equal(existsSync(real), false);
+	} finally {
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+});
+
+test("owners-unreadable: a reader that cannot read its records makes owners null, keeps every folder it would decide, and is named in the log", async () => {
+	const { engineLook } = await import("../src/daemon.mjs");
+	const sessions = join(process.env.HOME, ".claude", "sessions");
+	mkdirSync(sessions, { recursive: true });
+	writeFileSync(join(sessions, "4343.json"), "{ not json");
+	const lines = [];
+	try {
+		const look = await engineLook({ processes: async () => [], dir: mkdtempSync(join(tmpdir(), "owners-look-")), log: (o) => lines.push(o) });
+		assert.equal(look.owners, null);
+		assert.deepEqual(lines.map((l) => [l.owners, l.reader]), [["unreadable", "headless"]]);
+		const { tempAge } = await import("../src/judge.mjs");
+		assert.deepEqual(await tempAge({ path: sessions, owners: look.owners, now: Date.now(), idleDays: 7, bootMs: 0 }), { keep: "session records unreadable" });
+	} finally {
+		rmSync(join(sessions, "4343.json"));
+	}
 });

@@ -356,6 +356,7 @@ async function sessionOver(it) {
 		if (proves && answer === "yes") {
 			it.memo.over = true;
 			it.memo.reader = reader;
+			it.memo.agent ??= reader;
 		}
 	}
 	return null;
@@ -514,6 +515,10 @@ function scratchWalk(it) {
 	return null;
 }
 
+// Keeps a session's end lifts (question 2) and keeps the passing of time lifts (question 7): the slow loop never caches them (slow.mjs).
+sessionOver.question = 2;
+scratchWalk.question = 7;
+
 const scratchGoes = ({ memo }) => ({ remove: `${memo.over ? "its session is over" : "nothing in it changed since the last restart or for the idle days"}, nothing uses it, and no git copy inside holds unsaved work` });
 
 // ── temp entries ────────────────────────────────────────────────────────────
@@ -638,6 +643,7 @@ async function entryAge(it) {
 	it.age = age;
 	return null;
 }
+entryAge.question = 2;
 
 /** Why an entry itself stays, or null; what inspect saw goes to `found`. */
 function looseAndFree(it) {
@@ -807,6 +813,8 @@ export function folderTreeId(dir, algo = "sha1") {
 const noGitLink = ({ path }) => (existsSync(join(path, ".git")) ? "it has a git link" : null);
 
 const plainIdle = (it) => (changedSince(it.path, backstopOf(it)) ? "something in it changed since the last restart and within the idle days, or that could not be checked" : null);
+plainIdle.question = 7;
+unownedIdle.question = 7;
 
 const noNestedOrLinkOut = ({ path }) => nestedRepoOrLinkOut(path);
 

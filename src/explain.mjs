@@ -113,7 +113,7 @@ export async function engineView(dir, { now = Date.now() } = {}) {
 	try {
 		processes = readProcesses();
 	} catch {}
-	const seen = await engineLook({ processes: async () => processes });
+	const seen = await engineLook({ processes: async () => processes, dir });
 	let hot = false;
 	try {
 		hot = now - statSync(verdictFile(dir)).mtimeMs < 30_000 && readFileSync(verdictFile(dir), "utf8").trim() === "hot";

@@ -26,3 +26,16 @@ test("settings: boards are read and read again; bad entries are refused; bad JSO
 	rmSync(settingsFile(dir));
 	assert.deepEqual(s.current(), { boards: [] });
 });
+
+test("settings-owner-commands: each owner command is a list of strings with an absolute program first; others are refused and named", () => {
+	const dir = mkdtempSync(join(tmpdir(), "settings-"));
+	const lines = [];
+	const s = createSettings(dir, { log: (o) => lines.push(o) });
+	const good = ["/opt/demo/bin/owner", "--quiet"];
+	writeFileSync(settingsFile(dir), JSON.stringify({ ownerCommands: [good, ["owner"], "x"] }));
+	assert.deepEqual(s.current(), { boards: [], ownerCommands: [good] });
+	assert.deepEqual(lines.map((l) => l.refused), ["ownerCommands[1]: not a list of strings with an absolute program path first", "ownerCommands[2]: not a list of strings with an absolute program path first"]);
+	writeFileSync(settingsFile(dir), JSON.stringify({ ownerCommands: {} }));
+	assert.deepEqual(s.current(), { boards: [] });
+	assert.equal(lines.at(-1).refused, "ownerCommands: not a list");
+});

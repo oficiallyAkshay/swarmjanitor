@@ -201,3 +201,14 @@ test("slow-cache-bounded: a whole walk keeps only the kept verdicts of the candi
 	const again = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles: async () => [] });
 	assert.deepEqual([again.cached, kept.checks, Object.keys(cache.data.verdicts).length], [1, 1, 1]);
 });
+
+test("slow-passing-keeps: a live owner's keep and a recent change's keep are never cached", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const owner = { print: "o1", checks: 0 };
+	const recent = { print: "r1", checks: 0 };
+	const finders = [async () => [{ path: "/w/o", print: () => owner.print, check: async () => (owner.checks++, { keep: "its owner is alive: running", question: 2 }) }, { path: "/w/r", print: () => recent.print, check: async () => (recent.checks++, { keep: "changed too recently", question: 7 }) }]];
+	await slowPass({ finders, cache, openFiles: async () => [] });
+	const again = await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual([again.cached, owner.checks, recent.checks], [0, 2, 2]);
+	assert.deepEqual(cache.data.verdicts, {});
+});

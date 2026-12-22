@@ -191,3 +191,11 @@ test("owners: an over headless session's own transcript does not name its folder
 	writeFileSync(join(history, "other.jsonl"), `${JSON.stringify({ cwd: wt })}\n`);
 	assert.equal(ask()({ path: wt }), "not mine");
 });
+
+test("judge-scratch-agent: a scratch folder whose session is over names the reader that knew it", async () => {
+	const path = mkdtempSync(join(tmpdir(), "tp-scratch-agent-"));
+	const over = Object.assign(() => "yes", { reader: "desktop" });
+	const v = await judge("scratch", { path, id: "s", realRoot: path, now: Date.now(), uid: process.getuid?.() ?? 0, look: { owners: [over], cwds: [], openPaths: [], procs: [] } });
+	assert.match(v.remove, /its session is over/);
+	assert.equal(v.agent, "desktop");
+});
