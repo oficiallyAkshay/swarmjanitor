@@ -1,6 +1,7 @@
 /**
- * src/rules/orphan-headless-browser.mjs — a browser started headless with a temporary profile, whose parent process
- * is gone. The test or tool that started it ended without closing it, so nothing will ever use it again.
+ * src/rules/orphan-headless-browser.mjs — a browser started headless or by a test (driven by automation) with a
+ * temporary profile, whose parent process is gone. The test or tool that started it ended without closing it, so
+ * nothing will ever use it again.
  */
 
 import { tmpdir } from "node:os";
@@ -11,10 +12,13 @@ import { isInside, platform } from "../platform/index.mjs";
 const BROWSER_EXEC = /(?:^|\/)[^/]*(?:chrome|chromium)[^/]*$/i;
 const PROFILE = /--user-data-dir=(?:"([^"]+)"|(\S+))/;
 
-/** The temporary profile folder of a headless browser's main process, or null. */
+// Started headless, or driven by a test: automation on, or a debugging pipe or port a test drives it through.
+const DRIVEN = /\s--(?:headless|enable-automation|remote-debugging-pipe|remote-debugging-port)(?:=|\s|$)/;
+
+/** The temporary profile folder of a headless or test browser's main process, or null. */
 export function headlessProfile(command, roots) {
 	const exe = command.split(" --")[0].trimEnd();
-	if (!BROWSER_EXEC.test(exe) || !/\s--headless(?:=|\s|$)/.test(command) || /\s--type=/.test(command)) return null;
+	if (!BROWSER_EXEC.test(exe) || !DRIVEN.test(command) || /\s--type=/.test(command)) return null;
 	const m = PROFILE.exec(command);
 	const dir = m && (m[1] ?? m[2]);
 	return dir && roots.some((r) => isInside(dir, r)) ? dir : null;
@@ -22,7 +26,7 @@ export function headlessProfile(command, roots) {
 
 export default {
 	name: "orphan-headless-browser",
-	about: "a browser started headless with a temporary profile, whose parent process is gone",
+	about: "a browser started headless or by a test with a temporary profile, whose parent process or test is gone",
 	subject: "process",
 	owner: "parent",
 	rebuildable: false,

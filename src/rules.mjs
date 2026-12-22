@@ -30,6 +30,7 @@ import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { judge } from "./judge.mjs";
+import { commandName } from "./names.mjs";
 import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
 export const RULES_DIR = fileURLToPath(new URL("./rules/", import.meta.url));
@@ -246,15 +247,16 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 
 /**
  * The fast loop's pass over the process list: each switched-on process rule finds its candidates in `processes`, and
- * the judge decides each. `look` adds what the judge reads beside the list (`cpuHot`, `memHot`, `protected`). Gives
- * `{ [rule]: { candidates, goes: [{ ...proc, act, remove | pause }] } }`; a rule whose find throws is named in the log
- * and left out. The processes of this user that no rule found are judged as `no-rule-process`: one whose owner is
- * gone is only named (`act` "name"), never ended.
+ * the judge decides each. `look` (and `ctx.look`) adds what the judge and the rules' checks read beside the list
+ * (`cpuHot`, `memHot`, `protected`, `tcpOf`). Gives `{ [rule]: { candidates, pids, goes: [{ ...proc, act, remove |
+ * pause }] } }` (`pids`: every candidate's); a rule whose find throws is named in the log and left out. The processes
+ * of this user that no rule found are judged as `no-rule-process`: one whose owner is gone is only named (`act`
+ * "name"), never ended.
  */
 export async function processPass(view, { processes, ctx = {}, look = {}, log = () => {} }) {
 	const out = {};
 	if (!Array.isArray(processes)) return out;
-	const seen = { ...look, procs: processes };
+	const seen = { ...ctx.look, ...look, procs: processes };
 	const found = new Set();
 	const decide = async (kind, list) => {
 		const goes = [];
@@ -262,7 +264,7 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 			const v = await judge(kind, { ...p, look: seen, now: Date.now() });
 			if (v.keep === undefined) goes.push({ ...p, act: v.act, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
 		}
-		return { candidates: list.length, goes };
+		return { candidates: list.length, pids: list.map((p) => p.pid), goes };
 	};
 	for (const { rule, marks } of onRules(view, "process")) {
 		let list;
@@ -279,4 +281,21 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 	const uid = ctx.uid ?? process.getuid?.();
 	out["no-rule-process"] = await decide("no-rule-process", processes.filter((p) => !found.has(p.pid) && p.uid === uid));
 	return out;
+}
+
+/** How many processes no rule matched a pass names, largest first. */
+export const UNMATCHED_NAMED = 5;
+
+/**
+ * The largest processes no rule of `pass` (processPass's result) matched, each by a safe name and its memory in MB.
+ * They are never ended, since ending an unknown process is unsafe: they are only named, so new rules get written.
+ */
+export function unmatched(processes, pass, { self = process.pid, count = UNMATCHED_NAMED } = {}) {
+	if (!Array.isArray(processes)) return [];
+	const matched = new Set(Object.entries(pass ?? {}).flatMap(([name, r]) => (name === "no-rule-process" ? [] : (r.pids ?? []))));
+	return processes
+		.filter((p) => !matched.has(p.pid) && p.pid !== self && typeof p.command === "string")
+		.sort((a, b) => (b.rssKb ?? 0) - (a.rssKb ?? 0))
+		.slice(0, count)
+		.map((p) => ({ pid: p.pid, name: commandName(p.command), mb: Math.round((p.rssKb ?? 0) / 1024) }));
 }

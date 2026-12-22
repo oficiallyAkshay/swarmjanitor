@@ -6,11 +6,14 @@
  * gone and the one to keep stays. A rule with no pair here fails.
  *
  * A pair is `{ marks?, ctx?(root), look?(), plant(root) }`: `marks` go to the rule through `rules.json`, as the user
- * sets them; `plant` gives `{ finished, keep }`, each `{ pid }` for a process rule or `{ path }` for a folder rule.
+ * sets them; `plant` gives `{ finished, keep, also? }`, each `{ pid }` for a process rule or `{ path }` for a folder rule
+ * (`also`: more processes the pair needs, ended at the end).
  */
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { claudeScratchName } from "../../src/owners/transcripts.mjs";
+import { createQuiet } from "../../src/shapes.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openCache } from "../../src/cache.mjs";
@@ -33,7 +36,88 @@ function owned(argv0) {
 	return { pid: child.pid };
 }
 
+// A node program that listens on a free local port and, with `client`, holds a live connection to itself.
+const SERVER = (client) => `const n=require("net");const s=n.createServer(()=>{}).listen(0,"127.0.0.1",()=>{${client ? "s.c=n.connect(s.address().port,'127.0.0.1',()=>console.log('up'));" : "console.log('up');"}});`;
+
+/** A real server shaped like `argv0` with no parent, once it listens (and, with `client`, holds a connection). */
+function server(root, argv0, client) {
+	const log = join(root, `server-${client ? "busy" : "idle"}.log`);
+	const script = '(exec -a "$1" "$2" -e "$3" </dev/null >"$4" 2>&1 & echo $! >"$4.pid"); for i in $(seq 200); do grep -q up "$4" && break; sleep 0.05; done; cat "$4.pid"';
+	const out = execFileSync("/bin/bash", ["-c", script, "_", argv0, process.execPath, SERVER(client), log], { encoding: "utf8" });
+	return { pid: Number(out.trim()) };
+}
+
+/** A board's records file with one run of each state in `runs` (`{ id: state }`), and its worktrees folder. */
+function board(root, runs) {
+	const db = join(root, "board.db");
+	const worktrees = join(root, "worktrees");
+	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+	const d = new DatabaseSync(db);
+	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
+	for (const [id, state] of Object.entries(runs)) {
+		d.prepare("INSERT INTO runs VALUES (?, ?)").run(id, state);
+		mkdirSync(join(worktrees, id), { recursive: true });
+	}
+	d.close();
+	return { db, worktrees };
+}
+
+/** Writes the session file of a headless job `pid` working in `cwd`, as an agent writes it when a program starts it. */
+function headlessSession(root, pid, cwd) {
+	mkdirSync(join(root, "sessions"), { recursive: true });
+	mkdirSync(join(root, "projects", claudeScratchName(cwd)), { recursive: true });
+	writeFileSync(join(root, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: `job-${pid}`, cwd, entrypoint: "sdk-cli" }));
+}
+
+const DEVICE_A = "0A0A0A0A-1111-2222-3333-444444444444";
+const DEVICE_B = "0B0B0B0B-1111-2222-3333-444444444444";
+const simulator = (root, device) => `launchd_sim ${join(root, "CoreSimulator/Devices", device)}/data/var/run/launchd_bootstrap.plist`;
+
 export const PLANTED = {
+	"gone-session-leftover": {
+		marks: { graceMinutes: 0 },
+		plant(root) {
+			const shell = (n) => `/bin/zsh -c source ${join(root, ".claude/shell-snapshots")}/snapshot-zsh-${n}.sh && eval 'npm run watch'`;
+			return { finished: orphan(shell(1)), keep: owned(shell(2)) };
+		},
+	},
+	"unconnected-tool-server": {
+		marks: { graceMinutes: 0 },
+		plant: () => ({ finished: orphan("npx -y @planted/files-server"), keep: owned("npx -y @planted/files-server") }),
+	},
+	"orphan-test-run": {
+		marks: { graceMinutes: 0 },
+		plant: () => ({ finished: orphan("node --test planted-finished.test.mjs"), keep: owned("node --test planted-kept.test.mjs") }),
+	},
+	"idle-dev-server": {
+		// Quiet since the engine started counts once its minutes pass: 0 here, so the quiet server goes at once.
+		marks: { idleMinutes: 0 },
+		plant: (root) => ({ finished: server(root, "node planted-web/server.js dev", false), keep: server(root, "node planted-api/server.js dev", true) }),
+	},
+	"quiet-headless-job": {
+		marks: { quietMinutes: 0 },
+		ctx: (root) => ({ sessionsDir: join(root, "sessions"), historyDir: join(root, "projects"), boards: [board(root, { "run-done": "done", "run-live": "running" })] }),
+		plant(root) {
+			const finished = orphan("agent-job -p planted");
+			const keep = orphan("agent-job -p planted");
+			headlessSession(root, finished.pid, join(root, "worktrees", "run-done"));
+			headlessSession(root, keep.pid, join(root, "worktrees", "run-live"));
+			return { finished, keep };
+		},
+	},
+	"idle-simulator": {
+		// Device A booted an hour ago under this engine and no session named it since; a session just used B.
+		ctx(root) {
+			const quietDevices = createQuiet();
+			quietDevices.quiet(DEVICE_A, Date.now() - 60 * 60_000, false);
+			quietDevices.quiet(DEVICE_B, Date.now() - 60 * 60_000, false);
+			return { quietDevices };
+		},
+		plant(root) {
+			const user = owned(`xcrun simctl install ${DEVICE_B} Planted.app`);
+			return { finished: orphan(simulator(root, DEVICE_A)), keep: orphan(simulator(root, DEVICE_B)), also: [user] };
+		},
+	},
 	"orphan-headless-browser": {
 		marks: { graceMinutes: 0 },
 		ctx: (root) => ({ tempRoots: [root] }),
@@ -89,7 +173,7 @@ export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 	const registry = createRegistry({ dir, settings: rulesFile(settings), taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
-	const { finished, keep } = pair.plant(root);
+	const { finished, keep, also = [] } = pair.plant(root);
 	try {
 		const ctx = pair.ctx?.(root) ?? {};
 		let goes;
@@ -106,6 +190,6 @@ export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 		return { act: go?.act ?? rule.act, finishedGone: !exists(finished), keepStays: exists(keep) && !goes.some((g) => same(g, keep)) };
 	} finally {
 		useRules(null);
-		clear([finished, keep]);
+		clear([finished, keep, ...also]);
 	}
 }

@@ -25,7 +25,8 @@
  * switches rules and sets marks, read again at each loop when it changed. A rule that does not load is refused and
  * named in the log, and the engine runs the rest. One judge decides every candidate by the same questions; every folder
  * in the temp, scratch and code folders is judged even when no rule matches, and a process no rule matches is only
- * named. Nothing acts yet: a loop logs what each rule would do.
+ * named. Nothing acts yet: a loop logs what each rule would do. The fast line also
+ * names the largest processes no rule matched (`unmatched`), which are never ended.
  *
  * After each slow-loop walk it writes `status.json` in the settings folder (status.mjs): per agent, session and kind,
  * the folders clearable now, waiting for the backstop, never clearable, and kept for now, for the light Mac app.
@@ -45,7 +46,7 @@ import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
-import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile } from "./rules.mjs";
+import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { slowPass } from "./slow.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders } from "./spotlight.mjs";
@@ -169,7 +170,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		onFast: async ({ processes }) => {
 			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: engine.state.memHot }, log });
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
-			log({ loop: "fast", processes: processes?.length ?? null, rules: would });
+			log({ loop: "fast", processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules) });
 		},
 		onSlow: async () => {
 			if (canary.halted()) return log({ loop: "slow", paused: "canary lost; run swarmjanitor resume" });
