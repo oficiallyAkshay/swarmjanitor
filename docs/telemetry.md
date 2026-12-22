@@ -11,14 +11,14 @@ engine's log file). These lines stay on your Mac.
 | Loop run | each fast or slow loop run ends | `loop`, `reason`, `ms`; fast: `processes`; slow: `candidates`, `cached`, `checked`, `goes`, or `paused`, or `stopped` (a stop cut the walk) |
 | Verdict change | hot becomes cool, or cool becomes hot | `verdict`, `was`, `memory`, `cpuPct` |
 | Act | fseventsd is restarted, or folders go to the Spotlight helper | `action`, `result`; `guard`, `added`, `result` |
-| Error | anything fails | `error` (the message), `class`; a removal refused for want of permission adds `next` (when it is tried again) |
+| Error | anything fails | `error` (the message), `class`; a removal refused for want of permission adds `next` (when it is tried again); a probe that ended adds `ended` (its exit code or signal, or `TimeoutError`) |
 | Self | each minute | `self`: `rssMb`, `heapMb`, `cpuPct`, `peakMb` (the highest since the last hour line, kept across a restart) |
 | Disk hour | each hour | `diskHour`: `freePct` (now), `minPct` (lowest in the hour), `lowSec` (seconds under the low mark), `lowMarkPct` |
 
 An error's class is `<place>:<kind>`. The place is one of `fast-loop`, `slow-loop`, `verdict`, `guard-fseventsd`,
 `guard-spotlight`, `guard-services`, `probe`, `relief`, `report`, `error-tickets`, `update` (the engine could not bring the update job up to date) or `engine`. The kind is a system or Node error code (`ENOENT`, `ERR_INVALID_ARG_TYPE`),
 else a standard error name (`TypeError`), else `Error`; the error-ticket watch adds `NotLoaded`, `PassFailed` and
-`Stale`.
+`Stale`, and the probe `Exited` (it ended by itself or by a signal) and `TimeoutError` (it gave no answer).
 
 ## Metrics
 

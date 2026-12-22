@@ -86,7 +86,7 @@ import { createMetrics, errorClass } from "./metrics.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
-import { probePath, startProbe } from "./probe.mjs";
+import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
@@ -292,9 +292,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		done = r;
 	});
 	if (bin)
-		probe = startProbe(bin, {
-			onExit: () => {
-				log({ error: "probe ended", class: "probe:Exited" });
+		probe = keepProbe(bin, {
+			// A probe that ends (the kernel took it, or it did not answer) is started again: the engine goes on. `ended`
+			// is how it ended (its exit code or signal, or no answer in time), so the log says why.
+			onRestart: (pid, ended) => log({ warn: "probe ended: started again", probe: pid, ended }),
+			onExit: (ended) => {
+				log({ error: "probe keeps ending", class: errorClass("probe", ended), ended });
 				stop(1, "probe ended");
 			},
 		});

@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 /** The kernel's levels (kern.memorystatus_vm_pressure_level) by name. */
 const LEVELS = { 1: "normal", 2: "warn", 4: "critical" };
 const REPLY_MS = 10_000;
+/** A probe that ends is started again; more than `max` ends within `withinMs` and the engine is told instead. */
+export const RESTARTS = { max: 3, withinMs: 60_000 };
 
 /** The probe program: SWARMJANITOR_PROBE, else the one built in mac/.build (release first); null when none is there. */
 export function probePath(env = process.env, exists = existsSync) {
@@ -31,7 +33,9 @@ const asProc = (p) => ({ pid: p.pid, ppid: p.ppid, uid: p.uid, stat: p.stopped ?
  * Starts the probe once. `pressure()` is the last level it wrote ("normal", "warn", "critical") or null when
  * unknown; `processes()` asks for one process list and resolves to it, or to null when the probe is gone or slow;
  * `cpuMs()` likewise resolves to the CPU time of the engine, its reaped programs and the probe, in milliseconds.
- * `onExit` is called once if the probe ends while the engine still wants it.
+ * `onExit(reason)` is called once if the probe ends while the engine still wants it; the reason is error-shaped for
+ * `errorClass`: `{ name: "Exited", exit, signal }` (it ended by itself or by a signal), `{ name: "TimeoutError" }`
+ * (it did not answer and was ended here) or `{ name: "Error", code }` (it could not be started or reached).
  */
 export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs = REPLY_MS } = {}) {
 	const child = spawnImpl(bin, [], { stdio: ["pipe", "pipe", "ignore"] });
@@ -40,14 +44,18 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 	let stopping = false;
 	const waiting = [];
 	let rest = "";
+	// How many pieces the probe has written so far: a new piece shows that it is answering.
+	let heard = 0;
 	const settle = (value) => {
 		const w = waiting.shift();
 		if (!w) return;
 		clearTimeout(w.timer);
+		clearImmediate(w.turn);
 		w.done(value);
 	};
 	child.stdout.setEncoding("utf8");
 	child.stdout.on("data", (chunk) => {
+		heard++;
 		const lines = (rest + chunk).split("\n");
 		rest = lines.pop();
 		for (const line of lines) {
@@ -62,26 +70,36 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 			else if (msg.self) settle(msg.self.cpuMs ?? null);
 		}
 	});
-	const end = () => {
+	const end = (reason) => {
 		if (gone) return;
 		gone = true;
 		level = null;
 		while (waiting.length) settle(null);
-		if (!stopping) onExit();
+		if (!stopping) onExit(reason);
 	};
-	child.on("exit", end);
-	child.on("error", end);
+	child.on("exit", (exit, signal) => end({ name: "Exited", exit, signal }));
+	child.on("error", (e) => end({ name: "Error", code: e?.code }));
 	child.stdin.on("error", () => {});
 	// The probe answers in the order it is asked, so one queue serves both requests.
 	const ask = (line) => {
 		if (gone) return Promise.resolve(null);
 		return new Promise((done) => {
-			// A late reply after a timeout would answer the next request: the probe is treated as gone.
-			const timer = setTimeout(() => {
-				child.kill();
-				end();
-			}, replyMs);
-			waiting.push({ done, timer });
+			const w = { done, timer: null, turn: null };
+			// A late reply after a timeout would answer the next request: the probe is treated as gone. But when the
+			// engine itself stood still (a long pass, a hot Mac), the timer is due before the reply that waits in the
+			// pipe is read. So a due timer first lets the pipe be read once, and waits again if the probe had written.
+			const wait = () => {
+				w.timer = setTimeout(() => {
+					const before = heard;
+					w.turn = setImmediate(() => {
+						if (heard !== before) return wait();
+						child.kill();
+						end({ name: "TimeoutError" });
+					});
+				}, replyMs);
+			};
+			wait();
+			waiting.push(w);
 			child.stdin.write(`${line}\n`);
 		});
 	};
@@ -94,6 +112,45 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 			stopping = true;
 			child.stdin.end();
 			child.kill();
+		},
+	};
+}
+
+/**
+ * The engine's probe for its whole life: `startProbe`, started again when it ends while the engine still wants it
+ * (the kernel ended it under memory pressure, or it was slow to answer on a hot Mac and was treated as gone). The
+ * requests the ended probe left open resolve to null, as a slow one's do, and the next ones go to the new probe.
+ * `onRestart(pid, reason)` is called for each new start; `onExit(reason)` only once, when the probe ended more than
+ * `marks.max` times within `marks.withinMs` and is not started again. `reason` is `startProbe`'s, of the last end.
+ */
+export function keepProbe(bin, { start = startProbe, onRestart = () => {}, onExit = () => {}, marks = RESTARTS, now = Date.now, ...opts } = {}) {
+	const ends = [];
+	let stopped = false;
+	let probe = null;
+	const begin = () => start(bin, { ...opts, onExit: ended });
+	function ended(reason) {
+		if (stopped) return;
+		const at = now();
+		ends.push(at);
+		while (at - ends[0] > marks.withinMs) ends.shift();
+		if (ends.length > marks.max) {
+			stopped = true;
+			return onExit(reason);
+		}
+		probe = begin();
+		onRestart(probe.pid, reason);
+	}
+	probe = begin();
+	return {
+		get pid() {
+			return probe.pid;
+		},
+		pressure: () => probe.pressure(),
+		processes: () => probe.processes(),
+		cpuMs: () => probe.cpuMs(),
+		stop() {
+			stopped = true;
+			probe.stop();
 		},
 	};
 }

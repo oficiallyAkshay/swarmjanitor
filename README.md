@@ -308,7 +308,10 @@ quote. Run it on each Mac (`src/after.mjs`).
 
 Node cannot read the kernel's memory pressure level or the process list without a program, so the engine starts
 `swarmjanitor-probe` (`mac/Sources/Probe`) once and reads both from it. Build it with
-`swift build --package-path mac -c release`; with no probe, the engine runs on CPU and disk alone.
+`swift build --package-path mac -c release`; with no probe, the engine runs on CPU and disk alone. A probe that
+ends is started again and the engine goes on; only one that ends more than 3 times in a minute stops the engine.
+The log line of each end says how it ended (`ended`: its exit code or signal, or `TimeoutError` when it gave no
+answer in 10 seconds). An answer the engine was too busy to read in time does not count as none.
 
 ## Reused parts
 
