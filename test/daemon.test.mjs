@@ -4,13 +4,13 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MARKS } from "../src/engine.mjs";
-import { OVER_CODE, endedSessions, holdsLock, noteSessionEnd, runDaemon, takeLock } from "../src/daemon.mjs";
+import { OVER_CODE, endedSessions, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 
@@ -77,6 +77,12 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	assert.equal(readFileSync(lock, "utf8"), String(first.pid));
 
 	await waitFor(() => /"loop":"fast"/.test(out));
+	// The verdict file: one word, cool on a quiet test Mac or hot, rewritten while the engine runs.
+	const verdict = join(home, ".swarmjanitor", "verdict");
+	assert.equal(verdictFile(join(home, ".swarmjanitor")), verdict);
+	assert.match(readFileSync(verdict, "utf8"), /^(hot|cool)\n$/);
+	utimesSync(verdict, 0, 0);
+	await waitFor(() => statSync(verdict).mtimeMs > 0);
 	// The self line comes at the start and then each minute.
 	const self = JSON.parse(out.split("\n").find((l) => l.includes('"self"'))).self;
 	assert.ok(self.rssMb > 0 && self.rssMb <= MARKS.selfMaxMb && self.peakMb >= self.rssMb, JSON.stringify(self));

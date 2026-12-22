@@ -7,6 +7,10 @@
  *   slow loop (disk): a folder walk as soon as free space falls under the 20 percent low mark, every 15 minutes,
  *   and when a session ends (after its process exits). High CPU never starts it.
  *
+ * The fast loop's verdict is hot while memory pressure is at warn or critical or CPU has stayed hot for 1 minute, else
+ * cool; `onVerdict` gets it at the first tick, at each change and every 10 seconds, so a reader can tell a live verdict
+ * from a stale one by its age.
+ *
  * Each loop runs one at a time; a reason that arrives while the slow loop runs starts it once more when it ends.
  * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow).
  */
@@ -19,6 +23,7 @@ export const MARKS = {
 	cpuHotMs: 60_000,
 	diskLowPct: 20,
 	procsEveryMs: 30_000,
+	verdictEveryMs: 10_000,
 	slowEveryMs: 15 * 60_000,
 	selfEveryMs: 60_000,
 	selfMaxMb: 150,
@@ -97,8 +102,8 @@ export function cpuSampler(read = cpus) {
  * `endedSessions()` the sessions whose process has exited since the last call. `onFast` and `onSlow` get the reason
  * and the reading. `tick()` is the watch's one-second step; `settled()` waits for running loops.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, now = Date.now, marks = MARKS, log = () => {} }) {
-	const state = { memHot: false, cpuHot: false, diskLow: false, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: now(), reading: null };
+export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, now = Date.now, marks = MARKS, log = () => {} }) {
+	const state = { memHot: false, cpuHot: false, diskLow: false, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	let slowAgain = null;
 
@@ -161,6 +166,16 @@ export function createEngine({ sample, processes, endedSessions = () => [], onFa
 			else if (t - state.lastSlowAt >= marks.slowEveryMs) slow("every-15min", reading);
 
 			Object.assign(state, { memHot, cpuHot, diskLow });
+
+			const verdict = memHot || cpuHot ? "hot" : "cool";
+			if (verdict !== state.verdict || t - state.lastVerdictAt >= marks.verdictEveryMs) {
+				Object.assign(state, { verdict, lastVerdictAt: t });
+				try {
+					onVerdict(verdict);
+				} catch (e) {
+					log({ verdict, error: String(e?.message ?? e) });
+				}
+			}
 		},
 		async settled() {
 			while (running.fast || running.slow) await Promise.all([running.fast, running.slow]);

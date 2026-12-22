@@ -10,11 +10,15 @@
  * The standing guards (guards.mjs) tick on the same watch: fseventsd is restarted past 200 MB, and the slow loop
  * walks nothing while it stays over that; code folders are kept out of Spotlight, checked every hour.
  *
+ * The fast loop's hot or cool verdict goes to `verdict` in the settings folder (one word and a newline, replaced whole
+ * at each change and every 10 seconds), so other tools can run less while the Mac is hot; a file older than a few of
+ * those writes means the engine is down.
+ *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second.
  */
 
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfWatch } from "./engine.mjs";
@@ -37,6 +41,16 @@ const readPid = (file) => {
 		return null;
 	}
 };
+
+/** The file other tools read for the fast loop's verdict, "hot" or "cool". */
+export const verdictFile = (dir) => join(dir, "verdict");
+
+/** Writes the verdict whole: a reader never sees half a word. */
+function writeVerdict(dir, verdict) {
+	const tmp = `${verdictFile(dir)}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${verdict}\n`);
+	renameSync(tmp, verdictFile(dir));
+}
 
 /** Takes the engine's lock for `pid`: true when taken, false when a live process holds it. */
 export function takeLock(dir, pid = process.pid, alive = isAlive) {
@@ -126,6 +140,7 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], ma
 			cache.save();
 			log({ loop: "slow", ...counts, goes: goes.length });
 		},
+		onVerdict: (verdict) => writeVerdict(dir, verdict),
 		marks,
 		log,
 	});

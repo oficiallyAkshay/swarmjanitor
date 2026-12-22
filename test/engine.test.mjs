@@ -16,6 +16,7 @@ function rig({ ended = () => [] } = {}) {
 	let t = 0;
 	let reading = cool;
 	const started = [];
+	const verdicts = [];
 	const engine = createEngine({
 		now: () => t,
 		sample: () => reading,
@@ -23,10 +24,12 @@ function rig({ ended = () => [] } = {}) {
 		endedSessions: ended,
 		onFast: async ({ reason }) => started.push(`fast:${reason}`),
 		onSlow: async ({ reason }) => started.push(`slow:${reason}`),
+		onVerdict: (v) => verdicts.push(`${t / 1000}s:${v}`),
 	});
 	return {
 		engine,
 		started,
+		verdicts,
 		async run(seconds, r = reading) {
 			reading = r;
 			const before = started.length;
@@ -71,6 +74,21 @@ test("engine-lists: the fast loop reads one process list every 30 seconds while 
 	const r = rig();
 	const lists = await r.run(90);
 	assert.deepEqual(lists, ["fast:every-30s", "fast:every-30s", "fast:every-30s"]);
+});
+
+test("engine-verdict: the fast loop gives hot or cool at its first tick, at each change and every 10 seconds", async () => {
+	const r = rig();
+	await r.run(10);
+	assert.deepEqual(r.verdicts, ["1s:cool"]);
+	await r.run(1);
+	assert.deepEqual(r.verdicts.splice(0), ["1s:cool", "11s:cool"]);
+	// Memory pressure at warn is hot at once; back to normal is cool at once.
+	await r.run(1, { ...cool, pressure: "warn" });
+	await r.run(1, cool);
+	assert.deepEqual(r.verdicts.splice(0), ["12s:hot", "13s:cool"]);
+	// CPU over 80 percent is hot only once it held for 1 minute, as the fast loop counts it.
+	await r.run(61, { ...cool, cpuPct: 95 });
+	assert.deepEqual(r.verdicts.splice(0), ["23s:cool", "33s:cool", "43s:cool", "53s:cool", "63s:cool", "73s:cool", "74s:hot"]);
 });
 
 test("engine-disk: free space under 20 percent starts the slow loop at once; every 15 minutes it runs again", async () => {

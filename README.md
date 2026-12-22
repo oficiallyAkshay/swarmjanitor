@@ -8,6 +8,9 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
 
 - **Watch, every second:** memory pressure, CPU and free disk, by system calls. No program starts.
 - **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
+  Its verdict, `hot` while memory pressure is at warn or critical or CPU stays over 80 percent for 1 minute, else `cool`,
+  goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
+  the Mac is hot. A file older than 30 seconds means the engine is down.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
   High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
