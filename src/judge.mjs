@@ -515,7 +515,7 @@ function scratchWalk(it) {
 	return null;
 }
 
-// Keeps a session's end lifts (question 2) and keeps the passing of time lifts (question 7): the slow loop never caches them (slow.mjs).
+// Keeps a session's end lifts (question 2) and keeps the passing of time lifts (question 7): the slow loop never caches the first, and the second only for a while (slow.mjs).
 sessionOver.question = 2;
 scratchWalk.question = 7;
 

@@ -83,7 +83,7 @@ import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmat
 import { bulkPicker, cpuSpells } from "./heat.mjs";
 import { REPORT_MARKS, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
-import { slowPass } from "./slow.mjs";
+import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders } from "./spotlight.mjs";
@@ -95,6 +95,38 @@ import { codeFolders } from "./spotlight.mjs";
 export async function backstopRoots(home = homedir()) {
 	const code = (await codeFolders(home)).filter((d) => !existsSync(join(d, ".git")));
 	return [tmpdir(), platform.scratchRoot(), ...code];
+}
+
+/** The folder rules as a look keep reads them: each one's name, switch, owner, judge kind and marks. */
+const rulesPrint = (view) => [...(view?.rules?.values() ?? [])].filter((a) => a.rule.subject === "folder").map(({ rule, on, marks }) => [rule.name, on, rule.owner ?? null, rule.judge ?? null, marks ?? null]);
+
+/** How long a walk uses the backstop roots last found before they are looked for again. */
+export const ROOTS_EVERY_MS = 60 * 60_000;
+
+/**
+ * The backstop roots for a walk, without waiting for `find()`: finding the code folders walks the home folder and
+ * takes a minute or more on a Mac with many checkouts, far past a walk's budget. A walk uses the roots last found (kept
+ * in the cache as `roots`, so a restart has them), and once they are an hour old they are found again beside the walk,
+ * for the walks after it; only a walk with none yet waits for them.
+ */
+export function heldRoots(find, cache, { now = Date.now, everyMs = ROOTS_EVERY_MS } = {}) {
+	let finding = null;
+	const again = () =>
+		(finding ??= (async () => {
+			try {
+				const list = await find();
+				cache.data.roots = { at: now(), list };
+				return list;
+			} finally {
+				finding = null;
+			}
+		})());
+	return async () => {
+		const held = cache.data.roots;
+		if (!Array.isArray(held?.list)) return again();
+		if (!(now() - held.at < everyMs)) again().catch(() => {});
+		return held.list;
+	};
 }
 
 /**
@@ -206,6 +238,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	guards ??= createGuards({ dir, log });
 	const cache = openCache(dir);
+	const walkRoots = heldRoots(roots, cache);
 	canary ??= createCanary({ dir, log, notify, lastAt: cache.data.canaryAt });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
@@ -295,7 +328,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
 			const seen = await look({ processes: listProcesses, dir, cache, settings, log });
-			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await roots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
+			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await walkRoots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
 			const held = { kept: [], unmatched: [] };
 			// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
@@ -314,7 +347,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 				if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 			};
-			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [...finders, canary.finder] : finders, cache, onSeen, stopped: () => stopped });
+			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [...finders, canary.finder] : finders, cache, onSeen, stopped: () => stopped, look: lookPrint(seen, rulesPrint(registry.current())) });
 			cache.data.walkedAt = engine.state.lastSlowAt;
 			cache.save();
 			// A stop ends the walk at once: a cut walk writes no status, checks no canary and removes nothing.

@@ -14,7 +14,8 @@ import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { JUDGE_KINDS } from "../src/judge.mjs";
 import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
-import { OVER_CODE, endedSessions, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
+import { OVER_CODE, endedSessions, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
+import { openCache } from "../src/cache.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 
@@ -485,4 +486,29 @@ test("owners-unreadable: a reader that cannot read its records makes owners null
 	} finally {
 		rmSync(join(sessions, "4343.json"));
 	}
+});
+
+test("held-roots: a walk waits for the backstop roots only when none are held; an hour on, they are found again beside the walk", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "roots-"));
+	let t = 0;
+	let finds = 0;
+	let release = () => {};
+	const find = () => (finds++, finds === 1 ? Promise.resolve(["/r/one"]) : new Promise((r) => (release = () => r(["/r/two"]))));
+	const cache = openCache(dir);
+	const roots = heldRoots(find, cache, { now: () => t });
+	assert.deepEqual(await roots(), ["/r/one"]);
+	cache.save();
+	// After a restart the roots are held: no find.
+	const again = heldRoots(find, openCache(dir), { now: () => t });
+	t += 59 * 60_000;
+	assert.deepEqual([await again(), finds], [["/r/one"], 1]);
+	// An hour on: the walk gets the held roots at once, and one find runs beside it, however many walks ask.
+	t += 60_000;
+	assert.deepEqual(await roots(), ["/r/one"]);
+	assert.deepEqual(await roots(), ["/r/one"]);
+	assert.equal(finds, 2);
+	release();
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(await roots(), ["/r/two"]);
+	assert.equal(finds, 2);
 });

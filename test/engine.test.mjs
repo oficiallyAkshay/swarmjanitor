@@ -126,7 +126,7 @@ test("engine-session-end: a session whose process exited starts the slow loop", 
 	assert.deepEqual((await r.run(5)).filter((l) => l.startsWith("slow")), []);
 });
 
-test("engine-one-at-a-time: a reason that comes while the slow loop runs starts it once more after", async () => {
+test("engine-one-at-a-time: a session end while the slow loop runs joins that walk; another reason starts it once more after", async () => {
 	let t = 0;
 	let release;
 	const runs = [];
@@ -152,7 +152,17 @@ test("engine-one-at-a-time: a reason that comes while the slow loop runs starts 
 	assert.deepEqual(runs, ["session-end"]);
 	release();
 	await engine.settled();
-	assert.deepEqual(runs, ["session-end", "session-end"]);
+	// The two sessions that ended during the walk joined it: no second walk.
+	assert.deepEqual(runs, ["session-end"]);
+
+	ended = [4];
+	t += 1000;
+	engine.tick();
+	engine.runSlow("disk-low");
+	engine.runSlow("every-15min");
+	release();
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end", "session-end", "disk-low"]);
 });
 
 test("engine-canary-own-run: a canary asked for while a walk runs gets its own walk after it, under reason canary", async () => {
@@ -201,9 +211,7 @@ test("engine-stopped: after a stop no loop starts, and a slow loop waiting to ru
 	});
 	ended = [1];
 	engine.tick();
-	ended = [2];
-	t += 1000;
-	engine.tick();
+	engine.runSlow("canary");
 	stopped = true;
 	release();
 	await engine.settled();

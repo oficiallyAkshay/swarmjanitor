@@ -35,17 +35,23 @@ Each prints one line per change and changes nothing on a second run.
   Its verdict, `hot` while memory pressure is at warn or critical or CPU stays over 80 percent for 1 minute, else `cool`,
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
-- **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
-  High CPU never starts it. Open files are read only for candidates, and once more at the end of the walk for what
-  may go, so a folder whose file was opened during the walk is kept; a kept verdict holds until its item changes,
-  except a keep that only says something could not be read (its owner, open files, the process list), which is
-  never cached. A whole walk leaves in `cache.json` only the kept verdicts of the candidates it saw. When the last
-  walk began is kept there too: a restart walks for low disk only when no walk began in the last 15 minutes. A
-  removal the system refuses for want of permission (EACCES) is only named for a day after.
+- **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends; a
+  session that ends while a walk runs joins that walk. High CPU never starts it. Open files are read only for
+  candidates, and once more at the end of the walk for what may go, so a folder whose file was opened during the walk
+  is kept; a kept verdict holds until its item changes. A keep that only says something could not be read is never
+  cached, except one that only the walk's look decides (no session records, no process list): it is the same for
+  every folder while that lasts, so it is cached with the look's print and the rule that asked, and reused, without
+  reading the folder, until either changes. A keep for a recent change is cached the same way for 7.5 to 15 minutes
+  (a change only makes a folder newer, so reusing it can only keep a folder longer), then asked again without an
+  open-file list while it still holds; a live owner's keep is never cached. A repeat walk of 75,000 folders so takes seconds, not a minute. A whole
+  walk leaves in `cache.json` only the kept verdicts of the candidates it saw. When the last walk began is kept there
+  too: a restart walks for low disk only when no walk began in the last 15 minutes. The code folders a walk judges
+  are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
+  system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), and a walk holds
-  one candidate at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders, so a walk of 70,000
+  one candidate at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders, so a walk of 75,000
   folders stays far under the mark. A stop ends a running walk at once.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks

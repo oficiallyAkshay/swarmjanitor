@@ -2,13 +2,14 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openCache } from "../src/cache.mjs";
 import { MARKS, createEngine } from "../src/engine.mjs";
-import { slowPass } from "../src/slow.mjs";
+import { folderFinders } from "../src/rules.mjs";
+import { AGING_MS, agingUntil, lookPrint, slowPass } from "../src/slow.mjs";
 
 const item = (path, state) => ({ path, print: () => state.print, check: async () => (state.checks++, state.keep) });
 
@@ -145,7 +146,7 @@ test("slow-transient-cached: a transient keep an older engine cached is asked ag
 	assert.deepEqual(cache.data.verdicts, {});
 });
 
-test("cache-chunks: a cache of more verdicts than one written piece reads back whole; a gone item's verdict goes", () => {
+test("cache-chunks: a cache of more verdicts than one written piece reads back whole, a gone item's verdict with it", () => {
 	const dir = mkdtempSync(join(tmpdir(), "c-"));
 	const cache = openCache(dir);
 	for (let i = 0; i < 2500; i++) {
@@ -157,7 +158,8 @@ test("cache-chunks: a cache of more verdicts than one written piece reads back w
 	cache.data.seen = { s: { cwd: "/w" } };
 	cache.save();
 	const back = openCache(dir).data;
-	assert.equal(Object.keys(back.verdicts).length, 2500);
+	// No path is looked up at save: a gone item's verdict goes at the next whole walk (slow-cache-bounded).
+	assert.equal(Object.keys(back.verdicts).length, 2501);
 	assert.deepEqual(back.verdicts[join(dir, "f1999")], { print: "p1999", keep: 'a "quoted" reason', at: 1999 });
 	assert.deepEqual(back.seen, { s: { cwd: "/w" } });
 });
@@ -202,7 +204,7 @@ test("slow-cache-bounded: a whole walk keeps only the kept verdicts of the candi
 	assert.deepEqual([again.cached, kept.checks, Object.keys(cache.data.verdicts).length], [1, 1, 1]);
 });
 
-test("slow-passing-keeps: a live owner's keep and a recent change's keep are never cached", async () => {
+test("slow-passing-keeps: a live owner's keep and, without a look, a recent change's keep are never cached", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	const owner = { print: "o1", checks: 0 };
 	const recent = { print: "r1", checks: 0 };
@@ -211,4 +213,131 @@ test("slow-passing-keeps: a live owner's keep and a recent change's keep are nev
 	const again = await slowPass({ finders, cache, openFiles: async () => [] });
 	assert.deepEqual([again.cached, owner.checks, recent.checks], [0, 2, 2]);
 	assert.deepEqual(cache.data.verdicts, {});
+});
+
+test("slow-aging-keep: with a look, a recent change's keep is cached for a while; once its time is up it is asked again, and open files are read only when it may go", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const look = lookPrint({});
+	const recent = { print: "r1", checks: 0, keep: { keep: "changed too recently", question: 7 } };
+	const finders = [async () => [{ path: "/w/r", rule: "no-rule-folder", print: () => recent.print, check: async () => (recent.checks++, recent.keep) }]];
+	let lists = 0;
+	const openFiles = async () => (lists++, []);
+	const now = 1_000_000;
+	await slowPass({ finders, cache, openFiles, look, now });
+	const until = agingUntil("/w/r", now);
+	assert.ok(until >= now + AGING_MS / 2 && until <= now + AGING_MS, String(until - now));
+	assert.deepEqual(cache.data.verdicts["/w/r"], [0, until]);
+	// Before its time: kept from the cache, with no check and no open-file list, even once the item changed.
+	recent.print = "r2";
+	const seen = [];
+	const two = await slowPass({ finders, cache, openFiles, look, now: until - 1, onSeen: (i, v) => seen.push(v) });
+	assert.deepEqual([two.cached, two.checked, recent.checks, lists], [1, 0, 1, 1]);
+	assert.deepEqual(seen, [{ keep: "changed too recently", question: 7 }]);
+	// Its time is up and it is still recent: asked again with no open-file list, and cached for another while.
+	const three = await slowPass({ finders, cache, openFiles, look, now: until });
+	assert.deepEqual([three.cached, three.checked, recent.checks, lists], [0, 1, 2, 1]);
+	assert.deepEqual(cache.data.verdicts["/w/r"], [0, agingUntil("/w/r", until)]);
+	// Under another look it is asked again; once it may go, the open files are read before and after.
+	recent.keep = null;
+	const four = await slowPass({ finders, cache, openFiles, look, now: until * 2 });
+	assert.deepEqual([four.checked, recent.checks, lists, four.goes.map((i) => i.path)], [1, 3, 3, ["/w/r"]]);
+	assert.deepEqual(cache.data.verdicts, {});
+});
+
+const UNREAD = "its owner cannot be read: session records unreadable";
+// An item that counts how often its print is read.
+const printed = (path, state, rule) => ({ path, rule, print: () => (state.prints = (state.prints ?? 0) + 1, state.print), check: async () => (state.checks++, state.keep) });
+
+test("slow-look-keep: a keep only the look decides is cached with the look's print, and reused without the item's print while it holds", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "c-"));
+	let cache = openCache(dir);
+	const a = { print: "a1", keep: UNREAD, checks: 0 };
+	const finders = [async () => [printed("/w/a", a, "no-rule-folder")]];
+	const look = lookPrint({});
+	let lists = 0;
+	const openFiles = async () => (lists++, []);
+	await slowPass({ finders, cache, openFiles, look });
+	assert.equal(typeof cache.data.verdicts["/w/a"], "number");
+	cache.save();
+	// After a restart: the same look keeps it with no check, no print read and no open-file list, even once it changed.
+	cache = openCache(dir);
+	a.prints = 0;
+	a.print = "a2";
+	const seen = [];
+	const two = await slowPass({ finders, cache, openFiles, look, onSeen: (i, v) => seen.push(v) });
+	assert.deepEqual([two.cached, two.checked, a.checks, a.prints, lists], [1, 0, 1, 0, 1]);
+	assert.deepEqual(seen, [{ keep: UNREAD }]);
+	// The session records can be read now: the look's print changes and the item is asked again.
+	const three = await slowPass({ finders, cache, openFiles, look: lookPrint({ owners: [] }) });
+	assert.deepEqual([three.cached, three.checked, a.checks], [0, 1, 2]);
+	// With no look given, no look keep is cached.
+	const plain = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	await slowPass({ finders, cache: plain, openFiles });
+	assert.deepEqual(plain.data.verdicts, {});
+});
+
+test("slow-look-keep-rule: one rule's look keep never answers for another rule that finds the same folder", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const look = lookPrint({});
+	const backstop = { print: "t1", keep: UNREAD, checks: 0 };
+	await slowPass({ finders: [async () => [printed("/t/x", backstop, "no-rule-folder")]], cache, openFiles: async () => [], look });
+	// The next walk temp-entries finds the folder: its own check runs, and it may go.
+	const temp = { print: "t1", keep: null, checks: 0 };
+	const r = await slowPass({ finders: [async () => [printed("/t/x", temp, "temp-entries")]], cache, openFiles: async () => [], look });
+	assert.deepEqual([r.cached, temp.checks, r.goes.map((i) => i.path)], [0, 1, ["/t/x"]]);
+});
+
+test("slow-look-keep-rules-change: a change to the rules changes the look's print", () => {
+	assert.equal(lookPrint({}, [["no-rule-folder", true, "session"]]), lookPrint({}, [["no-rule-folder", true, "session"]]));
+	assert.notEqual(lookPrint({}, [["no-rule-folder", true, "session"]]), lookPrint({}, [["no-rule-folder", false, "session"]]));
+	assert.notEqual(lookPrint({ procs: [] }), lookPrint({ procs: null }));
+});
+
+test("slow-look-keep-cut: a cut walk keeps the look keeps it found; the next whole walk numbers them again", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const look = lookPrint({});
+	const old = lookPrint({ owners: [] });
+	const a = { print: "a1", keep: UNREAD, checks: 0 };
+	const b = { print: "b1", keep: "its owner cannot be read: the process list is unknown", checks: 0 };
+	// An entry of an older look is first in the list, so the next keeps get numbers after it.
+	await slowPass({ finders: [async () => [printed("/w/old", { print: "o", keep: UNREAD, checks: 0 }, "r")]], cache, openFiles: async () => [], look: old });
+	let n = 0;
+	const cut = await slowPass({ finders: [async () => [printed("/w/a", a, "r"), printed("/w/b", b, "r")]], cache, openFiles: async () => [], look, stopped: () => n++ >= 1 });
+	assert.equal(cut.stopped, true);
+	assert.deepEqual(Object.keys(cache.data.verdicts).sort(), ["/w/a", "/w/old"]);
+	const whole = await slowPass({ finders: [async () => [printed("/w/a", a, "r"), printed("/w/b", b, "r")]], cache, openFiles: async () => [], look });
+	assert.deepEqual([whole.cached, whole.checked, a.checks, b.checks], [1, 1, 1, 1]);
+	assert.deepEqual(cache.data.verdicts, { "/w/a": 0, "/w/b": 1 });
+	assert.deepEqual(cache.data.keeps.map((k) => k.verdict.keep), [UNREAD, b.keep]);
+});
+
+// The engine's memory over such walks is test/engine-memory.test.mjs's: it runs with the engine's node options.
+test("slow-75000: a repeat walk of 75,000 unchanged folders takes under 5 seconds and asks open files only of what changed or may go", async (t) => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "walk-")));
+	const COUNT = 75_000;
+	for (let i = 0; i < COUNT; i++) mkdirSync(join(root, `of-test-${i.toString(36)}`));
+	const dir = mkdtempSync(join(tmpdir(), "c-"));
+	try {
+		// The engine's walk: no rule matches these folders, so the judge's backstop sees them, and the look has no session records.
+		const walk = async (cache, extra = []) => {
+			const finders = [...folderFinders({ rules: new Map() }, { ctx: { backstopRoots: [root] }, look: () => ({ procs: [] }) }), async () => extra];
+			const t0 = performance.now();
+			const r = await slowPass({ finders, cache, openFiles: async () => [], look: lookPrint({ procs: [] }) });
+			cache.save();
+			return { ...r, ms: performance.now() - t0 };
+		};
+		const one = await walk(openCache(dir));
+		assert.deepEqual([one.candidates, one.checked, one.goes.length], [COUNT, COUNT, 0]);
+		// After a restart, with one folder changed inside, one item of a rule that changed and one that may go.
+		mkdirSync(join(root, "of-test-0", "new"));
+		const changed = { print: "c2", keep: "uncommitted files", checks: 0 };
+		const free = { print: null, keep: null, checks: 0 };
+		const two = await walk(openCache(dir), [item("/w/changed", changed), item("/w/free", free)]);
+		assert.deepEqual([two.candidates, two.cached, two.checked], [COUNT + 2, COUNT, 2]);
+		assert.deepEqual(two.goes.map((i) => i.path), ["/w/free"]);
+		t.diagnostic(`walks: ${Math.round(one.ms)} ms, then ${Math.round(two.ms)} ms`);
+		assert.ok(two.ms < 5000, `the second walk took ${Math.round(two.ms)} ms`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

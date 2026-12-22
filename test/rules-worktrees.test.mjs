@@ -238,3 +238,16 @@ test("worktrees: a home that holds no repository path keeps it out of every sear
 	fx.wt("a");
 	assert.deepEqual(await worktrees.find(ctxOf(fx, { home: base("other-home-") }), worktrees.marks), []);
 });
+
+test("one-scan: the worktrees and plain-copies rules of one walk share one scan of the repositories; the next walk scans again", async () => {
+	const fx = scene();
+	fx.writeRegistry();
+	fx.wt("a");
+	const { scanRepos } = await import("../src/worktrees-find.mjs");
+	const ctx = ctxOf(fx);
+	const one = scanRepos(ctx, worktrees.marks);
+	assert.equal(scanRepos(ctx, { ...worktrees.marks }), one);
+	assert.notEqual(scanRepos(ctx, { ...worktrees.marks, repoRoots: "none" }), one);
+	assert.notEqual(scanRepos(ctxOf(fx), worktrees.marks), one);
+	assert.equal((await one).ok, true);
+});

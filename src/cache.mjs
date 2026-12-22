@@ -3,7 +3,9 @@
  * settings folder (~/.swarmjanitor). It holds only paths, ids, flags and keep reasons, never
  * anything a session said, only offsets into transcripts and names found there. A missing or broken file is an empty cache, and a
  * failed write costs only the time to look again. The engine also keeps here when the last walk (`walkedAt`) and the
- * last canary plant (`canaryAt`) began, so a restart does not run them again early.
+ * last canary plant (`canaryAt`) began, so a restart does not run them again early, and the backstop roots a walk
+ * reads (`roots`), so a restart does not wait to find them again. A verdict is a kept verdict, or the number of a look
+ * keep in `keeps` (src/slow.mjs), so tens of thousands of them stay small.
  */
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
@@ -40,8 +42,8 @@ export function openCache(dir) {
 			data.seen = newest(data.seen);
 			// Offsets of files that are gone are not kept.
 			for (const k of ["short", "mentions"]) data[k] = Object.fromEntries(Object.entries(data[k]).filter(([f]) => existsSync(f)));
-			// A kept verdict holds until its item changes (its print, checked on use); one of an item that is gone goes.
-			for (const p in data.verdicts) if (!existsSync(p)) delete data.verdicts[p];
+			// A kept verdict holds until its item changes (its print, checked on use). One of an item that is gone goes at the
+			// next whole walk, which keeps only the verdicts of the candidates it saw: no path is looked up here.
 			const tmp = `${file}.tmp-${process.pid}`;
 			try {
 				mkdirSync(dir, { recursive: true });

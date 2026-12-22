@@ -12,7 +12,7 @@
  * from a stale one by its age.
  *
  * Each loop runs one at a time; a reason that arrives while the slow loop runs starts it once more when it ends, under
- * the first such reason, or under canary when a canary asked for it.
+ * the first such reason, or under canary when a canary asked for it. A session end joins the walk that runs.
  * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow). Each run ends in one log line: the
  * loop, its reason, what onFast or onSlow gave back, and its time in ms; a failed run's line has the error and its
  * class (metrics.mjs). A verdict change is logged with the reading that caused it.
@@ -188,6 +188,9 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 		if (stopped()) return;
 		state.lastSlowAt = now();
 		if (running.slow) {
+			// A session that ends during a walk joins it: sessions end about every minute on a busy Mac, and a second walk for
+			// each would walk the whole tree back to back. Its leftovers are judged by the next walk.
+			if (reason === "session-end") return;
 			// A canary planted during a walk is judged by the next walk, under its own reason: the one running began before it.
 			if (reason === "canary" || !slowAgain) slowAgain = reason;
 			return;

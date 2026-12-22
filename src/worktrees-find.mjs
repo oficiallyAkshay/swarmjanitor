@@ -120,11 +120,24 @@ export function defaultRepoRoots(repos, home = homedir()) {
 	return [...new Set(repos.map((r) => dirname(r.realRepo)))].filter((d) => d !== realHome && isInside(d, realHome));
 }
 
+// The scans of one walk: its rules get one `ctx`, and the worktrees and plain-copies rules ask the same scan.
+const scans = new WeakMap();
+
 /**
  * Every repository to look in: those the app's registry names, then those under the repo roots. Nothing when the
- * registry cannot be read (it cannot tell which copies are leased): `ok` is false then.
+ * registry cannot be read (it cannot tell which copies are leased): `ok` is false then. Scanned once per `ctx` and
+ * repo roots: a second rule of the same walk gets the same scan.
  */
-export async function scanRepos(ctx, marks) {
+export function scanRepos(ctx, marks) {
+	if (typeof ctx !== "object" || ctx === null) return scanOnce(ctx, marks);
+	let byRoots = scans.get(ctx);
+	if (!byRoots) scans.set(ctx, (byRoots = new Map()));
+	const key = String(marks?.repoRoots ?? "");
+	if (!byRoots.has(key)) byRoots.set(key, scanOnce(ctx, marks));
+	return byRoots.get(key);
+}
+
+async function scanOnce(ctx, marks) {
 	const s = seams(ctx);
 	const none = { ...s, ok: false, repos: [], codeRepos: [], plain: [], refused: [] };
 	const reg = readWorktreeRegistry(s.registryPath);
