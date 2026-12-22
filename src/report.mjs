@@ -13,18 +13,51 @@
  *               nothing left to end sends its own, "memory stays hot", naming the 5 biggest processes kept or matched
  *               by no rule and why; at most one an hour, on a clock of its own.
  *
+ *   state       the start of the day, the acts summed by rule so far and the time of the last alert of each kind are
+ *               kept in `report.json` in the settings folder, and the folders no rule matched on the last whole slow
+ *               pass in `report-holders.json`, so an engine that restarts goes on with the same day and the same alert
+ *               hour: the day line comes 24 hours after the saved start, also when that falls at an engine start.
+ *
  * Alerts are for real failures only. An expected skip (a held lock, a missing tool, a kept item) is a log line and
  * never an alert: this file is the one way the loops reach `notify`, and it sends only the stays alert.
  */
 
-import { dirname } from "node:path";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 
 // heldMax: the most kept and unmatched folders one walk hands the report, the first it saw (the rules' finds come
 // before the folders no rule found), so a walk of 70,000 folders never holds them all.
-export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, diskEveryMs: 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5, heldMax: 1000 };
+// dayWaitMs: how long a day line that is due at an engine start waits for the first fast pass, which names the processes.
+export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, dayWaitMs: 60_000, diskEveryMs: 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5, heldMax: 1000 };
+
+/** The report's saved state, in the settings folder. */
+export const reportFile = (dir) => join(dir, "report.json");
+/** The folders no rule matched on the last whole slow pass, in the settings folder. */
+export const holdersFile = (dir) => join(dir, "report-holders.json");
+
+const readJson = (file) => {
+	try {
+		return JSON.parse(readFileSync(file, "utf8"));
+	} catch {
+		return null;
+	}
+};
+const writeJson = (file, data) => {
+	const tmp = `${file}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(data)}\n`);
+	renameSync(tmp, file);
+};
+const count = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
+/** The saved sums by rule, each `{ count, freedBytes, freedMb }`; what is not such a sum is left out. */
+const savedActs = (by) => {
+	const acts = {};
+	if (by === null || typeof by !== "object" || Array.isArray(by)) return acts;
+	for (const [rule, sum] of Object.entries(by)) if (count(sum?.count)) acts[rule] = { count: sum.count, freedBytes: count(sum.freedBytes), freedMb: count(sum.freedMb) };
+	return acts;
+};
 
 const MB = 1048576;
 const GB = 1024 * MB;
@@ -60,16 +93,38 @@ export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_M
  * `procHolder`s, folders as `{ path, rule, why }`. `tick({ diskLow, hot, freeBytes })`, once a second, keeps the lowest
  * free disk and writes the disk line when a minute has passed, writes the day line when a
  * day has passed and sends the alert when a state has stayed, telling `onAlert(state)`; it gives the promise of what it
- * started, or null. `stop()` ends what runs with no line and no alert.
+ * started, or null. `stop()` ends what runs with no line and no alert. With `dir` (the settings folder) the day, its
+ * sums and the alert hours are read from there at the start and saved there: after an alert or a day line at once,
+ * after an act on the next tick or stop. Without it they live in memory only.
  */
-export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf }) {
-	let dayFrom = now();
-	let acts = {};
-	const last = { fast: { kept: [], unmatched: [] }, slow: { kept: [], unmatched: [] } };
+export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
+	const began = now();
+	const saved = dir ? readJson(reportFile(dir)) : null;
+	// A saved time after now (the clock was set back) is not kept: the day or the hour would never end.
+	const at = (v) => (Number.isFinite(v) && v <= began ? v : null);
+	let dayFrom = at(saved?.dayFrom) ?? began;
+	let acts = savedActs(saved?.acts);
+	const heldBefore = dir ? readJson(holdersFile(dir)) : null;
+	// Until this engine's first whole slow pass, the folders no rule matched are those the last engine saw.
+	const last = { fast: { kept: [], unmatched: [] }, slow: { kept: [], unmatched: Array.isArray(heldBefore) ? heldBefore.filter((p) => typeof p === "string").map((path) => ({ path })) : [] } };
+	let sawFast = false;
 	const since = { diskLow: null, hot: null };
-	let alertedAt = -Infinity;
+	let alertedAt = at(saved?.alertedAt) ?? -Infinity;
 	// The memory-spell alert keeps its own hour, so a disk alert never hides it.
-	let memAlertedAt = -Infinity;
+	let memAlertedAt = at(saved?.memAlertedAt) ?? -Infinity;
+	let unsaved = false;
+	// A save that fails (a full disk) is a log line and is not tried again until the state next changes.
+	const write = (file, data) => {
+		try {
+			writeJson(file, data);
+		} catch (e) {
+			log({ report: "failed", error: String(e?.message ?? e), class: errorClass("report", e) });
+		}
+	};
+	const save = () => {
+		unsaved = false;
+		if (dir) write(reportFile(dir), { dayFrom, acts, alertedAt: Number.isFinite(alertedAt) ? alertedAt : null, memAlertedAt: Number.isFinite(memAlertedAt) ? memAlertedAt : null });
+	};
 	let busy = null;
 	const halt = new AbortController();
 	let disk = { from: now(), lowestBytes: null };
@@ -90,10 +145,12 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		log({ day: { from: new Date(dayFrom).toISOString(), to: new Date(to).toISOString(), acts, unmatched } });
 		dayFrom = to;
 		acts = {};
+		save();
 	};
 
 	const alert = async (what) => {
 		alertedAt = now();
+		save();
 		const lines = [];
 		if (what.diskLow) for (const f of await biggestFolders(last.slow.kept)) lines.push(`${f.path} ${size(f.bytes)}: ${f.why}`);
 		if (what.hot) for (const p of biggestProcs(last.fast.kept)) lines.push(`${p.name} (${p.pid}) ${p.rssMb} MB: ${p.why}`);
@@ -107,6 +164,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 
 	const memAlert = async () => {
 		memAlertedAt = now();
+		save();
 		const lines = biggestHeld(last.fast);
 		const state = "memory stays hot";
 		log({ alert: { state, holders: lines } });
@@ -135,15 +193,19 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			sum.count++;
 			sum.freedBytes += record.freedBytes ?? 0;
 			sum.freedMb += record.freedMb ?? 0;
+			unsaved = true;
 		},
 		sawFast(seen) {
 			last.fast = seen;
+			sawFast = true;
 		},
 		sawSlow(seen) {
 			last.slow = seen;
+			if (dir) write(holdersFile(dir), seen.unmatched.map((f) => f.path));
 		},
 		tick({ diskLow, hot, freeBytes, memStays = false }) {
 			const t = now();
+			if (unsaved) save();
 			if (Number.isFinite(freeBytes)) disk.lowestBytes = Math.min(disk.lowestBytes ?? freeBytes, freeBytes);
 			if (t - disk.from >= marks.diskEveryMs) {
 				if (disk.lowestBytes !== null) log({ disk: { lowestBytes: disk.lowestBytes } });
@@ -152,7 +214,8 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			since.diskLow = diskLow ? (since.diskLow ?? t) : null;
 			since.hot = hot ? (since.hot ?? t) : null;
 			if (busy) return null;
-			if (t - dayFrom >= marks.dayMs) return run(day);
+			// A day that ended while no engine ran is written at the start, once the first fast pass has named the processes.
+			if (t - dayFrom >= marks.dayMs && (sawFast || t - began >= (marks.dayWaitMs ?? REPORT_MARKS.dayWaitMs))) return run(day);
 			const stays = { diskLow: since.diskLow !== null && t - since.diskLow >= marks.staysMs, hot: since.hot !== null && t - since.hot >= marks.staysMs };
 			if ((stays.diskLow || stays.hot) && t - alertedAt >= marks.alertEveryMs) return run(() => alert(stays));
 			if (memStays && t - memAlertedAt >= marks.alertEveryMs) return run(memAlert);
@@ -161,6 +224,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		settled: () => busy ?? Promise.resolve(),
 		/** Ends a running measure of the holders, so a stop never waits for it: on a full disk it takes minutes. */
 		stop() {
+			if (unsaved) save();
 			halt.abort();
 			return busy ?? Promise.resolve();
 		},

@@ -320,6 +320,11 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
   memory freed), and the 5 largest folders and processes no rule matched, so new rules get written.
 - **One alert:** when free disk stays under the low mark or the Mac stays hot for 10 minutes, one notification names
   the 5 biggest holders kept and why, at most one an hour (`src/report.mjs`).
+- **A restart loses neither:** the start of the day, the acts summed so far and the time of the last alert of each
+  kind are kept in `report.json` in the settings folder (the folders no rule matched in `report-holders.json`), so an
+  engine that restarts many times a day still writes one day line every 24 hours, with the acts done before each
+  restart, and sends an alert of one kind at most once an hour. A day that ended while no engine ran is written at
+  the next start.
 - **Alerts are for real failures only:** that alert and a lost canary. An expected skip (the lock held by another
   engine, no probe, a tool that is missing, an item kept) is a log line and never an alert.
 

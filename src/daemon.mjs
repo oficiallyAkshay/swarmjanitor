@@ -277,7 +277,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
 	// A CPU-hot spell notes any alert raised during it as a hand step (heat.mjs).
 	const spells = cpuSpells({ log });
-	report ??= createReport({ log, notify, onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	report ??= createReport({ log, notify, dir, onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;

@@ -216,3 +216,166 @@ test("stop: a stop ends the measure of the holders at once, with no alert and no
 	await report.stop();
 	assert.deepEqual([asked, sent, lines.filter((l) => l.alert)], [["/x"], [], []]);
 });
+
+test("restart-keeps-alert-hour: after an engine restart, an alert of the same kind waits out the hour since the last one", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-hour-"));
+	const now = clock();
+	const sent = [];
+	const start = () => createReport({ dir, now, sizes: async () => new Map(), notify: async (n) => sent.push(n.body) });
+	const first = start();
+	first.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await first.tick({ diskLow: true, hot: false });
+	await first.tick({ diskLow: true, hot: false, memStays: true });
+	assert.equal(sent.length, 2);
+	await first.stop();
+
+	// The second engine starts 20 minutes later: both states stay, and no alert is sent within the hour.
+	now.add(20 * MIN);
+	const second = start();
+	second.tick({ diskLow: true, hot: false, memStays: true });
+	now.add(REPORT_MARKS.staysMs);
+	assert.equal(second.tick({ diskLow: true, hot: false, memStays: true }), null);
+	now.add(REPORT_MARKS.alertEveryMs - 30 * MIN - MIN);
+	assert.equal(second.tick({ diskLow: true, hot: false, memStays: true }), null);
+	assert.equal(sent.length, 2);
+	await second.stop();
+
+	// A third engine, started when the hour has passed, sends each kind once more.
+	now.add(MIN);
+	const third = start();
+	third.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await third.tick({ diskLow: true, hot: false });
+	await third.tick({ diskLow: true, hot: false, memStays: true });
+	assert.equal(sent.length, 4);
+	assert.match(sent[2], /^Free disk stays low/);
+	assert.match(sent[3], /^Memory stays hot/);
+});
+
+test("restart-keeps-day: one day line in 24 hours over many engine restarts, with the acts done before each restart and the holders the last slow pass saw", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-day-"));
+	const now = clock();
+	const lines = [];
+	const sizes = async (paths) => new Map(paths.map((p, i) => [p, (i + 1) * GB]));
+	const start = () => createReport({ dir, now, sizes, log: (o) => lines.push(o), notify: async () => assert.fail("no alert") });
+	const from = now();
+	// 48 engines, each alive for 29 minutes: none lives a day.
+	for (let i = 0; i < 48; i++) {
+		const report = start();
+		report.sawFast({ kept: [], unmatched: [] });
+		report.act({ act: "remove", rule: "a", done: true, freedBytes: GB });
+		if (i % 2) report.act({ act: "end", rule: "b", done: true, freedMb: 100 });
+		// One engine in the day ends a whole slow pass.
+		if (i === 3) report.sawSlow({ kept: [], unmatched: [{ path: "/t/one", rule: "no-rule-folder" }, { path: "/t/two", rule: "no-rule-folder" }] });
+		now.add(29 * MIN);
+		assert.equal(report.tick({ diskLow: false, hot: false }), null);
+		// Every other engine is killed with no stop: the tick above has saved its acts.
+		if (i % 2) await report.stop();
+		now.add(MIN);
+	}
+	assert.equal(lines.filter((l) => l.day).length, 0);
+
+	// The day ended while no engine ran: the next one writes the line at its start, after its first fast pass.
+	const report = start();
+	assert.equal(report.tick({ diskLow: false, hot: false }), null);
+	report.sawFast({ kept: [], unmatched: [procHolder({ pid: 2, rssKb: 900 * 1024, command: "/bin/big" }, "no-rule-process")] });
+	await report.tick({ diskLow: false, hot: false });
+	const days = lines.filter((l) => l.day);
+	assert.equal(days.length, 1);
+	assert.deepEqual(days[0].day, {
+		from: new Date(from).toISOString(),
+		to: new Date(from + REPORT_MARKS.dayMs).toISOString(),
+		acts: { a: { count: 48, freedBytes: 48 * GB, freedMb: 0 }, b: { count: 24, freedBytes: 0, freedMb: 2400 } },
+		unmatched: { folders: [{ path: "/t/two", bytes: 2 * GB }, { path: "/t/one", bytes: GB }], processes: [{ pid: 2, name: "big", rssMb: 900 }] },
+	});
+	await report.stop();
+
+	// The new day began at that line and is empty: a restart writes no second line.
+	now.add(MIN);
+	const next = start();
+	next.sawFast({ kept: [], unmatched: [] });
+	assert.equal(next.tick({ diskLow: false, hot: false }), null);
+	now.add(REPORT_MARKS.dayMs - MIN);
+	await next.tick({ diskLow: false, hot: false });
+	assert.deepEqual(lines.filter((l) => l.day)[1].day.acts, {});
+});
+
+test("restart-day-waits: a day line due at an engine start waits a minute at most for the first fast pass", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-wait-"));
+	const now = clock();
+	const lines = [];
+	const first = createReport({ dir, now });
+	first.act({ act: "remove", rule: "a", done: true, freedBytes: GB });
+	await first.stop();
+	now.add(REPORT_MARKS.dayMs);
+	const second = createReport({ dir, now, log: (o) => lines.push(o) });
+	now.add(REPORT_MARKS.dayWaitMs - 1);
+	assert.equal(second.tick({ diskLow: false, hot: false }), null);
+	now.add(1);
+	await second.tick({ diskLow: false, hot: false });
+	assert.deepEqual(lines.find((l) => l.day).day.acts, { a: { count: 1, freedBytes: GB, freedMb: 0 } });
+});
+
+test("saved-state-refused: a state file that is not JSON, or holds a time after now, starts a new day and alert hour; a failed save is a log line", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-bad-"));
+	const now = clock();
+	writeFileSync(join(dir, "report.json"), "{ not json");
+	writeFileSync(join(dir, "report-holders.json"), JSON.stringify({ no: "list" }));
+	const lines = [];
+	const sent = [];
+	let report = createReport({ dir, now, sizes: async () => new Map(), log: (o) => lines.push(o), notify: async (n) => sent.push(n) });
+	report.sawFast({ kept: [], unmatched: [] });
+	report.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await report.tick({ diskLow: true, hot: false });
+	assert.equal(sent.length, 1);
+
+	const t = now();
+	writeFileSync(join(dir, "report.json"), JSON.stringify({ dayFrom: t + REPORT_MARKS.dayMs, acts: { a: { count: "many" }, b: 3, c: { count: 2, freedBytes: -1 } }, alertedAt: t + REPORT_MARKS.dayMs, memAlertedAt: "soon" }));
+	report = createReport({ dir, now, sizes: async () => new Map(), log: (o) => lines.push(o), notify: async (n) => sent.push(n) });
+	report.sawFast({ kept: [], unmatched: [] });
+	report.tick({ diskLow: true, hot: false, memStays: false });
+	now.add(REPORT_MARKS.staysMs);
+	await report.tick({ diskLow: true, hot: false });
+	await report.tick({ diskLow: true, hot: false, memStays: true });
+	assert.equal(sent.length, 3);
+	now.add(REPORT_MARKS.dayMs - REPORT_MARKS.staysMs);
+	await report.tick({ diskLow: false, hot: false });
+	assert.deepEqual(lines.find((l) => l.day).day, { from: new Date(t).toISOString(), to: new Date(t + REPORT_MARKS.dayMs).toISOString(), acts: { c: { count: 2, freedBytes: 0, freedMb: 0 } }, unmatched: { folders: [], processes: [] } });
+
+	// The settings folder is gone: the act is still logged and counted, and the failed save is one log line.
+	const gone = createReport({ dir: join(dir, "none"), now, log: (o) => lines.push(o) });
+	gone.act({ act: "remove", rule: "a", done: true, freedBytes: GB });
+	gone.tick({ diskLow: false, hot: false });
+	gone.tick({ diskLow: false, hot: false });
+	assert.equal(lines.filter((l) => l.report === "failed").length, 1);
+});
+
+test("act-log-freed: every remove or end that is done carries what, why and the space or memory freed, also when nothing could size the folder", async () => {
+	const root = mkdtempSync(join(tmpdir(), "act-freed-"));
+	const lines = [];
+	const report = createReport({ log: (o) => lines.push(o) });
+	const folder = (name) => {
+		const path = join(root, name);
+		mkdirSync(path);
+		return path;
+	};
+	const counted = folder("counted");
+	await logAct({ act: "remove", item: { path: counted, check: async () => ({ bytes: 5 * GB }) }, judged: folderPrint(counted), rule: "r", why: "its owner is gone" }, { report, size: async () => assert.fail("not sized twice") });
+	const listed = folder("listed");
+	await logAct({ act: "remove", item: { path: listed, check: async () => null }, judged: folderPrint(listed), rule: "r", why: "its owner is gone" }, { report, size: async () => 2 * GB });
+	const unsized = folder("unsized");
+	await logAct({ act: "remove", item: { path: unsized, check: async () => null }, judged: folderPrint(unsized), rule: "r", why: "its owner is gone" }, { report, size: null });
+	const proc = { pid: 4343, startKey: "1", rssKb: 256 * 1024, command: "/opt/tool/orphan" };
+	let calls = 0;
+	await logAct({ act: "end", proc, rule: "p", why: "its parent process is gone" }, { report, processes: async () => (calls++ === 0 ? [{ pid: 4343, startKey: "1" }] : []), kill: () => {}, wait: async () => {} });
+	const acts = lines.map((l) => l.act);
+	assert.equal(acts.length, 4);
+	for (const a of acts) {
+		assert.equal(a.done, true);
+		assert.ok(a.subject && a.target && a.rule && a.why, JSON.stringify(a));
+		assert.ok("freedBytes" in a || "freedMb" in a, JSON.stringify(a));
+	}
+	assert.deepEqual(acts.map((a) => a.freedBytes ?? a.freedMb ?? null), [5 * GB, 2 * GB, null, 256]);
+});
