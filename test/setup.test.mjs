@@ -16,6 +16,7 @@ const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const NODE = "/opt/made-up/bin/node";
 const SCRIPT = "/opt/made-up/swarmjanitor/bin/swarmjanitor.mjs";
 const OLD_HOOK = "[ -x '/opt/old/node' ] && [ -f '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' ] && '/opt/old/node' '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' session-start; exit 0";
+const OLD_END_HOOK = "[ -x '/opt/old/node' ] && [ -f '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' ] && '/opt/old/node' '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' session-end; exit 0";
 const OTHER_HOOK = { type: "command", command: "/opt/made-up/other-tool --hook" };
 
 const newHome = () => mkdtempSync(join(tmpdir(), "home-"));
@@ -159,7 +160,7 @@ function installedWorld() {
 	for (const label of jobs) write(agents(home, label), `<plist>${label}</plist>`);
 	write(agents(home, "io.github.swarmjanitor.engine"), "<plist>ours</plist>");
 	write(claudeSettingsPath(home), {
-		hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: OLD_HOOK }] }, { hooks: [OTHER_HOOK] }], SessionEnd: [{ hooks: [{ type: "command", command: hookCommand(NODE, SCRIPT) }] }] },
+		hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: OLD_HOOK }] }, { hooks: [OTHER_HOOK] }], SessionEnd: [{ hooks: [{ type: "command", command: OLD_END_HOOK }] }, { hooks: [{ type: "command", command: hookCommand(NODE, SCRIPT) }] }] },
 	});
 	const apps = join(home, "Applications");
 	for (const app of ["Virama.app", "Trash Panda.app", "Swarm Janitor.app"]) write(join(apps, app, "Contents", "Info.plist"), app);
@@ -196,7 +197,7 @@ test("retire-removes-old: logs kept first, then the old jobs, hook, apps, packag
 	for (const label of ["dev.virama", "io.github.trash-panda.tick", "io.github.trash-panda.app"]) assert.ok(!existsSync(agents(w.home, label)), label);
 	assert.ok(existsSync(agents(w.home, "io.github.swarmjanitor.engine")));
 
-	// Trash Panda's hook gone, with its group; every other hook stays.
+	// Trash Panda's session-start and session-end hooks gone, with their groups; every other hook stays.
 	assert.deepEqual(json(claudeSettingsPath(w.home)).hooks, { SessionStart: [{ hooks: [OTHER_HOOK] }], SessionEnd: [{ hooks: [{ type: "command", command: hookCommand(NODE, SCRIPT) }] }] });
 
 	// The old apps quit and deleted; this tool's app stays.
@@ -233,6 +234,34 @@ test("retire-removes-old: logs kept first, then the old jobs, hook, apps, packag
 	assert.deepEqual(w.quit, []);
 });
 
+test("retire-local-prefix: old packages installed under ~/.local are uninstalled there, once each", async () => {
+	const w = installedWorld();
+	// Both old packages live under ~/.local (installed with --prefix ~/.local); npm's own global folder has neither.
+	mkdirSync(join(w.home, ".local", "lib", "node_modules"), { recursive: true });
+	const local = new Set(["virama", "@oficiallyakshay/trash-panda"]);
+	w.packages.delete("virama");
+	w.packages.delete("@oficiallyakshay/trash-panda");
+	const calls = [];
+	const npm = (args) => {
+		calls.push(args.join(" "));
+		const at = args.indexOf("--prefix");
+		const set = at >= 0 && args[at + 1] === join(w.home, ".local") ? local : w.packages;
+		if (args[0] === "ls") return JSON.stringify({ dependencies: Object.fromEntries([...set].map((p) => [p, { version: "1.0.0" }])) });
+		if (args[0] === "uninstall") set.delete(args[2]);
+		return "";
+	};
+	const r = await retire({ home: w.home, apps: [w.apps], npm, quitApp: w.quitApp, ...w.ctl });
+	assert.deepEqual(r.problems, []);
+	assert.deepEqual([...local], []);
+	assert.deepEqual([...w.packages], ["made-up-other"]);
+	assert.ok(r.changes.includes("uninstalled the package virama from ~/.local"));
+	assert.ok(r.changes.includes("uninstalled the package @oficiallyakshay/trash-panda from ~/.local"));
+	calls.length = 0;
+	const again = await retire({ home: w.home, apps: [w.apps], npm, quitApp: w.quitApp, ...w.ctl });
+	assert.deepEqual(again, { changes: [], problems: [] });
+	assert.deepEqual(calls, ["ls -g --depth=0 --json", `ls -g --depth=0 --json --prefix ${join(w.home, ".local")}`]);
+});
+
 function lstatSyncSafe(p) {
 	try {
 		return lstatSync(p);
@@ -254,29 +283,113 @@ test("retire-keeps-before-numbers: after retire, with the old folders gone, repo
 	assert.match(out.stdout, /Items removed: 1 \(worktree 1\)/);
 });
 
+/** A git whose copy is at `state.head` and whose remote main is at `state.main`; records each call. */
+function fakeGit(state, calls = []) {
+	return (args) => {
+		const cmd = args.slice(2);
+		calls.push(`git ${cmd.join(" ")}`);
+		if (cmd[0] === "rev-parse") return `${cmd[1] === "HEAD" ? state.head : state.main}\n`;
+		if (cmd[0] === "checkout") state.head = cmd.at(-1);
+		return "";
+	};
+}
+
 test("update-auto: does nothing while auto-update is off; pulls a checkout and restarts the engine when it is on", () => {
 	const dir = newHome();
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
 	const calls = [];
-	const git = (args) => {
-		calls.push(`git ${args.slice(2).join(" ")}`);
-		return calls.length > 1 ? "Already up to date.\n" : "Updating 1..2\n";
-	};
+	const git = fakeGit({ head: "c1", main: "c2" }, calls);
 	const launchctl = (args) => calls.push(`launchctl ${args.join(" ")}`);
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
 	assert.deepEqual(calls, []);
 	write(join(dir, "settings.json"), { autoUpdate: true });
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes, ["updated the installed copy and restarted the engine"]);
-	assert.deepEqual(calls, ["git pull --ff-only", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
-	// Already up to date: no restart.
+	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	// Already up to date: no checkout, no restart.
+	calls.length = 0;
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
-	assert.equal(calls.length, 3);
+	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD"]);
 	// Not a checkout: the package is installed again; a failure is named.
 	const npm = () => {
 		throw new Error("no network");
 	};
 	assert.deepEqual(update({ dir, root: newHome(), npm, launchctl, uid: 501 }), { changes: [], problems: ["update failed: no network"] });
+});
+
+/** An installed copy with the Swift package; the fake swift writes the probe unless told to fail. */
+function copyWithPackage() {
+	const root = newHome();
+	write(join(root, "mac", "Package.swift"), "// made-up package");
+	const calls = [];
+	const swift = (args) => {
+		calls.push(args.join(" "));
+		if (swift.fail) throw new Error("swift: made-up failure");
+		write(join(root, "mac", ".build", "release", "swarmjanitor-probe"), "probe");
+	};
+	return { root, swift, calls, script: join(root, "bin", "swarmjanitor.mjs") };
+}
+
+test("setup-builds-probe: a copy with no probe builds it before the engine job loads; a built probe is not built again", async () => {
+	const { home } = oldWorld();
+	const c = copyWithPackage();
+	const ctl = fakeLaunchctl();
+	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], swift: c.swift, ...ctl });
+	assert.deepEqual(r.problems, []);
+	assert.ok(r.changes.indexOf("built the probe (mac/.build/release/swarmjanitor-probe)") < r.changes.indexOf("loaded the job io.github.swarmjanitor.engine"));
+	assert.deepEqual(c.calls, [`build -c release --product swarmjanitor-probe --package-path ${join(c.root, "mac")}`]);
+	const again = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], swift: c.swift, ...ctl });
+	assert.deepEqual(again, { changes: [], problems: [] });
+	assert.equal(c.calls.length, 1);
+});
+
+test("setup-probe-fails: a failed build is named and the jobs still load", async () => {
+	const { home } = oldWorld();
+	const c = copyWithPackage();
+	c.swift.fail = true;
+	const ctl = fakeLaunchctl();
+	const r = await setup({ home, nodePath: NODE, scriptPath: c.script, apps: [], swift: c.swift, ...ctl });
+	assert.deepEqual(r.problems, ["probe not built: swift: made-up failure"]);
+	assert.ok(ctl.loaded.has("io.github.swarmjanitor.engine"));
+});
+
+test("update-rebuilds-probe: a pulled checkout builds the probe again before the engine restarts", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const c = copyWithPackage();
+	mkdirSync(join(c.root, ".git"));
+	const order = [];
+	const git = fakeGit({ head: "c1", main: "c2" });
+	const swift = (args) => {
+		order.push("swift");
+		c.swift(args);
+	};
+	const launchctl = () => order.push("restart");
+	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift, launchctl, uid: 501 }), { changes: ["updated the installed copy and restarted the engine"], problems: [] });
+	assert.deepEqual(order, ["swift", "restart"]);
+});
+
+test("update-builds-missing-probe: an up-to-date copy with no probe builds it once, then does nothing", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const c = copyWithPackage();
+	mkdirSync(join(c.root, ".git"));
+	const git = fakeGit({ head: "c1", main: "c1" });
+	const launchctl = () => assert.fail("no restart");
+	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501 }), { changes: ["built the probe"], problems: [] });
+	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.equal(c.calls.length, 1);
+});
+
+test("update-follows-main: a copy on a commit main does not hold (a squash-merged branch) moves to main", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	const state = { head: "branch-commit", main: "squashed" };
+	const r = update({ dir, root, auto: true, git: fakeGit(state), launchctl: () => {}, uid: 501 });
+	assert.deepEqual(r.changes, ["updated the installed copy and restarted the engine"]);
+	assert.equal(state.head, "squashed");
 });
 
 test("update-job: the daily job runs update --auto, every 24 hours, not at load, logged to update.log", () => {

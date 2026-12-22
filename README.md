@@ -6,7 +6,8 @@ It runs on macOS only: on any other system every command prints `not supported` 
 
 - **`swarmjanitor setup`** copies the old settings into `~/.swarmjanitor/old/virama/config.json` and
   `old/trash-panda/settings.json`, and moves Virama's scripts (`onHot` and kin) into `hooks.json` and the old metrics
-  choice, when this tool has none of its own yet. It writes and loads the jobs `io.github.swarmjanitor.engine`,
+  choice, when this tool has none of its own yet. It builds the probe (`mac/.build/release/swarmjanitor-probe`,
+  with `swift`) when the installed copy has none, then writes and loads the jobs `io.github.swarmjanitor.engine`,
   `io.github.swarmjanitor.update` (daily) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
   session-end hook to `~/.claude/settings.json` and sets `"autoUpdate": true` in `settings.json`. The old tools keep
   running until retire. On the maintainer's Mac only, whose `settings.json` holds `errorTickets`, it also loads the
@@ -14,11 +15,11 @@ It runs on macOS only: on any other system every command prints `not supported` 
   ([docs/telemetry.md](docs/telemetry.md)).
 - **`swarmjanitor retire`** first copies the old logs into `~/.swarmjanitor/old/<tool>/`, where `report --before`
   reads them. Then it unloads and deletes the jobs `dev.virama`, `io.github.trash-panda.tick` and
-  `io.github.trash-panda.app`, removes Trash Panda's session-start hook, quits and deletes `Virama.app` and
-  `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` and deletes
+  `io.github.trash-panda.app`, removes Trash Panda's session-start and session-end hooks, quits and deletes `Virama.app` and
+  `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` (from npm's global folder and from `~/.local`) and deletes
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard uses the same one-command rule).
-- **`swarmjanitor update`** pulls the installed git checkout (fast-forward only), or installs the package again, then
+- **`swarmjanitor update`** moves the installed git checkout to the remote's main and builds the probe again, or installs the package again, then
   restarts the engine. The update job runs it with `--auto`, which does nothing unless `settings.json` holds
   `"autoUpdate": true`: set it to false to turn auto-update off.
 

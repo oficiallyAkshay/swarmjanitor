@@ -12,10 +12,10 @@
  *         retire.
  * retire  first copies the old logs into old/<tool>/ of the settings folder (the report reads them there), then
  *         unloads and deletes the old jobs, removes Trash Panda's session-start hook, quits and deletes the old Mac
- *         apps and uninstalls the old packages. The old folders and their files stay; so do Virama's root rules in
+ *         apps and uninstalls the old packages (from npm's global folder and from ~/.local). The old folders and their files stay; so do Virama's root rules in
  *         /etc/sudoers.d (the fseventsd guard uses the same one-command rule).
- * update  (the update job runs it with --auto, which does nothing while `autoUpdate` is not true) pulls a git
- *         checkout fast-forward, or installs the package again, then restarts the engine.
+ * update  (the update job runs it with --auto, which does nothing while `autoUpdate` is not true) moves a git
+ *         checkout to the remote's main, or installs the package again, then restarts the engine.
  *
  * Every outside call is a seam: `launchctl` and `uid` (the job loader), `npm`, `git`, `quitApp`, `appDirs`.
  */
@@ -53,9 +53,10 @@ const HOOK_TAIL = ` session-end --pid "$PPID"; exit 0`;
 /** The session-end hook command; ends quietly (exit 0) when node or the script is gone. */
 export const hookCommand = (nodePath, scriptPath) => `[ -x ${quote(nodePath)} ] && [ -f ${quote(scriptPath)} ] && ${quote(nodePath)} ${quote(scriptPath)}${HOOK_TAIL}`;
 const isOurs = (h) => typeof h?.command === "string" && h.command.endsWith(HOOK_TAIL) && /swarmjanitor\.mjs'$/.test(h.command.slice(0, -HOOK_TAIL.length));
-// Trash Panda's session-start hook, by the shape its own setup writes.
-const TP_TAIL = " session-start; exit 0";
-const isTrashPanda = (h) => typeof h?.command === "string" && h.command.endsWith(TP_TAIL) && /claude-leftovers-cleanup\.mjs'$/.test(h.command.slice(0, -TP_TAIL.length));
+// Trash Panda's session-start and session-end hooks, by the shape its own setup writes.
+const TP_TAILS = [" session-start; exit 0", " session-end; exit 0"];
+const isTrashPanda = (h) =>
+	typeof h?.command === "string" && TP_TAILS.some((tail) => h.command.endsWith(tail) && /claude-leftovers-cleanup\.mjs'$/.test(h.command.slice(0, -tail.length)));
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const readText = (file) => {
@@ -170,13 +171,28 @@ async function ensureJob(home, label, text, opts) {
 	return problem ? { error: `${label}: ${problem}` } : { changed: true };
 }
 
+/** The real swift; a release build of the probe takes about half a minute. */
+export const defaultSwift = (args) => execFileSync("swift", args, { stdio: "ignore", timeout: 15 * 60_000 });
+/** The probe the engine starts (src/probe.mjs reads the same place). */
+export const probeBuilt = (root) => join(root, "mac", ".build", "release", "swarmjanitor-probe");
+/** Builds the probe in the installed copy `root`: `{ skipped }` when the copy holds no Swift package, else `{ error }` (null when built). */
+function buildProbe(root, swift) {
+	if (!existsSync(join(root, "mac", "Package.swift"))) return { skipped: true };
+	try {
+		swift(["build", "-c", "release", "--product", "swarmjanitor-probe", "--package-path", join(root, "mac")]);
+		return { error: existsSync(probeBuilt(root)) ? null : "the build made no probe" };
+	} catch (e) {
+		return { error: e.message };
+	}
+}
+
 /** The Mac app's bundle, or null when it is not installed. */
 const ourApp = (dirs) => dirs.map((d) => join(d, "Swarm Janitor.app")).find((a) => existsSync(join(a, "Contents/MacOS/Swarm Janitor"))) ?? null;
 
 /**
  * `swarmjanitor setup`. `nodePath` and `scriptPath` are the node and the swarmjanitor script the jobs and hook run.
  */
-export async function setup({ home, nodePath = process.execPath, scriptPath, launchctl, uid, apps = appDirs(home) }) {
+export async function setup({ home, nodePath = process.execPath, scriptPath, launchctl, uid, apps = appDirs(home), swift = defaultSwift }) {
 	const dir = settingsDir(home);
 	const opts = { launchctl, uid };
 	const changes = keepOld(home, "settings").map((l) => l.replace(/^kept/, "moved"));
@@ -188,6 +204,14 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 	else if (settings.value?.autoUpdate !== true) {
 		writeIfChanged(settingsFile(dir), jsonText({ ...settings.value, autoUpdate: true }));
 		changes.push("turned auto-update on (settings.json autoUpdate)");
+	}
+
+	// The engine sees memory pressure and processes only through the probe: build it before the engine starts.
+	const root = dirname(dirname(scriptPath));
+	if (!existsSync(probeBuilt(root))) {
+		const built = buildProbe(root, swift);
+		if (built.error) problems.push(`probe not built: ${built.error}`);
+		else if (!built.skipped) changes.push("built the probe (mac/.build/release/swarmjanitor-probe)");
 	}
 
 	const jobs = [
@@ -224,12 +248,17 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 
 /** The real npm, and the global packages it lists (none when npm cannot list). */
 export const defaultNpm = (args) => execFileSync("npm", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-function globalPackages(npm) {
+function globalPackages(npm, prefixArgs = []) {
 	try {
-		return Object.keys(JSON.parse(npm(["ls", "-g", "--depth=0", "--json"])).dependencies ?? {});
+		return Object.keys(JSON.parse(npm(["ls", "-g", "--depth=0", "--json", ...prefixArgs])).dependencies ?? {});
 	} catch {
 		return [];
 	}
+}
+/** npm's own global folder, and `~/.local` when packages were installed there (`npm install -g --prefix ~/.local`). */
+function npmPrefixes(home) {
+	const local = join(home, ".local");
+	return existsSync(join(local, "lib", "node_modules")) ? [[], ["--prefix", local]] : [[]];
 }
 
 /** Asks a running app to quit; an app that does not run is not started. */
@@ -260,9 +289,13 @@ export async function retire({ home, launchctl, uid, npm = defaultNpm, quitApp =
 			}
 		}
 	}
-	const hook = editClaudeSettings(home, (s) => s.hooks && dropHooks(s, "SessionStart", isTrashPanda));
-	if (hook.error) problems.push(`Trash Panda's session hook not removed: ${hook.error}`);
-	else if (hook.changed) changes.push("removed Trash Panda's session-start hook from ~/.claude/settings.json");
+	const hook = editClaudeSettings(home, (s) => {
+		if (!s.hooks) return;
+		dropHooks(s, "SessionStart", isTrashPanda);
+		dropHooks(s, "SessionEnd", isTrashPanda);
+	});
+	if (hook.error) problems.push(`Trash Panda's session hooks not removed: ${hook.error}`);
+	else if (hook.changed) changes.push("removed Trash Panda's session hooks from ~/.claude/settings.json");
 
 	for (const t of Object.values(OLD)) {
 		for (const d of apps) {
@@ -274,14 +307,17 @@ export async function retire({ home, launchctl, uid, npm = defaultNpm, quitApp =
 		}
 	}
 
-	const installed = globalPackages(npm);
-	for (const t of Object.values(OLD)) {
-		if (!installed.includes(t.pkg)) continue;
-		try {
-			npm(["uninstall", "-g", t.pkg]);
-			changes.push(`uninstalled the package ${t.pkg}`);
-		} catch (e) {
-			problems.push(`${t.pkg} not uninstalled: ${e.message}`);
+	for (const prefixArgs of npmPrefixes(home)) {
+		const installed = globalPackages(npm, prefixArgs);
+		const where = prefixArgs.length ? " from ~/.local" : "";
+		for (const t of Object.values(OLD)) {
+			if (!installed.includes(t.pkg)) continue;
+			try {
+				npm(["uninstall", "-g", t.pkg, ...prefixArgs]);
+				changes.push(`uninstalled the package ${t.pkg}${where}`);
+			} catch (e) {
+				problems.push(`${t.pkg} not uninstalled${where}: ${e.message}`);
+			}
 		}
 	}
 	// Virama's own link to its command.
@@ -304,21 +340,36 @@ export const defaultGit = (args) => execFileSync("git", args, { encoding: "utf8"
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
  * unless settings.json holds `"autoUpdate": true`.
  */
-export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, launchctl, uid }) {
+export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, swift = defaultSwift, launchctl, uid }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
 	try {
 		if (existsSync(join(root, ".git"))) {
-			const out = git(["-C", root, "pull", "--ff-only"]);
-			if (/Already up to date/i.test(out)) return { changes: [], problems: [] };
+			// Main as the remote has it, whatever the copy's own history: a copy left on another commit, or one main's
+			// squash merges have passed, still follows. A local edit that main changes stops the checkout and is named.
+			const head = () => git(["-C", root, "rev-parse", "HEAD"]).trim();
+			const before = head();
+			git(["-C", root, "fetch", "-q", "origin", "main"]);
+			const target = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
+			if (target !== before) git(["-C", root, "checkout", "-q", "-B", "main", target]);
+			if (target === before) {
+				// A copy set up before setup built the probe: build it once, else nothing to do.
+				if (existsSync(probeBuilt(root))) return { changes: [], problems: [] };
+				const built = buildProbe(root, swift);
+				if (built.skipped) return { changes: [], problems: [] };
+				return built.error ? { changes: [], problems: [`probe not built: ${built.error}`] } : { changes: ["built the probe"], problems: [] };
+			}
 		} else npm(["install", "-g", "swarmjanitor@latest"]);
 	} catch (e) {
 		return { changes: [], problems: [`update failed: ${e.message}`] };
 	}
+	const problems = [];
+	const built = buildProbe(root, swift);
+	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
 	const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	try {
 		loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
 	} catch {
 		// the engine job is not loaded: nothing to restart
 	}
-	return { changes: ["updated the installed copy and restarted the engine"], problems: [] };
+	return { changes: ["updated the installed copy and restarted the engine"], problems };
 }
