@@ -116,6 +116,7 @@ The process rules that ship, each ending what it matches (marks in brackets):
 | `unconnected-tool-server` | a tool server a package runner (npx, uvx and kin) started, whose client is gone (`graceMinutes` 2) | one whose client runs |
 | `idle-dev-server` | a dev server (a serve command listening on a TCP port) whose CPU time showed no request for `idleMinutes` (60) | one that served a request, or holds a live connection |
 | `quiet-headless-job` | a headless agent job (by its session file) with no transcript output for `quietMinutes` (30) and no live board run | a job a live board run owns; every job when no board is set |
+| `gone-job-app` | a process whose program (or script) sits in a board run's worktree, once that run is over (`graceMinutes` 2) | one whose run is live, a folder no run names, and every one when no board is set |
 | `orphan-test-run` | a test process (a test file, `--test`, a test runner's worker) whose runner is gone (`graceMinutes` 2) | one whose runner runs |
 | `idle-simulator` | a booted device simulator no process outside its own tree named for `idleMinutes` (30) | one a session used |
 

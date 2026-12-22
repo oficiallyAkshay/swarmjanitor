@@ -15,6 +15,7 @@ import { sessionShaped } from "../src/rules/gone-session-leftover.mjs";
 import { toolServerShaped } from "../src/rules/unconnected-tool-server.mjs";
 import { devServerShaped } from "../src/rules/idle-dev-server.mjs";
 import { testShaped } from "../src/rules/orphan-test-run.mjs";
+import { runsFrom } from "../src/rules/gone-job-app.mjs";
 import { deviceOf } from "../src/rules/idle-simulator.mjs";
 import { createQuiet, tcpOf } from "../src/shapes.mjs";
 
@@ -138,6 +139,42 @@ test("quiet-headless-job: a job quiet for 30 minutes with no live board run ends
 	// With no board set, a live board run cannot be ruled out: every job stays.
 	const none = await pass(processes, { now: T0, sessionsDir, historyDir });
 	assert.deepEqual(goes(none, "quiet-headless-job"), []);
+});
+
+test("gone-job-app: an app running from a board job folder whose run is over ends; one whose run is live stays", async () => {
+	const root = mkdtempSync(join(tmpdir(), "job-apps-"));
+	const worktrees = join(root, "wt");
+	const db = join(root, "board.db");
+	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+	const d = new DatabaseSync(db);
+	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
+	d.exec("INSERT INTO runs VALUES ('run-over', 'done'), ('run-live', 'running')");
+	d.close();
+	const app = (run) => join(worktrees, "demo-repo", run, ".proof", "Proof.app", "Contents", "MacOS", "Proof");
+	assert.equal(runsFrom(`${app("run-over")} --serve`), app("run-over"));
+	assert.equal(runsFrom(`/usr/local/bin/node ${worktrees}/demo-repo/run-live/.proof/serve.mjs`), `${worktrees}/demo-repo/run-live/.proof/serve.mjs`);
+	assert.equal(runsFrom("npm run dev"), null);
+	const processes = [
+		proc(1700, 1, `${app("run-over")} --serve`),
+		proc(1701, 1700, `${app("run-over")} --helper`),
+		proc(1710, 1, `${app("run-live")} --serve`),
+		proc(1720, 1, `/usr/local/bin/node ${worktrees}/demo-repo/run-live/.proof/serve.mjs`),
+		proc(1730, 1, `${join(worktrees, "demo-repo", "run-unknown", "bin", "tool")}`),
+		proc(1740, 1, "/opt/tools/bin/other-app"),
+	];
+	const boards = [{ db, worktrees }];
+	const r = await pass(processes, { now: T0, boards });
+	assert.equal(r.rules["gone-job-app"].candidates, 4);
+	assert.deepEqual(goes(r, "gone-job-app"), [[1700, "end"]]);
+	// Just started: it stays for its grace minutes even when its run is over.
+	const young = await pass([{ ...processes[0], started: T0 - 30_000 }], { now: T0, boards });
+	assert.deepEqual(goes(young, "gone-job-app"), []);
+	// With no board set, no run is known to be over: every app stays.
+	const none = await pass(processes, { now: T0 });
+	assert.deepEqual(goes(none, "gone-job-app"), []);
+	// A board whose records cannot be read keeps every app.
+	const unread = await pass(processes, { now: T0, boards: [{ db: join(root, "missing.db"), worktrees }] });
+	assert.deepEqual(goes(unread, "gone-job-app"), []);
 });
 
 test("orphan-test-run: a test run whose runner is gone ends; one whose runner runs stays", async () => {

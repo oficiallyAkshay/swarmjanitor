@@ -105,6 +105,14 @@ export const PLANTED = {
 			return { finished, keep };
 		},
 	},
+	"gone-job-app": {
+		marks: { graceMinutes: 0 },
+		ctx: (root) => ({ boards: [board(root, { "run-done": "done", "run-live": "running" })] }),
+		plant(root) {
+			const app = (run) => join(root, "worktrees", run, ".proof", "Proof.app", "Contents", "MacOS", "Proof");
+			return { finished: orphan(`${app("run-done")} --serve`), keep: orphan(`${app("run-live")} --serve`) };
+		},
+	},
 	"idle-simulator": {
 		// Device A booted an hour ago under this engine and no session named it since; a session just used B.
 		ctx(root) {
