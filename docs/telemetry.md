@@ -12,7 +12,7 @@ engine's log file). These lines stay on your Mac.
 | Verdict change | hot becomes cool, or cool becomes hot | `verdict`, `was`, `memory`, `cpuPct` |
 | Act | fseventsd is restarted, or folders go to the Spotlight helper | `action`, `result`; `guard`, `added`, `result` |
 | Error | anything fails | `error` (the message), `class`; a removal refused for want of permission adds `next` (when it is tried again); a probe that ended adds `ended` (its exit code or signal, or `TimeoutError`) |
-| Self | each minute | `self`: `rssMb`, `heapMb`, `cpuPct` (that minute), `avgPct` (since start), `hourPct` (the last hour), `peakMb` (the highest since the last hour line, kept across a restart) |
+| Self | each minute | `self`: `rssMb`, `heapMb`, `externalMb` and `arrayBuffersMb` (memory outside the heap), `cpuPct` (that minute), `avgPct` (since start), `hourPct` (the last hour), `peakMb` (the highest since the last hour line, kept across a restart) |
 | Disk hour | each hour | `diskHour`: `freePct` (now), `minPct` (lowest in the hour), `lowSec` (seconds under the low mark), `lowMarkPct` |
 
 An error's class is `<place>:<kind>`. The place is one of `fast-loop`, `slow-loop`, `verdict`, `guard-fseventsd`,
@@ -35,7 +35,8 @@ with the field lists on this page and checks every event against them.
 
 The engine sends one JSON `POST` over HTTPS to PostHog Cloud (US), `https://us.i.posthog.com/batch/`, at most once a
 minute and only when it has an event: `{api_key, batch}`, each entry `{event, distinct_id, timestamp, properties}`.
-A send that fails is dropped and never tried again.
+A send that fails is dropped and never tried again. Each send is one run of the system's `/usr/bin/curl`, with the
+JSON on its standard input, so the engine never loads node's own HTTP and TLS code.
 
 #### Properties on every event
 

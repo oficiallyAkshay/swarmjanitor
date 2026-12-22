@@ -10,10 +10,10 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { chmod, lstat, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { getSystemErrorMap, promisify } from "node:util";
 
 const execFileP = promisify(execFile);
 
@@ -26,6 +26,7 @@ export const LSOF_BIN = "/usr/sbin/lsof";
 export const PS_BIN = "/bin/ps";
 export const TOP_BIN = "/usr/bin/top";
 const DU_BIN = "/usr/bin/du";
+const RM_BIN = "/bin/rm";
 const NICE_BIN = "/usr/bin/nice";
 const RENICE_BIN = "/usr/bin/renice";
 const TASKPOLICY_BIN = "/usr/sbin/taskpolicy";
@@ -113,19 +114,36 @@ export function findGo({ existsSyncImpl = existsSync } = {}) {
 /** The folder `npm install --global --prefix <prefix>` puts packages in. */
 export const globalModulesDir = (prefix) => join(prefix, "lib", "node_modules");
 
+// The system's error codes by the words the system gives them, in lower case ("permission denied": EACCES).
+const CODE_OF = new Map([...getSystemErrorMap().values()].map(([code, words]) => [words, code]));
+
+/**
+ * Deletes `path` and everything in it with `rm -rf`, in a process of its own: node's own delete of a tree of 30,000
+ * files left the engine 36 to 55 MB of resident memory outside its heap, and one walk that removed a worktree took it
+ * over its memory mark. A failure carries the code of rm's first complaint (EACCES, EPERM, ENOTEMPTY).
+ */
+async function rmTree(path, { execImpl = execFileP } = {}) {
+	try {
+		await execImpl(RM_BIN, ["-rf", "--", path]);
+	} catch (e) {
+		const said = String(e?.stderr ?? "").split("\n")[0];
+		throw Object.assign(new Error(said || String(e?.message ?? e)), { code: CODE_OF.get(said.slice(said.lastIndexOf(": ") + 2).toLowerCase()) ?? e?.code });
+	}
+}
+
 /**
  * Delete one folder and everything in it. Some tools leave their own folders read-only (the Go module cache keeps
  * every folder at 0555), so a plain delete fails with EACCES on the first file inside. Then every folder in the tree
  * that this user owns gets its owner's read, write and search bits back, and the delete runs once more. A folder the
  * user does not own, or the parent of `path`, is never changed: its EACCES still reaches the caller.
  */
-export async function removeTree(path, { remove = rm, uid = process.getuid?.() } = {}) {
+export async function removeTree(path, { remove = rmTree, uid = process.getuid?.() } = {}) {
 	try {
-		await remove(path, { recursive: true, force: false });
+		await remove(path);
 	} catch (e) {
 		if (e?.code !== "EACCES") throw e;
 		await ownFoldersWritable(path, uid);
-		await remove(path, { recursive: true, force: false });
+		await remove(path);
 	}
 }
 

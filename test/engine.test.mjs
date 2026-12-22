@@ -443,10 +443,10 @@ test("self-cap: memory over 150 MB stops the engine once, so launchd starts it a
 test("self-sampler: the engine's own resident memory, heap and CPU since the last call", () => {
 	let cpu = { user: 0, system: 0 };
 	let t = 0;
-	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576 }), cpuUsage: () => cpu, now: () => t });
+	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576, external: 3.21 * 1048576, arrayBuffers: 0.52 * 1048576 }), cpuUsage: () => cpu, now: () => t });
 	cpu = { user: 300_000, system: 300_000 };
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, cpuPct: 1, avgPct: 1, hourPct: 1 });
+	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, avgPct: 1, hourPct: 1 });
 	const live = selfSampler()();
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
 });
@@ -458,7 +458,7 @@ test("self-average: the self line gives the CPU average since the start and over
 	// A walk: 30 s of CPU in the first minute, then 0.3 s a minute for 89 minutes.
 	us = 30e6;
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, cpuPct: 50, avgPct: 50, hourPct: 50 });
+	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, avgPct: 50, hourPct: 50 });
 	let line;
 	for (let m = 2; m <= 90; m++) {
 		us += 0.3e6;

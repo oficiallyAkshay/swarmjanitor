@@ -68,8 +68,13 @@ const MB = 1048576;
  * dev Mac with 92,000 candidates a walk peaked at 160 to 180 MB without it and at 130 to 140 MB with it, for about
  * 0.5 s more CPU a walk. `--expose-gc` lets the engine's watch also collect the garbage a walk leaves once the heap
  * has grown 20 MB past its last collection (selfWatch), and pack the heap after each walk (packHeap).
+ * `--no-opt --no-maglev` turn off node's two optimizing compilers, so the engine's code runs as baseline code. Each
+ * compile takes its working memory outside the heap and frees it, and the system's allocator keeps those pages
+ * resident: on a dev Mac with 51,700 candidates the allocator held 28 MB after two walks for 5 MB in use. Without the
+ * two compilers the engine's memory between walks was 82 MB in place of 96, and its peak 93 MB in place of 111, over
+ * three walks, for the same CPU time (35 s) and walks of the same length.
  */
-export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20", "--optimize-for-size", "--expose-gc"];
+export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1", "--heap-growing-percent=20", "--optimize-for-size", "--expose-gc", "--no-opt", "--no-maglev"];
 
 /**
  * Collects the heap and packs what is left into whole pages (node's gc with `--expose-gc`, its last-resort kind);
@@ -127,8 +132,10 @@ export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
 }
 
 /**
- * The engine's own reading since the last call: resident memory and heap in MB, and its CPU in percent of one core
- * (`process.memoryUsage()`, `process.cpuUsage()`), no program. `avgPct` is its CPU over all the time since the sampler
+ * The engine's own reading since the last call: resident memory and heap in MB, the memory outside the heap that node
+ * knows of (`externalMb`: what its C++ objects hold, the buffers among them; `arrayBuffersMb`: the buffers alone), and
+ * its CPU in percent of one core (`process.memoryUsage()`, `process.cpuUsage()`), no program. Resident memory over the
+ * heap and `externalMb` is the allocator's and the program's own: pages freed but not given back, and code read in. `avgPct` is its CPU over all the time since the sampler
  * began (the engine's start), and `hourPct` over the last hour (since the start, in the first hour): one minute's
  * `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
  */
@@ -141,7 +148,7 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 	const start = { at: lastAt, us: lastUs };
 	const hour = [start];
 	return () => {
-		const { rss, heapUsed } = memoryUsage();
+		const { rss, heapUsed, external = 0, arrayBuffers = 0 } = memoryUsage();
 		const us = usOf(cpuUsage());
 		const t = now();
 		const cpuPct = pct(us - lastUs, t - lastAt, 10);
@@ -151,7 +158,8 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		while (hour.length > 2 && t - hour[1].at >= hourMs) hour.shift();
 		const avgPct = pct(us - start.us, t - start.at, 100);
 		const hourPct = pct(us - hour[0].us, t - hour[0].at, 100);
-		return { rssMb: Math.round(rss / MB), heapMb: Math.round((heapUsed / MB) * 10) / 10, cpuPct, avgPct, hourPct };
+		const mb = (bytes) => Math.round((bytes / MB) * 10) / 10;
+		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, avgPct, hourPct };
 	};
 }
 
