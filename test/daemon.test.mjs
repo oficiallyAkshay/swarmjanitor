@@ -551,3 +551,24 @@ test("canary-new-code: an engine on a commit not yet self-tested runs the canary
 		else process.env.SWARMJANITOR_PROBE = saved;
 	}
 });
+
+test("code-moved: the engine names its commit at start, and stops with code 75 once its code folder is at another commit", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "code-moved-"));
+	const lines = [];
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	let head = "aaa1";
+	try {
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), marks: { ...MARKS, codeEveryMs: 100 }, log: (o) => lines.push(o), guards, codeCommit: () => head, updateJob: async () => ({ changed: false }) });
+		await waitFor(() => lines.some((o) => o.start));
+		assert.equal(lines.find((o) => o.start).commit, "aaa1");
+		head = "bbb2";
+		assert.equal(await running, OVER_CODE);
+	} finally {
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	assert.ok(lines.some((o) => o.stop === "code moved from aaa1 to bbb2"), JSON.stringify(lines));
+	assert.equal(existsSync(join(dir, "engine.pid")), false);
+});

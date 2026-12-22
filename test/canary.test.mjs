@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -136,14 +136,15 @@ test("canary-retest-clears: on new code the self-test plants at once, even while
 	assert.equal(s.canary.tick(), false);
 });
 
-test("canary-retest-lost: a canary lost in the self-test on new code keeps the halt", async () => {
-	const s = setup({ retest: true });
+test("canary-retest-lost: a canary lost in the self-test on new code keeps the halt, and the halt names that code", async () => {
+	const s = setup({ retest: true, commit: "bbb2" });
 	writeFileSync(haltFile(s.dir), "earlier\n");
 	assert.equal(s.canary.tick(), true);
 	const { goes } = await slowPass({ finders: [s.canary.finder], cache: s.cache, openFiles: async () => [] });
 	await s.canary.afterRun(goes);
 	assert.deepEqual(canaryLines(s.lines), [{ planted: 3, survived: 2, lost: ["in-use"] }]);
 	assert.equal(isHalted(s.dir), true);
+	assert.match(readFileSync(haltFile(s.dir), "utf8"), / on bbb2 Canary lost: in-use\./);
 	assert.equal(s.alerts.length, 1);
 	// Still halted, and no retest left: no plant until a person runs resume.
 	s.later(CANARY_EVERY_MS);

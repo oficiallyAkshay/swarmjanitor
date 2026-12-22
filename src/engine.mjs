@@ -30,6 +30,7 @@ export const MARKS = {
 	verdictEveryMs: 10_000,
 	slowEveryMs: 15 * 60_000,
 	selfEveryMs: 60_000,
+	codeEveryMs: 60_000,
 	selfMaxMb: 150,
 	selfHourMs: 60 * 60_000,
 	selfMaxPct: 1,

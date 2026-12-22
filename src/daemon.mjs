@@ -25,6 +25,8 @@
  * date (setup.mjs `refreshUpdateJob`), so an install set up with an older job checks for a new main every 5 minutes.
  * Beside its lock it writes the code it started from (`engine.json`, `{ pid, code }`): the update job restarts the
  * engine whenever the installed copy differs, also when another program pulled the copy.
+ * Each minute it reads the commit of its code folder again; once the folder is at another commit (another program pulled
+ * it before the update job ran) it stops with code 75 and launchd starts it on the new code.
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
  * canary before its hour and walks for no low disk within 15 minutes of the last walk.
  *
@@ -246,7 +248,7 @@ export function runningCommit(root = fileURLToPath(new URL("..", import.meta.url
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
@@ -257,7 +259,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const walkRoots = heldRoots(roots, cache);
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
-	canary ??= createCanary({ dir, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested });
+	canary ??= createCanary({ dir, commit: tested, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -409,6 +411,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
 	checkTickets();
+	let codeAt = Date.now();
 	const self = selfWatch({ marks, log, commit, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	self.tick();
 	if (!stopped)
@@ -416,6 +419,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!holdsLock(dir)) return stop(1, "lock lost");
 			self.tick();
 			if (stopped) return;
+			if (commit && Date.now() - codeAt >= (marks.codeEveryMs ?? MARKS.codeEveryMs)) {
+				codeAt = Date.now();
+				const now = codeCommit();
+				if (now && now !== commit) return stop(OVER_CODE, `code moved from ${commit} to ${now}`);
+			}
 			engine.tick();
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
 			memSpells.update(engine.state.reading?.pressure ?? null);

@@ -7,7 +7,8 @@
  * the items that go. One canary line goes to the log, `{ canary: { planted, survived, lost } }`, and the canaries are
  * removed.
  *
- * A lost canary is a real failure: it shows a notification and writes `halt` in the settings folder. While that file
+ * A lost canary is a real failure: it shows a notification and writes `halt` in the settings folder, naming the code
+ * it ran on (`commit`: the engine's commit, or its version for a package install). While that file
  * is there the slow loop removes nothing and no canary is planted, across restarts, until a person looks and runs
  * `swarmjanitor resume`, or until the engine starts on new code (`retest`): then the self-test runs at once, halted or
  * not, and when every canary survives on that code the halt is lifted and the canary line names it (`cleared`, the
@@ -45,7 +46,7 @@ function saved(path) {
  * `afterRun(goes)` checks, logs, alerts and cleans up after a pass. `stop()` removes what is planted. With `retest` (the
  * engine runs new code) the first tick plants at once, halted or not, and a clean run of that plant lifts the halt.
  */
-export function createCanary({ dir, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false }) {
+export function createCanary({ dir, commit = null, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false }) {
 	const root = join(dir, "canary");
 	let last = lastAt;
 	let held = null;
@@ -122,7 +123,7 @@ export function createCanary({ dir, now = Date.now, log = () => {}, notify = pla
 			cleanup();
 			if (!lost.length) return;
 			const body = `Canary lost: ${lost.join(", ")}. Removals are stopped until you look and run swarmjanitor resume.`;
-			writeFileSync(haltFile(dir), `${new Date(now()).toISOString()} ${body}\n`);
+			writeFileSync(haltFile(dir), `${new Date(now()).toISOString()}${commit ? ` on ${commit}` : ""} ${body}\n`);
 			await notify({ title: "Swarm Janitor", body });
 		},
 		stop: cleanup,

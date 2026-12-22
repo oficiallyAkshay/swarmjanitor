@@ -33,6 +33,8 @@ Each prints one line per change and changes nothing on a second run.
 
 `swarmjanitor run` is the one background process; launchd starts it at login and again whenever it dies
 (`io.github.swarmjanitor.engine`). A second start finds the lock (`~/.swarmjanitor/engine.pid`) held and exits.
+Each minute it reads the commit of its code folder again; once the folder is at another commit, however it got there,
+the engine exits with code 75 and launchd starts it on the new code.
 
 - **Watch, every second:** memory pressure, CPU and free disk, by system calls. No program starts.
 - **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
