@@ -7,7 +7,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -72,7 +72,10 @@ test("one-judge: each question keeps a folder, in order, with its reason", async
 		assert.deepEqual(await ask("f", link, look()), { keep: "not a plain directory", question: 6 });
 		// 7 Not idle past its mark: the rule's own, or the backstop when no owner is known.
 		assert.deepEqual(await ask("busy", path, look()), { keep: "used within the last hour", question: 7 });
-		assert.deepEqual(await ask("f", path, look("not mine")), { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
+		// The backstop keep also names when it can lift (one-judge-lifts-at).
+		const { liftsAt, ...backstop } = await ask("f", path, look("not mine"));
+		assert.deepEqual(backstop, { keep: "no owner is known, and it changed since the last restart and within the idle days", question: 7 });
+		assert.ok(liftsAt > Date.now());
 	} finally {
 		useRules(null);
 	}
@@ -210,4 +213,27 @@ test("one-judge: the backstop roots are the temp folder, the scratch folder and 
 	const home = mkdtempSync(join(tmpdir(), "home-"));
 	for (const p of ["worktrees/a/.git", "worktrees/b/.git", "repos/lone/.git", "repos/notes"]) mkdirSync(join(home, p), { recursive: true });
 	assert.deepEqual(await backstopRoots(home), [tmpdir(), platform.scratchRoot(), join(home, "worktrees")]);
+});
+
+test("one-judge-flags-last: the file flags are read only for a folder about to go, after the idle question", { skip: process.platform !== "darwin" }, async () => {
+	withRules(folderRule("busy", { idle: () => "used within the last hour" }), folderRule("f"));
+	const path = folder();
+	execFileSync("/usr/bin/chflags", ["uchg", join(path, "file")]);
+	try {
+		// Kept for being busy: its flags are never read (one find(1) a folder was most of a walk's time).
+		assert.deepEqual(await ask("busy", path, look()), { keep: "used within the last hour", question: 7 });
+		// About to go: the flags still keep it.
+		assert.deepEqual(await ask("f", path, look()), { keep: "the system protects it from removal", question: 6 });
+	} finally {
+		execFileSync("/usr/bin/chflags", ["nouchg", join(path, "file")]);
+	}
+});
+
+test("one-judge-lifts-at: the backstop keep names when it can lift, its change plus the idle days", async () => {
+	withRules(folderRule("f"));
+	const path = folder();
+	const v = await ask("f", path, look("not mine"));
+	assert.equal(v.question, 7);
+	const at = Math.max(...[path, join(path, "file")].map((p) => { const st = statSync(p); return Math.max(st.mtimeMs, st.ctimeMs); }));
+	assert.ok(v.liftsAt >= at + 7 * DAY - 1 && v.liftsAt <= at + 7 * DAY + 1, String(v.liftsAt - at));
 });

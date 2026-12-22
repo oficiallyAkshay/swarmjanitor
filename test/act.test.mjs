@@ -152,7 +152,7 @@ test("act-verdict-check: the fresh check may give the judge's whole verdict: a k
 test("act-hold: pause, slow, lower and resume reach the process only while its id is the one judged", async () => {
 	const rows = [{ pid: 4242, startKey: "1000" }];
 	const calls = [];
-	const deps = { processes: async () => rows, kill: (p, s) => calls.push(`${s} ${p}`), priority: async (p, how) => calls.push(`${how} ${p}`) };
+	const deps = { processes: async () => rows, kill: (p, s) => calls.push(`${s} ${p}`), priority: async (p, how) => calls.push(`${how} ${p}`), alive: () => true };
 	for (const how of ["pause", "slow", "lower"]) assert.deepEqual(await holdProcess({ pid: 4242, startKey: "1000" }, how, deps), { held: true });
 	assert.deepEqual(await holdProcess({ pid: 4242, startKey: "1000", was: ["pause", "slow"] }, "resume", deps), { held: true });
 	assert.deepEqual(calls, ["SIGSTOP 4242", "background 4242", "lowest 4242", "SIGCONT 4242", "normal 4242"]);
@@ -160,6 +160,12 @@ test("act-hold: pause, slow, lower and resume reach the process only while its i
 	const r = await holdProcess({ pid: 4242, startKey: "999" }, "pause", deps);
 	assert.equal(r.held, false);
 	assert.equal(calls.length, 5);
+});
+
+test("act-hold-exited: a process that has exited is refused without reading the process list", async () => {
+	let lists = 0;
+	const r = await holdProcess({ pid: 4242, startKey: "1000" }, "slow", { processes: async () => (lists++, [{ pid: 4242, startKey: "1000" }]), priority: async () => assert.fail("no call"), alive: () => false });
+	assert.deepEqual([r, lists], [{ held: false, why: "its id now belongs to another process, or it is gone" }, 0]);
 });
 
 test("act-hold-real: a real process is paused, then resumed, by the engine's act", async () => {
@@ -197,10 +203,12 @@ test("act-hold-gone: a process that exits between the list read and the call is 
 	const stale = [proc];
 	child.kill("SIGKILL");
 	await new Promise((r) => child.once("exit", r));
-	for (const how of ["slow", "lower", "pause"]) assert.deepEqual(await holdProcess(proc, how, { processes: async () => stale }), { held: false, why: "it is gone" }, how);
-	assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => stale }), { held: false, why: "it is gone" });
+	// It still reads as alive when the check before the list ran: the call is what finds it gone.
+	const alive = () => true;
+	for (const how of ["slow", "lower", "pause"]) assert.deepEqual(await holdProcess(proc, how, { processes: async () => stale, alive }), { held: false, why: "it is gone" }, how);
+	assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => stale, alive }), { held: false, why: "it is gone" });
 	// Any other failure of the call still throws.
-	const failing = { processes: async () => stale, priority: async () => Promise.reject(Object.assign(new Error("Command failed"), { code: 1 })) };
+	const failing = { processes: async () => stale, alive, priority: async () => Promise.reject(Object.assign(new Error("Command failed"), { code: 1 })) };
 	await assert.rejects(holdProcess(proc, "slow", failing), /Command failed/);
 });
 

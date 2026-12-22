@@ -85,7 +85,7 @@ export async function judge(kind, item) {
 			name = check.name || `${kind} check ${i + 1}`;
 			question = check.question;
 			const v = await check(it);
-			if (typeof v === "string") return owned(it, check.question ? { keep: v, question: check.question } : { keep: v });
+			if (typeof v === "string") return owned(it, { keep: v, ...(check.question ? { question: check.question } : {}), ...(it.memo.liftsAt ? { liftsAt: it.memo.liftsAt } : {}) });
 			if (v) return owned(it, counted(kind, it, { ...it.found, ...v }));
 		}
 		return owned(it, counted(kind, it, { ...it.found, remove: true }));
@@ -219,31 +219,39 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** What an item nothing proves or attributes must have been unchanged since: the later of the last restart and `idleDays` days ago. */
 const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS);
 
-/** True when the folder `path` itself changed after `since` (ms); nothing inside it is read. */
+/** The time (ms) the folder `path` itself last changed when that is after `since`, else null; nothing inside it is read. */
 function changedAtTop(path, since) {
 	try {
 		const st = lstatSync(path);
-		return st.isDirectory() && Math.max(st.mtimeMs, st.ctimeMs) > since;
+		const at = Math.max(st.mtimeMs, st.ctimeMs);
+		return st.isDirectory() && at > since ? at : null;
 	} catch {
-		return false;
+		return null;
 	}
 }
 
-/** True when `path` or anything inside it but `skip` changed after `since` (ms), or could not be read. No link is followed. */
-function changedSince(path, since, skip) {
+/**
+ * The time (ms) of the first change after `since` found in `path` or anything inside it but `skip`, Infinity when it
+ * could not be read, or null when nothing changed after `since`. No link is followed.
+ */
+export function changeAfter(path, since, skip) {
 	try {
 		const stack = [path];
 		while (stack.length) {
 			const cur = stack.pop();
 			const st = lstatSync(cur);
-			if (Math.max(st.mtimeMs, st.ctimeMs) > since) return true;
+			const at = Math.max(st.mtimeMs, st.ctimeMs);
+			if (at > since) return at;
 			if (st.isDirectory()) for (const name of readdirSync(cur)) if (join(cur, name) !== skip) stack.push(join(cur, name));
 		}
-		return false;
+		return null;
 	} catch {
-		return true;
+		return Number.POSITIVE_INFINITY;
 	}
 }
+
+/** True when `path` or anything inside it but `skip` changed after `since` (ms), or could not be read. No link is followed. */
+const changedSince = (path, since, skip) => changeAfter(path, since, skip) !== null;
 
 /**
  * True when the worktree at `path` had no change after `since`: none of its
@@ -560,6 +568,8 @@ const NO_REMOVE_FLAGS = "+uchg,schg,uappnd,sappnd,sunlnk";
 const findFlagged = (part) =>
 	process.platform === "darwin" ? execFileSync("/usr/bin/find", [...part, "-flags", NO_REMOVE_FLAGS, "-print0", "-prune"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }) : "";
 
+const SYSTEM_PROTECTS = "the system protects it from removal";
+
 /**
  * systemProtected() for many entries with one find for each chunk of them:
  * a Map from each entry checked to its answer. A chunk find could not read in
@@ -594,7 +604,8 @@ export const systemProtected = (path) => systemProtectedMany([path]).get(path) =
  * `{ isDir, checkouts, bares, bytes }`, the folders inside it that hold a `.git`,
  * those that are bare repositories and the space it takes. No link is followed;
  * a folder that cannot be read throws. `flags` holds answers of
- * systemProtectedMany() read just before; an entry it lacks is asked alone.
+ * systemProtectedMany() read just before; an entry it lacks is asked alone;
+ * `false` reads no flags (the judge asks them last, only for a folder about to go).
  */
 export function inspect(path, cutoff, uid, flags) {
 	const top = lstatSync(path);
@@ -627,7 +638,7 @@ export function inspect(path, cutoff, uid, flags) {
 		}
 	}
 	// One look at the whole tree, only for an entry that may go: a flag that forbids rm keeps it.
-	if (flags?.get(path) ?? systemProtected(path)) return { keep: "the system protects it from removal" };
+	if (flags !== false && (flags?.get(path) ?? systemProtected(path))) return { keep: SYSTEM_PROTECTS };
 	return { isDir: top.isDirectory(), checkouts, bares, bytes };
 }
 
@@ -950,7 +961,14 @@ function questions(kind, { rule, marks }) {
 		}),
 		// Most of a walk is folders no owner knows that changed lately: the folder's own times say so in one stat, before
 		// the open-file, process and git questions that would only keep it too.
-		ask(7, "changed lately", (it) => (folder && it.memo.owner === "unknown" && changedAtTop(it.path, backstopOf(it)) ? BACKSTOP_KEEP : null)),
+		ask(7, "changed lately", (it) => {
+			if (!folder || it.memo.owner !== "unknown") return null;
+			const at = changedAtTop(it.path, backstopOf(it));
+			if (at === null) return null;
+			// It cannot lift before that change is the idle days old (or the Mac restarts): the slow loop holds it until then.
+			it.memo.liftsAt = at + (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS;
+			return BACKSTOP_KEEP;
+		}),
 		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
 		ask(4, "unsaved work", (it) => (folder ? workSaved(it) : null)),
 		ask(5, "protected", (it) => {
@@ -961,7 +979,8 @@ function questions(kind, { rule, marks }) {
 		}),
 		ask(6, "safe to touch", (it) => {
 			const uid = it.uid ?? platform.userId();
-			if (folder) return plainDir(it) ?? inspect(it.path, Number.POSITIVE_INFINITY, uid).keep ?? null;
+			// The file flags cost one find(1) of the whole tree: they are read last, below, only for a folder about to go.
+			if (folder) return plainDir(it) ?? inspect(it.path, Number.POSITIVE_INFINITY, uid, false).keep ?? null;
 			if (!(it.pid > 1)) return "a system process";
 			if (it.uid === undefined) return "its user cannot be read";
 			return it.uid === platform.userId() ? null : "a process of another user";
@@ -978,10 +997,15 @@ function questions(kind, { rule, marks }) {
 		ask(7, "idle", (it) => {
 			const own = rule.idle(it, marks);
 			if (own) return own;
-			if (folder && it.memo.owner === "unknown" && changedSince(it.path, backstopOf(it))) return BACKSTOP_KEEP;
-			return null;
+			if (!folder || it.memo.owner !== "unknown") return null;
+			const at = changeAfter(it.path, backstopOf(it));
+			if (at === null) return null;
+			// It cannot lift before that change is the idle days old (or the Mac restarts): the slow loop holds it until then.
+			if (Number.isFinite(at)) it.memo.liftsAt = at + (it.idleDays ?? DEFAULT_IDLE_DAYS) * DAY_MS;
+			return BACKSTOP_KEEP;
 		}),
 		ask(8, "rebuildable", (it) => (it.memo.owner !== "over" && rule.rebuildable && !it.look[pressureKey] ? `it can be rebuilt, and ${noPressure}` : null)),
+		ask(6, "system flags", (it) => (folder && systemProtected(it.path) ? SYSTEM_PROTECTS : null)),
 		(it) => {
 			// Waste goes on every run; a thing kept only for being rebuildable goes under pressure alone.
 			const waste = it.memo.owner === "over" || !rule.rebuildable;

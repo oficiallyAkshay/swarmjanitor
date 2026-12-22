@@ -41,15 +41,19 @@ the engine exits with code 75 and launchd starts it on the new code.
   Its verdict, `hot` while memory pressure is at warn or critical or CPU stays over 80 percent for 1 minute, else `cool`,
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
-- **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends; a
-  session that ends while a walk runs joins that walk. High CPU never starts it. Open files are read only for
+- **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends (at
+  most once in 10 minutes: a session that ends sooner after a walk began waits for those 10 minutes); a session that
+  ends while a walk runs joins that walk. High CPU never starts it. Open files are read only for
   candidates, and once more at the end of the walk for what may go, so a folder whose file was opened during the walk
   is kept; a kept verdict holds until its item changes. A keep that only says something could not be read is never
   cached, except one that only the walk's look decides (no session records, no process list): it is the same for
   every folder while that lasts, so it is cached with the look's print and the rule that asked, and reused, without
   reading the folder, until either changes. A keep for a recent change is cached the same way for 7.5 to 15 minutes
   (a change only makes a folder newer, so reusing it can only keep a folder longer), then asked again without an
-  open-file list while it still holds; a live owner's keep is never cached. A repeat walk of 75,000 folders so takes seconds, not a minute. A whole
+  open-file list while it still holds; the backstop's keep (no owner is known and it changed lately) is held so until
+  that change is the idle days old, or the Mac restarts. A live owner's keep is never cached. The file flags that
+  forbid removal (one `find` of the folder) are read last, only for a folder about to go. A repeat walk of 90,000
+  folders so takes about 5 seconds of CPU, and the first walk after a start about 85. A whole
   walk leaves in `cache.json` only the kept verdicts of the candidates it saw. When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the

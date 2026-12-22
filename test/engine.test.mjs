@@ -156,13 +156,50 @@ test("engine-one-at-a-time: a session end while the slow loop runs joins that wa
 	assert.deepEqual(runs, ["session-end"]);
 
 	ended = [4];
-	t += 1000;
+	// Past the 10-minute gap since that walk began, so this session end starts a walk.
+	t += 10 * 60_000;
 	engine.tick();
 	engine.runSlow("disk-low");
 	engine.runSlow("every-15min");
 	release();
 	await engine.settled();
 	assert.deepEqual(runs, ["session-end", "session-end", "disk-low"]);
+});
+
+test("engine-session-gap: sessions that end within 10 minutes of a walk's start wait for those 10 minutes, then start one walk", async () => {
+	let t = 0;
+	const runs = [];
+	let ended = [];
+	const engine = createEngine({ now: () => t, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	const tick = async (n = 1) => {
+		for (let i = 0; i < n; i++) {
+			t += 1000;
+			engine.tick();
+			await engine.settled();
+		}
+	};
+	ended = [1];
+	await tick();
+	assert.deepEqual(runs, ["session-end"]);
+	// Two more sessions end a minute and two minutes later: no walk yet.
+	await tick(59);
+	ended = [2];
+	await tick(60);
+	ended = [3];
+	await tick(5 * 60);
+	assert.deepEqual(runs, ["session-end"]);
+	// Ten minutes after the first walk began, one walk sees both.
+	await tick(4 * 60);
+	assert.deepEqual(runs, ["session-end", "session-end"]);
+	await tick(4 * 60);
+	assert.deepEqual(runs, ["session-end", "session-end"]);
+	// A walk for another reason sees the sessions that ended before it began: none waits after it.
+	ended = [4];
+	await tick();
+	engine.runSlow("canary");
+	await engine.settled();
+	await tick(15 * 60);
+	assert.deepEqual(runs, ["session-end", "session-end", "canary", "every-15min"]);
 });
 
 test("engine-canary-own-run: a canary asked for while a walk runs gets its own walk after it, under reason canary", async () => {

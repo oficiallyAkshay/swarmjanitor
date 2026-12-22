@@ -18,7 +18,7 @@
 import { lstatSync } from "node:fs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
-import { samePid } from "./proc.mjs";
+import { isAlive, samePid } from "./proc.mjs";
 
 /** How long a process may ignore the stop before it is force-ended. */
 export const STOP_WAIT_MS = 10_000;
@@ -108,7 +108,9 @@ const HOLDS = ["pause", "slow", "lower", "resume"];
  * A resume of a slowed process (`was` holds "slow") also gives it normal priority again. Gives `{ held: true }`, or
  * `{ held: false, why }`, also when it exits before the call reaches it.
  */
-export async function holdProcess({ pid, startKey, was = [] }, how, { processes, kill = (p, s) => process.kill(p, s), priority = platform.setPriority }) {
+export async function holdProcess({ pid, startKey, was = [] }, how, { processes, kill = (p, s) => process.kill(p, s), priority = platform.setPriority, alive = isAlive }) {
+	// Most test-run processes slowed at sight exit within a second: one signal-0 call says so without a process list.
+	if (!alive(pid)) return { held: false, why: "its id now belongs to another process, or it is gone" };
 	const list = await processes();
 	if (!(Array.isArray(list) && samePid(list, pid, startKey))) return { held: false, why: "its id now belongs to another process, or it is gone" };
 	if (!HOLDS.includes(how)) throw new Error(`no act ${how}`);

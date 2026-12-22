@@ -73,7 +73,8 @@ export const AGING_MS = 15 * 60_000;
  * When a keep for a recent change, found at `now`, is next asked: a change only makes an item newer, so the keep holds
  * until time moves the judge's backstop past the change, which takes the idle days or a restart. Reused a while, it can
  * only keep an item a little longer, never remove one. The time is spread over the paths, so the walks after a restart
- * do not all ask again at once.
+ * do not all ask again at once. A keep that names the time it can lift (`liftsAt`: the backstop's, its change plus the
+ * idle days) is held until then instead; a restart of the Mac lifts it sooner, so the walk's look holds the boot time.
  */
 export function agingUntil(path, now) {
 	let h = 0;
@@ -203,9 +204,9 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			let said;
 			if (look !== null && Array.isArray(hit)) {
 				said = await item.check();
-				const { error, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
+				const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 				if (agingKeep(verdict, error)) {
-					verdicts[item.path] = fresh[item.path] = [keeps.add(item.rule, verdict), agingUntil(item.path, now)];
+					verdicts[item.path] = fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
 					onSeen(item, verdict);
 					continue;
 				}
@@ -219,11 +220,11 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 				continue;
 			}
 			if (said === undefined) said = await item.check();
-			const { error, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
+			const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
 			const keep = verdict.keep ?? null;
 			delete verdicts[item.path];
 			if (keep && !error && look !== null && lookKeep(keep)) verdicts[item.path] = fresh[item.path] = keeps.add(item.rule, verdict);
-			else if (look !== null && agingKeep(verdict, error)) verdicts[item.path] = fresh[item.path] = [keeps.add(item.rule, verdict), agingUntil(item.path, now)];
+			else if (look !== null && agingKeep(verdict, error)) verdicts[item.path] = fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
 			else if (keep && !error && !transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) verdicts[item.path] = fresh[item.path] = { print, ...verdict, at: now };
 			if (keep) onSeen(item, verdict);
 			else going.push([item, verdict]);

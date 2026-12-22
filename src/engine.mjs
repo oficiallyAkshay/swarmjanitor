@@ -5,7 +5,9 @@
  *   fast loop (memory and CPU): one process list when memory pressure reaches warn or critical, when CPU stays
  *   over 80 percent for 1 minute, and every 30 seconds.
  *   slow loop (disk): a folder walk as soon as free space falls under the 20 percent low mark, every 15 minutes,
- *   and when a session ends (after its process exits). High CPU never starts it.
+ *   and when a session ends (after its process exits), at most once in 10 minutes: a session that ends sooner after a
+ *   walk began waits for those 10 minutes, so a swarm whose sessions end every minute is not walked every minute.
+ *   High CPU never starts it.
  *
  * The fast loop's verdict is hot while memory pressure is at warn or critical or CPU has stayed hot for 1 minute, else
  * cool; `onVerdict` gets it at the first tick, at each change and every 10 seconds, so a reader can tell a live verdict
@@ -29,6 +31,7 @@ export const MARKS = {
 	procsEveryMs: 30_000,
 	verdictEveryMs: 10_000,
 	slowEveryMs: 15 * 60_000,
+	sessionWalkGapMs: 10 * 60_000,
 	selfEveryMs: 60_000,
 	codeEveryMs: 60_000,
 	selfMaxMb: 150,
@@ -170,6 +173,10 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	let slowAgain = null;
+	// When this engine's last walk began (null: none yet, so the first session end after a start walks at once), and
+	// whether a session ended that no walk since has seen.
+	let walkBeganAt = null;
+	let sessionEnded = false;
 
 	const fast = (reason, reading) => {
 		if (running.fast || stopped()) return;
@@ -196,7 +203,8 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			if (reason === "canary" || !slowAgain) slowAgain = reason;
 			return;
 		}
-		const t0 = now();
+		const t0 = (walkBeganAt = now());
+		sessionEnded = false;
 		running.slow = (async () => {
 			try {
 				log({ loop: "slow", reason, ...(await onSlow({ reason, reading })), ms: now() - t0 });
@@ -230,7 +238,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			else if (t - state.lastProcsAt >= marks.procsEveryMs) fast("every-30s", reading);
 
 			if (diskLow && !state.diskLow) slow("disk-low", reading);
-			else if (endedSessions().length) slow("session-end", reading);
+			else if ((sessionEnded = endedSessions().length > 0 || sessionEnded) && (walkBeganAt === null || t - walkBeganAt >= marks.sessionWalkGapMs)) slow("session-end", reading);
 			else if (t - state.lastSlowAt >= marks.slowEveryMs) slow("every-15min", reading);
 
 			Object.assign(state, { memHot, cpuHot, diskLow });

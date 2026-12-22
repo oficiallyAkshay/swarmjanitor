@@ -244,6 +244,28 @@ test("slow-aging-keep: with a look, a recent change's keep is cached for a while
 	assert.deepEqual(cache.data.verdicts, {});
 });
 
+test("slow-aging-lift: a recent change's keep that names when it can lift is held until then, not asked again every while", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const look = lookPrint({});
+	const now = 1_000_000;
+	const liftsAt = now + 7 * 24 * 60 * 60 * 1000;
+	const recent = { checks: 0 };
+	const keep = (n) => ({ keep: "no owner is known, and it changed lately", question: 7, liftsAt: n });
+	// Two folders that lift at different times share one look keep: the time is held beside it, not in it.
+	const finders = [async () => ["/w/a", "/w/b"].map((path, i) => ({ path, rule: "no-rule-folder", print: () => "p", check: async () => (recent.checks++, keep(liftsAt + i)) }))];
+	const seen = [];
+	await slowPass({ finders, cache, openFiles: async () => [], look, now, onSeen: (i, v) => seen.push(v) });
+	assert.deepEqual(cache.data.verdicts, { "/w/a": [0, liftsAt], "/w/b": [0, liftsAt + 1] });
+	assert.deepEqual(cache.data.keeps.map((k) => k.verdict), [{ keep: "no owner is known, and it changed lately", question: 7 }]);
+	assert.deepEqual(seen[0], { keep: "no owner is known, and it changed lately", question: 7 });
+	// A day later, long past the while of AGING_MS: still kept from the cache, with no check.
+	const later = await slowPass({ finders, cache, openFiles: async () => [], look, now: now + 24 * 60 * 60 * 1000 });
+	assert.deepEqual([later.cached, recent.checks], [2, 2]);
+	// At its time it is asked again.
+	const lifted = await slowPass({ finders, cache, openFiles: async () => [], look, now: liftsAt });
+	assert.deepEqual([lifted.cached, recent.checks], [1, 3]);
+});
+
 const UNREAD = "its owner cannot be read: session records unreadable";
 // An item that counts how often its print is read.
 const printed = (path, state, rule) => ({ path, rule, print: () => (state.prints = (state.prints ?? 0) + 1, state.print), check: async () => (state.checks++, state.keep) });

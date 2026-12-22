@@ -69,7 +69,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -108,6 +108,12 @@ export async function backstopRoots(home = homedir()) {
 
 /** The folder rules as a look keep reads them: each one's name, switch, owner, judge kind and marks. */
 const rulesPrint = (view) => [...(view?.rules?.values() ?? [])].filter((a) => a.rule.subject === "folder").map(({ rule, on, marks }) => [rule.name, on, rule.owner ?? null, rule.judge ?? null, marks ?? null]);
+
+/**
+ * When the Mac started, to 10 minutes: part of a walk's look, since a restart of the Mac lifts every keep for a change
+ * made before it, and the slow loop holds such a keep until the time it can lift (src/slow.mjs).
+ */
+const bootMinute = () => Math.round((Date.now() - uptime() * 1000) / 600_000);
 
 /** How long a walk uses the backstop roots last found before they are looked for again. */
 export const ROOTS_EVERY_MS = 60 * 60_000;
@@ -394,7 +400,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				relieved.left.push(...(done.left ?? []));
 				return true;
 			};
-			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, rulesPrint(registry.current())) });
+			const { goes, stopped: cut, ...counts } = await slowPass({ finders: judging ? [canary.finder, ...finders] : finders, cache, onSeen, onRule, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
 			if (lost) return { ...counts, paused: "canary lost", relief: relieved };
 			cache.data.walkedAt = engine.state.lastSlowAt;
 			cache.save();
