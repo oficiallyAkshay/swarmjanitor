@@ -10,7 +10,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobPlist } from "../src/platform/darwin.mjs";
-import { claudeSettingsPath, hookCommand, keptPath, retire, setup, update } from "../src/setup.mjs";
+import { claudeSettingsPath, hookCommand, keptPath, refreshUpdateJob, retire, setup, update } from "../src/setup.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const NODE = "/opt/made-up/bin/node";
@@ -392,11 +392,30 @@ test("update-follows-main: a copy on a commit main does not hold (a squash-merge
 	assert.equal(state.head, "squashed");
 });
 
-test("update-job: the daily job runs update --auto, every 24 hours, not at load, logged to update.log", () => {
+test("update-job: the update job runs update --auto, every 15 minutes, not at load, logged to update.log", () => {
 	const text = jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir: "/Users/me/.swarmjanitor", update: true });
 	assert.match(text, /<string>io\.github\.swarmjanitor\.update<\/string>/);
 	assert.match(text, /exec "\$0" "\$1" update --auto<\/string>/);
-	assert.match(text, /<key>StartInterval<\/key>\s*<integer>86400<\/integer>/);
+	assert.match(text, /<key>StartInterval<\/key>\s*<integer>900<\/integer>/);
 	assert.doesNotMatch(text, /RunAtLoad|KeepAlive/);
 	assert.match(text, /\/Users\/me\/\.swarmjanitor\/update\.log/);
+});
+
+test("update-job-refresh: an engine start rewrites an older update job with the node and script it names, once; no job, nothing", async () => {
+	const home = newHome();
+	const dir = join(home, ".swarmjanitor");
+	const calls = [];
+	const launchctl = (args) => calls.push(args.slice(0, 1).join(" "));
+	assert.deepEqual(await refreshUpdateJob({ home, dir, launchctl, uid: 501 }), { changed: false });
+	assert.deepEqual(calls, []);
+	const file = join(home, "Library", "LaunchAgents", "io.github.swarmjanitor.update.plist");
+	mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+	// The job an older setup wrote: checked once a day.
+	writeFileSync(file, jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir, update: true }).replace("<integer>900</integer>", "<integer>86400</integer>"));
+	assert.deepEqual(await refreshUpdateJob({ home, dir, launchctl, uid: 501 }), { changed: true });
+	assert.equal(readFileSync(file, "utf8"), jobPlist({ nodePath: NODE, scriptPath: SCRIPT, dir, update: true }));
+	assert.deepEqual(calls, ["bootout", "bootstrap"]);
+	calls.length = 0;
+	assert.deepEqual(await refreshUpdateJob({ home, dir, launchctl, uid: 501 }), { changed: false });
+	assert.deepEqual(calls, []);
 });

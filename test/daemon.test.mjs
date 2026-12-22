@@ -512,3 +512,38 @@ test("held-roots: a walk waits for the backstop roots only when none are held; a
 	assert.deepEqual(await roots(), ["/r/two"]);
 	assert.equal(finds, 2);
 });
+
+test("canary-new-code: an engine on a commit not yet self-tested runs the canary at once, a clean run lifts the halt, and the start line names the commit", async () => {
+	const saved = process.env.SWARMJANITOR_PROBE;
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const dir = mkdtempSync(join(tmpdir(), "canary-new-code-"));
+	// The halt a lost canary left on the old code, and a plant inside the hour: only new code plants now.
+	writeFileSync(haltFile(dir), "old code Canary lost: in-use.\n");
+	const cache = openCache(dir);
+	cache.data.canaryAt = Date.now();
+	cache.save();
+	const run = async (commit, done) => {
+		const lines = [];
+		process.env.SWARMJANITOR_PROBE = join(dir, "none");
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards, commit });
+		try {
+			await waitFor(() => done(lines));
+		} finally {
+			process.emit("SIGTERM");
+			await running;
+		}
+		return lines;
+	};
+	try {
+		const lines = await run("c0ffee1", (l) => l.some((o) => o.canary));
+		assert.equal(lines.find((o) => o.start).commit, "c0ffee1");
+		assert.deepEqual(lines.find((o) => o.canary).canary, { planted: 3, survived: 3, lost: [], cleared: "old code Canary lost: in-use." });
+		assert.equal(isHalted(dir), false);
+		// The same commit again: tested already, so nothing is planted inside the hour.
+		const again = await run("c0ffee1", (l) => l.some((o) => o.loop === "fast"));
+		assert.deepEqual(again.filter((o) => o.canary || o.loop === "slow"), []);
+	} finally {
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+});

@@ -19,6 +19,10 @@
  * counts sent to PostHog when metrics are on (metrics.mjs, docs/telemetry.md).
  * Each hour the canary self-test (canary.mjs) plants its canaries and runs the slow loop at once; after the run it
  * logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
+ * The engine names the commit it runs in its start and self lines. A start on a commit the canary has not yet tested
+ * (an update, kept in the cache as `testedOn`) runs the self-test at once, halted or not; when every canary survives on
+ * the new code the halt is lifted and the canary line says so. At start it also brings the update job's file up to
+ * date (setup.mjs `refreshUpdateJob`), so an install set up with an older job checks for a new main every 15 minutes.
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
  * canary before its hour and walks for no low disk within 15 minutes of the last walk.
  *
@@ -59,10 +63,10 @@
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openCache } from "./cache.mjs";
@@ -71,6 +75,7 @@ import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
+import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
@@ -226,11 +231,20 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
 	return ended;
 }
 
+/** The commit of the checkout at `root` the engine runs, or null when it is no git checkout (a package install). */
+export function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
+	try {
+		return execFileSync("git", ["--no-optional-locks", "-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, commit = runningCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
@@ -239,7 +253,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	guards ??= createGuards({ dir, log });
 	const cache = openCache(dir);
 	const walkRoots = heldRoots(roots, cache);
-	canary ??= createCanary({ dir, log, notify, lastAt: cache.data.canaryAt });
+	// The code the canary must test: the commit, or the package version when this is no checkout.
+	const tested = commit ?? VERSION;
+	canary ??= createCanary({ dir, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -324,7 +340,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
 			// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
 			const judging = canary.planted().length > 0;
-			if (canary.halted()) return { paused: "canary lost; run swarmjanitor resume" };
+			// A halt pauses the walk, but for the self-test on new code, which may lift it.
+			if (canary.halted() && !judging) return { paused: "canary lost; run swarmjanitor resume" };
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
 			const seen = await look({ processes: listProcesses, dir, cache, settings, log });
@@ -354,7 +371,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (cut) return { ...counts, stopped: true };
 			report.sawSlow(held);
 			writeStatus(dir, status.rows());
-			if (judging) await canary.afterRun(goes);
+			if (judging) {
+				await canary.afterRun(goes);
+				cache.data.testedOn = tested;
+				cache.save();
+			}
 			const byRule = {};
 			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
 			// A lost canary halts every removal: nothing goes through relief.
@@ -379,9 +400,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
 	const disk = diskMeter({ marks });
 	await hour();
-	log({ start: process.pid, probe: probe?.pid ?? null, node: process.execArgv });
+	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv });
+	updateJob({ home: dirname(dir), dir })
+		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
+		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
 	checkTickets();
-	const self = selfWatch({ marks, log, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	const self = selfWatch({ marks, log, commit, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {

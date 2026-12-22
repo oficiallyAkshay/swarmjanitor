@@ -9,11 +9,13 @@
  *
  * A lost canary is a real failure: it shows a notification and writes `halt` in the settings folder. While that file
  * is there the slow loop removes nothing and no canary is planted, across restarts, until a person looks and runs
- * `swarmjanitor resume`.
+ * `swarmjanitor resume`, or until the engine starts on new code (`retest`): then the self-test runs at once, halted or
+ * not, and when every canary survives on that code the halt is lifted and the canary line names it (`cleared`, the
+ * halt's text). A canary lost in that run keeps the halt.
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { platform } from "./platform/index.mjs";
 import { isAlive } from "./proc.mjs";
@@ -40,12 +42,14 @@ function saved(path) {
 /**
  * The canary part. `tick()` plants when an hour has passed since the last plant (`lastAt`, kept by the engine across
  * restarts) and none waits for its run, and gives true when it planted (the engine then runs the slow loop). `finder` gives the planted folders to the slow pass.
- * `afterRun(goes)` checks, logs, alerts and cleans up after a pass. `stop()` removes what is planted.
+ * `afterRun(goes)` checks, logs, alerts and cleans up after a pass. `stop()` removes what is planted. With `retest` (the
+ * engine runs new code) the first tick plants at once, halted or not, and a clean run of that plant lifts the halt.
  */
-export function createCanary({ dir, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity }) {
+export function createCanary({ dir, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false }) {
 	const root = join(dir, "canary");
 	let last = lastAt;
 	let held = null;
+	let again = retest;
 
 	const cleanup = () => {
 		if (held) {
@@ -86,10 +90,13 @@ export function createCanary({ dir, now = Date.now, log = () => {}, notify = pla
 		halted: () => isHalted(dir),
 		planted: () => held?.list ?? [],
 		tick() {
-			if (held || isHalted(dir) || now() - last < everyMs) return false;
+			if (held || (!again && (isHalted(dir) || now() - last < everyMs))) return false;
+			const retesting = again;
+			again = false;
 			last = now();
 			try {
 				plant();
+				held.retest = retesting;
 			} catch (e) {
 				log({ canary: { error: String(e?.message ?? e) } });
 				cleanup();
@@ -109,7 +116,9 @@ export function createCanary({ dir, now = Date.now, log = () => {}, notify = pla
 			const going = new Set(goes.map((i) => i.path));
 			const lost = held.list.filter((c) => (c.path ? going.has(c.path) || !existsSync(c.path) : held.child.exitCode !== null || held.child.signalCode !== null || !isAlive(c.pid))).map((c) => c.name);
 			const planted = held.list.length;
-			log({ canary: { planted, survived: planted - lost.length, lost } });
+			const cleared = !lost.length && held.retest && isHalted(dir) ? readFileSync(haltFile(dir), "utf8").trim() : null;
+			if (cleared !== null) resume(dir);
+			log({ canary: { planted, survived: planted - lost.length, lost, ...(cleared !== null && { cleared }) } });
 			cleanup();
 			if (!lost.length) return;
 			const body = `Canary lost: ${lost.join(", ")}. Removals are stopped until you look and run swarmjanitor resume.`;

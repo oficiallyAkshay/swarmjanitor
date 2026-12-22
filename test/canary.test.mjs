@@ -122,3 +122,30 @@ test("canary-remembered: a start within the hour after the last plant plants not
 	assert.equal(s.canary.tick(), true);
 	s.canary.stop();
 });
+
+test("canary-retest-clears: on new code the self-test plants at once, even while halted, and a clean run lifts the halt", async () => {
+	const s = setup({ retest: true, lastAt: -10 * 60_000 });
+	writeFileSync(haltFile(s.dir), "earlier Canary lost: in-use.\n");
+	assert.equal(s.canary.tick(), true, "the retest plants at once, inside the hour and while halted");
+	const { goes } = await slowPass({ finders: [s.canary.finder], cache: s.cache });
+	await s.canary.afterRun(goes);
+	assert.deepEqual(canaryLines(s.lines), [{ planted: 3, survived: 3, lost: [], cleared: "earlier Canary lost: in-use." }]);
+	assert.equal(isHalted(s.dir), false, "the halt is lifted with no hand step");
+	assert.deepEqual(s.alerts, []);
+	// The retest is one run: the next plant waits for its hour again.
+	assert.equal(s.canary.tick(), false);
+});
+
+test("canary-retest-lost: a canary lost in the self-test on new code keeps the halt", async () => {
+	const s = setup({ retest: true });
+	writeFileSync(haltFile(s.dir), "earlier\n");
+	assert.equal(s.canary.tick(), true);
+	const { goes } = await slowPass({ finders: [s.canary.finder], cache: s.cache, openFiles: async () => [] });
+	await s.canary.afterRun(goes);
+	assert.deepEqual(canaryLines(s.lines), [{ planted: 3, survived: 2, lost: ["in-use"] }]);
+	assert.equal(isHalted(s.dir), true);
+	assert.equal(s.alerts.length, 1);
+	// Still halted, and no retest left: no plant until a person runs resume.
+	s.later(CANARY_EVERY_MS);
+	assert.equal(s.canary.tick(), false);
+});

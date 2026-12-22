@@ -112,9 +112,9 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 /**
  * The engine's watch on itself, ticked once a second: reads its resident memory (`rssMb()`, one system call) each
  * tick, logs one self line a minute (`line()` plus the peak since the last line, so a short slow-loop walk shows),
- * and calls `onOver` once when memory goes over `selfMaxMb`.
+ * with the commit the engine runs when `commit` is given, and calls `onOver` once when memory goes over `selfMaxMb`.
  */
-export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {} }) {
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit }) {
 	let lastAt = -Infinity;
 	let peak = 0;
 	let over = false;
@@ -129,7 +129,7 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 			const t = now();
 			if (t - lastAt < marks.selfEveryMs) return;
 			lastAt = t;
-			log({ self: { ...line(), peakMb: peak } });
+			log({ self: { ...line(), peakMb: peak, ...(commit !== undefined && { commit }) } });
 			peak = 0;
 		},
 	};

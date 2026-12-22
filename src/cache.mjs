@@ -4,7 +4,7 @@
  * anything a session said, only offsets into transcripts and names found there. A missing or broken file is an empty cache, and a
  * failed write costs only the time to look again. The engine also keeps here when the last walk (`walkedAt`) and the
  * last canary plant (`canaryAt`) began, so a restart does not run them again early, and the backstop roots a walk
- * reads (`roots`), so a restart does not wait to find them again. A verdict is a kept verdict, or the number of a look
+ * reads (`roots`), so a restart does not wait to find them again, and the code the canary last tested (`testedOn`). A verdict is a kept verdict, or the number of a look
  * keep in `keeps` (src/slow.mjs), so tens of thousands of them stay small.
  */
 

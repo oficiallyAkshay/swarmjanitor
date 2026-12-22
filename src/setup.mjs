@@ -5,7 +5,7 @@
  *
  * setup   copies the old settings into the settings folder (old/virama/config.json, old/trash-panda/settings.json),
  *         carries Virama's scripts into hooks.json and the old metrics choice when this tool has none yet, writes and
- *         loads the io.github.swarmjanitor.* jobs (the engine, the daily update job, the app's login item when the
+ *         loads the io.github.swarmjanitor.* jobs (the engine, the update job every 15 minutes, the app's login item when the
  *         Mac app is installed), adds the session-end hook to Claude's settings and sets `"autoUpdate": true` in
  *         settings.json. On the maintainer's Mac (settings.json holds `errorTickets`) it also loads the hourly
  *         error-ticket job (error-tickets-job.mjs). The old folders keep their files: Virama and Trash Panda run until
@@ -15,7 +15,9 @@
  *         apps and uninstalls the old packages (from npm's global folder and from ~/.local). The old folders and their files stay; so do Virama's root rules in
  *         /etc/sudoers.d (the fseventsd guard uses the same one-command rule).
  * update  (the update job runs it with --auto, which does nothing while `autoUpdate` is not true) moves a git
- *         checkout to the remote's main, or installs the package again, then restarts the engine.
+ *         checkout to the remote's main, or installs the package again, then restarts the engine through launchd. The
+ *         new engine runs the canary self-test at once on the new code (daemon.mjs) and brings an older update job's
+ *         file up to date (`refreshUpdateJob`).
  *
  * Every outside call is a seam: `launchctl` and `uid` (the job loader), `npm`, `git`, `quitApp`, `appDirs`.
  */
@@ -169,6 +171,22 @@ async function ensureJob(home, label, text, opts) {
 	if (old === text && jobLoaded({ label, ...opts })) return { changed: false };
 	const problem = await startJob({ file, text, old, label, ...opts });
 	return problem ? { error: `${label}: ${problem}` } : { changed: true };
+}
+
+/**
+ * Rewrites and reloads the update job's file when setup installed one whose text differs from this code's (an older
+ * interval), with the node and script it already names. Gives `{ changed }` or `{ error }`; no file: nothing to do.
+ */
+export async function refreshUpdateJob({ home, dir = settingsDir(home), launchctl, uid }) {
+	const file = labelPlistPath(home, UPDATE_LABEL);
+	const old = readJob(file);
+	const args = [...(old ?? "").matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
+	const at = args.indexOf("/bin/sh");
+	if (old === null || at < 0 || args.length < at + 5) return { changed: false };
+	const text = jobPlist({ nodePath: args[at + 3], scriptPath: args[at + 4], dir, update: true });
+	if (text === old) return { changed: false };
+	const problem = await startJob({ file, text, old, label: UPDATE_LABEL, launchctl, uid });
+	return problem ? { error: `${UPDATE_LABEL}: ${problem}` } : { changed: true };
 }
 
 /** The real swift; a release build of the probe takes about half a minute. */

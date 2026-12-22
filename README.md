@@ -8,7 +8,7 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `old/trash-panda/settings.json`, and moves Virama's scripts (`onHot` and kin) into `hooks.json` and the old metrics
   choice, when this tool has none of its own yet. It builds the probe (`mac/.build/release/swarmjanitor-probe`,
   with `swift`) when the installed copy has none, then writes and loads the jobs `io.github.swarmjanitor.engine`,
-  `io.github.swarmjanitor.update` (daily) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
+  `io.github.swarmjanitor.update` (every 15 minutes) and, with the Mac app installed, `io.github.swarmjanitor.app`. It adds the
   session-end hook to `~/.claude/settings.json` and sets `"autoUpdate": true` in `settings.json`. The old tools keep
   running until retire. On the maintainer's Mac only, whose `settings.json` holds `errorTickets`, it also loads the
   hourly error-ticket job `dev.swarmjanitor.error-tickets`, and the engine checks that job every hour
@@ -20,8 +20,10 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard uses the same one-command rule).
 - **`swarmjanitor update`** moves the installed git checkout to the remote's main and builds the probe again, or installs the package again, then
-  restarts the engine. The update job runs it with `--auto`, which does nothing unless `settings.json` holds
-  `"autoUpdate": true`: set it to false to turn auto-update off.
+  restarts the engine through launchd. The update job runs it with `--auto` every 15 minutes, which does nothing unless
+  `settings.json` holds `"autoUpdate": true`: set it to false to turn auto-update off. So a merged fix runs within 15
+  minutes. The engine names the commit it runs in its start line and in each self line (`commit`), and at start brings
+  an update job written by an older setup up to date.
 
 Each prints one line per change and changes nothing on a second run.
 
@@ -94,7 +96,10 @@ Each prints one line per change and changes nothing on a second run.
   own walk after that one, logged with reason `canary`. After that run one canary line goes to the
   log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a
   notification and writes `~/.swarmjanitor/halt`: no act runs in either loop (only a resume of paused or slowed work)
-  and nothing is planted until a person looks and runs `swarmjanitor resume`.
+  and nothing is planted until a person looks and runs `swarmjanitor resume`, or until the engine starts on a commit
+  the canary has not yet tested (an update; the last tested one is kept in `cache.json` as `testedOn`). That start
+  runs the self-test at once, halted or not: when every canary survives on the new code the halt is lifted and the
+  canary line names it (`"cleared"`, the halt's text); a canary lost in that run keeps the halt.
 - **Status file, after each walk:** `~/.swarmjanitor/status.json`, for the light Mac app:
   `{"at", "rows": [{"agent", "session", "kind", "counts", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
   owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; null when none did), session and kind
