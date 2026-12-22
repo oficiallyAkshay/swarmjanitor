@@ -1,5 +1,6 @@
-// Every kind is tested as it arrives: for each registered rule, one planted finished item is removed or ended and one
-// planted item to keep stays, on this Mac's real processes and folders. A rule with no planted pair fails here.
+// Every kind is tested as it arrives: for each registered rule, its act (remove, end, pause, lower or resume) takes on
+// one planted finished item and one planted item to keep is left as it was, on this Mac's real processes and folders.
+// A rule with no planted pair fails here.
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
@@ -8,16 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_KINDS } from "../src/judge.mjs";
-import { RULES_DIR, loadRules } from "../src/rules.mjs";
+import { ACTS, RULES_DIR, loadRules } from "../src/rules.mjs";
 import { checkRule, unplanted } from "./_lib/planted.mjs";
 
 const { rules } = await loadRules(RULES_DIR, JUDGE_KINDS);
 
 for (const rule of rules) {
-	test(`every-kind: ${rule.name} removes or ends its planted finished item and keeps its planted item to keep`, async () => {
+	test(`every-kind: ${rule.name} acts on its planted finished item and keeps its planted item to keep`, async () => {
 		const r = await checkRule(rule, { dir: RULES_DIR });
-		assert.ok(["remove", "end"].includes(r.act), `act ${r.act}`);
-		assert.equal(r.finishedGone, true, "the finished item is gone");
+		assert.ok(ACTS.includes(r.act) && r.act !== "name", `act ${r.act}`);
+		assert.equal(r.finishedActed, true, "the act took on the finished item");
 		assert.equal(r.keepStays, true, "the item to keep stays");
 	});
 }
@@ -74,5 +75,5 @@ test("every-kind-folder: a folder rule's planted finished folder is removed and 
 		},
 	};
 	const r = await checkRule(rule, { dir, pairs });
-	assert.deepEqual(r, { act: "remove", finishedGone: true, keepStays: true });
+	assert.deepEqual(r, { act: "remove", finishedActed: true, keepStays: true });
 });

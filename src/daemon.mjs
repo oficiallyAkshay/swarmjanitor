@@ -60,6 +60,7 @@ import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
 import { createCanary } from "./canary.mjs";
 import { createGuards } from "./guards.mjs";
+import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -208,6 +209,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const settings = createSettings(dir, { log });
 
 	const cpu = cpuSampler();
+	// The person's scripts for the Mac turning hot or cold (hooks.json in the settings folder) run on the verdict's changes.
+	const hooks = createHooks({ settings: hooksSettings(hooksFile(dir), { log }), log });
 	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean) });
 	const cache = openCache(dir);
 	const memMark = coolMark();
@@ -235,9 +238,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
 				if (v.keep !== undefined) seen.kept.push(procHolder(p, kind, v.keep));
 			};
+			// The bulk-work rules act only while the Mac is hot, or only once it is cool again: their finds read the heat.
 			memSpells.sawProcesses(processes);
 			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
-			const rules = await processPass(registry.current(), { processes, ctx: { boards: settings.current().boards }, look, log, onSeen });
+			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards }, look, log, onSeen });
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
@@ -273,7 +277,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const relieved = await relief.run(goes.map((g) => ({ path: g.path, verdict: verdicts.get(g) })), { pressed: diskMark.pressed });
 			return { ...counts, goes: goes.length, rules: byRule, relief: relieved };
 		},
-		onVerdict: (verdict) => writeVerdict(dir, verdict),
+		onVerdict: (verdict) => {
+			writeVerdict(dir, verdict);
+			const { memHot, cpuHot, reading } = engine.state;
+			hooks.observe?.({ memHot, cpuHot, cpuPct: reading?.cpuPct, pressure: reading?.pressure });
+		},
 		marks,
 		log,
 	});

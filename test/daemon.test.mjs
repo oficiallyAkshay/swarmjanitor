@@ -137,7 +137,8 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 		const dir = mkdtempSync(join(tmpdir(), "canary-daemon-"));
 		const lines = [];
 		process.env.SWARMJANITOR_PROBE = join(dir, "none");
-		const running = runDaemon({ dir, log: (o) => lines.push(o), guards, ...(canary ? { canary: canary(dir) } : {}) });
+		// No rule: the walk is the canary's alone, never this Mac's real temp folders.
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards, ...(canary ? { canary: canary(dir) } : {}) });
 		try {
 			await waitFor(() => done(lines));
 		} finally {
@@ -188,7 +189,8 @@ process.stdin.on("end", () => process.exit(0));
 	process.env.SWARMJANITOR_PROBE = probe;
 	const lines = [];
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-	const running = runDaemon({ dir, log: (o) => lines.push(o), guards });
+	// No rule: no slow walk of this Mac's real temp folders holds up the tick that ends the spell.
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), log: (o) => lines.push(o), guards });
 	try {
 		await waitFor(() => lines.some((l) => l.memorySpell || l.stop));
 	} finally {

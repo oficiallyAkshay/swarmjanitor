@@ -3,14 +3,29 @@
  * verdict is cached and whose print (what changes when the item changes) still matches is kept at once; only the
  * rest are asked for open files, in one pass, and that pass runs only when any are left. A keep found by a
  * candidate's own check is cached with its print; being open is never cached, since it ends without the item changing.
+ * The walk gives the event loop back every 50 ms, so the fast loop's tick still runs during a walk of thousands of items.
  */
 
 import { realpathSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { openFilePaths } from "./probes.mjs";
 import { holdsAny } from "./platform/index.mjs";
 
 const HELD = "a process has a file open inside";
 const OPEN_UNKNOWN = "the open-file list could not be read";
+
+// The longest stretch the walk runs without giving the event loop back.
+const SLICE_MS = 50;
+
+/** A function that waits for the next event-loop turn once SLICE_MS has gone since the last one. */
+function slicer() {
+	let since = Date.now();
+	return async () => {
+		if (Date.now() - since < SLICE_MS) return;
+		await nextTurn();
+		since = Date.now();
+	};
+}
 
 function heldOpen(open, path) {
 	let real = path;
@@ -31,8 +46,10 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const fresh = [];
 	let candidates = 0;
 	let cached = 0;
+	const yieldTurn = slicer();
 	for (const find of finders) {
 		for (const item of await find()) {
+			await yieldTurn();
 			candidates++;
 			const print = item.print();
 			const hit = verdicts[item.path];
@@ -49,6 +66,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const open = await openFiles();
 	const goes = [];
 	for (const { item, print } of fresh) {
+		await yieldTurn();
 		// The open-file list could not be read: everything is treated as in use.
 		// The open-file list names real paths: a candidate reached through a link (/var is /private/var) is checked by both.
 		if (open === null || heldOpen(open, item.path)) {

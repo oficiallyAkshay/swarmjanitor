@@ -9,11 +9,14 @@
  *               the process list alone) or "none" (no owner: only idle decides)
  *   idle(item, marks)   null when it counts as idle, else the reason it stays
  *   rebuildable true when it can be made again (it then goes only under pressure)
- *   act         what to do with it: "remove", "end", "pause" or "name"
+ *   act         what to do with it: "remove", "end", "pause", "lower", "resume" or "name"
  *   marks       its default marks: numbers, true or false, or strings
  *   on          its default switch
  *   find(ctx, marks)    the candidates: `{ path, ... }` for a folder, a process record for a process
  *   checks      optional: more judge checks, run after "is it safe to touch?" and before idle (src/judge.mjs)
+ *   judge       optional: a kind the judge holds (its checks, which read the owner themselves); with it, or with
+ *   ownChecks   true (a rule with no owner whose own checks hold them), a rule carried over from an older tool runs
+ *               its proven checks in place of the questions below
  *
  * The one judge (src/judge.mjs) asks every candidate the same questions in order, and the first keep wins: can its
  * owner be read, is its owner alive, is it in use, does it hold work saved nowhere else, is it protected, is it safe
@@ -29,14 +32,14 @@
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { judge } from "./judge.mjs";
+import { JUDGE_CHECKS, judge } from "./judge.mjs";
 import { commandName } from "./names.mjs";
 import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
 export const RULES_DIR = fileURLToPath(new URL("./rules/", import.meta.url));
 export const SUBJECTS = ["folder", "process"];
 export const OWNERS = ["session", "parent", "none"];
-export const ACTS = ["remove", "end", "pause", "name"];
+export const ACTS = ["remove", "end", "pause", "lower", "resume", "name"];
 /** The key of the user's file that holds the apps the user adds to the protected list. */
 export const PROTECTED_KEY = "protected";
 /** The user's file of switches and marks, in the settings folder. */
@@ -63,6 +66,8 @@ export function ruleFault(rule, file, taken = new Set()) {
 	if (typeof rule.find !== "function") return "no find";
 	if (typeof rule.idle !== "function") return "no idle";
 	if (rule.checks !== undefined && !(Array.isArray(rule.checks) && rule.checks.every((c) => typeof c === "function"))) return "checks are not functions";
+	if (rule.judge !== undefined && !Object.hasOwn(JUDGE_CHECKS, rule.judge)) return `judge is not one of ${Object.keys(JUDGE_CHECKS).join(", ")}`;
+	if (rule.ownChecks !== undefined && !(rule.ownChecks === true && rule.owner === "none")) return "ownChecks is set only to true, on a rule with no owner";
 	return null;
 }
 

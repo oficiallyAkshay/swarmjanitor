@@ -2,139 +2,39 @@
  * test/_lib/planted.mjs — the planted leftovers: for every registered rule, one finished item and one item to keep,
  * made real on this Mac (a real process, a real folder). `checkRule` plants the pair, runs the loop that rule belongs
  * to (the fast loop's process pass or the slow loop's walk), carries out the act the judge gave (the engine still
- * acts on nothing, so the harness does it, and only on what it planted), and reads back that the finished item is
- * gone and the one to keep stays. A rule with no pair here fails.
+ * acts on nothing, so the harness does it, and only on what it planted), and reads back that the act took on the
+ * finished item and the one to keep is left as it was. A rule with no pair fails.
  *
- * A pair is `{ marks?, ctx?(root), look?(), plant(root) }`: `marks` go to the rule through `rules.json`, as the user
- * sets them; `plant` gives `{ finished, keep, also? }`, each `{ pid }` for a process rule or `{ path }` for a folder rule
- * (`also`: more processes the pair needs, ended at the end).
+ * Each pair is one file in test/_lib/planted/, named as its rule, that exports it as default:
+ * `{ marks?, ctx?(root), look?(root), plant(root) }`. `marks` go to the rule through `rules.json`, as the user sets them;
+ * `plant` gives `{ finished, keep, also? }`, each `{ pid }` for a process rule or `{ path }` for a folder rule (`also`:
+ * more processes the pair needs, ended at the end). With no `look`, a folder rule's judge reads this Mac: the live
+ * working folders and the process list.
  */
 
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { claudeScratchName } from "../../src/owners/transcripts.mjs";
-import { createQuiet } from "../../src/shapes.mjs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { openCache } from "../../src/cache.mjs";
 import { JUDGE_KINDS, useRules } from "../../src/judge.mjs";
 import { probePath, startProbe } from "../../src/probe.mjs";
 import { isAlive, readProcesses } from "../../src/proc.mjs";
 import { liveCwds } from "../../src/worktree-liveness.mjs";
-import { createRegistry, folderFinders, processPass, rulesFile } from "../../src/rules.mjs";
+import { createRegistry, folderFinders, loadRules, processPass, rulesFile } from "../../src/rules.mjs";
 import { slowPass } from "../../src/slow.mjs";
 
-/** A process shaped like `argv0`, with no parent: its shell ends at once, so the system takes it over. */
-function orphan(argv0) {
-	const out = execFileSync("/bin/bash", ["-c", 'exec -a "$1" sleep 600 </dev/null >/dev/null 2>&1 & echo $!', "_", argv0], { encoding: "utf8" });
-	return { pid: Number(out.trim()) };
+const PAIRS_DIR = new URL("./planted/", import.meta.url);
+
+/** Every pair file in test/_lib/planted/, by its rule's name. */
+async function loadPairs() {
+	const pairs = {};
+	for (const file of readdirSync(PAIRS_DIR).filter((f) => f.endsWith(".mjs")).sort()) pairs[basename(file, ".mjs")] = (await import(pathToFileURL(join(PAIRS_DIR.pathname, file)).href)).default;
+	return pairs;
 }
 
-/** A process shaped like `argv0` whose parent (this test) runs. */
-function owned(argv0) {
-	const child = spawn("sleep", ["600"], { argv0, stdio: "ignore" });
-	return { pid: child.pid };
-}
-
-// A node program that listens on a free local port and, with `client`, holds a live connection to itself.
-const SERVER = (client) => `const n=require("net");const s=n.createServer(()=>{}).listen(0,"127.0.0.1",()=>{${client ? "s.c=n.connect(s.address().port,'127.0.0.1',()=>console.log('up'));" : "console.log('up');"}});`;
-
-/** A real server shaped like `argv0` with no parent, once it listens (and, with `client`, holds a connection). */
-function server(root, argv0, client) {
-	const log = join(root, `server-${client ? "busy" : "idle"}.log`);
-	const script = '(exec -a "$1" "$2" -e "$3" </dev/null >"$4" 2>&1 & echo $! >"$4.pid"); for i in $(seq 200); do grep -q up "$4" && break; sleep 0.05; done; cat "$4.pid"';
-	const out = execFileSync("/bin/bash", ["-c", script, "_", argv0, process.execPath, SERVER(client), log], { encoding: "utf8" });
-	return { pid: Number(out.trim()) };
-}
-
-/** A board's records file with one run of each state in `runs` (`{ id: state }`), and its worktrees folder. */
-function board(root, runs) {
-	const db = join(root, "board.db");
-	const worktrees = join(root, "worktrees");
-	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-	const d = new DatabaseSync(db);
-	d.exec("CREATE TABLE runs (id TEXT, state TEXT)");
-	for (const [id, state] of Object.entries(runs)) {
-		d.prepare("INSERT INTO runs VALUES (?, ?)").run(id, state);
-		mkdirSync(join(worktrees, id), { recursive: true });
-	}
-	d.close();
-	return { db, worktrees };
-}
-
-/** Writes the session file of a headless job `pid` working in `cwd`, as an agent writes it when a program starts it. */
-function headlessSession(root, pid, cwd) {
-	mkdirSync(join(root, "sessions"), { recursive: true });
-	mkdirSync(join(root, "projects", claudeScratchName(cwd)), { recursive: true });
-	writeFileSync(join(root, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: `job-${pid}`, cwd, entrypoint: "sdk-cli" }));
-}
-
-const DEVICE_A = "0A0A0A0A-1111-2222-3333-444444444444";
-const DEVICE_B = "0B0B0B0B-1111-2222-3333-444444444444";
-const simulator = (root, device) => `launchd_sim ${join(root, "CoreSimulator/Devices", device)}/data/var/run/launchd_bootstrap.plist`;
-
-export const PLANTED = {
-	"gone-session-leftover": {
-		marks: { graceMinutes: 0 },
-		plant(root) {
-			const shell = (n) => `/bin/zsh -c source ${join(root, ".claude/shell-snapshots")}/snapshot-zsh-${n}.sh && eval 'npm run watch'`;
-			return { finished: orphan(shell(1)), keep: owned(shell(2)) };
-		},
-	},
-	"unconnected-tool-server": {
-		marks: { graceMinutes: 0 },
-		plant: () => ({ finished: orphan("npx -y @planted/files-server"), keep: owned("npx -y @planted/files-server") }),
-	},
-	"orphan-test-run": {
-		marks: { graceMinutes: 0 },
-		plant: () => ({ finished: orphan("node --test planted-finished.test.mjs"), keep: owned("node --test planted-kept.test.mjs") }),
-	},
-	"idle-dev-server": {
-		// Quiet since the engine started counts once its minutes pass: 0 here, so the quiet server goes at once.
-		marks: { idleMinutes: 0 },
-		plant: (root) => ({ finished: server(root, "node planted-web/server.js dev", false), keep: server(root, "node planted-api/server.js dev", true) }),
-	},
-	"quiet-headless-job": {
-		marks: { quietMinutes: 0 },
-		ctx: (root) => ({ sessionsDir: join(root, "sessions"), historyDir: join(root, "projects"), boards: [board(root, { "run-done": "done", "run-live": "running" })] }),
-		plant(root) {
-			const finished = orphan("agent-job -p planted");
-			const keep = orphan("agent-job -p planted");
-			headlessSession(root, finished.pid, join(root, "worktrees", "run-done"));
-			headlessSession(root, keep.pid, join(root, "worktrees", "run-live"));
-			return { finished, keep };
-		},
-	},
-	"gone-job-app": {
-		marks: { graceMinutes: 0 },
-		ctx: (root) => ({ boards: [board(root, { "run-done": "done", "run-live": "running" })] }),
-		plant(root) {
-			const app = (run) => join(root, "worktrees", run, ".proof", "Proof.app", "Contents", "MacOS", "Proof");
-			return { finished: orphan(`${app("run-done")} --serve`), keep: orphan(`${app("run-live")} --serve`) };
-		},
-	},
-	"idle-simulator": {
-		// Device A booted an hour ago under this engine and no session named it since; a session just used B.
-		ctx(root) {
-			const quietDevices = createQuiet();
-			quietDevices.quiet(DEVICE_A, Date.now() - 60 * 60_000, false);
-			quietDevices.quiet(DEVICE_B, Date.now() - 60 * 60_000, false);
-			return { quietDevices };
-		},
-		plant(root) {
-			const user = owned(`xcrun simctl install ${DEVICE_B} Planted.app`);
-			return { finished: orphan(simulator(root, DEVICE_A)), keep: orphan(simulator(root, DEVICE_B)), also: [user] };
-		},
-	},
-	"orphan-headless-browser": {
-		marks: { graceMinutes: 0 },
-		ctx: (root) => ({ tempRoots: [root] }),
-		plant(root) {
-			const browser = (profile) => `${join(root, "Chromium.app/Contents/MacOS/chrome-headless-shell")} --headless=new --user-data-dir=${join(root, profile)}`;
-			return { finished: orphan(browser("finished-profile")), keep: owned(browser("kept-profile")) };
-		},
-	},
-};
+export const PLANTED = await loadPairs();
 
 /** The names of `rules` with no planted pair in `pairs`. */
 export const unplanted = (rules, pairs = PLANTED) => rules.map((r) => r.name).filter((n) => !Object.hasOwn(pairs, n));
@@ -154,22 +54,54 @@ async function processList() {
 const exists = (item) => (item.pid != null ? isAlive(item.pid) : existsSync(item.path));
 const same = (a, b) => (a.pid != null ? a.pid === b.pid : a.path === b.path);
 
-/** Carries out `act` on a planted item, and waits until it is gone. */
+/** A process's state letters and nice value, as ps gives them, or null once it is gone. */
+function psState(pid) {
+	try {
+		const [stat, nice] = execFileSync("/bin/ps", ["-o", "stat=,nice=", "-p", String(pid)], { encoding: "utf8" }).trim().split(/\s+/);
+		return { stopped: stat.startsWith("T"), nice: Number(nice) };
+	} catch {
+		return null;
+	}
+}
+
+/** True when `act` has taken on `item`: removed or ended items are gone, a paused one stopped, a lowered one niced, a resumed one running. */
+export function took(act, item) {
+	if (act === "remove" || act === "end") return !exists(item);
+	const st = psState(item.pid);
+	if (!st) return false;
+	if (act === "pause") return st.stopped;
+	if (act === "lower") return st.nice > 0;
+	if (act === "resume") return !st.stopped;
+	return false;
+}
+
+/** A snapshot of `item` that `took` can be read against: what a keep must still show afterwards. */
+const stateOf = (item) => (item.pid != null ? JSON.stringify(psState(item.pid)) : String(existsSync(item.path)));
+
+/** Carries out `act` on a planted item, and waits until it took. */
 async function carryOut(act, item) {
 	if (act === "end") process.kill(item.pid, "SIGTERM");
 	else if (act === "remove") rmSync(item.path, { recursive: true, force: true });
+	else if (act === "pause") process.kill(item.pid, "SIGSTOP");
+	else if (act === "resume") process.kill(item.pid, "SIGCONT");
+	else if (act === "lower") execFileSync("/usr/bin/renice", ["-n", "20", "-p", String(item.pid)], { stdio: "ignore" });
 	else throw new Error(`the harness cannot carry out act ${act} yet: add it to test/_lib/planted.mjs`);
-	for (let i = 0; i < 100 && exists(item); i++) await new Promise((r) => setTimeout(r, 50));
+	for (let i = 0; i < 100 && !took(act, item); i++) await new Promise((r) => setTimeout(r, 50));
 }
 
 /** Ends what a pair left running, whatever the check found. */
 function clear(items) {
-	for (const item of items) if (item?.pid != null && isAlive(item.pid)) process.kill(item.pid, "SIGKILL");
+	for (const item of items)
+		if (item?.pid != null && isAlive(item.pid)) {
+			process.kill(item.pid, "SIGCONT");
+			process.kill(item.pid, "SIGKILL");
+		}
 }
 
 /**
  * Plants `rule`'s pair, runs its loop over the rules in `dir`, carries out what the judge gave, and gives
- * `{ act, finishedGone, keepStays }`. Throws when the rule has no pair.
+ * `{ act, finishedActed, keepStays }`: the act took on the finished item, and the one to keep was not chosen and is
+ * as it was. Throws when the rule has no pair.
  */
 export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 	if (!Object.hasOwn(pairs, rule.name)) throw new Error(`rule ${rule.name} has no planted pair: add one finished item and one to keep to test/_lib/planted.mjs`);
@@ -177,25 +109,30 @@ export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 	const root = mkdtempSync(join(tmpdir(), `planted-${rule.name}-`));
 	const settings = join(root, "settings");
 	mkdirSync(settings);
-	writeFileSync(rulesFile(settings), JSON.stringify({ [rule.name]: { on: true, marks: pair.marks ?? {} } }));
+	// Only this rule is on: the others would walk the real Mac on every check.
+	const { rules: all } = await loadRules(dir, JUDGE_KINDS);
+	const user = Object.fromEntries(all.map((r) => [r.name, { on: false }]));
+	user[rule.name] = { on: true, marks: pair.marks ?? {} };
+	writeFileSync(rulesFile(settings), JSON.stringify(user));
 	const registry = createRegistry({ dir, settings: rulesFile(settings), taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
-	const { finished, keep, also = [] } = pair.plant(root);
+	const { finished, keep, also = [] } = await pair.plant(root);
+	const keepBefore = stateOf(keep);
 	try {
-		const ctx = pair.ctx?.(root) ?? {};
+		const ctx = (await pair.ctx?.(root)) ?? {};
 		let goes;
 		if (rule.subject === "process") {
 			goes = (await processPass(registry.current(), { processes: await processList(), ctx }))[rule.name]?.goes ?? [];
 		} else {
-			// What the judge reads, from this Mac: the live working folders and the process list (slowPass reads the open files).
-			const seen = { cwds: await liveCwds(), openPaths: [], procs: await processList() };
-			const finders = folderFinders(registry.current(), { ctx, look: pair.look ?? (() => seen) });
+			const look = pair.look ? await pair.look(root) : { cwds: await liveCwds(), openPaths: [], procs: await processList() };
+			const finders = folderFinders(registry.current(), { ctx, look: () => look });
 			goes = (await slowPass({ finders, cache: openCache(settings) })).goes.filter((g) => g.rule === rule.name);
 		}
 		const go = goes.find((g) => same(g, finished));
 		if (go) await carryOut(go.act ?? rule.act, finished);
-		return { act: go?.act ?? rule.act, finishedGone: !exists(finished), keepStays: exists(keep) && !goes.some((g) => same(g, keep)) };
+		const act = go?.act ?? rule.act;
+		return { act, finishedActed: Boolean(go) && took(act, finished), keepStays: stateOf(keep) === keepBefore && !goes.some((g) => same(g, keep)) };
 	} finally {
 		useRules(null);
 		clear([finished, keep, ...also]);

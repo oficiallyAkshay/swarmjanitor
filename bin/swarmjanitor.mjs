@@ -3,9 +3,11 @@
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
 // once that process has exited; `metrics [on|off]` shows or sets the anonymous metrics (docs/telemetry.md); `resume`
 // lifts the stop a lost canary put on removals. `report --before [--from <date>] [--to <date>]` prints Virama and Trash
-// Panda's numbers for a 7-day window from their logs (src/before.mjs). `explain <pid or folder>` prints its rule,
-// owner, verdict and why; `preview` lists what a run would do and does nothing (src/explain.mjs). `services` shows
-// what the services guard has switched off; `services restore` restores all of it now (src/services.mjs).
+// Panda's numbers for a 7-day window from their logs (src/before.mjs). `stats [--days <n>]` prints what each rule found
+// and would act on in the last days, from the history log (src/history.mjs).
+// `explain <pid or folder>` prints its rule, owner, verdict and why; `preview` lists what a run would do and does
+// nothing (src/explain.mjs). `services` shows what the services guard has switched off; `services restore` restores
+// all of it now (src/services.mjs).
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -47,6 +49,15 @@ if (no) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
 	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+} else if (command === "stats") {
+	const { formatStats, historyStats, readHistory } = await import("../src/history.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const at = args.indexOf("--days");
+	const days = at >= 0 ? Number(args[at + 1]) : 7;
+	if (!(days > 0)) {
+		process.stderr.write("swarmjanitor: --days needs a number of days\n");
+		process.exitCode = 64;
+	} else process.stdout.write(formatStats(historyStats(readHistory(platform.settingsDir()), { days })));
 } else if (command === "explain" || command === "preview") {
 	const { engineView, explainFolder, explainProcess, formatExplain, formatPreview, preview } = await import("../src/explain.mjs");
 	const { platform } = await import("../src/platform/index.mjs");

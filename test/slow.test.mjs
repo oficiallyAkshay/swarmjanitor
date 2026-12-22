@@ -60,3 +60,22 @@ test("slow-open-through-link: a candidate reached through a link is kept when it
 	const r = await slowPass({ finders: [async () => [item(join(base, "link", "w"), { print: "x", keep: null, checks: 0 })]], cache, openFiles: async () => [join(base, "real", "w", "f")] });
 	assert.deepEqual(r.goes, []);
 });
+
+test("slow-yields: a walk of many slow items gives the event loop back, so a 1-second tick still runs", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	// Each check busy-waits 5 ms with no real wait, so 400 of them are 2 seconds of one unbroken stretch without the yield.
+	const busy = () => {
+		const end = Date.now() + 5;
+		while (Date.now() < end);
+	};
+	const items = Array.from({ length: 400 }, (_, i) => ({ path: `/w/${i}`, print: () => null, check: async () => (busy(), null) }));
+	let ticks = 0;
+	const timer = setInterval(() => ticks++, 100);
+	try {
+		const r = await slowPass({ finders: [async () => items], cache, openFiles: async () => [] });
+		assert.equal(r.goes.length, 400);
+	} finally {
+		clearInterval(timer);
+	}
+	assert.ok(ticks >= 10, `the timer ran ${ticks} times in a 2-second walk`);
+});

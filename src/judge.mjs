@@ -1015,6 +1015,33 @@ function untouchable(list) {
 	};
 }
 
+/** The acts that only slow a process or let it go on, and are undone by the next pass: Virama's bulk-work steps. */
+const GENTLE_ACTS = new Set(["lower", "pause", "resume"]);
+
+/**
+ * The protected list as a rule with a gentle act reads it: an entry guards the process it matches, never the processes
+ * under it, since those steps exist to slow the bulk work a session starts (its test runs, its builds).
+ */
+const gentle = (rule, list) => (GENTLE_ACTS.has(rule.act) && Array.isArray(list) ? list.map((e) => (e?.tree ? { ...e, tree: false } : e)) : list);
+
+/** True when `rule` keeps the checks it was carried over with (a judge kind, or `ownChecks`) in place of the questions. */
+const provenChecks = (rule) => typeof rule.judge === "string" || rule.ownChecks === true;
+
+/**
+ * The checks of a rule carried over from an older tool with checks proven there: its judge kind's checks (which read
+ * the owner themselves), then its own (an `ownChecks` rule has no owner), then idle. A rebuildable thing it lets go is not waste: it
+ * goes only under pressure, as the questions have it.
+ */
+function proven(kind, { rule, marks }) {
+	const named = (name, fn) => Object.defineProperty(fn, "name", { value: `${kind} ${name}` });
+	return [
+		...(rule.judge ? KINDS[rule.judge] : []),
+		...(rule.checks ?? []),
+		named("idle", (it) => rule.idle(it, marks)),
+		() => ({ remove: `rule ${kind}: ${rule.about}, its owner is gone or it is idle`, act: rule.act, rebuildable: rule.rebuildable, waste: !rule.rebuildable }),
+	];
+}
+
 /** The questions for the registered rule `kind` (or a NO_RULE kind), or null when none has that name. */
 function ruleChecks(kind) {
 	const view = ruleView();
@@ -1023,12 +1050,12 @@ function ruleChecks(kind) {
 	const { on, marks } = entry;
 	const named = (name, fn) => Object.defineProperty(fn, "name", { value: `${kind} ${name}` });
 	return [
-		Object.assign(named("protected", untouchable(view?.protected ?? DEFAULT_PROTECTED)), { question: 5 }),
+		Object.assign(named("protected", untouchable(gentle(entry.rule, view?.protected ?? DEFAULT_PROTECTED))), { question: 5 }),
 		named("switch", (it) => {
 			it.marks = marks;
 			return on ? null : "its rule is off";
 		}),
-		...questions(kind, entry),
+		...(provenChecks(entry.rule) ? proven(kind, entry) : questions(kind, entry)),
 	];
 }
 
@@ -1051,3 +1078,5 @@ const KINDS = {
 
 /** The kinds the judge holds itself: a rule file may not take one of these names. */
 export const JUDGE_KINDS = [...Object.keys(KINDS), ...Object.keys(NO_RULE)];
+/** Each kind's checks, in order, for a rule that runs them with checks of its own around them. */
+export const JUDGE_CHECKS = Object.freeze(Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [k, Object.freeze([...v])])));
