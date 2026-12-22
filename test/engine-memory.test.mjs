@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
-import { noteSessionEnd, verdictFile } from "../src/daemon.mjs";
+import { noteSessionEnd, stageSum, verdictFile } from "../src/daemon.mjs";
 import { GOING_MAX } from "../src/slow.mjs";
 import { statusFile } from "../src/status.mjs";
 
@@ -97,8 +97,11 @@ test("engine-memory-92k: the engine walks 92,000 candidates three times under it
 		assert.ok(w.cached >= FOLDERS + SCRATCH, JSON.stringify(w));
 		assert.ok(w.ms <= 5000, `a repeat walk took ${w.ms} ms: ${JSON.stringify(w.stages)}`);
 		// The slow line names where the walk's time went: a slow walk names its slow stage.
-		for (const stage of ["look", "roots", "save", "relief", "status", "open"]) assert.equal(typeof w.stages?.[stage], "number", JSON.stringify(w));
-		assert.ok(w.stages.rules["no-rule-folder"] >= 0 && w.stages.rules["session-scratch"] >= 0, JSON.stringify(w.stages));
+		for (const stage of ["look", "roots", "save", "relief", "canary", "status", "open", "wait", "other"]) assert.equal(typeof w.stages?.[stage], "number", JSON.stringify(w));
+		// A rule that took under 1 ms is left out of the line (the 200 cached scratch folders can be).
+		assert.ok(w.stages.rules["no-rule-folder"] >= 0 && (w.stages.rules["session-scratch"] ?? 0) >= 0, JSON.stringify(w.stages));
+		// The stages add up to the walk's time, to the rounding of each: none of it is unnamed.
+		assert.ok(Math.abs(stageSum(w.stages) - w.ms) <= 15, `the stages of a ${w.ms} ms walk add up to ${stageSum(w.stages)}: ${JSON.stringify(w.stages)}`);
 	}
 	assert.ok(oldest < 30_000, `the verdict file was ${oldest} ms old`);
 	assert.ok(statSync(statusFile(dir)).size < 64 * 1024, `status.json is ${statSync(statusFile(dir)).size} bytes`);

@@ -307,7 +307,8 @@ test("an unlisted entry goes with a clean, pushed git checkout inside, and stays
 		"a git checkout with commits no remote that still exists holds, or git could not say": 4,
 		"a git checkout with no remote": 1,
 		"git settings that run a command or point elsewhere": 1,
-		[FAILED]: 1,
+		// A git folder with no HEAD is kept by name, before any git run: git would only fail there, on every walk.
+		"a git checkout whose git folder has no HEAD": 1,
 	});
 	assert.deepEqual(r.goes, ["clean"]);
 	assert.equal(readdirSync(root).length, 9);

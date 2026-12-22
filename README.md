@@ -49,21 +49,28 @@ so merges in a row never cut every walk.
   session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
   minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
   back to back. High CPU never starts it. Open files are read only for
-  candidates, and once more for what may go, so a folder whose file was opened during the walk
-  is kept; a kept verdict holds until its item changes. What may go is removed as the walk goes: at the end of each
-  rule, and within a rule every 1,000 folders, each batch against its own second open-file list. A walk that is cut
+  what may go, after it was found, so a folder whose file was opened during the walk
+  is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
+  no look at its folder, and after that for as long as the folder's own print (one stat) is the same. What may go is
+  removed as the walk goes: within a rule every 1,000 folders, at the end of a rule once 5 seconds have passed since
+  the last batch, and at the walk's end, each batch against its own open-file list. A walk that is cut
   so has removed all it judged but its last batch, and one of 43,000 idle temp folders never holds them all. A keep that only says something could not be read is never
   cached, except one that only the walk's look decides (no session records, no process list): it is the same for
   every folder while that lasts, so it is cached with the look's print and the rule that asked, and reused, without
   reading the folder, until either changes. A keep for a recent change is cached the same way for 7.5 to 15 minutes
   (a change only makes a folder newer, so reusing it can only keep a folder longer), then asked again without an
-  open-file list while it still holds; the backstop's keep (no owner is known and it changed lately) is held so until
-  that change is the idle days old, or the Mac restarts. A live owner's keep is never cached. The file flags that
-  forbid removal (one `find` of the folder) are read last, only for a folder about to go. A repeat walk of 90,000
-  folders so takes about 4 seconds of CPU, and the first walk with no cache about 85. A whole
+  open-file list while it still holds; one that names the change it found (the backstop's keep, and that of a session
+  scratch folder, a worktree, a plain copy or a temp entry no owner is known for) is held so until that change is the
+  idle days old, or the Mac restarts or space gets low. A developer cache's keep for space that is not low holds
+  until space is low. A keep a failed check gave (git could not run in the folder) is held for 7.5 to 15 minutes, and
+  twice as long each time the check fails again, up to a day. A live owner's keep is never cached. The file flags that
+  forbid removal (one `find` of the folder) are read last, only for a folder about to go. A repeat walk of 50,000
+  folders so takes about 3 seconds, a new engine's first walk too, and the first walk with no cache about 85 seconds of CPU. A whole
   walk leaves in `cache.json` only the kept verdicts of the candidates it saw. A walk saves the cache at most once a
   minute as it goes, and a stop saves it too, so the next engine judges nothing again. The file holds one line for
-  each 1,000 verdicts and is read one line at a time. When the last walk began is kept there
+  each 1,000 verdicts and is read one line at a time. The folders of Claude's transcript history are kept beside it
+  in `transcripts.list` (written at most once an hour), so a new engine reads only the folders that changed, not all
+  20,000 of them (3 seconds of its first walk). When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
   10 minutes have passed since it began. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the

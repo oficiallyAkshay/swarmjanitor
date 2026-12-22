@@ -80,25 +80,30 @@ export function folderPrint(path) {
 
 /**
  * Removes the folder of `item` (`{ path, check() }`, `check()` the judge's keep reason or null) when it is still
- * the folder whose print was `judged`, and its check, asked now, keeps nothing. Gives `{ removed: true }` or
- * `{ removed: false, why }`.
+ * the folder whose print was `judged`, and its check, asked now, keeps nothing. Gives `{ removed: true, bytes }` or
+ * `{ removed: false, why }`. `bytes` is the space it took just before it went: what the check counted on its walk of
+ * the folder (the verdict's `bytes`), else what `size(path)` lists, asked only for a folder about to go; with neither
+ * it is undefined.
  */
-export async function removeFolder(item, judged, { remove = platform.removeTree } = {}) {
+export async function removeFolder(item, judged, { remove = platform.removeTree, size = null } = {}) {
 	const before = folderPrint(item.path);
 	if (judged == null || before !== judged) return { removed: false, why: "it changed since it was judged, or is gone" };
 	let keep;
+	let bytes;
 	try {
 		// The check gives the rule's keep reason, or the judge's whole verdict (`{}` when it may go).
 		const said = await item.check();
 		keep = typeof said === "string" ? said : (said?.keep ?? null);
+		if (Number.isFinite(said?.bytes)) bytes = said.bytes;
 	} catch (e) {
 		keep = String(e?.message ?? e);
 	}
 	if (keep) return { removed: false, why: keep };
+	if (bytes === undefined && size) bytes = await size(item.path);
 	// The check reads git and the disk: the folder must still be the one it read.
 	if (folderPrint(item.path) !== before) return { removed: false, why: "it changed while it was checked" };
 	await remove(item.path);
-	return { removed: true };
+	return { removed: true, ...(bytes === undefined ? {} : { bytes }) };
 }
 
 const HOLDS = ["pause", "slow", "lower", "resume"];
@@ -132,7 +137,7 @@ export async function holdProcess({ pid, startKey, was = [] }, how, { processes,
 
 /**
  * Runs one act and gives its record to `report.act`: `{ act, subject, target, rule, why, done }`, with `freedBytes`
- * (a folder's listed size just before it went) or `freedMb` (a process's resident memory), or `refused` (why it did
+ * (a folder's size just before it went: counted by its last check, or listed by `size`, one `du`, when the check counts none) or `freedMb` (a process's resident memory), or `refused` (why it did
  * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder), or `{ act, proc }` for a process:
  * `end` (endProcess), or `pause`, `slow`, `lower` or `resume` (holdProcess), with its `rule` and `why`. Gives the record.
  */
@@ -140,9 +145,8 @@ export async function logAct(entry, { report, size = platform.duBytes, ...opts }
 	const { act, rule, why } = entry;
 	let record;
 	if (act === "remove") {
-		const bytes = await size(entry.item.path);
-		const r = await removeFolder(entry.item, entry.judged, opts);
-		record = { act, subject: "folder", target: entry.item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: bytes } : { refused: r.why }) };
+		const r = await removeFolder(entry.item, entry.judged, { ...opts, size });
+		record = { act, subject: "folder", target: entry.item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes } : { refused: r.why }) };
 	} else if (act === "end") {
 		const { proc } = entry;
 		const r = await endProcess(proc, opts);

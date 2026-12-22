@@ -10,6 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { beginTally, judge } from "../src/judge.mjs";
+import { platform } from "../src/platform/index.mjs";
 import { folderFinders } from "../src/rules.mjs";
 import uvEntries from "../src/rules/uv-cache-entries.mjs";
 import { quietLook, reasons, sweep, useRegistry } from "./_lib/caches-plant.mjs";
@@ -81,6 +82,28 @@ test("uv-entries-while-locked: with no holder of the lock the rule finds nothing
 	const fx = cacheFixture();
 	assert.deepEqual(await uvEntries.find(fx.ctx({ fileHolders: async () => [] })), []);
 	assert.deepEqual(await uvEntries.find(fx.ctx({ fileHolders: async () => null })), []);
+});
+
+test("uv-holders-by-process: with the walk's process list only the uv processes are asked for the lock, and with none running nothing is asked", async () => {
+	const fx = cacheFixture();
+	const asked = [];
+	const fileHolders = async (file, opts) => (asked.push(opts.pids), HOLDERS);
+	const processes = [
+		{ pid: 11, command: "/opt/tools/bin/uv run --with demo server.py" },
+		{ pid: 12, command: "uvx demo-server" },
+		{ pid: 13, command: "/usr/bin/python3 /w/uvloop/bench.py" },
+		{ pid: 14, command: "node /w/uv.mjs" },
+	];
+	assert.equal((await uvEntries.find(fx.ctx({ fileHolders, processes }))).length > 0, true);
+	assert.deepEqual(asked, [[11, 12]], "the two uv processes, in one ask");
+	// No uv runs: no holder is possible, so neither uv nor lsof starts.
+	const exec = uvExec(fx.cacheDir);
+	assert.deepEqual(await uvEntries.find(fx.ctx({ execImpl: exec, fileHolders, processes: processes.slice(2) })), []);
+	assert.deepEqual([asked.length, exec.calls.length], [1, 0]);
+	// The platform's ask names those processes to lsof.
+	const calls = [];
+	await platform.fileHolders("/c/.lock", { execImpl: async (bin, args) => (calls.push(args), { stdout: "p11\ncuv\n" }), pids: [11, 12] });
+	assert.deepEqual(calls, [["-n", "-P", "-w", "-F", "pc", "-a", "-p", "11,12", "/c/.lock"]]);
 });
 
 test("uv-failures-are-kept: no uv, a failing cache dir or a cache that cannot be read finds nothing and fails nothing", async () => {

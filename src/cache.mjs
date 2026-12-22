@@ -5,14 +5,15 @@
  * failed write costs only the time to look again. The engine also keeps here when the last walk (`walkedAt`) and the
  * last canary plant (`canaryAt`) began, so a restart does not run them again early, and the backstop roots a walk
  * reads (`roots`), so a restart does not wait to find them again, and the code the canary last tested (`testedOn`). A verdict is a kept verdict, or the number of a look
- * keep in `keeps` (src/slow.mjs), so tens of thousands of them stay small.
+ * keep in `keeps` (src/slow.mjs), so tens of thousands of them stay small. A list too large to write at every save
+ * (the transcript folders, src/owners/transcripts.mjs) is a file of its own beside it (`listFile`).
  * The verdicts are held by parent folder (verdictTree): the tens of thousands in one temp folder share its path once, in
  * memory and in the file. The file is one line of everything else, then one line per CHUNK verdicts, each read alone: a
  * cache of 90,000 verdicts is never one string in memory, written or read.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 const FORMAT = 4;
@@ -229,6 +230,58 @@ export function readCache(file, piece = PIECE) {
 	return { ...head, verdicts: verdictTree(tree) };
 }
 
+// Lines written to a list file in one piece.
+const LIST_PIECE = 500;
+
+/**
+ * A list kept in a file of its own beside the cache, for what is too large to write at every save: one JSON value a
+ * line. `read()` gives the values, or null when the file is missing or broken; `write(values)` replaces the file, a few
+ * hundred lines at a time, so a list of 20,000 values is never one string in memory. A failed write costs only the
+ * time to make the list again.
+ */
+export function listFile(file) {
+	return {
+		read() {
+			try {
+				const bytes = readFileSync(file);
+				const out = [];
+				for (let from = 0; from < bytes.length; ) {
+					let end = bytes.indexOf(10, from);
+					if (end < 0) end = bytes.length;
+					if (end > from) out.push(JSON.parse(bytes.toString("utf8", from, end)));
+					from = end + 1;
+				}
+				return out;
+			} catch {
+				return null;
+			}
+		},
+		write(values) {
+			const tmp = `${file}.tmp-${process.pid}`;
+			try {
+				mkdirSync(dirname(file), { recursive: true });
+				const fd = openSync(tmp, "w", 0o600);
+				try {
+					let piece = [];
+					for (const v of values) {
+						piece.push(JSON.stringify(v));
+						if (piece.length === LIST_PIECE) {
+							writeSync(fd, `${piece.join("\n")}\n`);
+							piece = [];
+						}
+					}
+					if (piece.length) writeSync(fd, `${piece.join("\n")}\n`);
+				} finally {
+					closeSync(fd);
+				}
+				renameSync(tmp, file);
+			} catch {
+				// the list is made again
+			}
+		},
+	};
+}
+
 export function openCache(dir) {
 	const file = join(dir, "cache.json");
 	let data = empty();
@@ -246,6 +299,8 @@ export function openCache(dir) {
 		hit(part) {
 			hits[part] = (hits[part] ?? 0) + 1;
 		},
+		// A list beside the cache, in a file of its own (`<name>.list`).
+		list: (name) => listFile(join(dir, `${name}.list`)),
 		save() {
 			data.seen = newest(data.seen);
 			// Offsets of files that are gone are not kept.

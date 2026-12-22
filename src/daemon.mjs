@@ -154,6 +154,8 @@ export function heldRoots(find, cache, { now = Date.now, everyMs = ROOTS_EVERY_M
  * files are the walk's own check (slow.mjs). `swarmjanitor explain` and `preview` read the same.
  */
 export async function engineLook({ processes = async () => readProcesses(), dir = platform.settingsDir(), cache = openCache(dir), settings = createSettings(dir), alive = isAlive, log = () => {} } = {}) {
+	// The working folders are one lsof run: it runs beside the process list and the owner readers.
+	const cwds = platform.liveCwds();
 	let procs = null;
 	try {
 		procs = await processes();
@@ -162,8 +164,11 @@ export async function engineLook({ processes = async () => readProcesses(), dir 
 	const answers = newAnswers();
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
 	if (!owners) log({ owners: "unreadable", reader: answers.unreadable[0], error: answers.error });
-	return { cwds: await platform.liveCwds(), openPaths: [], procs, owners, answers };
+	return { cwds: await cwds, openPaths: [], procs, owners, answers };
 }
+
+/** The sum of a walk's stage times (`stages` of its log line, the rules' among them), in ms. */
+export const stageSum = ({ rules = {}, ...rest }) => [...Object.values(rules), ...Object.values(rest)].reduce((a, b) => a + b, 0);
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
@@ -363,14 +368,20 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
+			const t0 = performance.now();
 			record({ walkSince: engine.state.slowSince });
+			let out;
 			try {
-				return await walk();
+				out = await walk();
 			} finally {
 				if (!stopped) record();
 				// What the walk held is let go at once, in full: macOS counts every page the heap grew to as resident.
 				globalThis.gc?.();
 			}
+			// What no stage timed (the engine's record, that collection, the walk's own bookkeeping), so the stages add up
+			// to the line's `ms` and the slow part of any walk can be named from its line.
+			if (out.stages) out.stages.other = Math.max(0, Math.round(performance.now() - t0) - stageSum(out.stages));
+			return out;
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
@@ -391,7 +402,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 		if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
-		const stages = { look: 0, roots: 0, save: 0, relief: 0, status: 0 };
+		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0 };
 		const timed = async (stage, work) => {
 			const t0 = performance.now();
 			try {
@@ -408,10 +419,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// full walk, the canaries first, as the engine counts it (src/engine.mjs). A halted engine's walk is always the
 		// canaries alone.
 		const alone = judging && (cache.data.walkedAt != null || canary.halted());
-		const canaryFinder = Object.assign(() => canary.finder(), { rule: "canary" });
-		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs).
+		// The canary's verdicts are handed over at the end of its own rule, before any other rule is judged.
+		const canaryFinder = Object.assign(() => canary.finder(), { rule: "canary", alone: true });
+		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs);
+		// the walk's process list tells a finder which processes to ask (src/rules/uv-cache-entries.mjs).
 		const realFinders = async () =>
-			folderFinders(registry.current(), { ctx: { backstopRoots: await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}) }, look: () => seen, log });
+			folderFinders(registry.current(), { ctx: { backstopRoots: await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
@@ -446,10 +459,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		let savedChecked = 0;
 		const onRule = async (batch, n, { checked }) => {
 			if (judging && n === 0) {
-				await canary.afterRun(batch);
-				gone += batch.length;
-				cache.data.testedOn = tested;
-				cache.save();
+				await timed("canary", async () => {
+					await canary.afterRun(batch);
+					gone += batch.length;
+					cache.data.testedOn = tested;
+					cache.save();
+				});
 				lost = canary.halted();
 				return !lost;
 			}
@@ -478,8 +493,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		};
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure.
 		let heldMs = 0;
-		const holdForMemory = async () => {
-			if (!engine.state.memHot || stopped) return;
+		const holdForMemory = () => (engine.state.memHot && !stopped ? untilCool() : undefined);
+		const untilCool = async () => {
 			const from = Date.now();
 			log({ loop: "slow", held: "memory hot" });
 			while (engine.state.memHot && !stopped) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
@@ -487,9 +502,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		};
 		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, [rulesPrint(registry.current()), bootMinute()]) });
 		const counts = { ...walked, ...(heldMs ? { heldMs } : {}) };
-		// The walk's own stages: each rule's finding and judging, and the open-file reads. Its `act` is the relief and
-		// saves above, and the canary's run.
-		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open });
+		// The walk's own stages: each rule's finding and judging, the open-file reads, and what it gave to the event loop
+		// and to the memory hold (`wait`). Its `act` is the relief and saves above, and the canary's run.
+		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open, wait: walk.wait });
 		if (lost) return { ...counts, paused: "canary lost", relief: relieved, stages: staged() };
 		// A canary walk saw no real folder: the status file and the report keep the last real walk's.
 		if (alone) return { ...counts, ...(cut && { stopped: true }), stages: staged() };

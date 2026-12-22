@@ -80,16 +80,55 @@ function readLines(file, from, onBytes) {
 // few that changed since the last walk.
 const folders = new Map();
 
+// How often the folders are written to the list beside the cache, and the list's format.
+const KEEP_EVERY_MS = 60 * 60_000;
+const KEPT_FORMAT = 1;
+
+// When the folders under a history folder were last written to (or read from) the list kept for them, by history folder.
+const keptAt = new Map();
+
+/**
+ * The folders under `dir` from the list a past engine kept (`store`, the cache's `transcripts` list), once for each
+ * history folder: a new engine so reads only the folders that changed since, not all of them. On a Mac with 20,000
+ * session folders a first listing took 3 seconds of every engine's first walk. Each kept folder is still asked for its
+ * change print before it is used, as one read in this process is.
+ */
+function loadKept(dir, store) {
+	if (keptAt.has(dir)) return;
+	keptAt.set(dir, null);
+	const [head, ...rows] = store.read() ?? [];
+	if (head?.format !== KEPT_FORMAT || head.dir !== dir || !Number.isFinite(head.at)) return;
+	for (const row of rows) {
+		if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || !Array.isArray(row[2]) || !Array.isArray(row[3])) return;
+		const d = row[0] ? join(dir, row[0]) : dir;
+		if (!folders.has(d)) folders.set(d, { print: row[1], subdirs: row[2], files: row[3] });
+	}
+	keptAt.set(dir, head.at);
+}
+
+/** Writes the folders under `dir` to the list: the first listing of a history folder with no list, then at most once in KEEP_EVERY_MS, when one changed. */
+function keep(dir, store, changed, now) {
+	const at = keptAt.get(dir);
+	if (at !== null && !(changed && now - at >= KEEP_EVERY_MS)) return;
+	keptAt.set(dir, now);
+	store.write((function* () {
+		yield { format: KEPT_FORMAT, dir, at: now };
+		for (const [d, f] of folders) if (d === dir || d.startsWith(`${dir}/`)) yield [d.slice(dir.length + 1), f.print, f.subdirs, f.files];
+	})());
+}
+
 /**
  * Every transcript under `dir`, held small: a Mac that ran swarms has tens of thousands of them. `names[i]` is the
  * file's name and `dirs[dirOf[i]]` its folder; `stat(i)` gives its `{ mtimeMs, size }` (null when it is gone), read
- * once, at the first ask.
+ * once, at the first ask. `store` keeps the folders for the next engine (loadKept).
  */
-function transcriptFiles(dir) {
+function transcriptFiles(dir, store = null, now = Date.now()) {
+	if (store) loadKept(dir, store);
 	const dirs = [];
 	const names = [];
 	const dirOf = [];
 	const seen = new Set();
+	let changed = false;
 	const walk = (d, depth) => {
 		const st = statSync(d, { throwIfNoEntry: false });
 		if (!st?.isDirectory()) return;
@@ -108,6 +147,7 @@ function transcriptFiles(dir) {
 				else if (e.isFile() && e.name.endsWith(".jsonl")) known.files.push(e.name);
 			}
 			folders.set(d, known);
+			changed = true;
 		}
 		seen.add(d);
 		if (depth > 0) for (const name of known.subdirs) walk(join(d, name), depth - 1);
@@ -120,7 +160,12 @@ function transcriptFiles(dir) {
 	};
 	walk(dir, 3);
 	// A folder no longer under the history folder is let go.
-	for (const d of folders.keys()) if (!seen.has(d) && (d === dir || d.startsWith(`${dir}/`))) folders.delete(d);
+	for (const d of folders.keys()) {
+		if (seen.has(d) || !(d === dir || d.startsWith(`${dir}/`))) continue;
+		folders.delete(d);
+		changed = true;
+	}
+	if (store) keep(dir, store, changed, now);
 	const stats = new Map();
 	const file = (i) => join(dirs[dirOf[i]], names[i]);
 	const stat = (i) => {
@@ -142,7 +187,7 @@ function transcriptFiles(dir) {
 const listings = new WeakMap();
 const listing = ({ historyDir, cache, once = cache }) => {
 	let l = listings.get(once);
-	if (!l) listings.set(once, (l = transcriptFiles(historyDir)));
+	if (!l) listings.set(once, (l = transcriptFiles(historyDir, cache.list?.("transcripts"))));
 	return l;
 };
 

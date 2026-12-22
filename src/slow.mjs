@@ -1,23 +1,30 @@
 /**
  * src/slow.mjs — one walk of the slow loop. The finders (one per rule) name the candidates; a candidate whose kept
- * verdict is cached and whose print (what changes when the item changes) still matches is kept at once; only the
- * rest are asked for open files, in one pass, and that pass runs only when any are left. A keep found by a
- * candidate's own check is cached with its print; being open, a live owner and a recent change are never cached so, since
- * they end without the item changing.
+ * verdict is cached is kept at once, and only the rest are asked. A keep found by a candidate's own check is cached with
+ * its print (what changes when the item changes) and the time its print is next read (agingUntil): until then the walk
+ * reads nothing of the item, and after it the keep holds on while the print still matches. A live owner's keep is never
+ * cached, since it ends without the item changing; a recent change, being open and a check that failed are cached only
+ * for a while.
+ * The open files are read only for what may go, after it was found: an item open in that list is kept. A walk that
+ * lets nothing go reads no open-file list at all.
  * The walk gives the event loop back every 50 ms, so the fast loop's tick still runs during a walk of thousands of items,
  * and it holds one item at a time: a walk of 70,000 items stays under the engine's memory mark. A whole walk leaves in the
  * cache only the kept verdicts of the candidates it saw, so the cache never outgrows one walk's keeps.
- * A walk can take a while, so a file opened during it is not in its first open-file list: what may go is asked once more
- * against a second list, read after every item was found, and only then goes. A walk that acts as it goes (`onRule`)
- * hands over what may go every GOING_MAX items, each batch against its own second list, so it never holds a whole
- * rule's finds: 43,000 idle folders in the temp folder are one rule's, and held together they took the engine past its
- * memory mark before one was removed.
+ * A walk can take a while, so the open-file list is read after the items that may go were found, and only then do they
+ * go. A walk that acts as it goes (`onRule`) hands over what may go every GOING_MAX items, each batch against its own
+ * list, so it never holds a whole rule's finds: 43,000 idle folders in the temp folder are one rule's, and held together
+ * they took the engine past its memory mark before one was removed. At the end of a rule it hands over only once
+ * HAND_EVERY_MS have passed since the last hand-over (and at the walk's end): a walk of a few seconds reads one
+ * open-file list for all its rules, and a walk of minutes still frees what it found as it goes.
  * A keep that says only that the walk's look could not read the owners (no session records, no process list) is the same
  * for every item while that lasts: on a Mac with tens of thousands of folders in its temp folder nearly every candidate
  * is kept so. It is cached with the look's print and the rule that asked, and reused while both hold, without reading the
  * item's print: a repeat walk reads no print of those items, and asks open files only of items that changed or may go.
  * A keep for a recent change (question 7) is the other common keep there: it is cached the same way, as the number of
  * its look keep with the time it is next asked (see agingUntil), so a repeat walk asks it only once that time passes.
+ * A keep for being open is cached the same way for that while. So is a keep a check failed to give (git could not run
+ * there, a folder could not be listed): its first hold is that while, and each failure in a row doubles it, up to a day.
+ * Asked again on every walk, 5,000 temp folders git could not read cost a walk a minute.
  */
 
 import { createHash } from "node:crypto";
@@ -29,9 +36,13 @@ import { holdsAny } from "./platform/index.mjs";
 
 const HELD = "a process has a file open inside";
 const OPEN_UNKNOWN = "the open-file list could not be read";
+const IN_USE = Object.freeze({ keep: HELD, question: 3 });
 
 // The most items that may go a walk with `onRule` holds before it hands them over.
 export const GOING_MAX = 1000;
+
+// How long a walk with `onRule` carries what may go past the end of its rule before it hands it over.
+export const HAND_EVERY_MS = 5000;
 
 // The longest stretch the walk runs without giving the event loop back.
 const SLICE_MS = 50;
@@ -65,8 +76,11 @@ function heldOpen(open, path) {
  */
 export const transientKeep = (keep) => /unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
 
-/** A transient keep that only the walk's look decides (session records, the process list), never the item. */
-export const lookKeep = (keep) => /^(its owner cannot be read: )?(session records unreadable|the process list is unknown)$/.test(keep);
+/**
+ * A keep that only the walk's look decides, never the item: a transient one (session records, the process list), or
+ * the one a developer cache's first check gives while space is not low (low space is part of the look's print).
+ */
+export const lookKeep = (keep) => /^((its owner cannot be read: )?(session records unreadable|the process list is unknown)|space is not low)$/.test(keep);
 
 /**
  * What a look keep holds on: which of the owner records and the process list the look could read, whether space is low
@@ -88,14 +102,34 @@ export const AGING_MS = 15 * 60_000;
  * do not all ask again at once. A keep that names the time it can lift (`liftsAt`: the backstop's, its change plus the
  * idle days) is held until then instead; a restart of the Mac lifts it sooner, so the walk's look holds the boot time.
  */
-export function agingUntil(path, now) {
+export function agingUntil(path, now, ms = AGING_MS) {
 	let h = 0;
 	for (let i = 0; i < path.length; i++) h = (h * 31 + path.charCodeAt(i)) | 0;
-	return now + Math.round((AGING_MS / 2) * (1 + (h >>> 0) / 2 ** 32));
+	return now + Math.round((ms / 2) * (1 + (h >>> 0) / 2 ** 32));
 }
 
-/** True when the cached keep `hit` still holds: its item still prints `print`. A transient or passing keep an older engine cached is asked again. */
-const reusable = (hit, print) => !transientKeep(hit.keep) && !passingKeep(hit) && print !== null && hit.print === print;
+/** The longest a keep a failed check gave is held before the check runs again. */
+export const FAILED_MAX_MS = 24 * 60 * 60_000;
+
+/**
+ * How long the keep of a check that failed is held, given the cached verdict it replaces: AGING_MS at first, so a
+ * fault that passes (git timed out on a hot Mac) costs the item one while; twice the last hold when the check before
+ * failed too (`[number, until, hold]`), up to FAILED_MAX_MS.
+ */
+const failedHold = (hit) => (Array.isArray(hit) && hit.length === 3 ? Math.min(FAILED_MAX_MS, hit[2] * 2) : AGING_MS);
+
+/**
+ * Why a failed check keeps, as it is cached: git's own last line when a program failed, else the error's first line,
+ * with every path left out, so the thousands of folders that fail alike share one entry of the look keeps.
+ */
+function failedWhy(keep, error) {
+	const stderr = String(error?.stderr ?? "").trim().split("\n").pop();
+	const line = stderr || String(keep).split("\n")[0];
+	return line.replace(/(?:\/[^\s'":,]+)+/g, "(a path)").slice(0, 200);
+}
+
+/** A kept verdict of the item's own (with its print), as against the number of a look keep or a keep held for a while. */
+const isOwn = (hit) => typeof hit === "object" && hit !== null && !Array.isArray(hit);
 
 /**
  * The look keeps of a cache (`cache.data.keeps`: `[{ look, rule, verdict }]`): a look keep is cached as the number of
@@ -111,7 +145,7 @@ function lookKeeps(cache, look) {
 	return {
 		// One rule's look keep never answers for another: a folder in the temp folder is found by temp-entries in one walk
 		// and by no rule in the next.
-		// A keep for a recent change is cached as [number, until]: it holds before `until`.
+		// A keep held for a while (a recent change, being open, a failed check) is cached as [number, until]: it holds before `until`.
 		of: (n, rule, now) => {
 			if (Array.isArray(n)) n = n[1] > now ? n[0] : undefined;
 			const k = typeof n === "number" ? list[n] : undefined;
@@ -147,26 +181,39 @@ function lookKeeps(cache, look) {
  */
 export const passingKeep = (verdict) => verdict.question === 2 || verdict.question === 7;
 
-/** A keep for a recent change that a walk with a look caches for a while (agingUntil); not one a check failed to give. */
-const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof verdict.keep === "string" && !lookKeep(verdict.keep);
+// The reasons of the checks carried over from the older tools, which name no question, for a keep that ends while the
+// item stays the same: time passes, a process ends, space gets low.
+const WHILE_RE = /^(changed (too recently|in the last day)|its checkout changed since the last restart or within the idle days|a live process names (it|an environment linked to it)|a process has (a file open inside|it open or works inside)|holds the folder of a running process|a lock is held inside|in use(, or an install runs in it)?|process \d+ is running|a Chrome started before it is running)$|space is not low$/;
+
+/**
+ * A keep that ends while the item stays the same: a process ends (question 3, in use), time passes (question 7, a
+ * recent change) or space gets low (question 8, rebuildable). Cached with the item's print it would hold for as long as
+ * the item does not change: a cache folder kept for "space is not low" stayed once space was low. A walk with a look
+ * caches it for a while instead (agingUntil), then asks again.
+ */
+export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookKeep(verdict.keep) && (verdict.question === 3 || verdict.question === 7 || verdict.question === 8 || WHILE_RE.test(verdict.keep));
 
 /**
  * `finders`: async functions, each giving items `{ path, print(), check() }` (an array or any iterable, read one item
  * at a time): `print()` a string that changes when the item changes (null when it cannot be read: never cached),
  * `check()` the rule's own keep reason or null, or the judge's whole verdict (`{ keep?, question?, agent?, session? }`).
  * Each item is judged as it comes and then let go, so a walk holds one item at a time, never the whole list; the open
- * files are read once, at the first item the cache does not keep, and once more at the end of the walk when any item may
- * go: an item open in that second list, or with no second list, is kept. Gives the items that may go (none with
- * `onRule`, which gets them rule by rule), and counts for the log.
+ * files are read only when an item may go, after it was found: an item open in that list, or with no list, is kept.
+ * Gives the items that may go (none with `onRule`, which gets them as the walk goes), and counts for the log.
  * `onSeen(item, verdict)` gets every candidate's verdict, cached ones and open ones included (`{}` when it may go); the
- * verdict of an item that may go comes after the second list.
+ * verdict of an item that may go comes after the open-file list.
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
  * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
- * look keep is cached or reused. `hold()` is awaited before each item and each hand-over to `onRule`: while memory is
- * hot it waits, so the walk adds nothing to the pressure (src/daemon.mjs). With `onRule` the items that may go are
- * handed to it, at most `batch` at a time, and not held: `goes` is then empty.
+ * look keep is cached or reused. `hold()` is asked before each item and each hand-over to `onRule`: while memory is
+ * hot it gives a promise the walk waits for, so the walk adds nothing to the pressure (src/daemon.mjs); with nothing to
+ * wait for it gives nothing. With `onRule` the items that may go are
+ * handed to it, at most `batch` at a time, and not held: `goes` is then empty. It is called at the end of every rule,
+ * with what may go only once `handEveryMs` have passed since the last hand-over, at the end of a finder marked `alone`
+ * (the canary's: its verdicts are read before anything is removed) and at the end of the walk.
+ * `stages` in the result says where the walk's time went, in ms: each rule's finding and judging, the open-file reads
+ * (`open`), `onRule` (`act`), and the time given to the event loop and to `hold` (`wait`).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = async () => {}, batch = GOING_MAX }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -179,12 +226,13 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		delete cache.data.walking;
 		return { goes: [], ...done(), stopped: true };
 	};
-	// The items that may go by the first open-file list, with their verdicts, until the second list says.
+	// The items that may go by their own checks, with their verdicts, until the open-file list says.
 	let going = [];
 	const goes = [];
 	const counts = { candidates: 0, cached: 0, checked: 0 };
-	// Where the walk's time went, in ms: each rule's finding and judging, the open-file reads, and `onRule`'s acts.
-	const stages = { rules: {}, open: 0, act: 0 };
+	// Where the walk's time went, in ms: each rule's finding and judging, the open-file reads, `onRule`'s acts, and the
+	// time given away (the event loop's turns, and `hold`).
+	const stages = { rules: {}, open: 0, act: 0, wait: 0 };
 	const timed = async (stage, work) => {
 		const t0 = performance.now();
 		try {
@@ -197,20 +245,27 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const done = (extra = {}) => ({ ...counts, ...extra, stages: rounded(stages) });
 	let open;
 	const due = slicer();
+	// A keep that holds for a while whatever the item does, cached as the number of its look keep and the time it is next asked.
+	const heldFor = (item, verdict, until, ...more) => (look === null ? undefined : [keeps.add(item.rule, verdict), until, ...more]);
 	// The open files now, read after the items that may go were found: a file opened during the walk keeps its folder.
-	// Gives false when the walk was stopped meanwhile. That list is the newest, so the next rule's items are asked against it.
+	// Gives false when the walk was stopped meanwhile. That list is the newest, so the items after it are asked against it.
+	let handedAt = performance.now();
 	const settle = async () => {
 		const late = going.length ? await readOpen() : undefined;
+		handedAt = performance.now();
 		if (stopped()) return false;
 		if (late !== undefined) open = late ?? undefined;
 		const sure = [];
 		for (const [item, verdict] of going) {
-			if (late === null || heldOpen(late, item.path)) {
-				onSeen(item, { keep: late === null ? OPEN_UNKNOWN : HELD, question: 3 });
-				continue;
+			if (late === null) onSeen(item, { keep: OPEN_UNKNOWN, question: 3 });
+			else if (heldOpen(late, item.path)) {
+				const held = heldFor(item, IN_USE, agingUntil(item.path, now));
+				if (held) fresh[item.path] = held;
+				onSeen(item, { ...IN_USE });
+			} else {
+				onSeen(item, verdict);
+				sure.push(item);
 			}
-			onSeen(item, verdict);
-			sure.push(item);
 		}
 		going = [];
 		if (!onRule) goes.push(...sure);
@@ -221,27 +276,33 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		const sure = await settle();
 		return sure !== false && (await timed("act", () => onRule(sure, n, counts))) !== false;
 	};
+	// The time the walk gives away: not a rule's own (`away`, taken off the rule that waited).
+	let away = 0;
+	const waited = (since) => {
+		const ms = performance.now() - since;
+		away += ms;
+		stages.wait += ms;
+	};
 	for (const [n, find] of finders.entries()) {
 		const name = find.rule ?? String(n);
 		const t0 = performance.now();
-		// The open-file reads and the yields to the event loop inside a rule are not its own time.
+		// The open-file reads, the acts and what the walk gave away inside a rule are not its own time.
 		const before = stages.open;
 		const acted = stages.act;
-		let away = 0;
+		away = 0;
 		for (const item of await find()) {
 			const y = performance.now();
 			if (due()) await nextTurn();
-			await hold();
-			away += performance.now() - y;
+			// Nothing to wait for (memory is cool) is no promise: tens of thousands of items then cost no turn each.
+			const held = hold();
+			if (held) await held;
+			waited(y);
 			if (stopped()) return cut();
 			counts.candidates++;
 			const hit = verdicts[item.path];
 			// A look keep holds whatever the item did: every check the judge asks before the look's (protected, the rule's
-			// switch, a plain folder) can only keep it too. So its print is not read.
+			// switch, a plain folder) can only keep it too. So its print is not read. A keep held for a while is the same.
 			const byLook = keeps.of(hit, item.rule, now);
-			// The item's print, read once: only a kept verdict of its own (an object) is checked against it before the check.
-			let printed;
-			const printOf = () => (printed === undefined ? (printed = item.print()) : printed);
 			if (byLook) {
 				cache.hit?.("verdicts");
 				counts.cached++;
@@ -250,64 +311,71 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 				onSeen(item, byLook);
 				continue;
 			}
-			if (typeof hit === "object" && hit !== null && !Array.isArray(hit) && reusable(hit, printOf())) {
-				cache.hit?.("verdicts");
-				counts.cached++;
-				fresh[item.path] = hit;
-				delete verdicts[item.path];
-				const { print: _, at, ...verdict } = hit;
-				onSeen(item, verdict);
-				continue;
-			}
-			counts.checked++;
-			// A keep for a recent change whose time is up is asked first: when it still holds no open-file list is read.
-			let said;
-			if (look !== null && Array.isArray(hit)) {
-				said = await item.check();
-				const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
-				if (agingKeep(verdict, error)) {
+			// A kept verdict of its own holds without a look at the item until `until`; then its print is read, and while
+			// that still matches it holds for another while. A change keeps the item that much longer, and removes nothing.
+			// A transient or passing keep an older engine cached, or one that ends while the item stays the same, is asked again.
+			if (isOwn(hit) && !transientKeep(hit.keep) && !passingKeep(hit) && !whileKeep(hit)) {
+				let holds = hit.until > now;
+				if (!holds) {
+					const print = item.print();
+					holds = print !== null && hit.print === print;
+					if (holds) hit.until = agingUntil(item.path, now);
+				}
+				if (holds) {
+					cache.hit?.("verdicts");
+					counts.cached++;
+					fresh[item.path] = hit;
 					delete verdicts[item.path];
-					fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
+					const { print: _, at, until, ...verdict } = hit;
 					onSeen(item, verdict);
 					continue;
 				}
 			}
-			const print = printOf();
-			if (open === undefined) open = await readOpen();
-			// The open-file list could not be read: everything is treated as in use.
-			// The open-file list names real paths: a candidate reached through a link (/var is /private/var) is checked by both.
-			if (open === null || heldOpen(open, item.path)) {
-				onSeen(item, { keep: open === null ? OPEN_UNKNOWN : HELD, question: 3 });
-				continue;
-			}
-			if (said === undefined) said = await item.check();
-			const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
-			const keep = verdict.keep ?? null;
+			counts.checked++;
 			delete verdicts[item.path];
 			delete fresh[item.path];
-			if (keep && !error && look !== null && lookKeep(keep)) fresh[item.path] = keeps.add(item.rule, verdict);
-			else if (look !== null && agingKeep(verdict, error)) fresh[item.path] = [keeps.add(item.rule, verdict), Math.max(agingUntil(item.path, now), liftsAt ?? 0)];
-			else if (keep && !error && !transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) fresh[item.path] = { print, ...verdict, at: now };
+			// An item open in the newest list a hand-over read is kept without being asked. A list that could not be read is
+			// not held: the next hand-over reads again.
+			if (open !== undefined && heldOpen(open, item.path)) {
+				const held = heldFor(item, IN_USE, agingUntil(item.path, now));
+				if (held) fresh[item.path] = held;
+				onSeen(item, { ...IN_USE });
+				continue;
+			}
+			const print = item.print();
+			const said = await item.check();
+			const { error, liftsAt, ...verdict } = typeof said === "string" ? { keep: said } : (said ?? {});
+			const keep = verdict.keep ?? null;
+			let kept;
+			if (!keep) going.push([item, verdict]);
+			// A check that failed: held for a while, longer each time it fails again.
+			else if (error) kept = heldFor(item, { keep: failedWhy(keep, error), ...(verdict.question ? { question: verdict.question } : {}) }, agingUntil(item.path, now, failedHold(hit)), failedHold(hit));
+			else if (look !== null && lookKeep(keep)) kept = keeps.add(item.rule, verdict);
+			// (A keep for being in use that only says a list could not be read holds no longer than that fault.)
+			else if (whileKeep(verdict)) kept = verdict.question !== 7 && transientKeep(keep) ? undefined : heldFor(item, verdict, Math.max(agingUntil(item.path, now), liftsAt ?? 0));
+			else if (!transientKeep(keep) && !passingKeep(verdict) && print !== null && item.print() === print) kept = { print, ...verdict, at: now, until: agingUntil(item.path, now) };
+			if (kept !== undefined) fresh[item.path] = kept;
 			if (keep) onSeen(item, verdict);
-			else going.push([item, verdict]);
-			// A rule that lets thousands go hands them over a thousand at a time, after their own second open-file list:
+			// A rule that lets thousands go hands them over a thousand at a time, after their own open-file list:
 			// held to the rule's end, 40,000 of them would lift the engine past its memory mark.
 			if (onRule && going.length >= batch) {
 				const h = performance.now();
 				await hold();
-				away += performance.now() - h;
+				waited(h);
 				if (!(await hand(n))) return cut();
 			}
 		}
-		// With `onRule`, what may go is acted on as soon as its rule is judged (and each `batch` of it): a walk of minutes,
-		// or one cut short, still frees what it has found. `false` from it ends the walk. The open-file list is read once a
-		// walk, and again by each rule that has items that may go (settle): a file opened since the last list keeps its
-		// folder there. It also gets the walk's counts so far: no cached verdict changed while `checked` stayed the same.
+		// With `onRule`, what may go is acted on as the walk goes: each `batch` of it, at the end of a rule once
+		// `handEveryMs` have passed since the last hand-over, and at the walk's end. So a walk of minutes, or one cut
+		// short, still frees what it has found, and a walk of seconds reads one open-file list. `false` from `onRule` ends
+		// the walk. It is called at every rule's end, with nothing when nothing is handed over, and gets the walk's counts so
+		// far: no cached verdict changed while `checked` stayed the same.
 		// While memory is hot the hand-over waits (hold); that wait is not the rule's own time.
 		const h = performance.now();
 		if (onRule) await hold();
-		away += performance.now() - h;
-		const sure = onRule ? await settle() : null;
+		waited(h);
+		const handNow = going.length > 0 && (find.alone === true || n === finders.length - 1 || performance.now() - handedAt >= handEveryMs);
+		const sure = onRule ? (handNow ? await settle() : []) : null;
 		stages.rules[name] = (stages.rules[name] ?? 0) + performance.now() - t0 - away - (stages.open - before) - (stages.act - acted);
 		if (onRule && (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false)) return cut();
 	}

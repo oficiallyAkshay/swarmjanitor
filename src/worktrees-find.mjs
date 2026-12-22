@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir, uptime } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { guardedGit, protectedBranches } from "./judge.mjs";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
@@ -44,10 +44,11 @@ function statPrint(path) {
 
 /**
  * What git reads to say which worktrees a repository has, their branches and flags, and its remote default branch:
- * `.git/HEAD`, the remote HEAD, the worktree folder of `.git`, and in it each worktree's HEAD, gitdir, lock and whether
- * the folder its gitdir names is still there (git calls a worktree prunable once it is gone). Null when `.git` is no
- * folder (a worktree's `.git` file): its answers are then asked of git every time. The commit each worktree is at is
- * not in it: nothing reads that from these answers (the judge asks git about each worktree it judges).
+ * `.git/HEAD`, the remote HEAD, the worktree folder of `.git`, and in it each worktree's HEAD, gitdir and lock. Null
+ * when `.git` is no folder (a worktree's `.git` file): its answers are then asked of git every time. The commit each
+ * worktree is at is not in it: nothing reads that from these answers (the judge asks git about each worktree it
+ * judges). Nor is whether a worktree's own folder is still there (git calls it prunable once it is gone): that would
+ * be one read of every worktree on every walk, and a folder that is gone is kept by the judge's first look at it.
  */
 export function gitStamp(realRepo) {
 	const dotGit = join(realRepo, ".git");
@@ -64,11 +65,7 @@ export function gitStamp(realRepo) {
 	} catch {}
 	for (const name of names) {
 		const dir = join(admin, name);
-		let to = "";
-		try {
-			to = readFileSync(join(dir, "gitdir"), "utf8").trim();
-		} catch {}
-		parts.push(name, statPrint(join(dir, "HEAD")), statPrint(join(dir, "gitdir")), existsSync(join(dir, "locked")) ? "L" : "", to && existsSync(resolve(dir, to)) ? "" : "P");
+		parts.push(name, statPrint(join(dir, "HEAD")), statPrint(join(dir, "gitdir")), existsSync(join(dir, "locked")) ? "L" : "");
 	}
 	return parts.join("|");
 }
@@ -243,12 +240,15 @@ export function linkedCopies(scan, { anywhere, idleDays }) {
 	const seen = new Set();
 	for (const repo of [...scan.repos, ...scan.codeRepos]) {
 		for (const rec of repo.records) {
-			let real;
-			try {
-				real = realpathSync(rec.path);
-			} catch {
-				continue;
-			}
+			// Resolved once for a record and kept with it (in the git answers, while the repository's stamp holds): a walk
+			// reads no worktree only to list it.
+			let real = rec.real;
+			if (real === undefined)
+				try {
+					real = rec.real = realpathSync(rec.path);
+				} catch {
+					continue;
+				}
 			const outside = dirname(real) !== repo.realWtRoot;
 			// git lists the main checkout first; it is never judged, wherever the registry's repository path points.
 			if (real === repo.realRepo || (outside && (!anywhere || rec.path === repo.records[0]?.path))) continue;

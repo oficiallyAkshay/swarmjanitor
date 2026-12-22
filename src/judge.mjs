@@ -110,11 +110,16 @@ export const stillRemovable = async (kind, item) => (await judge(kind, item)).ke
 
 // ── in use ──────────────────────────────────────────────────────────────────
 
+// A process's command line and start time, as either process list gives them: the engine's (the probe's and ps's
+// `command` and `started`) and the platform's own (`args` and `startMs`).
+const argsOf = (p) => p.args ?? p.command ?? "";
+const startOf = (p) => p.startMs ?? p.started;
+
 // Every command line of one look as one string, so a path is searched for once.
 const commandText = new WeakMap();
 function namedByProcess(procs, roots) {
 	let text = commandText.get(procs);
-	if (text === undefined) commandText.set(procs, (text = procs.map((p) => p.args).join("\n")));
+	if (text === undefined) commandText.set(procs, (text = procs.map(argsOf).join("\n")));
 	return roots.some((r) => text.includes(r));
 }
 
@@ -235,6 +240,35 @@ const idleMsOf = (it) => {
 };
 const backstopOf = (it) => Math.max(it.bootMs ?? 0, it.now - idleMsOf(it));
 
+/**
+ * The entry inside a folder that the last walk of it stopped at (changed too lately), by folder. The next walk asks that
+ * entry first: while it is still as new, one stat answers and the folder is not walked again. A session scratch folder
+ * or a worktree of thousands of files, asked every while by the slow loop, took 20 to 40 ms each time. A folder that
+ * is its own newest entry is not held: its walk stops at once anyway. Only a keep comes from it, and the walk runs
+ * whenever the entry is gone or no longer new.
+ */
+const lastYoung = new Map();
+const LAST_YOUNG_MAX = 5000;
+
+/** The time of the entry held for `key` when it is still after `since` (or at it, with `orAt`), else null: the entry is then let go. */
+function stillYoung(key, since, orAt = false) {
+	const entry = lastYoung.get(key);
+	if (entry === undefined) return null;
+	try {
+		const st = lstatSync(entry);
+		const at = Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs);
+		if (orAt ? at >= since : at > since) return at;
+	} catch {}
+	lastYoung.delete(key);
+	return null;
+}
+
+function holdYoung(key, path, entry) {
+	if (entry === path) return;
+	if (lastYoung.size >= LAST_YOUNG_MAX) lastYoung.clear();
+	lastYoung.set(key, entry);
+}
+
 /** The time (ms) the folder `path` itself last changed when that is after `since`, else null; nothing inside it is read. */
 function changedAtTop(path, since) {
 	try {
@@ -251,13 +285,19 @@ function changedAtTop(path, since) {
  * could not be read, or null when nothing changed after `since`. No link is followed.
  */
 export function changeAfter(path, since, skip) {
+	const key = skip ? `${path}\0${skip}` : path;
+	const held = stillYoung(key, since);
+	if (held !== null) return held;
 	try {
 		const stack = [path];
 		while (stack.length) {
 			const cur = stack.pop();
 			const st = lstatSync(cur);
 			const at = Math.max(st.mtimeMs, st.ctimeMs);
-			if (at > since) return at;
+			if (at > since) {
+				holdYoung(key, path, cur);
+				return at;
+			}
 			if (st.isDirectory()) for (const name of readdirSync(cur)) if (join(cur, name) !== skip) stack.push(join(cur, name));
 		}
 		return null;
@@ -266,22 +306,36 @@ export function changeAfter(path, since, skip) {
 	}
 }
 
-/** True when `path` or anything inside it but `skip` changed after `since` (ms), or could not be read. No link is followed. */
-const changedSince = (path, since, skip) => changeAfter(path, since, skip) !== null;
-
 /**
- * True when the worktree at `path` had no change after `since`: none of its
- * files, and no checkout or commit in its git folder. The index is left out,
- * since a `git status`, ours included, rewrites it.
+ * The time (ms) of a change after `since` in the worktree at `path`: in its files, or a checkout or commit in its git
+ * folder. Infinity when that could not be read, null when nothing changed. The index is left out, since a
+ * `git status`, ours included, rewrites it.
  */
-export async function idleLongEnough(path, since, execImpl, skip) {
-	if (changedSince(path, since, skip)) return false;
+async function worktreeChange(path, since, execImpl, skip) {
+	const at = changeAfter(path, since, skip);
+	if (at !== null) return at;
 	try {
 		const admin = await git(["-C", path, "rev-parse", "--absolute-git-dir"], execImpl);
-		return ["HEAD", "logs/HEAD"].map((f) => join(admin, f)).every((f) => !existsSync(f) || !changedSince(f, since));
+		for (const f of ["HEAD", "logs/HEAD"].map((f) => join(admin, f))) {
+			const changed = existsSync(f) ? changeAfter(f, since) : null;
+			if (changed !== null) return changed;
+		}
+		return null;
 	} catch {
-		return false;
+		return Number.POSITIVE_INFINITY;
 	}
+}
+
+/** True when the worktree at `path` had no change after `since` (worktreeChange). */
+export const idleLongEnough = async (path, since, execImpl, skip) => (await worktreeChange(path, since, execImpl, skip)) === null;
+
+/**
+ * Notes when a keep for a change at `at` (ms) can lift at the soonest: once that change is the idle days old. Only a
+ * restart of the Mac or low space lifts it sooner, and both are in the walk's look, so the slow loop holds the keep
+ * until then without asking again (src/slow.mjs). A time that is not known notes nothing.
+ */
+function liftsAfter(it, at) {
+	if (Number.isFinite(at)) it.memo.liftsAt = at + idleMsOf(it);
 }
 
 // ── Chrome copies ───────────────────────────────────────────────────────────
@@ -302,7 +356,8 @@ function noOlderChrome({ path, look }) {
 	// The later of birth and change time: a file system without birth times,
 	// or a copy changed since, only makes more running Chromes count as older.
 	const made = Math.max(st.birthtimeMs || 0, st.ctimeMs);
-	return look.procs.some((p) => isChrome(p.args) && p.startMs <= made + PS_CLOCK_SLACK_MS) ? "a Chrome started before it is running" : null;
+	// A Chrome whose start time cannot be read counts as older.
+	return look.procs.some((p) => isChrome(argsOf(p)) && !(startOf(p) > made + PS_CLOCK_SLACK_MS)) ? "a Chrome started before it is running" : null;
 }
 
 // ── replaceable: caches ─────────────────────────────────────────────────────
@@ -413,8 +468,13 @@ function isLinked({ path }) {
 	}
 }
 
-const unownedIdle = async (it) =>
-	it.memo.over || (await idleLongEnough(it.path, backstopOf(it), it.execImpl)) ? null : "no session owns it, and it changed since the last restart and within the idle days, or that could not be checked";
+async function unownedIdle(it) {
+	if (it.memo.over) return null;
+	const at = await worktreeChange(it.path, backstopOf(it), it.execImpl);
+	if (at === null) return null;
+	liftsAfter(it, at);
+	return "no session owns it, and it changed since the last restart and within the idle days, or that could not be checked";
+}
 
 // What a half-done operation keeps only in the worktree's own git folder.
 const HALF_DONE = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
@@ -543,7 +603,10 @@ function testFolderDone({ path, pid, alive, open }) {
  */
 function scratchWalk(it) {
 	const seen = inspect(it.path, it.memo.over ? Number.POSITIVE_INFINITY : backstopOf(it), it.uid);
-	if (seen.keep) return seen.keep;
+	if (seen.keep) {
+		liftsAfter(it, seen.at);
+		return seen.keep;
+	}
 	it.memo.seen = seen;
 	it.found.bytes = seen.bytes;
 	return null;
@@ -616,7 +679,8 @@ export function systemProtectedMany(paths, chunk = 500, find = findFlagged) {
 export const systemProtected = (path) => systemProtectedMany([path]).get(path) === true;
 
 /**
- * One walk of an unlisted entry: `{ keep }` with the reason it stays, or
+ * One walk of an unlisted entry: `{ keep }` with the reason it stays (and `at`, the time of the change found, when it
+ * changed too recently), or
  * `{ isDir, checkouts, bares, bytes }`, the folders inside it that hold a `.git`,
  * those that are bare repositories and the space it takes. No link is followed;
  * a folder that cannot be read throws. `flags` holds answers of
@@ -628,6 +692,8 @@ export function inspect(path, cutoff, uid, flags) {
 	if (!top.isDirectory() && !top.isFile()) return { keep: "a link, socket or pipe" };
 	// Windows has no uid to compare.
 	if (process.getuid && top.uid !== uid) return { keep: "owned by another user" };
+	const young = stillYoung(path, cutoff, true);
+	if (young !== null) return { keep: TOO_YOUNG, at: young };
 	const checkouts = [];
 	const bares = [];
 	const stack = [[path, top, false]];
@@ -636,7 +702,11 @@ export function inspect(path, cutoff, uid, flags) {
 	let bytes = 0;
 	while (stack.length) {
 		const [at, st, inGit] = stack.pop();
-		if (Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs) >= cutoff) return { keep: TOO_YOUNG };
+		const changed = Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs);
+		if (changed >= cutoff) {
+			holdYoung(path, path, at);
+			return { keep: TOO_YOUNG, at: changed };
+		}
 		if (st.dev !== top.dev) return { keep: "holds another volume" };
 		// An installer's root-owned file: neither read nor removed.
 		if (process.getuid && st.uid !== uid) return { keep: OTHER_USERS_FILE };
@@ -686,12 +756,15 @@ entryAge.question = 2;
 function looseAndFree(it) {
 	const { path, name, uid, used, procs, rootForms, alive, flags } = it;
 	const seen = inspectEntry(path, it.age, uid, flags);
-	if (seen.keep) return seen.keep;
+	if (seen.keep) {
+		liftsAfter(it, seen.at);
+		return seen.keep;
+	}
 	if (used.has(name)) return HELD_OPEN;
 	if (!Array.isArray(procs)) return "processes could not be checked";
 	if (namedByProcess(procs, rootForms.map((r) => join(r, name)))) return "a live process names it";
 	if (seen.isDir && holdsLiveChild(path, alive)) return LIVE_CHILD;
-	Object.assign(it.found, { isDir: seen.isDir });
+	Object.assign(it.found, { isDir: seen.isDir, bytes: seen.bytes });
 	it.memo.seen = seen;
 	return null;
 }
@@ -714,6 +787,36 @@ export function guardedGit(execImpl) {
 
 const UNCHECKED = "a git checkout that could not be checked";
 const NO_REMOTE = "a git checkout with no remote";
+const NO_HEAD = "a git checkout whose git folder has no HEAD";
+
+const isThere = (path) => {
+	try {
+		lstatSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+/**
+ * True when the git folder of the checkout at `dir` has no HEAD: to git it is then no repository, and every git run
+ * there only fails. macOS empties an old checkout in the temp folder so: the files go, the folders stay. Read before
+ * any git run, as a keep that is about the folder: the slow loop caches it, and a failed git run it would ask again on
+ * every walk. False when unsure: git then says.
+ */
+function headGone(dir) {
+	const dotGit = join(dir, ".git");
+	try {
+		const st = lstatSync(dotGit);
+		if (st.isDirectory()) return !isThere(join(dotGit, "HEAD"));
+		// A linked worktree's `.git` file names its git folder.
+		if (!st.isFile() || st.size > 4096) return false;
+		const to = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+		return Boolean(to) && !isThere(join(resolve(dir, to), "HEAD"));
+	} catch {
+		return false;
+	}
+}
 
 /**
  * True when the config file of the repository at `gitDir` names no remote and
@@ -746,6 +849,7 @@ async function checkoutsSaved(it) {
 	const run = guardedGit(execImpl);
 	// A clone or bare repository with no remote holds its commits alone: it stays.
 	if (checkouts.some((dir) => namesNoRemote(join(dir, ".git"))) || bares.some(namesNoRemote)) return NO_REMOTE;
+	if (checkouts.some(headGone)) return NO_HEAD;
 	for (const dir of [...checkouts, ...bares]) {
 		if (!bares.includes(dir)) {
 			const dotGit = lstatSync(join(dir, ".git"));
@@ -849,7 +953,12 @@ export function folderTreeId(dir, algo = "sha1") {
 
 const noGitLink = ({ path }) => (existsSync(join(path, ".git")) ? "it has a git link" : null);
 
-const plainIdle = (it) => (changedSince(it.path, backstopOf(it)) ? "something in it changed since the last restart and within the idle days, or that could not be checked" : null);
+function plainIdle(it) {
+	const at = changeAfter(it.path, backstopOf(it));
+	if (at === null) return null;
+	liftsAfter(it, at);
+	return "something in it changed since the last restart and within the idle days, or that could not be checked";
+}
 plainIdle.question = 7;
 unownedIdle.question = 7;
 
@@ -998,7 +1107,13 @@ function questions(kind, { rule, marks }) {
 		ask(6, "safe to touch", (it) => {
 			const uid = it.uid ?? platform.userId();
 			// The file flags cost one find(1) of the whole tree: they are read last, below, only for a folder about to go.
-			if (folder) return plainDir(it) ?? inspect(it.path, Number.POSITIVE_INFINITY, uid, false).keep ?? null;
+			if (folder) {
+				const seen = plainDir(it) ?? inspect(it.path, Number.POSITIVE_INFINITY, uid, false);
+				if (typeof seen === "string" || seen.keep) return seen.keep ?? seen;
+				// The space it takes, for relief (largest first) and the act line: no `du` runs for it.
+				it.found.bytes = seen.bytes;
+				return null;
+			}
 			if (!(it.pid > 1)) return "a system process";
 			if (it.uid === undefined) return "its user cannot be read";
 			return it.uid === platform.userId() ? null : "a process of another user";

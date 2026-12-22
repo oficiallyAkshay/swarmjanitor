@@ -208,11 +208,14 @@ function parseLockHolders(stdout) {
 	return holders;
 }
 
-/** The processes (`{ pid, command }`) that hold `file` open; [] when none or when that could not be read. */
-export async function fileHolders(file, { execImpl = execFileP } = {}) {
+/**
+ * The processes (`{ pid, command }`) that hold `file` open; [] when none or when that could not be read. With `pids`
+ * only those processes are asked: lsof then reads a few processes, not every one on the Mac (0.4 seconds).
+ */
+export async function fileHolders(file, { execImpl = execFileP, pids = null } = {}) {
 	let stdout;
 	try {
-		stdout = (await execImpl(LSOF_BIN, ["-n", "-P", "-w", "-F", "pc", file], { timeout: 30_000 })).stdout;
+		stdout = (await execImpl(LSOF_BIN, ["-n", "-P", "-w", "-F", "pc", ...(pids ? ["-a", "-p", pids.join(",")] : []), file], { timeout: 30_000 })).stdout;
 	} catch (e) {
 		// lsof exits 1 with no output when nobody holds the file
 		stdout = e?.stdout;
@@ -306,13 +309,16 @@ export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_00
 
 /** The user temp folder macOS names, whatever TMPDIR says, or null when it cannot be read. */
 export function userTempDir({ execFileSyncImpl = execFileSync } = {}) {
+	// It never changes while a process runs: the system's answer is asked once, not by three rules on every walk.
+	if (execFileSyncImpl === execFileSync && userTemp !== undefined) return userTemp;
+	let tmp = null;
 	try {
-		const tmp = String(execFileSyncImpl(GETCONF_BIN, ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })).trim();
-		return tmp.replace(/\/+$/, "") || null;
-	} catch {
-		return null;
-	}
+		tmp = String(execFileSyncImpl(GETCONF_BIN, ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })).trim().replace(/\/+$/, "") || null;
+	} catch {}
+	if (execFileSyncImpl === execFileSync && tmp !== null) userTemp = tmp;
+	return tmp;
 }
+let userTemp;
 
 /** The two Chrome-copy roots under this user's temp parent, or [] when it cannot be read. */
 export function chromeCopyRoots(opts) {

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { openCache } from "../src/cache.mjs";
 import { MARKS, createEngine } from "../src/engine.mjs";
 import { folderFinders } from "../src/rules.mjs";
-import { AGING_MS, GOING_MAX, agingUntil, lookPrint, slowPass } from "../src/slow.mjs";
+import { AGING_MS, FAILED_MAX_MS, GOING_MAX, HAND_EVERY_MS, agingUntil, lookPrint, slowPass, whileKeep } from "../src/slow.mjs";
 
 const item = (path, state) => ({ path, print: () => state.print, check: async () => (state.checks++, state.keep) });
 
@@ -18,10 +18,11 @@ test("slow-open-files: no candidate means no open-file pass", async () => {
 	let lists = 0;
 	const r = await slowPass({ finders: [async () => []], cache, openFiles: async () => (lists++, []) });
 	assert.equal(lists, 0);
-	assert.deepEqual(r, { goes: [], candidates: 0, cached: 0, checked: 0, stages: { rules: {}, open: 0, act: 0 } });
+	// A rule's own time is left out under 1 ms, so it is not pinned here.
+	assert.deepEqual({ ...r, stages: { ...r.stages, rules: {} } }, { goes: [], candidates: 0, cached: 0, checked: 0, stages: { rules: {}, open: 0, act: 0, wait: 0 } });
 });
 
-test("slow-kept-cache: a kept verdict is reused until its item changes; an open item is not cached", async () => {
+test("slow-kept-cache: a kept verdict is reused for a while without a look at its item, then until its item changes; an open item is not cached", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	const kept = { print: "a1", keep: "uncommitted files", checks: 0 };
 	const open = { print: "b1", keep: null, checks: 0 };
@@ -29,23 +30,26 @@ test("slow-kept-cache: a kept verdict is reused until its item changes; an open 
 	let lists = 0;
 	const openFiles = async () => (lists++, ["/w/b/file"]);
 	const finders = [async () => [item("/w/a", kept), item("/w/b", open)], async () => [item("/w/c", free)]];
-	const one = await slowPass({ finders, cache, openFiles });
+	const now = 1_000_000;
+	const one = await slowPass({ finders, cache, openFiles, now });
 	assert.deepEqual(one.goes.map((i) => i.path), ["/w/c"]);
-	// Two lists: the first for the candidates, the second for /w/c, which may go.
-	assert.deepEqual([one.candidates, one.cached, one.checked, lists, kept.checks, open.checks], [3, 0, 3, 2, 1, 0]);
+	// One list, read after /w/b and /w/c were found to go by their own checks: /w/b is open in it.
+	assert.deepEqual([one.candidates, one.cached, one.checked, lists, kept.checks, open.checks], [3, 0, 3, 1, 1, 1]);
 
 	// Same prints: /w/a is kept from the cache; /w/b is asked again, as being open ends on its own.
-	const two = await slowPass({ finders, cache, openFiles });
+	const two = await slowPass({ finders, cache, openFiles, now });
 	assert.deepEqual([two.cached, two.checked, kept.checks], [1, 2, 1]);
 
 	// Only /w/a left, unchanged: no open-file pass at all.
-	const three = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles });
-	assert.deepEqual([three.cached, three.checked, lists], [1, 0, 4]);
+	const three = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles, now });
+	assert.deepEqual([three.cached, three.checked, lists], [1, 0, 2]);
 
-	// /w/a changed: checked again.
+	// /w/a changed: for a while its keep still holds, with no look at it; once that while is over it is checked again.
 	kept.print = "a2";
 	kept.keep = null;
-	const four = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles });
+	const soon = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles, now: agingUntil("/w/a", now) - 1 });
+	assert.deepEqual([soon.cached, soon.goes.length, kept.checks], [1, 0, 1]);
+	const four = await slowPass({ finders: [async () => [item("/w/a", kept)]], cache, openFiles, now: agingUntil("/w/a", now) });
 	assert.deepEqual([four.cached, four.goes.length, kept.checks], [0, 1, 2]);
 });
 
@@ -64,14 +68,14 @@ test("slow-open-through-link: a candidate reached through a link is kept when it
 	assert.deepEqual(r.goes, []);
 });
 
-test("slow-opened-during-walk: a folder whose file is opened after the walk's first open-file list is never in goes", async () => {
+test("slow-opened-during-walk: a folder whose file is opened while the walk goes on is never in goes", async () => {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "o-")));
 	const cache = openCache(base);
 	const early = join(base, "early");
 	const late = join(base, "late");
 	mkdirSync(early);
 	mkdirSync(late);
-	// The real system: the in-use folder's file is opened after the first list was read, while the walk goes on.
+	// The real system: the in-use folder's file is opened while the walk goes on, when the folder itself is asked.
 	let held = null;
 	let lists = 0;
 	const openFiles = async () => (lists++, held ? [join(late, "held.txt")] : []);
@@ -81,7 +85,8 @@ test("slow-opened-during-walk: a folder whose file is opened after the walk's fi
 	try {
 		const r = await slowPass({ finders: [async () => [item(early, free)], async () => [opening]], cache, openFiles, onSeen: (i, v) => seen.set(i.path, v) });
 		assert.deepEqual(r.goes.map((i) => i.path), [early]);
-		assert.equal(lists, 2);
+		// The one list is read after every item was found.
+		assert.equal(lists, 1);
 		assert.equal(seen.get(late).keep, "a process has a file open inside");
 		assert.deepEqual(seen.get(early), {});
 	} finally {
@@ -89,11 +94,14 @@ test("slow-opened-during-walk: a folder whose file is opened after the walk's fi
 	}
 });
 
-test("slow-second-list-unread: when the second open-file list cannot be read, nothing goes", async () => {
+test("slow-second-list-unread: when a later open-file list cannot be read, nothing of its hand-over goes", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	let lists = 0;
-	const r = await slowPass({ finders: [async () => [item("/w/a", { print: "x", keep: null, checks: 0 })]], cache, openFiles: async () => (lists++ === 0 ? [] : null) });
-	assert.deepEqual([r.goes, lists], [[], 2]);
+	const free = { print: "x", keep: null, checks: 0 };
+	const handed = [];
+	// Each rule hands over at its end: the first rule's list is read, the second rule's is not.
+	const r = await slowPass({ finders: [async () => [item("/w/a", free)], async () => [item("/w/b", free)]], cache, openFiles: async () => (lists++ === 0 ? [] : null), onRule: async (batch) => handed.push(batch.map((i) => i.path)), handEveryMs: 0 });
+	assert.deepEqual([handed, r.goes, lists], [[["/w/a"], []], [], 2]);
 });
 
 test("slow-yields: a walk of many slow items gives the event loop back, so a 1-second tick still runs", async () => {
@@ -154,18 +162,18 @@ test("slow-goes-in-batches: a walk that acts as it goes hands over one rule's fi
 	const many = function* () {
 		for (let i = 0; i < N; i++) yield item(`/w/${i}`, state);
 	};
-	// Two folders are opened after the walk's first list was read: the first batch's own list keeps the one judged in
-	// it, and is the first list of the items that follow, so the other is kept at sight.
+	// Two folders are open: the first batch's own list keeps the one judged in it, and is the list the items that follow
+	// are asked against, so the other is kept at sight.
 	const opened = [`/w/${GOING_MAX - 1}`, `/w/${2 * GOING_MAX}`];
 	let lists = 0;
-	const openFiles = async () => (lists++ === 0 ? [] : opened.map((p) => `${p}/held.txt`));
+	const openFiles = async () => (lists++, opened.map((p) => `${p}/held.txt`));
 	const batches = [];
 	// What the walk had judged when each batch came: never more than the batch itself ahead of what was handed over.
 	const onRule = async (batch, n, { checked }) => batches.push([batch.length, n, checked]);
 	const r = await slowPass({ finders: [async () => many()], cache, openFiles, onRule });
 	assert.deepEqual(batches, [[GOING_MAX - 1, 0, GOING_MAX], [GOING_MAX, 0, 2 * GOING_MAX], [N - 2 * GOING_MAX - 1, 0, N]]);
-	// The first list, then one for each batch; the items handed over are not held for the walk's end.
-	assert.deepEqual([lists, r.goes.length, r.stopped, r.candidates], [4, 0, undefined, N]);
+	// One list for each batch, and none before; the items handed over are not held for the walk's end.
+	assert.deepEqual([lists, r.goes.length, r.stopped, r.candidates], [3, 0, undefined, N]);
 
 	// Cut after 2,200 items: the two whole batches judged before the cut were handed over, and only they.
 	const cut = [];
@@ -280,16 +288,16 @@ test("slow-aging-keep: with a look, a recent change's keep is cached for a while
 	recent.print = "r2";
 	const seen = [];
 	const two = await slowPass({ finders, cache, openFiles, look, now: until - 1, onSeen: (i, v) => seen.push(v) });
-	assert.deepEqual([two.cached, two.checked, recent.checks, lists], [1, 0, 1, 1]);
+	assert.deepEqual([two.cached, two.checked, recent.checks, lists], [1, 0, 1, 0]);
 	assert.deepEqual(seen, [{ keep: "changed too recently", question: 7 }]);
 	// Its time is up and it is still recent: asked again with no open-file list, and cached for another while.
 	const three = await slowPass({ finders, cache, openFiles, look, now: until });
-	assert.deepEqual([three.cached, three.checked, recent.checks, lists], [0, 1, 2, 1]);
+	assert.deepEqual([three.cached, three.checked, recent.checks, lists], [0, 1, 2, 0]);
 	assert.deepEqual(cache.data.verdicts["/w/r"], [0, agingUntil("/w/r", until)]);
-	// Under another look it is asked again; once it may go, the open files are read before and after.
+	// Once it may go, the open files are read, after it was found.
 	recent.keep = null;
 	const four = await slowPass({ finders, cache, openFiles, look, now: until * 2 });
-	assert.deepEqual([four.checked, recent.checks, lists, four.goes.map((i) => i.path)], [1, 3, 3, ["/w/r"]]);
+	assert.deepEqual([four.checked, recent.checks, lists, four.goes.map((i) => i.path)], [1, 3, 1, ["/w/r"]]);
 	assert.deepEqual(cache.data.verdicts, {});
 });
 
@@ -336,7 +344,7 @@ test("slow-look-keep: a keep only the look decides is cached with the look's pri
 	a.print = "a2";
 	const seen = [];
 	const two = await slowPass({ finders, cache, openFiles, look, onSeen: (i, v) => seen.push(v) });
-	assert.deepEqual([two.cached, two.checked, a.checks, a.prints, lists], [1, 0, 1, 0, 1]);
+	assert.deepEqual([two.cached, two.checked, a.checks, a.prints, lists], [1, 0, 1, 0, 0]);
 	assert.deepEqual(seen, [{ keep: UNREAD }]);
 	// The session records can be read now: the look's print changes and the item is asked again.
 	const three = await slowPass({ finders, cache, openFiles, look: lookPrint({ owners: [] }) });
@@ -419,19 +427,20 @@ test("slow-look-low-space: low space is part of the look's print, so keeps cache
 });
 
 test("slow-going-max: a rule that lets thousands go hands them over a thousand at a time, each after a fresh open-file list", async () => {
+	// `handEveryMs` 0: each rule hands over at its end, as a walk of minutes does.
 	const cache = { data: { verdicts: {} }, save() {} };
 	const free = { print: "x", keep: null, checks: 0 };
 	const many = Array.from({ length: 2500 }, (_, i) => item(`/w/many-${i}`, free));
 	let lists = 0;
 	const batches = [];
-	const r = await slowPass({ finders: [async () => many, async () => [item("/w/last", free)]], cache, openFiles: async () => (lists++, []), onRule: async (batch, n) => batches.push([n, batch.length]) });
+	const r = await slowPass({ finders: [async () => many, async () => [item("/w/last", free)]], cache, openFiles: async () => (lists++, []), onRule: async (batch, n) => batches.push([n, batch.length]), handEveryMs: 0 });
 	assert.deepEqual(batches, [[0, GOING_MAX], [0, GOING_MAX], [0, 500], [1, 1]]);
 	assert.equal(GOING_MAX, 1000);
 	// With `onRule` the walk keeps none of what went: each batch was handed over.
 	assert.deepEqual(r.goes, []);
 	assert.equal(r.candidates, 2501);
-	// One first list for the walk, and one second list for each batch: the newest list serves the next rule.
-	assert.equal(lists, 1 + 4);
+	// One list for each batch, read after its items were found, and none before.
+	assert.equal(lists, 4);
 });
 
 test("slow-restart-keeps-cache: a walk cut by a stop and saved keeps every verdict it had, and the next engine's walk reuses them", async () => {

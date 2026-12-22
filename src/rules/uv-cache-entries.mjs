@@ -16,6 +16,8 @@ import { platform } from "../platform/index.mjs";
 
 const execFileP = promisify(execFile);
 const UV_ARCHIVE = "archive-v0";
+// A command line that runs uv or uvx: the program's own name, at any path.
+const UV_COMMAND = /(?:^|\/)uvx?(?:\s|$)/;
 
 /** The links in the cache's `environments-v*` folders, by the archive entry each points to. */
 function uvEnvLinks(cacheDir) {
@@ -49,12 +51,16 @@ export default {
 	on: true,
 	marks: {},
 	// uv always runs from the home folder: a run a session started sits in that session's folder, which can be removed.
-	async find({ uvBin = platform.findUv?.() ?? null, execImpl = execFileP, fileHolders = platform.fileHolders, cwd = homedir() } = {}) {
+	// `processes` is the walk's process list (the slow loop gives it): the lock's holder is a uv, so only the uv
+	// processes are asked for it, and with none running nothing holds it and no program starts at all.
+	async find({ uvBin = platform.findUv?.() ?? null, execImpl = execFileP, fileHolders = platform.fileHolders, cwd = homedir(), processes } = {}) {
 		if (!uvBin) return [];
+		const pids = Array.isArray(processes) ? processes.filter((p) => UV_COMMAND.test(p.command ?? "")).map((p) => p.pid) : null;
+		if (pids && !pids.length) return [];
 		try {
 			const cacheDir = String((await execImpl(uvBin, ["cache", "dir"], { timeout: 60_000, cwd })).stdout).trim();
 			if (!cacheDir) return [];
-			const holders = await fileHolders(join(cacheDir, ".lock"), { execImpl });
+			const holders = await fileHolders(join(cacheDir, ".lock"), { execImpl, ...(pids ? { pids } : {}) });
 			if (!Array.isArray(holders) || !holders.length) return [];
 			const archive = realpathSync(join(cacheDir, UV_ARCHIVE));
 			const links = uvEnvLinks(cacheDir);
