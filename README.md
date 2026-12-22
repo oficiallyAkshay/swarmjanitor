@@ -10,6 +10,8 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
 - **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
   High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes.
+- **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
+  Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh.
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
 Node cannot read the kernel's memory pressure level or the process list without a program, so the engine starts

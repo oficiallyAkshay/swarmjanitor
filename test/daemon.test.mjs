@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { endedSessions, holdsLock, noteSessionEnd, takeLock } from "../src/daemon.mjs";
+import { MARKS } from "../src/engine.mjs";
+import { OVER_CODE, endedSessions, holdsLock, noteSessionEnd, runDaemon, takeLock } from "../src/daemon.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 
@@ -76,7 +77,26 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	assert.equal(readFileSync(lock, "utf8"), String(first.pid));
 
 	await waitFor(() => /"loop":"fast"/.test(out));
+	// The self line comes at the start and then each minute.
+	const self = JSON.parse(out.split("\n").find((l) => l.includes('"self"'))).self;
+	assert.ok(self.rssMb > 0 && self.rssMb <= MARKS.selfMaxMb && self.peakMb >= self.rssMb, JSON.stringify(self));
 	first.kill("SIGTERM");
 	assert.equal(await exited, 0);
 	assert.equal(existsSync(lock), false);
+});
+
+test("self-over: the engine stops with code 75 when its own memory goes over the mark, and frees the lock", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "over-"));
+	const lines = [];
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	try {
+		const code = await runDaemon({ dir, marks: { ...MARKS, selfMaxMb: 1 }, log: (o) => lines.push(o) });
+		assert.equal(code, OVER_CODE);
+	} finally {
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	assert.ok(lines.some((l) => /^memory \d+ MB is over 1 MB$/.test(l.stop ?? "")), JSON.stringify(lines));
+	assert.equal(existsSync(join(dir, "engine.pid")), false);
 });

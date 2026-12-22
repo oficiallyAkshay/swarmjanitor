@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { MARKS, cpuSampler, createEngine } from "../src/engine.mjs";
+import { MARKS, cpuSampler, createEngine, selfSampler, selfWatch } from "../src/engine.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 
@@ -134,6 +134,51 @@ test("cpu-sampler: CPU use comes from the kernel's tick counters", () => {
 	for (let i = 0; i < 2e6; i++);
 	const pct = live();
 	assert.ok(pct === null || (pct >= 0 && pct <= 100), String(pct));
+});
+
+test("self-line: one self line a minute with the engine's own memory and CPU, and its peak in that minute", () => {
+	let t = 0;
+	let rss = 60;
+	const lines = [];
+	const watch = selfWatch({ now: () => t, rssMb: () => rss, line: () => ({ rssMb: rss, heapMb: 9, cpuPct: 0.4 }), log: (o) => lines.push(o) });
+	watch.tick();
+	assert.deepEqual(lines, [{ self: { rssMb: 60, heapMb: 9, cpuPct: 0.4, peakMb: 60 } }]);
+	for (let i = 0; i < 59; i++) {
+		t += 1000;
+		rss = i === 30 ? 140 : 60;
+		watch.tick();
+	}
+	assert.equal(lines.length, 1);
+	t += 1000;
+	watch.tick();
+	// The peak is the highest reading since the last line, so a short walk between two lines is seen.
+	assert.deepEqual(lines[1], { self: { rssMb: 60, heapMb: 9, cpuPct: 0.4, peakMb: 140 } });
+});
+
+test("self-cap: memory over 150 MB stops the engine once, so launchd starts it again fresh", () => {
+	let rss = 149;
+	const over = [];
+	const watch = selfWatch({ now: () => 0, rssMb: () => rss, line: () => ({}), onOver: (mb) => over.push(mb) });
+	watch.tick();
+	rss = 150;
+	watch.tick();
+	assert.deepEqual(over, []);
+	rss = 151;
+	watch.tick();
+	watch.tick();
+	assert.deepEqual(over, [151]);
+	assert.equal(MARKS.selfMaxMb, 150);
+});
+
+test("self-sampler: the engine's own resident memory, heap and CPU since the last call", () => {
+	let cpu = { user: 0, system: 0 };
+	let t = 0;
+	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576 }), cpuUsage: () => cpu, now: () => t });
+	cpu = { user: 300_000, system: 300_000 };
+	t = 60_000;
+	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, cpuPct: 1 });
+	const live = selfSampler()();
+	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
 });
 
 const SPAWNERS = ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"];

@@ -20,7 +20,56 @@ export const MARKS = {
 	diskLowPct: 20,
 	procsEveryMs: 30_000,
 	slowEveryMs: 15 * 60_000,
+	selfEveryMs: 60_000,
+	selfMaxMb: 150,
 };
+
+const MB = 1048576;
+
+/**
+ * The engine's own reading since the last call: resident memory and heap in MB, and its CPU in percent of one core
+ * (`process.memoryUsage()`, `process.cpuUsage()`), no program.
+ */
+export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = process.cpuUsage, now = Date.now } = {}) {
+	let lastCpu = cpuUsage();
+	let lastAt = now();
+	return () => {
+		const { rss, heapUsed } = memoryUsage();
+		const cpu = cpuUsage();
+		const t = now();
+		const usedUs = cpu.user - lastCpu.user + cpu.system - lastCpu.system;
+		const pct = t > lastAt ? Math.round((usedUs / 1000 / (t - lastAt)) * 1000) / 10 : null;
+		lastCpu = cpu;
+		lastAt = t;
+		return { rssMb: Math.round(rss / MB), heapMb: Math.round((heapUsed / MB) * 10) / 10, cpuPct: pct };
+	};
+}
+
+/**
+ * The engine's watch on itself, ticked once a second: reads its resident memory (`rssMb()`, one system call) each
+ * tick, logs one self line a minute (`line()` plus the peak since the last line, so a short slow-loop walk shows),
+ * and calls `onOver` once when memory goes over `selfMaxMb`.
+ */
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {} }) {
+	let lastAt = -Infinity;
+	let peak = 0;
+	let over = false;
+	return {
+		tick() {
+			const mb = Math.round(rssMb());
+			peak = Math.max(peak, mb);
+			if (mb > marks.selfMaxMb && !over) {
+				over = true;
+				onOver(mb);
+			}
+			const t = now();
+			if (t - lastAt < marks.selfEveryMs) return;
+			lastAt = t;
+			log({ self: { ...line(), peakMb: peak } });
+			peak = 0;
+		},
+	};
+}
 
 /** CPU use of the whole Mac, in percent, since the last call: the kernel's tick counters (`os.cpus()`), no program. */
 export function cpuSampler(read = cpus) {

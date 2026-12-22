@@ -6,17 +6,22 @@
  *
  * A session's end hook runs `swarmjanitor session-end --pid <its pid>`, which leaves a notice; the watch starts the
  * slow loop once that process has exited.
+ *
+ * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
+ * it again fresh: it never holds more than that for longer than one second.
  */
 
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, selfWatch } from "./engine.mjs";
 import { platform } from "./platform/index.mjs";
 import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
 import { slowPass } from "./slow.mjs";
 
+/** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
+export const OVER_CODE = 75;
 const NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const lockFile = (dir) => join(dir, "engine.pid");
 const noticeDir = (dir) => join(dir, "ended");
@@ -82,15 +87,18 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
 
 /**
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
- * exits) or on a stop, 1 when the lock was lost.
+ * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), finders = [], log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`) } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), finders = [], marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`) } = {}) {
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
 	}
 	const bin = probePath();
 	let probe = null;
+	let timer = null;
+	let code = 0;
+	let stopped = false;
 	let done;
 	const finished = new Promise((r) => {
 		done = r;
@@ -112,16 +120,19 @@ export async function runDaemon({ dir = platform.settingsDir(), finders = [], lo
 			cache.save();
 			log({ loop: "slow", ...counts, goes: goes.length });
 		},
+		marks,
 		log,
 	});
 	log({ start: process.pid, probe: probe?.pid ?? null });
-	const timer = setInterval(() => {
-		if (!holdsLock(dir)) return stop(1, "lock lost");
-		engine.tick();
-	}, MARKS.tickMs);
+	const self = selfWatch({ marks, log, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	self.tick();
+	if (!stopped)
+		timer = setInterval(() => {
+			if (!holdsLock(dir)) return stop(1, "lock lost");
+			self.tick();
+			if (!stopped) engine.tick();
+		}, marks.tickMs);
 
-	let code = 0;
-	let stopped = false;
 	function stop(c, why) {
 		if (stopped) return;
 		stopped = true;
