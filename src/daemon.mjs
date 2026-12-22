@@ -35,7 +35,9 @@
  * resumes when cool, and what comes back within 10 minutes is only named. Test runs and headless browsers are slowed
  * at sight, hot or cool, until they exit (heat.mjs). While CPU is hot the fast loop also slows
  * the bulk work, and pauses the unprotected part after 1 more minute (heat.mjs); each CPU-hot spell logs one
- * `cpuSpell` line when it ends. Nothing acts yet: each act is logged as what it would do.
+ * `cpuSpell` line when it ends. Every act goes through one queue (act.mjs `realAct`): a process is ended, paused,
+ * slowed, lowered or resumed by its id and start time, a folder removed only while it is the folder judged, and each
+ * act is logged with what it freed. While a lost canary halts the engine no act runs but a resume.
  *
  * After each slow-loop walk it writes `status.json` in the settings folder (status.mjs): per agent, session and kind,
  * the folders clearable now, waiting for the backstop, never clearable, and kept for now, for the light Mac app.
@@ -58,6 +60,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
+import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createGuards } from "./guards.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
@@ -65,7 +68,7 @@ import { createMetrics, errorClass } from "./metrics.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
-import { isAlive } from "./proc.mjs";
+import { isAlive, readProcesses } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { bulkPicker, cpuSpells } from "./heat.mjs";
@@ -85,8 +88,19 @@ export async function backstopRoots(home = homedir()) {
 	return [tmpdir(), platform.scratchRoot(), ...code];
 }
 
-/** What the judge reads beside each slow-loop candidate; `swarmjanitor explain` and `preview` read the same. */
-export const engineLook = () => ({});
+/**
+ * What the judge reads beside each slow-loop candidate, read once for a walk: the working folder of every live
+ * process and the process list (`processes()`, null when it cannot be read: every folder is then kept). The open
+ * files are the walk's own check (slow.mjs). No owner reader is given yet: a folder whose rule asks its session is
+ * kept. `swarmjanitor explain` and `preview` read the same.
+ */
+export async function engineLook({ processes = async () => readProcesses() } = {}) {
+	let procs = null;
+	try {
+		procs = await processes();
+	} catch {}
+	return { cwds: await platform.liveCwds(), openPaths: [], procs };
+}
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
@@ -168,7 +182,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {} } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
@@ -216,13 +230,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
-	// Nothing acts yet: each act is logged as what it would do, and does nothing. A test passes `act` to carry out
-	// the acts on what it planted (test/pressure.test.mjs).
-	act ??= async (item) => {
-		if (item.act !== "name") log({ would: item.act, name: item.path ?? item.pid });
-		return {};
-	};
+	// The real acts, one at a time, each read against a fresh process list. A test passes `act` to carry out the acts
+	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
+	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
+	act ??= realAct({ report, processes: listProcesses, ...actDeps });
 	const relief = createRelief({ dir, log, act: async (item) => {
+			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
+			if (canary.halted() && item.act !== "resume") return {};
 			const r = await act(item);
 			if (item.act === "slow" || item.act === "pause") spells.acted(item);
 			if (r?.ended && item.rssKb) memSpells.freed(item.rssKb / 1024);
@@ -254,19 +268,23 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (canary.halted()) return { paused: "canary lost; run swarmjanitor resume" };
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
-			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look: () => ({ ...look(), lowSpace: diskMark.pressed() }), log });
+			const seen = await look({ processes: listProcesses });
+			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
-			const seen = { kept: [], unmatched: [] };
+			const held = { kept: [], unmatched: [] };
 			const verdicts = new Map();
+			const prints = new Map();
 			const onSeen = (item, v) => {
 				verdicts.set(item, v);
+				// The folder as it was judged: it is removed only while it is still this folder.
+				if (!v.keep) prints.set(item, folderPrint(item.path));
 				status.seen(item, v);
 				if (!item.rule) return;
-				if (item.rule === "no-rule-folder") seen.unmatched.push({ path: item.path, rule: item.rule });
-				if (v.keep) seen.kept.push({ path: item.path, rule: item.rule, why: v.keep });
+				if (item.rule === "no-rule-folder") held.unmatched.push({ path: item.path, rule: item.rule });
+				if (v.keep) held.kept.push({ path: item.path, rule: item.rule, why: v.keep });
 			};
 			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen });
-			report.sawSlow(seen);
+			report.sawSlow(held);
 			cache.save();
 			writeStatus(dir, status.rows());
 			await canary.afterRun(goes);
@@ -275,7 +293,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// A lost canary halts every removal: nothing goes through relief.
 			if (canary.halted()) return { ...counts, goes: goes.length, rules: byRule, paused: "canary lost" };
 			relief.observe();
-			const relieved = await relief.run(goes.map((g) => ({ path: g.path, verdict: verdicts.get(g) })), { pressed: diskMark.pressed });
+			const relieved = await relief.run(goes.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed });
 			return { ...counts, goes: goes.length, rules: byRule, relief: relieved };
 		},
 		onVerdict: (verdict) => {

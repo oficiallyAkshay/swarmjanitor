@@ -4,12 +4,15 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { haltFile, isHalted, resume } from "../src/canary.mjs";
 import { MARKS } from "../src/engine.mjs";
+import { JUDGE_KINDS } from "../src/judge.mjs";
+import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
 import { OVER_CODE, endedSessions, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 
@@ -66,6 +69,10 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	// No probe: the engine still runs on CPU and disk.
 	const env = { ...process.env, HOME: home, SWARMJANITOR_PROBE: join(home, "none") };
 	const lock = join(home, ".swarmjanitor", "engine.pid");
+	// Every rule off: the engine acts for real, and no walk may reach this Mac's real temp folders.
+	const { rules } = await loadRules(RULES_DIR, JUDGE_KINDS);
+	mkdirSync(join(home, ".swarmjanitor"));
+	writeFileSync(rulesFile(join(home, ".swarmjanitor")), JSON.stringify(Object.fromEntries(rules.map((r) => [r.name, { on: false }]))));
 	const first = spawn(process.execPath, [BIN, "run"], { env, stdio: ["ignore", "pipe", "pipe"] });
 	let out = "";
 	first.stdout.on("data", (d) => (out += d));
@@ -114,7 +121,8 @@ test("hour-line: the engine writes its own CPU as a percent of one core once per
 	const dir = mkdtempSync(join(tmpdir(), "self-"));
 	const lines = [];
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-	const running = runDaemon({ dir, marks: { ...MARKS, selfHourMs: 300 }, log: (o) => lines.push(o), guards });
+	// No rule: the engine acts for real, and no walk may reach this Mac's real temp folders.
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), marks: { ...MARKS, selfHourMs: 300 }, log: (o) => lines.push(o), guards });
 	try {
 		await waitFor(() => lines.filter((l) => l.selfHour).length >= 2 || lines.some((l) => l.stop));
 	} finally {
@@ -207,7 +215,12 @@ process.stdin.on("end", () => process.exit(0));
 	assert.equal(existsSync(join(dir, "spell.json")), false);
 });
 
-test("board-apps: with a board set in settings.json, the daemon ends an app left by a finished board job and keeps a live job's app", async () => {
+/**
+ * A board scene for the engine: a finished board job's app (91700) and a live job's app (91710) in a stand-in probe's
+ * process list, listed while their file `alive-<pid>` is there, and a folder rule (`old-stamp`) that lets go an old
+ * folder under `root` beside the real gone-job-app rule. Gives `{ dir, root, rulesDir, probe }`.
+ */
+function boardScene() {
 	const dir = mkdtempSync(join(tmpdir(), "board-daemon-"));
 	const worktrees = join(dir, "wt");
 	const db = join(dir, "board.db");
@@ -223,36 +236,118 @@ test("board-apps: with a board set in settings.json, the daemon ends an app left
 		{ pid: 91700, ppid: 1, uid: process.getuid(), startMs: old, rssKb: 10_240, cpuMs: 5, command: `${app("run-over")} --serve` },
 		{ pid: 91710, ppid: 1, uid: process.getuid(), startMs: old, rssKb: 10_240, cpuMs: 5, command: `${app("run-live")} --serve` },
 	];
-	// A stand-in probe: normal pressure, the two apps on each process-list request.
+	for (const p of procs) writeFileSync(join(dir, `alive-${p.pid}`), "");
+	// A stand-in probe: normal pressure, and on each process-list request the apps whose file is still there.
 	const probe = join(dir, "probe.mjs");
 	writeFileSync(
 		probe,
 		`#!${process.execPath}
+import { existsSync } from "node:fs";
 const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 say({ pressure: 1 });
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: ${JSON.stringify(procs)} }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
+process.stdin.on("data", (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: ${JSON.stringify(procs)}.filter((p) => existsSync(${JSON.stringify(dir)} + "/alive-" + p.pid)) }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
 process.stdin.on("end", () => process.exit(0));
 `,
 	);
 	chmodSync(probe, 0o755);
+	const root = join(dir, "folders");
+	for (const name of ["finished", "fresh"]) {
+		mkdirSync(join(root, name), { recursive: true });
+		writeFileSync(join(root, name, "build.stamp"), "x".repeat(4096));
+	}
+	const past = new Date(old);
+	utimesSync(join(root, "finished"), past, past);
+	const rulesDir = join(dir, "rules");
+	mkdirSync(rulesDir);
+	writeFileSync(join(rulesDir, "gone-job-app.mjs"), `export { default } from ${JSON.stringify(new URL("../src/rules/gone-job-app.mjs", import.meta.url).href)};\n`);
+	writeFileSync(
+		join(rulesDir, "old-stamp.mjs"),
+		`import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+export default {
+	name: "old-stamp",
+	about: "a folder with a build stamp, unchanged for 30 minutes",
+	subject: "folder",
+	owner: "none",
+	rebuildable: false,
+	act: "remove",
+	on: true,
+	marks: {},
+	find: () => readdirSync(${JSON.stringify(root)}).map((n) => ({ path: join(${JSON.stringify(root)}, n) })),
+	idle: ({ path, now }) => (now - lstatSync(path).mtimeMs >= 30 * 60000 ? null : "changed in the last 30 minutes"),
+};
+`,
+	);
+	return { dir, root, rulesDir, probe };
+}
+
+/** Runs the engine on `scene` until `done(lines)`, and gives its log lines. */
+async function runScene(scene, done, opts = {}) {
 	const saved = process.env.SWARMJANITOR_PROBE;
-	process.env.SWARMJANITOR_PROBE = probe;
+	process.env.SWARMJANITOR_PROBE = scene.probe;
 	const lines = [];
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
-	const running = runDaemon({ dir, log: (o) => lines.push(o), guards });
+	const running = runDaemon({ dir: scene.dir, rulesDir: scene.rulesDir, log: (o) => lines.push(o), guards, ...opts });
 	try {
-		await waitFor(() => lines.some((l) => (l.loop === "fast" && l.rules) || l.stop));
+		await waitFor(() => done(lines) || lines.some((l) => l.stop)).catch((e) => {
+			throw new Error(`${e.message}: ${JSON.stringify(lines)}`);
+		});
 	} finally {
 		process.emit("SIGTERM");
 		await running;
 		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
 		else process.env.SWARMJANITOR_PROBE = saved;
 	}
+	return lines;
+}
+
+test("real-acts: a default run ends and removes what the judge decides through the one act queue, logs each act with what it freed, and writes no would line", async () => {
+	const scene = boardScene();
+	// The one system call stood in for: the signal, since the board apps are only names in the stand-in list.
+	const signals = [];
+	const kill = (pid, sig) => {
+		signals.push([pid, sig]);
+		rmSync(join(scene.dir, `alive-${pid}`), { force: true });
+	};
+	const acted = (l, act) => l.act?.act === act && l.act.done;
+	const lines = await runScene(scene, (l) => l.some((o) => acted(o, "end")) && l.some((o) => acted(o, "remove")), { actDeps: { kill } });
 	const fast = lines.find((l) => l.loop === "fast" && l.rules);
-	assert.ok(fast, JSON.stringify(lines));
-	assert.deepEqual(fast.rules["gone-job-app"], { candidates: 2, goes: 1 }, JSON.stringify(fast));
-	const ends = lines.filter((l) => l.would === "end").map((l) => l.name);
-	assert.ok(ends.includes(91700), JSON.stringify(lines));
-	assert.ok(!ends.includes(91710), JSON.stringify(lines));
+	assert.deepEqual(fast?.rules["gone-job-app"], { candidates: 2, goes: 1 }, JSON.stringify(lines));
+	// The finished job's app is ended by its id, and its memory is the freed amount; the live job's app is left.
+	assert.deepEqual(signals, [[91700, "SIGTERM"]]);
+	const end = lines.find((l) => acted(l, "end")).act;
+	assert.deepEqual([end.subject, end.target.startsWith("91700 "), end.rule, end.freedMb], ["process", true, "gone-job-app", 10]);
+	assert.ok(existsSync(join(scene.dir, "alive-91710")));
+	// The old folder is removed for real, with its size; the fresh one stays.
+	const remove = lines.find((l) => acted(l, "remove")).act;
+	assert.deepEqual([remove.subject, remove.target, remove.rule], ["folder", join(scene.root, "finished"), "old-stamp"]);
+	assert.ok(remove.freedBytes >= 4096, String(remove.freedBytes));
+	assert.equal(existsSync(join(scene.root, "finished")), false);
+	assert.ok(existsSync(join(scene.root, "fresh")));
+	assert.ok(!lines.some((l) => "would" in l), "a default run writes no would line");
+});
+
+test("canary-halt-acts: while a lost canary halts the engine no act runs, and after swarmjanitor resume they run again", async () => {
+	const scene = boardScene();
+	const acts = [];
+	const act = async (item) => {
+		acts.push(item.act);
+		if (item.act === "end") rmSync(join(scene.dir, `alive-${item.pid}`), { force: true });
+		return item.act === "end" ? { ended: true } : {};
+	};
+	// The real halt file: written as a lost canary writes it, lifted as the command lifts it.
+	writeFileSync(haltFile(scene.dir), "canary lost\n");
+	let once = true;
+	const canary = { halted: () => isHalted(scene.dir), tick: () => once && !(once = false), finder: async () => [], afterRun: async () => {}, stop() {} };
+	const marks = { ...MARKS, procsEveryMs: 300 };
+	const halted = await runScene(scene, (l) => l.filter((o) => o.loop === "fast" && o.rules?.["gone-job-app"]?.goes).length >= 2 && l.some((o) => o.paused), { act, canary, marks });
+	assert.ok(halted.some((l) => l.paused === "canary lost; run swarmjanitor resume"), JSON.stringify(halted));
+	assert.ok(halted.filter((l) => l.loop === "fast" && l.rules?.["gone-job-app"]?.goes === 1).length >= 2, JSON.stringify(halted));
+	assert.deepEqual(acts, [], "no act ran while the canary was halted");
+	assert.ok(existsSync(join(scene.root, "finished")) && existsSync(join(scene.dir, "alive-91700")));
+
+	resume(scene.dir);
+	await runScene(scene, () => acts.includes("end"), { act, canary, marks });
+	assert.ok(acts.includes("end"), JSON.stringify(acts));
 });

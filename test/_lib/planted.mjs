@@ -1,9 +1,9 @@
 /**
  * test/_lib/planted.mjs — the planted leftovers: for every registered rule, one finished item and one item to keep,
  * made real on this Mac (a real process, a real folder). `checkRule` plants the pair, runs the loop that rule belongs
- * to (the fast loop's process pass or the slow loop's walk), carries out the act the judge gave (the engine still
- * acts on nothing, so the harness does it, and only on what it planted), and reads back that the act took on the
- * finished item and the one to keep is left as it was. A rule with no pair fails.
+ * to (the fast loop's process pass or the slow loop's walk), carries out the act the judge gave on what it planted
+ * through the engine's own act (src/act.mjs `realAct`), and reads back that the act took on the finished item and the
+ * one to keep is left as it was. A rule with no pair fails.
  *
  * Each pair is one file in test/_lib/planted/, named as its rule, that exports it as default:
  * `{ marks?, ctx?(root), look?(root), plant(root) }`. `marks` go to the rule through `rules.json`, as the user sets them;
@@ -13,10 +13,11 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { folderPrint, realAct } from "../../src/act.mjs";
 import { openCache } from "../../src/cache.mjs";
 import { JUDGE_KINDS, useRules } from "../../src/judge.mjs";
 import { probePath, startProbe } from "../../src/probe.mjs";
@@ -78,15 +79,16 @@ export function took(act, item) {
 /** A snapshot of `item` that `took` can be read against: what a keep must still show afterwards. */
 const stateOf = (item) => (item.pid != null ? JSON.stringify(psState(item.pid)) : String(existsSync(item.path)));
 
-/** Carries out `act` on a planted item, and waits until it took. */
-async function carryOut(act, item) {
-	if (act === "end") process.kill(item.pid, "SIGTERM");
-	else if (act === "remove") rmSync(item.path, { recursive: true, force: true });
-	else if (act === "pause") process.kill(item.pid, "SIGSTOP");
-	else if (act === "resume") process.kill(item.pid, "SIGCONT");
-	else if (act === "lower") execFileSync("/usr/bin/renice", ["-n", "20", "-p", String(item.pid)], { stdio: "ignore" });
-	else throw new Error(`the harness cannot carry out act ${act} yet: add it to test/_lib/planted.mjs`);
+/**
+ * Carries out `act` on the judged item `go` through the engine's act, as relief hands it over: a folder with its
+ * print when judged, a process with its act. Gives the act's record, and waits until it took.
+ */
+async function carryOut(act, go, judged, item) {
+	const records = [];
+	const run = realAct({ report: { act: (r) => records.push(r) }, processes: processList });
+	await run(go.pid != null ? { ...go, act } : { path: go.path, rule: go.rule, verdict: {}, item: go, judged, act });
 	for (let i = 0; i < 100 && !took(act, item); i++) await new Promise((r) => setTimeout(r, 50));
+	return records[0];
 }
 
 /** Ends what a pair left running, whatever the check found. */
@@ -122,17 +124,20 @@ export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 	try {
 		const ctx = (await pair.ctx?.(root)) ?? {};
 		let goes;
+		const prints = new Map();
 		if (rule.subject === "process") {
 			goes = (await processPass(registry.current(), { processes: await processList(), ctx }))[rule.name]?.goes ?? [];
 		} else {
 			const look = pair.look ? await pair.look(root) : { cwds: await liveCwds(), openPaths: [], procs: await processList() };
 			const finders = folderFinders(registry.current(), { ctx, look: () => look });
-			goes = (await slowPass({ finders, cache: openCache(settings) })).goes.filter((g) => g.rule === rule.name);
+			// The folder as it was judged, as the engine reads it: it is removed only while it is still that folder.
+			const onSeen = (item, v) => v.keep || prints.set(item, folderPrint(item.path));
+			goes = (await slowPass({ finders, cache: openCache(settings), onSeen })).goes.filter((g) => g.rule === rule.name);
 		}
 		const go = goes.find((g) => same(g, finished));
-		if (go) await carryOut(go.act ?? rule.act, finished);
 		const act = go?.act ?? rule.act;
-		return { act, finishedActed: Boolean(go) && took(act, finished), keepStays: stateOf(keep) === keepBefore && !goes.some((g) => same(g, keep)) };
+		const record = go ? await carryOut(act, go, prints.get(go), finished) : null;
+		return { act, record, finishedActed: Boolean(record?.done) && took(act, finished), keepStays: stateOf(keep) === keepBefore && !goes.some((g) => same(g, keep)) };
 	} finally {
 		useRules(null);
 		clear([finished, keep, ...also]);

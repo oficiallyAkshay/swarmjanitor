@@ -16,8 +16,6 @@ for (const name of Object.keys(process.env)) {
 }
 delete process.env.GH_TOKEN;
 delete process.env.GITHUB_TOKEN;
-// A test names its own scratch root; the caller's is never swept.
-delete process.env.CLAUDE_CODE_TMPDIR;
 // The developer caches are named under the test's HOME, never the caller's Go or pre-commit folder.
 delete process.env.GOMODCACHE;
 delete process.env.GOPATH;
@@ -31,6 +29,8 @@ process.env.SWARMJANITOR_SERVICES = "off";
 // Read by tmpdir() here and in every program a test starts.
 const root = mkdtempSync(join(tmpdir(), "swarmjanitor-tests-"));
 process.env.TMPDIR = root;
+// Claude's scratch root is in it too: an engine a test starts never sweeps the caller's.
+process.env.CLAUDE_CODE_TMPDIR = root;
 process.env.HOME = join(root, "home");
 mkdirSync(process.env.HOME);
 

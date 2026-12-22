@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { createActs, endProcess, folderPrint, removeFolder, STOP_WAIT_MS } from "../src/act.mjs";
+import { createActs, endProcess, folderPrint, holdProcess, realAct, removeFolder, STOP_WAIT_MS } from "../src/act.mjs";
 import { UNMATCHED_COPY, workSaved } from "../src/judge.mjs";
 import { readProcesses } from "../src/proc.mjs";
 import { git } from "./_lib/git.mjs";
@@ -134,6 +134,81 @@ test("act: a folder goes only while it is the one judged and a fresh check still
 	const r2 = await removeFolder({ path: kept, check: async () => "a git checkout with local changes" }, folderPrint(kept));
 	assert.deepEqual(r2, { removed: false, why: "a git checkout with local changes" });
 	assert.equal(existsSync(kept), true);
+});
+
+test("act-verdict-check: the fresh check may give the judge's whole verdict: a keep in it keeps, an empty one lets go", async () => {
+	const root = scratch("verdicts");
+	const kept = join(root, "kept");
+	const goes = join(root, "goes");
+	for (const p of [kept, goes]) mkdirSync(p);
+	assert.deepEqual(await removeFolder({ path: kept, check: async () => ({ keep: "a process is inside", question: 3 }) }, folderPrint(kept)), { removed: false, why: "a process is inside" });
+	assert.deepEqual(await removeFolder({ path: goes, check: async () => ({ remove: "its owner is gone" }) }, folderPrint(goes)), { removed: true });
+	assert.equal(existsSync(goes), false);
+});
+
+// ── pause, slow, lower, resume ──────────────────────────────────────────────
+
+test("act-hold: pause, slow, lower and resume reach the process only while its id is the one judged", async () => {
+	const rows = [{ pid: 4242, startKey: "1000" }];
+	const calls = [];
+	const deps = { processes: async () => rows, kill: (p, s) => calls.push(`${s} ${p}`), priority: async (p, how) => calls.push(`${how} ${p}`) };
+	for (const how of ["pause", "slow", "lower"]) assert.deepEqual(await holdProcess({ pid: 4242, startKey: "1000" }, how, deps), { held: true });
+	assert.deepEqual(await holdProcess({ pid: 4242, startKey: "1000", was: ["pause", "slow"] }, "resume", deps), { held: true });
+	assert.deepEqual(calls, ["SIGSTOP 4242", "background 4242", "lowest 4242", "SIGCONT 4242", "normal 4242"]);
+	// The id now belongs to another process: nothing is sent.
+	const r = await holdProcess({ pid: 4242, startKey: "999" }, "pause", deps);
+	assert.equal(r.held, false);
+	assert.equal(calls.length, 5);
+});
+
+test("act-hold-real: a real process is paused, then resumed, by the engine's act", async () => {
+	const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+	try {
+		const me = () => readProcesses().find((p) => p.pid === child.pid);
+		const state = () => me()?.stat ?? "";
+		const proc = me();
+		assert.deepEqual(await holdProcess(proc, "pause", { processes: async () => readProcesses() }), { held: true });
+		for (let i = 0; i < 40 && !state().startsWith("T"); i++) await new Promise((r) => setTimeout(r, 50));
+		assert.ok(state().startsWith("T"), state());
+		assert.deepEqual(await holdProcess({ ...proc, was: ["pause"] }, "resume", { processes: async () => readProcesses() }), { held: true });
+		for (let i = 0; i < 40 && state().startsWith("T"); i++) await new Promise((r) => setTimeout(r, 50));
+		assert.ok(!state().startsWith("T"), state());
+		// Slowed and given normal priority again through the system's own call: each call succeeds.
+		assert.deepEqual(await holdProcess(proc, "slow", { processes: async () => readProcesses() }), { held: true });
+		assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => readProcesses() }), { held: true });
+	} finally {
+		child.kill("SIGKILL");
+	}
+});
+
+// ── the engine's act ────────────────────────────────────────────────────────
+
+test("act-real: the engine's act runs each item through one queue, logs each act, and gives relief what took", async () => {
+	const root = scratch("real");
+	const folder = join(root, "old");
+	mkdirSync(folder);
+	const records = [];
+	const sent = [];
+	const rows = [{ pid: 77, startKey: "1000", command: "/usr/bin/demo", rssKb: 20_480 }];
+	const act = realAct({ report: { act: (r) => records.push(r) }, processes: async () => (sent.length ? [] : rows), kill: (p, s) => sent.push(`${s} ${p}`), sleep: async () => {}, priority: async () => {}, size: async () => 4096 });
+	const item = { path: folder, check: async () => ({}) };
+	const results = await Promise.all([
+		act({ path: folder, rule: "old-folders", verdict: { remove: "it is old" }, item, judged: folderPrint(folder), act: "remove" }),
+		act({ ...rows[0], rule: "leftovers", remove: "its owner is gone", act: "end" }),
+		act({ ...rows[0], act: "name" }),
+		act({ pid: 5, startKey: "1", act: "pause", pause: "CPU is hot" }),
+	]);
+	assert.deepEqual(results, [{ removed: true }, { ended: true }, {}, {}]);
+	assert.equal(existsSync(folder), false);
+	assert.deepEqual(sent, ["SIGTERM 77"]);
+	assert.deepEqual(
+		records.map((r) => [r.act, r.subject, r.rule, r.done, r.freedBytes ?? r.freedMb ?? r.refused]),
+		[
+			["remove", "folder", "old-folders", true, 4096],
+			["end", "process", "leftovers", true, 20],
+			["pause", "process", "heat", false, "its id now belongs to another process, or it is gone"],
+		],
+	);
 });
 
 // ── saved work, by kind, with plain git ─────────────────────────────────────

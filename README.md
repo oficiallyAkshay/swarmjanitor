@@ -72,8 +72,8 @@ Each prints one line per change and changes nothing on a second run.
   work, a folder in use (a file the engine holds open) and a process with a live owner (a `sleep` the engine started).
   The slow loop runs at once with the two folders among its candidates. After that run one canary line goes to the
   log, `{"canary":{"planted":3,"survived":3,"lost":[]}}`, and the canaries are removed. A lost canary shows a
-  notification and writes `~/.swarmjanitor/halt`: the slow loop removes nothing and plants nothing until a person
-  looks and runs `swarmjanitor resume`.
+  notification and writes `~/.swarmjanitor/halt`: no act runs in either loop (only a resume of paused or slowed work)
+  and nothing is planted until a person looks and runs `swarmjanitor resume`.
 - **Status file, after each walk:** `~/.swarmjanitor/status.json`, for the light Mac app:
   `{"at", "rows": [{"agent", "session", "kind", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
   owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; null when none did), session and kind
@@ -120,7 +120,7 @@ that the finished item is removed or ended and the one to keep stays; a rule wit
 ```
 
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
-the log; the engine runs the rest. For now a loop logs what each rule would do; it acts on nothing yet.
+the log; the engine runs the rest.
 
 ## Relief
 
@@ -146,7 +146,11 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
   removed folder that is there again) is respawning, kept in `~/.swarmjanitor/respawning.json`, and only named from
   then on.
 
-For now relief logs each act it would make (`{"would": "remove", "name": ...}`) and acts on nothing.
+Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
+stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
+resumed the same way: an id the system gave to another process since is never touched. A folder is removed only while
+it is the folder that was judged, after a fresh check of its saved work. Each act is one log line, done or refused,
+with what it freed: `{"act":{"act":"end","subject":"process","target":"4242 (node)","rule":"...","why":"...","done":true,"freedMb":310}}`.
 
 The process rules that ship, each ending what it matches (marks in brackets):
 

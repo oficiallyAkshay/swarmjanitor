@@ -268,7 +268,7 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 		for (const p of list) {
 			const v = await judge(kind, { ...p, look: seen, now: Date.now() });
 			onSeen(p, v, kind);
-			if (v.keep === undefined) goes.push({ ...p, act: v.act, waste: v.waste, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
+			if (v.keep === undefined) goes.push({ ...p, rule: kind, act: v.act, waste: v.waste, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
 		}
 		return { candidates: list.length, pids: list.map((p) => p.pid), goes };
 	};

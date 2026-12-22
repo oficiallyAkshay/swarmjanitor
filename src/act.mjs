@@ -6,9 +6,13 @@
  *                   force-ended (SIGKILL).
  *   remove a folder only while it is the folder that was judged (same inode and times), and only when a fresh check,
  *                   which asks again whether its work is saved by its kind (src/judge.mjs workSaved), still lets it go.
+ *   pause, slow,    a process, by its id and its start time, through the same calls the spell paths use: SIGSTOP to
+ *   lower, resume   pause, background priority (taskpolicy -b) to slow, the lowest priority (renice 20) to lower,
+ *                   SIGCONT and normal priority to resume.
  *
  * `createActs()` gives the one queue every act goes through: the next act starts only when the last one has ended.
  * `logAct()` runs one act and logs it (src/report.mjs): what, why, and the space or memory it freed.
+ * `realAct()` is the engine's act: each item relief gives goes through one queue and `logAct`.
  */
 
 import { lstatSync } from "node:fs";
@@ -84,7 +88,9 @@ export async function removeFolder(item, judged, { remove = platform.removeTree 
 	if (judged == null || before !== judged) return { removed: false, why: "it changed since it was judged, or is gone" };
 	let keep;
 	try {
-		keep = await item.check();
+		// The check gives the rule's keep reason, or the judge's whole verdict (`{}` when it may go).
+		const said = await item.check();
+		keep = typeof said === "string" ? said : (said?.keep ?? null);
 	} catch (e) {
 		keep = String(e?.message ?? e);
 	}
@@ -96,10 +102,30 @@ export async function removeFolder(item, judged, { remove = platform.removeTree 
 }
 
 /**
+ * Pauses, slows, lowers or resumes (`how`) the process `{ pid, startKey }` while its id still belongs to that process.
+ * A resume of a slowed process (`was` holds "slow") also gives it normal priority again. Gives `{ held: true }`, or
+ * `{ held: false, why }`.
+ */
+export async function holdProcess({ pid, startKey, was = [] }, how, { processes, kill = (p, s) => process.kill(p, s), priority = platform.setPriority }) {
+	const list = await processes();
+	if (!(Array.isArray(list) && samePid(list, pid, startKey))) return { held: false, why: "its id now belongs to another process, or it is gone" };
+	if (how === "pause") kill(pid, "SIGSTOP");
+	else if (how === "slow") await priority(pid, "background");
+	else if (how === "lower") await priority(pid, "lowest");
+	else if (how === "resume") {
+		kill(pid, "SIGCONT");
+		if (was.includes("slow")) await priority(pid, "normal");
+	} else throw new Error(`no act ${how}`);
+	return { held: true };
+}
+
+const HOLDS = ["pause", "slow", "lower", "resume"];
+
+/**
  * Runs one act and gives its record to `report.act`: `{ act, subject, target, rule, why, done }`, with `freedBytes`
  * (a folder's listed size just before it went) or `freedMb` (a process's resident memory), or `refused` (why it did
- * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder) or `{ act: "end", proc }` for a
- * process (endProcess), with its `rule` and `why`. Gives the record.
+ * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder), or `{ act, proc }` for a process:
+ * `end` (endProcess), or `pause`, `slow`, `lower` or `resume` (holdProcess), with its `rule` and `why`. Gives the record.
  */
 export async function logAct(entry, { report, size = platform.duBytes, ...opts }) {
 	const { act, rule, why } = entry;
@@ -112,7 +138,35 @@ export async function logAct(entry, { report, size = platform.duBytes, ...opts }
 		const { proc } = entry;
 		const r = await endProcess(proc, opts);
 		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, done: Boolean(r.ended), ...(r.ended ? { freedMb: Math.round((proc.rssKb ?? 0) / 1024) } : { refused: r.why }) };
+	} else if (HOLDS.includes(act)) {
+		const { proc } = entry;
+		const r = await holdProcess(proc, act, opts);
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, done: r.held, ...(r.held ? {} : { refused: r.why }) };
 	} else throw new Error(`no act ${act}`);
 	report.act(record);
 	return record;
+}
+
+/** What relief reads from each act's record (src/relief.mjs). */
+const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed", lower: "lowered", resume: "resumed" };
+
+/**
+ * The engine's act: `act(item)` for each item relief gives (src/relief.mjs), run one at a time through one queue and
+ * logged by `logAct`. A folder item is `{ path, verdict, item, judged }` (the slow pass's item and its print when it
+ * was judged); a process item is a process with its `act`. `name` does nothing. Gives `{ removed | ended | paused |
+ * slowed | lowered | resumed: true }` when the act took, else `{}`. `deps` go to the acts (`processes`, and in tests
+ * `kill`, `remove`, `priority`, `size`).
+ */
+export function realAct({ report, ...deps }) {
+	const queue = createActs();
+	return (item) => {
+		if (item.act === "name") return Promise.resolve({});
+		const rule = item.rule ?? "heat";
+		const why = item.verdict?.remove ?? item.remove ?? item.pause ?? null;
+		const entry = item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why } : { act: item.act, proc: item, rule, why };
+		return queue.run(async () => {
+			const record = await logAct(entry, { report, ...deps });
+			return record.done ? { [RESULT[entry.act]]: true } : {};
+		});
+	};
 }

@@ -27,6 +27,8 @@ export const PS_BIN = "/bin/ps";
 export const TOP_BIN = "/usr/bin/top";
 const DU_BIN = "/usr/bin/du";
 const NICE_BIN = "/usr/bin/nice";
+const RENICE_BIN = "/usr/bin/renice";
+const TASKPOLICY_BIN = "/usr/sbin/taskpolicy";
 const OSASCRIPT_BIN = "/usr/bin/osascript";
 const GETCONF_BIN = "/usr/bin/getconf";
 const LAUNCHCTL_BIN = "/bin/launchctl";
@@ -226,6 +228,15 @@ export function diskSpace(volume = DATA_VOLUME, { statfsImpl = statfsSync } = {}
 	} catch {
 		return { freeBytes: null, totalBytes: null, freePct: null };
 	}
+}
+
+/**
+ * Sets the priority of process `pid`: "background" (taskpolicy -b: background priority, held to the efficiency
+ * cores), "normal" (taskpolicy -B) or "lowest" (renice 20). Throws when the call fails.
+ */
+export async function setPriority(pid, how, { execImpl = execFileP } = {}) {
+	const [bin, args] = how === "lowest" ? [RENICE_BIN, ["-n", "20", "-p", String(pid)]] : [TASKPOLICY_BIN, [how === "background" ? "-b" : "-B", "-p", String(pid)]];
+	await execImpl(bin, args, { timeout: 10_000 });
 }
 
 /** The listed size of `path` in bytes; 0 when it cannot be read. */

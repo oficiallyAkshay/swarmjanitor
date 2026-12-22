@@ -57,7 +57,7 @@ function writeList(file, list) {
 
 /**
  * `act(item)` runs one act (`item.act`: remove, end, pause, slow or resume, a resume's `was` the pauses and slows
- * it undoes) and gives its result (`removed`, `ended`, `paused`, `slowed`, `resumed`); a result without them did
+ * it undoes) and gives its result (`removed`, `ended`, `paused`, `slowed`, `lowered`, `resumed`); a result without them did
  * nothing. `dir` keeps the paused list and the respawning names.
  */
 export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
@@ -99,7 +99,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			save();
 		}
 		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item) });
-		return Boolean(r.removed || r.ended || r.paused || r.slowed);
+		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered);
 	};
 
 	return {

@@ -1,5 +1,6 @@
-// Every kind is tested as it arrives: for each registered rule, its act (remove, end, pause, lower or resume) takes on
-// one planted finished item and one planted item to keep is left as it was, on this Mac's real processes and folders.
+// Every kind is tested as it arrives: for each registered rule, its act (remove, end, pause, lower or resume), carried
+// out by the engine's own act queue (src/act.mjs), takes on one planted finished item and one planted item to keep is
+// left as it was, on this Mac's real processes and folders.
 // A rule with no planted pair fails here.
 
 import "./_lib/hermetic-env.mjs";
@@ -18,7 +19,8 @@ for (const rule of rules) {
 	test(`every-kind: ${rule.name} acts on its planted finished item and keeps its planted item to keep`, async () => {
 		const r = await checkRule(rule, { dir: RULES_DIR });
 		assert.ok(ACTS.includes(r.act) && r.act !== "name", `act ${r.act}`);
-		assert.equal(r.finishedActed, true, "the act took on the finished item");
+		assert.equal(r.finishedActed, true, `the engine's act took on the finished item: ${JSON.stringify(r.record)}`);
+		assert.equal(r.record.act, r.act, "the act went through the engine's act queue and was logged");
 		assert.equal(r.keepStays, true, "the item to keep stays");
 	});
 }
@@ -74,6 +76,7 @@ test("every-kind-folder: a folder rule's planted finished folder is removed and 
 			},
 		},
 	};
-	const r = await checkRule(rule, { dir, pairs });
+	const { record, ...r } = await checkRule(rule, { dir, pairs });
 	assert.deepEqual(r, { act: "remove", finishedActed: true, keepStays: true });
+	assert.deepEqual([record.subject, record.done, record.rule], ["folder", true, "idle-folder"]);
 });
