@@ -12,10 +12,13 @@
  * from a stale one by its age.
  *
  * Each loop runs one at a time; a reason that arrives while the slow loop runs starts it once more when it ends.
- * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow).
+ * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow). Each run ends in one log line: the
+ * loop, its reason, what onFast or onSlow gave back, and its time in ms; a failed run's line has the error and its
+ * class (metrics.mjs). A verdict change is logged with the reading that caused it.
  */
 
 import { cpus } from "node:os";
+import { errorClass } from "./metrics.mjs";
 
 export const MARKS = {
 	tickMs: 1000,
@@ -130,13 +133,12 @@ export function createEngine({ sample, processes, endedSessions = () => [], onFa
 
 	const fast = (reason, reading) => {
 		if (running.fast) return;
-		state.lastProcsAt = now();
-		log({ loop: "fast", reason });
+		const t0 = (state.lastProcsAt = now());
 		running.fast = (async () => {
 			try {
-				await onFast({ reason, reading, processes: await processes() });
+				log({ loop: "fast", reason, ...(await onFast({ reason, reading, processes: await processes() })), ms: now() - t0 });
 			} catch (e) {
-				log({ loop: "fast", error: String(e?.message ?? e) });
+				log({ loop: "fast", reason, ms: now() - t0, error: String(e?.message ?? e), class: errorClass("fast-loop", e) });
 			} finally {
 				running.fast = null;
 			}
@@ -149,12 +151,12 @@ export function createEngine({ sample, processes, endedSessions = () => [], onFa
 			slowAgain ??= reason;
 			return;
 		}
-		log({ loop: "slow", reason });
+		const t0 = now();
 		running.slow = (async () => {
 			try {
-				await onSlow({ reason, reading });
+				log({ loop: "slow", reason, ...(await onSlow({ reason, reading })), ms: now() - t0 });
 			} catch (e) {
-				log({ loop: "slow", error: String(e?.message ?? e) });
+				log({ loop: "slow", reason, ms: now() - t0, error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
 			} finally {
 				running.slow = null;
 				if (slowAgain) {
@@ -190,11 +192,12 @@ export function createEngine({ sample, processes, endedSessions = () => [], onFa
 
 			const verdict = memHot || cpuHot ? "hot" : "cool";
 			if (verdict !== state.verdict || t - state.lastVerdictAt >= marks.verdictEveryMs) {
+				if (verdict !== state.verdict) log({ verdict, was: state.verdict, memory: reading.pressure ?? null, cpuPct: reading.cpuPct });
 				Object.assign(state, { verdict, lastVerdictAt: t });
 				try {
 					onVerdict(verdict);
 				} catch (e) {
-					log({ verdict, error: String(e?.message ?? e) });
+					log({ verdict, error: String(e?.message ?? e), class: errorClass("verdict", e) });
 				}
 			}
 		},

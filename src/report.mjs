@@ -14,6 +14,7 @@
  */
 
 import { dirname } from "node:path";
+import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 
@@ -84,7 +85,7 @@ export function createReport({ log = () => {}, notify = platform.notify, now = D
 			try {
 				await fn();
 			} catch (e) {
-				log({ report: { error: String(e?.message ?? e) } });
+				log({ report: "failed", error: String(e?.message ?? e), class: errorClass("report", e) });
 			} finally {
 				busy = null;
 			}

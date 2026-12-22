@@ -21,6 +21,9 @@ It runs on macOS only: on any other system every command prints `not supported` 
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the
   code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
+- **Logs and metrics:** one JSON line for each loop run, verdict change, act and error (with its class). With
+  `swarmjanitor metrics on`, anonymous counts and error classes go to PostHog; off by default. Every field:
+  [docs/telemetry.md](docs/telemetry.md).
 - **Hour line, every hour:** `{"selfHour":{"cpuMs","windowMs","pct","over"}}`, Swarm Janitor's own CPU over that
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).
   `over` is true above 1 percent.

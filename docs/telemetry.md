@@ -1,0 +1,116 @@
+# Logs and anonymous metrics
+
+## Logs
+
+`swarmjanitor run` writes one JSON line for each thing it does, to its standard output (launchd keeps it in the
+engine's log file). These lines stay on your Mac.
+
+| Line | When | Fields |
+|---|---|---|
+| Start | the engine starts | `start` (its process id), `probe` |
+| Loop run | each fast or slow loop run ends | `loop`, `reason`, `ms`; fast: `processes`; slow: `candidates`, `cached`, `checked`, `goes`, or `paused` |
+| Verdict change | hot becomes cool, or cool becomes hot | `verdict`, `was`, `memory`, `cpuPct` |
+| Act | fseventsd is restarted, or folders go to the Spotlight helper | `action`, `result`; `guard`, `added`, `result` |
+| Error | anything fails | `error` (the message), `class` |
+| Self | each minute | `self`: `rssMb`, `heapMb`, `cpuPct`, `peakMb` |
+
+An error's class is `<place>:<kind>`. The place is one of `fast-loop`, `slow-loop`, `verdict`, `guard-fseventsd`,
+`guard-spotlight`, `probe`, `relief`, `report` or `engine`. The kind is a system or Node error code (`ENOENT`, `ERR_INVALID_ARG_TYPE`),
+else a standard error name (`TypeError`), else `Error`.
+
+## Metrics
+
+Metrics are off until you turn them on. While they are off nothing is sent.
+
+- `swarmjanitor metrics on` turns them on; `swarmjanitor metrics off` turns them off and deletes the install id.
+- `swarmjanitor metrics` says whether they are on.
+- `SWARMJANITOR_METRICS=off` in the engine's environment keeps them off, whatever the setting says.
+
+The choice is the file `~/.swarmjanitor/metrics` (`on` or `off`). The code is `src/metrics.mjs`; a test compares it
+with the field lists on this page and checks every event against them.
+
+### What is sent
+
+The engine sends one JSON `POST` over HTTPS to PostHog Cloud (US), `https://us.i.posthog.com/batch/`, at most once a
+minute and only when it has an event: `{api_key, batch}`, each entry `{event, distinct_id, timestamp, properties}`.
+A send that fails is dropped and never tried again.
+
+#### Properties on every event
+
+| Property | Value |
+|---|---|
+| `product` | `swarmjanitor` |
+| `schema_version` | `1` |
+| `$process_person_profile` | `false`: PostHog builds no person profile |
+| `$geoip_disable` | `true`: PostHog looks up no location |
+
+#### `engine_started`
+
+| Property | Value |
+|---|---|
+| `version` | the swarmjanitor version |
+| `probe` | whether the kernel reader started |
+
+#### `usage_hourly`
+
+Once a hour, and at a stop. Every value is a count or a time in whole numbers.
+
+| Property | Value |
+|---|---|
+| `version` | the swarmjanitor version |
+| `minutes` | the minutes the counts cover |
+| `fast_runs` | fast loop runs |
+| `fast_ms_max` | the longest fast loop run, in ms |
+| `slow_runs` | slow loop runs |
+| `slow_ms_max` | the longest slow loop run, in ms |
+| `slow_ms_total` | all slow loop runs together, in ms |
+| `slow_paused` | slow loop runs that deleted nothing while fseventsd was over its mark |
+| `candidates` | items the slow loop's finders named |
+| `checked` | items whose kept verdict was not cached |
+| `goes` | items that may go |
+| `hot_changes` | times the verdict became hot |
+| `cool_changes` | times the verdict became cool |
+| `fseventsd_restarts` | fseventsd restarts |
+| `fseventsd_restart_fails` | fseventsd restarts that failed |
+| `spotlight_checks` | Spotlight checks |
+| `spotlight_adds` | folders the Spotlight helper took |
+| `spotlight_add_fails` | folders the Spotlight helper did not take |
+| `errors` | error lines |
+| `rss_mb_peak` | the engine's highest memory, in MB |
+
+#### `$exception`
+
+At most once a hour for each error class. PostHog's error tracking keeps one issue for each class.
+
+| Property | Value |
+|---|---|
+| `version` | the swarmjanitor version |
+| `error_class` | the class, `<place>:<kind>` |
+| `place` | the place part of the class |
+| `$exception_fingerprint` | the class |
+| `$exception_list` | one entry: `type` and `value` are the class, `mechanism` is `{handled: true, synthetic: true}` |
+
+A value that is not of the kind listed is left out.
+
+### Never sent
+
+A path, a folder or file name, a process name or command, a repository, a session, an error message, an account or
+an email address. Every value is a number, a yes or no, a version number or a word from the fixed lists above; the
+code drops anything else.
+
+## The id
+
+`distinct_id` is a random UUID made on your Mac at the first send and kept in `~/.swarmjanitor/metrics-id`. It names
+nobody by itself. Turning metrics off deletes it. PostHog's servers see the connection's IP address while they handle
+the request; `$geoip_disable` stops any location lookup.
+
+## Where it goes
+
+A PostHog Cloud (US) project the maintainer runs. The key in `src/metrics.mjs` is PostHog's public, write-only project
+key: anyone can read it, and it can only add events. There is no PostHog SDK and no automatic capture.
+
+Each new error class opens one fix ticket for the maintainer. `ops/error-tickets.mjs` runs each hour on the
+maintainer's own machine, never on yours: it reads, with a read-only key, the error classes PostHog holds for Swarm
+Janitor, and files one ticket for each class that has none. The ticket's title holds the class marker
+`[sj-error <class>]`, so a class that comes back is not filed again. Only a value of the `<place>:<kind>` shape is
+filed. The loop holds no key: it reads both keys when it runs.

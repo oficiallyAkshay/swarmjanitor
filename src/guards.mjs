@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createFseventsd } from "./fseventsd.mjs";
 import { memoryReading, readTop } from "./memreader.mjs";
+import { errorClass } from "./metrics.mjs";
 import { spotlightCheck } from "./spotlight.mjs";
 
 export const GUARD_MARKS = {
@@ -77,7 +78,7 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 	const start = (name, job) => {
 		last[name] = now();
 		running[name] = job()
-			.catch((e) => log({ guard: name, error: String(e?.message ?? e) }))
+			.catch((e) => log({ guard: name, error: String(e?.message ?? e), class: errorClass(`guard-${name}`, e) }))
 			.finally(() => {
 				running[name] = null;
 			});

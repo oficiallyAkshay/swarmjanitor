@@ -13,6 +13,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { errorClass } from "./metrics.mjs";
 
 export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000 };
 
@@ -84,7 +85,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 		try {
 			r = (await act({ ...item, act: what })) ?? {};
 		} catch (e) {
-			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e) });
+			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e) });
 			return false;
 		}
 		if (r.paused) {

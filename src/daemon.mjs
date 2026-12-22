@@ -14,6 +14,8 @@
  * at each change and every 10 seconds), so other tools can run less while the Mac is hot; a file older than a few of
  * those writes means the engine is down.
  *
+ * Each loop run, verdict change, act and error is one log line (stdout, JSON), and the same lines feed the anonymous
+ * counts sent to PostHog when metrics are on (metrics.mjs, docs/telemetry.md).
  * Each hour the canary self-test (canary.mjs) plants its canaries and runs the slow loop at once; after the run it
  * logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
  *
@@ -50,6 +52,7 @@ import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, selfMeter, selfWatch } from "./engine.mjs";
 import { createCanary } from "./canary.mjs";
 import { createGuards } from "./guards.mjs";
+import { createMetrics, errorClass } from "./metrics.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { probePath, startProbe } from "./probe.mjs";
@@ -75,6 +78,7 @@ export const engineLook = () => ({});
 
 /** The exit code of a stop for memory over the mark (EX_TEMPFAIL): launchd starts the engine again. */
 export const OVER_CODE = 75;
+const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const lockFile = (dir) => join(dir, "engine.pid");
 const noticeDir = (dir) => join(dir, "ended");
@@ -152,7 +156,15 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, guards = createGuards({ dir, log }), canary = createCanary({ dir, log, notify }), report = createReport({ log, notify }) } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report } = {}) {
+	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
+	const log = (o) => {
+		write(o);
+		metrics.see(o);
+	};
+	guards ??= createGuards({ dir, log });
+	canary ??= createCanary({ dir, log, notify });
+	report ??= createReport({ log, notify });
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
@@ -167,7 +179,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const finished = new Promise((r) => {
 		done = r;
 	});
-	if (bin) probe = startProbe(bin, { onExit: () => stop(1, "probe ended") });
+	if (bin)
+		probe = startProbe(bin, {
+			onExit: () => {
+				log({ error: "probe ended", class: "probe:Exited" });
+				stop(1, "probe ended");
+			},
+		});
 	else log({ warn: "no swarmjanitor-probe: memory pressure and the process list are unknown" });
 
 	const registry = createRegistry({ dir: rulesDir, settings: rulesFile(dir), taken: JUDGE_KINDS, log });
@@ -199,12 +217,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
 			const relieved = await relief.run(Object.values(rules).flatMap((r) => r.goes), { pressed: memMark.pressed });
-			log({ loop: "fast", processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved });
+			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
-			if (canary.halted()) return log({ loop: "slow", paused: "canary lost; run swarmjanitor resume" });
+			if (canary.halted()) return { paused: "canary lost; run swarmjanitor resume" };
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
-			if (guards.deletesPaused()) return log({ loop: "slow", paused: "fseventsd", mb: guards.fseventsd().mb });
+			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
 			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look: () => ({ ...look(), lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
 			const seen = { kept: [], unmatched: [] };
@@ -224,10 +242,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const byRule = {};
 			for (const g of goes) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
 			// A lost canary halts every removal: nothing goes through relief.
-			if (canary.halted()) return log({ loop: "slow", ...counts, goes: goes.length, rules: byRule, paused: "canary lost" });
+			if (canary.halted()) return { ...counts, goes: goes.length, rules: byRule, paused: "canary lost" };
 			relief.observe();
 			const relieved = await relief.run(goes.map((g) => ({ path: g.path, verdict: verdicts.get(g) })), { pressed: diskMark.pressed });
-			log({ loop: "slow", ...counts, goes: goes.length, rules: byRule, relief: relieved });
+			return { ...counts, goes: goes.length, rules: byRule, relief: relieved };
 		},
 		onVerdict: (verdict) => writeVerdict(dir, verdict),
 		marks,
@@ -250,9 +268,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			engine.tick();
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
 			diskMark.update(engine.state.diskLow);
-			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e) }));
+			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
 			guards.tick();
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot" });
+			metrics.tick();
 			if (canary.tick()) engine.runSlow("canary");
 		}, marks.tickMs);
 	if (!stopped)
@@ -280,6 +299,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await Promise.all([engine.settled(), guards.settled()]);
 	await report.settled();
 	canary.stop();
+	await metrics.flush();
 	if (holdsLock(dir)) rmSync(lockFile(dir), { force: true });
 	return code;
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // The swarmjanitor command. With no command it prints its version. `run` is the one background engine process
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
-// once that process has exited; `resume` lifts the stop a lost canary put on removals. `report --before [--from <date>]
-// [--to <date>]` prints Virama and Trash Panda's numbers for a 7-day window from their logs (src/before.mjs).
-// `explain <pid or folder>` prints its rule, owner, verdict and why; `preview` lists what a run would do and does
-// nothing (src/explain.mjs).
+// once that process has exited; `metrics [on|off]` shows or sets the anonymous metrics (docs/telemetry.md); `resume`
+// lifts the stop a lost canary put on removals. `report --before [--from <date>] [--to <date>]` prints Virama and Trash
+// Panda's numbers for a 7-day window from their logs (src/before.mjs). `explain <pid or folder>` prints its rule,
+// owner, verdict and why; `preview` lists what a run would do and does nothing (src/explain.mjs).
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -28,6 +28,16 @@ if (no) {
 		process.stderr.write("swarmjanitor: session-end needs --pid <a process id>\n");
 		process.exitCode = 64;
 	} else noteSessionEnd(platform.settingsDir(), pid);
+} else if (command === "metrics") {
+	const { metricsStatus, setMetrics } = await import("../src/metrics.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const dir = platform.settingsDir();
+	if (args[0] === "on" || args[0] === "off") setMetrics(dir, args[0] === "on");
+	else if (args[0] !== undefined) {
+		process.stderr.write("swarmjanitor: metrics takes on, off or nothing\n");
+		process.exitCode = 64;
+	}
+	if (!process.exitCode) process.stdout.write(`${metricsStatus(dir)}\n`);
 } else if (command === "report") {
 	const { beforeNumbers, formatBefore, readOldLogs, windowOf } = await import("../src/before.mjs");
 	const { homedir } = await import("node:os");
