@@ -1,0 +1,94 @@
+/**
+ * src/act.mjs — the acts, each aimed at the exact item the judge decided, and run one at a time.
+ *
+ *   end a process   by its id and its start time: an id the system gave to another process since is never signalled.
+ *                   It is asked to stop (SIGTERM); one still running as the same process after 10 seconds is
+ *                   force-ended (SIGKILL).
+ *   remove a folder only while it is the folder that was judged (same inode and times), and only when a fresh check,
+ *                   which asks again whether its work is saved by its kind (src/judge.mjs workSaved), still lets it go.
+ *
+ * `createActs()` gives the one queue every act goes through: the next act starts only when the last one has ended.
+ */
+
+import { lstatSync } from "node:fs";
+import { platform } from "./platform/index.mjs";
+import { samePid } from "./proc.mjs";
+
+/** How long a process may ignore the stop before it is force-ended. */
+export const STOP_WAIT_MS = 10_000;
+const POLL_MS = 250;
+
+/** One queue: each act starts when the one before it has ended, failed or not. */
+export function createActs() {
+	let last = Promise.resolve();
+	return {
+		run(act) {
+			const next = last.then(act);
+			last = next.catch(() => {});
+			return next;
+		},
+	};
+}
+
+/**
+ * Ends the process `pid` that started at `startKey` (the start key of the process list the judge read).
+ * `processes()` gives a fresh list in that same shape. Gives `{ ended: "stopped" | "forced" }`, or
+ * `{ ended: false, why }` when the id now belongs to another process or none.
+ */
+export async function endProcess({ pid, startKey }, { processes, kill = (p, s) => process.kill(p, s), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, waitMs = STOP_WAIT_MS, pollMs = POLL_MS } = {}) {
+	const same = async () => {
+		const list = await processes();
+		// A list that cannot be read is no proof the process is still the same one: nothing more is sent.
+		return Array.isArray(list) && samePid(list, pid, startKey);
+	};
+	if (!(await same())) return { ended: false, why: "its id now belongs to another process, or it is gone" };
+	try {
+		kill(pid, "SIGTERM");
+	} catch (e) {
+		if (e.code === "ESRCH") return { ended: "stopped" };
+		throw e;
+	}
+	const until = now() + waitMs;
+	while (now() < until) {
+		await sleep(pollMs);
+		if (!(await same())) return { ended: "stopped" };
+	}
+	try {
+		kill(pid, "SIGKILL");
+	} catch (e) {
+		if (e.code === "ESRCH") return { ended: "stopped" };
+		throw e;
+	}
+	return { ended: "forced" };
+}
+
+/** What changes when a folder is replaced or changed: its inode and times; null when it cannot be read. */
+export function folderPrint(path) {
+	try {
+		const st = lstatSync(path);
+		return st.isDirectory() ? `${st.ino}:${st.mtimeMs}:${st.ctimeMs}` : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Removes the folder of `item` (`{ path, check() }`, `check()` the judge's keep reason or null) when it is still
+ * the folder whose print was `judged`, and its check, asked now, keeps nothing. Gives `{ removed: true }` or
+ * `{ removed: false, why }`.
+ */
+export async function removeFolder(item, judged, { remove = platform.removeTree } = {}) {
+	const before = folderPrint(item.path);
+	if (judged == null || before !== judged) return { removed: false, why: "it changed since it was judged, or is gone" };
+	let keep;
+	try {
+		keep = await item.check();
+	} catch (e) {
+		keep = String(e?.message ?? e);
+	}
+	if (keep) return { removed: false, why: keep };
+	// The check reads git and the disk: the folder must still be the one it read.
+	if (folderPrint(item.path) !== before) return { removed: false, why: "it changed while it was checked" };
+	await remove(item.path);
+	return { removed: true };
+}

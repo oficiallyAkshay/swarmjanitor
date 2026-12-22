@@ -25,7 +25,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { processOwner } from "./owners/process.mjs";
 import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
-import { commitsMissingFromLiveRemote, git } from "./probes.mjs";
+import { commitsMissingFromRemote, git } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
 import { holdsAny, isInside, platform, within } from "./platform/index.mjs";
@@ -713,7 +713,7 @@ async function checkoutsSaved(it) {
 		if (unsafe) return "git settings that run a command or point elsewhere";
 	}
 	const worktrees = [];
-	// Full clones ask their remotes, after every check that needs no network.
+	// Then each clone's commits are looked up on its remotes' tracking branches.
 	const remote = [];
 	for (const dir of checkouts) {
 		const [top, ...gitDirs] = (await git(["-C", dir, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], run)).split("\n");
@@ -744,7 +744,7 @@ async function checkoutsSaved(it) {
 	for (const { dir } of remote) if (!(await git(["-C", dir, "remote"], run))) return NO_REMOTE;
 	for (const { dir, revs } of remote) {
 		// A remote anywhere in the swept folder may go in the same pass, so it holds nothing.
-		if ((await commitsMissingFromLiveRemote(dir, run, { revs, doomed: realRoot, anyOnly: true })) !== 0) return "a git checkout with commits its live remote lacks, or an unread remote";
+		if ((await commitsMissingFromRemote(dir, run, { revs, doomed: realRoot, anyOnly: true })) !== 0) return "a git checkout with commits no remote that still exists holds, or git could not say";
 	}
 	// Deepest first, so no worktree is removed from under another.
 	it.found.worktrees = worktrees.sort((a, b) => b.dir.length - a.dir.length);
@@ -811,7 +811,7 @@ export const UNMATCHED_COPY = "its files match no commit on the remote";
 
 /**
  * The copy's files, all of them, are the tree of one commit the known
- * repository has from its remote, and the live remote still holds that commit.
+ * repository has from its remote, and that remote still exists and holds it.
  */
 async function matchesPushedCommit(it) {
 	const { path, repo, execImpl } = it;
@@ -822,7 +822,7 @@ async function matchesPushedCommit(it) {
 	const lines = (await git(["-C", repo.realRepo, "log", "--remotes", "--format=%T %H"], run)).split("\n");
 	const commit = lines.find((l) => l.startsWith(`${tree} `))?.slice(tree.length + 1);
 	if (!commit) return UNMATCHED_COPY;
-	if ((await commitsMissingFromLiveRemote(repo.realRepo, run, { revs: [commit], anyOnly: true })) !== 0) return "the commit it matches is not on its live remote, or the remote could not be read";
+	if ((await commitsMissingFromRemote(repo.realRepo, run, { revs: [commit], anyOnly: true })) !== 0) return "the commit it matches is on no remote that still exists, or git could not say";
 	it.found.commit = commit;
 	return null;
 }
@@ -855,6 +855,22 @@ function gitCopiesIn(path) {
 		}
 	}
 	return { checkouts, bares };
+}
+
+/**
+ * Why a folder's work is not saved, checked by its kind, or null when it is. A folder holding a git checkout or bare
+ * repository: by plain git, nothing uncommitted and every commit on a remote that still exists. A plain copy of a known
+ * repository (`repo`): its files match a pushed commit. Any other folder, a rebuildable cache among them, holds no git
+ * work; a cache goes by being rebuildable, under pressure (question 8). No host is asked.
+ */
+export async function workSaved(it) {
+	it.memo ??= {};
+	it.found ??= {};
+	const execImpl = it.execImpl ?? execFileP;
+	it.memo.seen = gitCopiesIn(it.path);
+	if (it.memo.seen.checkouts.length || it.memo.seen.bares.length) return checkoutsSaved({ ...it, realRoot: it.realRoot ?? realpathSync(it.path), execImpl });
+	if (it.repo) return matchesPushedCommit({ ...it, execImpl });
+	return null;
 }
 
 /** What the pressure on a subject is read from, and how it is named in a reason. */
@@ -907,12 +923,7 @@ function questions(kind, { rule, marks }) {
 			return null;
 		}),
 		ask(3, "in use", (it) => (folder ? (inUse(it.path, it.look) ?? lockInside(it.path) ?? unreadableInside(it.path, it.look.openPaths ?? {})) : null)),
-		ask(4, "unsaved work", async (it) => {
-			if (!folder) return null;
-			it.memo.seen = gitCopiesIn(it.path);
-			if (!it.memo.seen.checkouts.length && !it.memo.seen.bares.length) return null;
-			return checkoutsSaved({ ...it, realRoot: it.realRoot ?? realpathSync(it.path), execImpl: it.execImpl ?? execFileP });
-		}),
+		ask(4, "unsaved work", (it) => (folder ? workSaved(it) : null)),
 		ask(5, "protected", (it) => {
 			const list = it.look.protected ?? [];
 			if (!Array.isArray(list)) return "the protected list cannot be read";

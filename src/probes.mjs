@@ -1,7 +1,7 @@
 /**
  * src/probes.mjs — the small helpers every cleanup rule shares: free space,
  * folder size, the open-file list, path keys, one git call, the one check of
- * what a live remote lacks, the last check before a delete and the delete itself. It imports only the platform module
+ * what no remote that still exists holds (plain git, no host asked), the last check before a delete and the delete itself. It imports only the platform module
  * (src/platform/), so the rule modules can share it without importing each other.
  */
 
@@ -61,35 +61,40 @@ export async function git(args, execImpl) {
 	return String(stdout ?? "").trim();
 }
 
-/** True when a remote of the copy at `path` is a folder on this disk at or under `dir`. */
-async function remoteIsUnder(path, remote, dir, execImpl) {
-	const url = (await git(["-C", path, "remote", "get-url", remote], execImpl)).trim();
-	// A host (`scheme://` or `host:path`) is somewhere else; a Windows drive path (`C:\\repo`) is here.
-	if (!url.startsWith("file://") && /^[^/]+:/.test(url) && !/^[A-Za-z]:[\\/]/.test(url)) return false;
-	const real = realpathSync(url.startsWith("file://") ? fileURLToPath(url) : resolve(path, url));
-	return within(real, dir);
+/** The folder on this disk a remote's address names, or null for a host (`scheme://` or `host:path`). */
+function localRemote(path, url) {
+	// A Windows drive path (`C:\\repo`) is here.
+	if (!url.startsWith("file://") && /^[^/]+:/.test(url) && !/^[A-Za-z]:[\\/]/.test(url)) return null;
+	return url.startsWith("file://") ? fileURLToPath(url) : resolve(path, url);
 }
 
 /**
- * Commits on `revs` that no branch of any live remote holds, asked of the
- * remotes themselves (`git ls-remote`), never the local copy of them; null when
- * any remote could not be read. A remote under `doomed`, a folder about to be
- * removed, holds nothing. No remote at all means every commit is missing.
- * `anyOnly` stops at the first one, so the count is 0 or 1.
+ * Commits on `revs` that no remote that still exists holds, read by plain git from this copy alone: no host is
+ * asked. A remote holds what its tracking branches (`refs/remotes/<name>/`, as of the last fetch or push) hold. A
+ * remote that is a folder on this disk still exists while that folder does and is not under `doomed`, a folder about
+ * to be removed; a host remote exists while a tracking branch of it is left. No remote at all means every commit is
+ * missing. Null when git could not say. `anyOnly` stops at the first one, so the count is 0 or 1.
  */
-export async function commitsMissingFromLiveRemote(path, execImpl, { revs = ["HEAD"], doomed = null, anyOnly = false } = {}) {
+export async function commitsMissingFromRemote(path, execImpl, { revs = ["HEAD"], doomed = null, anyOnly = false } = {}) {
 	try {
 		const remotes = (await git(["-C", path, "remote"], execImpl)).split("\n").filter(Boolean);
 		const shas = [];
 		for (const r of remotes) {
-			if (doomed && (await remoteIsUnder(path, r, doomed, execImpl))) continue;
-			for (const line of (await git(["-C", path, "ls-remote", "--heads", r], execImpl)).split("\n")) {
-				const sha = line.split(/\s/)[0];
+			const dir = localRemote(path, await git(["-C", path, "remote", "get-url", r], execImpl));
+			if (dir !== null) {
+				let real;
+				try {
+					real = realpathSync(dir);
+				} catch {
+					continue; // the folder is gone
+				}
+				if (doomed && within(real, doomed)) continue;
+			}
+			for (const sha of (await git(["-C", path, "for-each-ref", "--format=%(objectname)", `refs/remotes/${r}/`], execImpl)).split("\n")) {
 				if (/^[0-9a-f]{40,64}$/.test(sha)) shas.push(sha);
 			}
 		}
-		// A live tip this copy never fetched cannot hold its commits: --ignore-missing drops it.
-		const n = Number.parseInt(await git(["-C", path, "rev-list", "--ignore-missing", "--count", ...(anyOnly ? ["--max-count=1"] : []), ...revs, "--not", ...shas], execImpl), 10);
+		const n = Number.parseInt(await git(["-C", path, "rev-list", "--count", ...(anyOnly ? ["--max-count=1"] : []), ...revs, "--not", ...shas], execImpl), 10);
 		return Number.isInteger(n) && n >= 0 ? n : null;
 	} catch {
 		return null;

@@ -95,7 +95,10 @@ check that fails or cannot run keeps. Each verdict carries its reason and the nu
 1. Can its owner be read?
 2. Is its owner alive? (No owner known: the backstop decides at question 7.)
 3. Is it in use now? (A process inside, a file open inside, a process that names it, a lock.)
-4. Does it hold work saved nowhere else? (A git checkout with changes, no remote, or commits its live remote lacks.)
+4. Does it hold work saved nowhere else? Checked by its kind with plain git, and no host is asked: a git checkout
+   with changes, no remote, or commits no remote that still exists holds (a folder remote that is gone, or a host
+   remote with no tracking branch left, holds nothing); a plain copy whose files match no pushed commit. A cache goes
+   by being rebuildable (question 8).
 5. Is it protected? (What no rule touches, above; asked first, since it costs no probe.)
 6. Is it safe to touch? (A plain folder, the user's own files, nothing the system protects, nothing on another volume;
    a process of this user, never the system's.)
@@ -107,6 +110,15 @@ Waste (its owner gone, or idle with nothing unsaved) goes on every run. A proces
 even when rebuildable: it is paused while CPU is hot, else kept. Every folder right inside the temp folder, Claude's
 scratch folder and the code folders is judged even when no rule matches (`no-rule-folder`, by the owner questions and
 the backstop); a process of this user that no rule matches is only named (`no-rule-process`).
+
+## The acts
+
+Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts run one at a time, through one queue.
+
+- **End a process:** by its id and its start time, so an id the system gave to another process since is never
+  signalled. It is asked to stop; one still running as the same process after 10 seconds is force-ended.
+- **Remove a folder:** only while it is the folder that was judged (the same inode and times), and only when the
+  judge, asked again just before, still lets it go, its saved work checked by its kind (question 4).
 
 ## The old tools' numbers
 

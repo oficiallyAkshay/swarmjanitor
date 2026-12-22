@@ -1,0 +1,209 @@
+// Each act targets the exact item judged (src/act.mjs): a process is ended by its id and start time, a folder goes
+// only while it is the folder that was judged and a fresh check still lets it go, and acts run one at a time. A
+// folder's saved work is checked by its kind (src/judge.mjs workSaved) with plain git and no call to a host.
+
+import "./_lib/hermetic-env.mjs";
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { createActs, endProcess, folderPrint, removeFolder, STOP_WAIT_MS } from "../src/act.mjs";
+import { UNMATCHED_COPY, workSaved } from "../src/judge.mjs";
+import { readProcesses } from "../src/proc.mjs";
+import { git } from "./_lib/git.mjs";
+
+const execFileP = promisify(execFile);
+const scratch = (name) => mkdtempSync(join(tmpdir(), `act-${name}-`));
+
+// ── processes ───────────────────────────────────────────────────────────────
+
+/** A process list that holds `rows` until `gone` is set, and a fake clock that sleeping moves on. */
+function world(rows) {
+	const state = { t: 0, sent: [], gone: false, slept: 0 };
+	return {
+		state,
+		processes: async () => (state.gone ? [] : rows),
+		kill: (pid, sig) => state.sent.push(`${sig} ${pid}`),
+		sleep: async (ms) => {
+			state.t += ms;
+			state.slept += ms;
+		},
+		now: () => state.t,
+	};
+}
+
+test("act: a reused process id is never ended", async () => {
+	// Judged as pid 4242 started at 1000; pid 4242 now belongs to a process started at 2000.
+	const w = world([{ pid: 4242, startKey: "2000", command: "something else" }]);
+	const r = await endProcess({ pid: 4242, startKey: "1000" }, w);
+	assert.equal(r.ended, false);
+	assert.match(r.why, /another process, or it is gone/);
+	assert.deepEqual(w.state.sent, [], "no signal goes to the new owner of the id");
+});
+
+test("act: a process that stops is not force-ended; one that ignores the stop for 10 seconds is", async () => {
+	assert.equal(STOP_WAIT_MS, 10_000);
+	const rows = [{ pid: 77, startKey: "1000", command: "worker" }];
+	const polite = world(rows);
+	polite.kill = (pid, sig) => {
+		polite.state.sent.push(`${sig} ${pid}`);
+		polite.state.gone = true;
+	};
+	assert.deepEqual(await endProcess({ pid: 77, startKey: "1000" }, polite), { ended: "stopped" });
+	assert.deepEqual(polite.state.sent, ["SIGTERM 77"]);
+
+	const stubborn = world(rows);
+	assert.deepEqual(await endProcess({ pid: 77, startKey: "1000" }, stubborn), { ended: "forced" });
+	assert.deepEqual(stubborn.state.sent, ["SIGTERM 77", "SIGKILL 77"]);
+	assert.ok(stubborn.state.t >= 10_000, `force-ended after ${stubborn.state.t} ms`);
+});
+
+test("act: an id reused during the wait is not force-ended", async () => {
+	const w = world([{ pid: 78, startKey: "1000" }]);
+	let polls = 0;
+	w.processes = async () => (++polls < 3 ? [{ pid: 78, startKey: "1000" }] : [{ pid: 78, startKey: "9999" }]);
+	assert.deepEqual(await endProcess({ pid: 78, startKey: "1000" }, w), { ended: "stopped" });
+	assert.deepEqual(w.state.sent, ["SIGTERM 78"]);
+});
+
+test("act: a real process that ignores the stop is force-ended by its id and start time", async () => {
+	const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('ready')"], { stdio: ["ignore", "pipe", "ignore"] });
+	await new Promise((r) => child.stdout.once("data", r));
+	const exited = new Promise((r) => child.once("exit", (code, sig) => r(sig)));
+	const me = readProcesses().find((p) => p.pid === child.pid);
+	assert.ok(me, "the child is in the process list");
+	const r = await endProcess({ pid: me.pid, startKey: me.startKey }, { processes: async () => readProcesses(), waitMs: 600, pollMs: 100 });
+	assert.deepEqual(r, { ended: "forced" });
+	assert.equal(await exited, "SIGKILL");
+});
+
+// ── one act at a time ───────────────────────────────────────────────────────
+
+test("act: acts run one at a time, in order, and a failed act does not stop the next", async () => {
+	const acts = createActs();
+	const log = [];
+	let running = 0;
+	const job = (name, ms, fail = false) => async () => {
+		running++;
+		assert.equal(running, 1, "only one act runs");
+		log.push(`start ${name}`);
+		await new Promise((r) => setTimeout(r, ms));
+		log.push(`end ${name}`);
+		running--;
+		if (fail) throw new Error(`${name} failed`);
+		return name;
+	};
+	const results = await Promise.allSettled([acts.run(job("a", 30)), acts.run(job("b", 5, true)), acts.run(job("c", 1))]);
+	assert.deepEqual(log, ["start a", "end a", "start b", "end b", "start c", "end c"]);
+	assert.deepEqual(
+		results.map((r) => r.value ?? r.reason.message),
+		["a", "b failed", "c"],
+	);
+});
+
+// ── folders: the exact item judged ──────────────────────────────────────────
+
+test("act: a folder goes only while it is the one judged and a fresh check still lets it go", async () => {
+	const root = scratch("folders");
+	const make = (name) => {
+		const p = join(root, name);
+		mkdirSync(p);
+		writeFileSync(join(p, "f"), "x");
+		return p;
+	};
+	const goes = make("goes");
+	const item = { path: goes, check: async () => null };
+	assert.deepEqual(await removeFolder(item, folderPrint(goes)), { removed: true });
+	assert.equal(existsSync(goes), false);
+
+	// Replaced since it was judged: another folder now has its name.
+	const swapped = make("swapped");
+	const judged = folderPrint(swapped);
+	rmSync(swapped, { recursive: true });
+	make("swapped");
+	const r1 = await removeFolder({ path: swapped, check: async () => null }, judged);
+	assert.equal(r1.removed, false);
+	assert.match(r1.why, /changed since it was judged/);
+	assert.equal(existsSync(swapped), true);
+
+	// The check before the act keeps it.
+	const kept = make("kept");
+	const r2 = await removeFolder({ path: kept, check: async () => "a git checkout with local changes" }, folderPrint(kept));
+	assert.deepEqual(r2, { removed: false, why: "a git checkout with local changes" });
+	assert.equal(existsSync(kept), true);
+});
+
+// ── saved work, by kind, with plain git ─────────────────────────────────────
+
+/** A bare remote at a local path, a clone of it with one pushed commit. */
+function pushedClone(name) {
+	const root = scratch(name);
+	const remote = join(root, "remote.git");
+	git(root, "init", "-q", "--bare", "-b", "main", remote);
+	const clone = join(root, "clone");
+	git(root, "clone", "-q", remote, clone);
+	writeFileSync(join(clone, "a.txt"), "one\n");
+	git(clone, "add", "a.txt");
+	git(clone, "commit", "-q", "-m", "one");
+	git(clone, "push", "-q", "origin", "HEAD:main");
+	return { root, remote, clone };
+}
+
+/** git, with every subcommand recorded: no call may reach a host. */
+function recordingGit() {
+	const calls = [];
+	const run = (cmd, args, opts) => {
+		calls.push(args.filter((a) => !a.startsWith("-") && !a.includes("=") && !a.startsWith("/")).join(" "));
+		return execFileP(cmd, args, opts);
+	};
+	return { run, calls, network: () => calls.filter((c) => /\b(ls-remote|fetch|pull|push|remote update)\b/.test(c)) };
+}
+
+test("act: a checkout whose every commit is on its remote is saved; one with an unpushed commit is not", async () => {
+	const { clone } = pushedClone("unpushed");
+	const g = recordingGit();
+	assert.equal(await workSaved({ path: clone, execImpl: g.run }), null);
+	writeFileSync(join(clone, "a.txt"), "two\n");
+	git(clone, "commit", "-q", "-am", "two");
+	assert.match(await workSaved({ path: clone, execImpl: g.run }), /commits no remote that still exists holds/);
+	assert.deepEqual(g.network(), [], "no call to a host");
+});
+
+test("act: a checkout with uncommitted work is not saved", async () => {
+	const { clone } = pushedClone("dirty");
+	writeFileSync(join(clone, "new.txt"), "x");
+	assert.equal(await workSaved({ path: clone }), "a git checkout with local changes");
+});
+
+test("act: a checkout whose remote is gone is not saved", async () => {
+	const { clone, remote } = pushedClone("gone");
+	rmSync(remote, { recursive: true });
+	// Its tracking branch still names the pushed commit, but the remote that held it no longer exists.
+	assert.match(await workSaved({ path: clone }), /commits no remote that still exists holds/);
+});
+
+test("act: a host remote is read from its last fetch, never asked", async () => {
+	const { clone } = pushedClone("host");
+	git(clone, "remote", "set-url", "origin", "https://git.example.invalid/team/app.git");
+	const g = recordingGit();
+	assert.equal(await workSaved({ path: clone, execImpl: g.run }), null, "the tracking branch holds every commit");
+	assert.deepEqual(g.network(), [], "no call to the host");
+	// A host remote with no tracking branch left (pruned, or never fetched) holds nothing.
+	git(clone, "update-ref", "-d", "refs/remotes/origin/main");
+	assert.match(await workSaved({ path: clone, execImpl: g.run }), /commits no remote that still exists holds/);
+});
+
+test("act: a plain copy that matches a pushed commit is saved; one that does not is not", async () => {
+	const { root, clone } = pushedClone("copy");
+	const copy = join(root, "copy");
+	cpSync(clone, copy, { recursive: true, filter: (src) => !src.endsWith("/.git") });
+	const repo = { realRepo: clone };
+	const it = { path: copy, repo };
+	assert.equal(await workSaved(it), null);
+	assert.match(it.found.commit, /^[0-9a-f]{40}$/);
+	writeFileSync(join(copy, "a.txt"), "edited\n");
+	assert.equal(await workSaved({ path: copy, repo }), UNMATCHED_COPY);
+});
