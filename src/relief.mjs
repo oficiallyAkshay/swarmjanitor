@@ -90,7 +90,8 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e) });
 			return false;
 		}
-		if (r.paused || r.slowed) {
+		// A slow at sight (`stays`) lasts until the process exits: it is not kept for the resume.
+		if (r.paused || (r.slowed && !item.stays)) {
 			const how = r.paused ? "pause" : "slow";
 			const held = paused.find((p) => p.pid === item.pid && p.startKey === item.startKey);
 			if (!held) paused.push({ pid: item.pid, startKey: item.startKey, command: item.command, was: [how] });

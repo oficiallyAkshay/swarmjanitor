@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { MARKS, createEngine } from "../src/engine.mjs";
-import { HEAT, bulkPicker, cpuSpells } from "../src/heat.mjs";
+import { HEAT, bulkPicker, cpuSpells, sightKind } from "../src/heat.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 import { coolMark, createRelief } from "../src/relief.mjs";
 import { createReport } from "../src/report.mjs";
@@ -56,7 +56,7 @@ test("bulk-picker: while hot it slows busy work at once, pauses the unprotected 
 	const pick = bulkPicker({ now: () => t, uid: UID, skip: () => [50] });
 	const list = (cpu) => [
 		p(10, 1, "/Users/bob/.local/bin/claude --resume x"),
-		p(11, 10, "/opt/homebrew/bin/node --test test/a.test.mjs", { cpuMs: cpu * 4 }), // under a session: slowed only
+		p(11, 10, "/opt/homebrew/bin/node scripts/build.mjs", { cpuMs: cpu * 4 }), // under a session: slowed only
 		p(20, 1, "/opt/homebrew/bin/node scripts/batch.mjs", { cpuMs: cpu * 2 }), // no owner protected: slowed, then paused
 		p(30, 1, "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus", { cpuMs: cpu * 4 }), // the owner's app
 		p(40, 1, "/usr/bin/idle-thing", { cpuMs: cpu * 0.1 }), // not busy
@@ -190,4 +190,88 @@ test("bulk-picker-live: a busy process in the probe's real list is picked as bul
 	assert.ok(mine, `the busy child is picked: ${JSON.stringify(acts.map((a) => a.pid))}`);
 	assert.equal(mine.act, "slow");
 	assert.equal(typeof mine.startKey, "string");
+});
+
+/**
+ * A Mac that runs as the daemon wires it (engine, picker, relief), cool or hot, where a test run and a headless
+ * browser start partway through, beside the owner's apps, a call and his sessions, all busy.
+ */
+async function sightMac({ cpuPct }) {
+	let t = 0;
+	const owner = [
+		p(10, 1, "/Users/bob/.local/bin/claude --resume x"), // his interactive session
+		p(12, 1, "/Users/bob/.local/bin/claude please run npm test"), // a session whose prompt names a test run
+		p(30, 1, "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus"), // his app
+		p(31, 1, "/Applications/zoom.us.app/Contents/MacOS/zoom.us"), // a call
+		p(32, 1, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), // his own browser
+		p(33, 32, "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer"),
+		p(34, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+		p(35, 34, "-zsh"), // his shell
+	];
+	const later = [
+		{ at: 100_500, ...p(11, 10, "/opt/homebrew/bin/node --test test/a.test.mjs") },
+		{ at: 101_000, ...p(13, 11, "/opt/homebrew/bin/node /w/test/a.test.mjs") }, // a test file the runner started
+		{ at: 200_250, ...p(40, 35, "/Users/bob/Library/Caches/ms-playwright/chromium_headless_shell-1200/chrome-mac/headless_shell --remote-debugging-pipe") },
+		{ at: 200_700, ...p(41, 40, "/Users/bob/Library/Caches/ms-playwright/chromium-1200/chrome-mac/Chromium.app/Contents/Frameworks/Chromium Helper.app/Contents/MacOS/Chromium Helper --type=gpu-process") },
+		{ at: 300_000, ...p(42, 10, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --no-startup-window") },
+		{ at: 300_000, ...p(43, 35, "/opt/homebrew/bin/npm test") }, // a test run he started by hand
+	];
+	const busy = new Map();
+	const procs = () => [...owner, ...later.filter((l) => l.at <= t)].map((q) => ({ ...q, cpuMs: (busy.get(q.pid) ?? 0) }));
+	const acts = [];
+	const pick = bulkPicker({ now: () => t, uid: UID, skip: () => [] });
+	const memMark = coolMark({ now: () => t });
+	const relief = createRelief({
+		now: () => t,
+		act: async (item) => {
+			acts.push({ at: t, act: item.act, pid: item.pid });
+			return item.act === "slow" ? { slowed: true } : item.act === "pause" ? { paused: true } : item.act === "resume" ? { resumed: true } : {};
+		},
+	});
+	const engine = createEngine({
+		now: () => t,
+		sample: () => ({ pressure: "normal", cpuPct, freePct: 50 }),
+		processes: async () => procs(),
+		onFast: async ({ processes }) => {
+			await relief.run(pick(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot }), { pressed: memMark.pressed });
+		},
+	});
+	for (let i = 0; i < 10 * 60; i++) {
+		t += MARKS.tickMs;
+		// Every process uses a whole core: the owner's ones too, so heat alone would pick them.
+		for (const q of procs()) busy.set(q.pid, (busy.get(q.pid) ?? 0) + MARKS.tickMs);
+		engine.tick();
+		memMark.update(engine.state.memHot || engine.state.cpuHot);
+		await engine.settled();
+		await relief.resume(memMark.pressed);
+	}
+	return { acts, later };
+}
+
+for (const [name, cpuPct] of [["cool", 10], ["hot", 95]]) {
+	test(`lowered-at-sight-${name}: a test run or a headless browser is on the low-power cores within 30 seconds of starting, and stays there`, async () => {
+		const { acts, later } = await sightMac({ cpuPct });
+		for (const l of later) {
+			const slow = acts.find((a) => a.pid === l.pid && a.act === "slow");
+			assert.ok(slow, `${l.command} is slowed: ${JSON.stringify(acts)}`);
+			assert.ok(slow.at - l.at <= 30_000, `${l.command} slowed ${slow.at - l.at} ms after it started`);
+			assert.equal(acts.filter((a) => a.pid === l.pid && a.act === "slow").length, 1, "slowed once");
+			assert.ok(!acts.some((a) => a.pid === l.pid && a.act === "resume"), "never resumed when cool: it stays slowed until it exits");
+		}
+	});
+
+	test(`owner-never-lowered-${name}: the owner's apps, calls, sessions and shell are never slowed or paused`, async () => {
+		const { acts } = await sightMac({ cpuPct });
+		const touched = new Set(acts.map((a) => a.pid));
+		for (const pid of [10, 12, 30, 31, 32, 33, 34]) assert.ok(!touched.has(pid), `pid ${pid} untouched: ${JSON.stringify(acts.filter((a) => a.pid === pid))}`);
+	});
+}
+
+test("sight-kind: test runs and headless browsers by their command line, and nothing else", () => {
+	const yes = {
+		"a test run": ["node --test", "/opt/homebrew/bin/node --test test/x.test.mjs", "/w/node_modules/.bin/vitest run", "node /w/node_modules/jest/bin/jest.js", "pnpm test", "npm run test", "swift test --package-path mac", "/usr/bin/xcodebuild -scheme App test", "python3 -m pytest -q", "cargo test", "node /w/node_modules/@playwright/test/cli.js test"],
+		"a headless browser": ["/x/Google Chrome --headless=new", "/x/chrome-headless-shell --remote-debugging-pipe", "/x/headless_shell --no-sandbox"],
+	};
+	for (const [kind, cmds] of Object.entries(yes)) for (const c of cmds) assert.equal(sightKind(c), kind, c);
+	for (const c of ["node build.mjs", "node --test-reporter=spec x.mjs", "npm run build", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "zsh", "/usr/bin/latest-tests-report"]) assert.equal(sightKind(c), null, c);
 });

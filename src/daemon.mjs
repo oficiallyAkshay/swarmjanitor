@@ -31,7 +31,8 @@
  *
  * What the judge lets go goes through relief (relief.mjs): all waste on every run, largest first, then rebuildables
  * only while memory (fast loop) or disk (slow loop) is pressed, until 1 minute back under its mark; paused work
- * resumes when cool, and what comes back within 10 minutes is only named. While CPU is hot the fast loop also slows
+ * resumes when cool, and what comes back within 10 minutes is only named. Test runs and headless browsers are slowed
+ * at sight, hot or cool, until they exit (heat.mjs). While CPU is hot the fast loop also slows
  * the bulk work, and pauses the unprotected part after 1 more minute (heat.mjs); each CPU-hot spell logs one
  * `cpuSpell` line when it ends. Nothing acts yet: each act is logged as what it would do.
  *
