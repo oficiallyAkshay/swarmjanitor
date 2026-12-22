@@ -3,7 +3,9 @@
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
 // once that process has exited; `metrics [on|off]` shows or sets the anonymous metrics (docs/telemetry.md); `resume`
 // lifts the stop a lost canary put on removals. `report --before [--from <date>] [--to <date>]` prints Virama and Trash
-// Panda's numbers for a 7-day window from their logs (src/before.mjs). `stats [--days <n>]` prints what each rule found
+// Panda's numbers for a 7-day window from their logs (src/before.mjs). `report --since <date> [--to <date>] [--json]`
+// prints this Mac's numbers since the swap from the engine log, then the old tools' numbers for the 7 days before it
+// (src/after.mjs). `stats [--days <n>]` prints what each rule found
 // and would act on in the last days, from the history log (src/history.mjs).
 // `explain <pid or folder>` prints its rule, owner, verdict and why; `preview` lists what a run would do and does
 // nothing (src/explain.mjs). `services` shows what the services guard has switched off; `services restore` restores
@@ -52,10 +54,24 @@ if (no) {
 		process.exitCode = 64;
 	}
 	if (!process.exitCode) process.stdout.write(`${metricsStatus(dir)}\n`);
+} else if (command === "report" && args.includes("--since")) {
+	const { afterNumbers, formatReport, readEngineLog, windowsOf } = await import("../src/after.mjs");
+	const { beforeNumbers, readOldLogs } = await import("../src/before.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const { homedir, hostname } = await import("node:os");
+	const windows = windowsOf(args);
+	if (windows.error) {
+		process.stderr.write(`swarmjanitor: ${windows.error}\n`);
+		process.exitCode = 64;
+	} else {
+		const mac = hostname().replace(/\.local$/, "");
+		const report = { mac, after: afterNumbers(readEngineLog(platform.settingsDir()), windows.after), before: beforeNumbers(readOldLogs(homedir()), windows.before) };
+		process.stdout.write(args.includes("--json") ? `${JSON.stringify(report)}\n` : formatReport(report));
+	}
 } else if (command === "report") {
 	const { beforeNumbers, formatBefore, readOldLogs, windowOf } = await import("../src/before.mjs");
 	const { homedir } = await import("node:os");
-	const window = args.includes("--before") ? windowOf(args) : { error: "report needs --before (the old tools' numbers)" };
+	const window = args.includes("--before") ? windowOf(args) : { error: "report needs --since <date> (this Mac since the swap) or --before (the old tools' numbers)" };
 	if (window.error) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;

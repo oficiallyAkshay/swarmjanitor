@@ -250,7 +250,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		},
 	});
 	const engine = createEngine({
-		sample: () => ({ pressure: probe?.pressure() ?? null, cpuPct: cpu(), freePct: platform.diskSpace().freePct }),
+		sample: () => {
+			const { freePct, freeBytes } = platform.diskSpace();
+			return { pressure: probe?.pressure() ?? null, cpuPct: cpu(), freePct, freeBytes };
+		},
 		processes: () => probe?.processes() ?? Promise.resolve(null),
 		endedSessions: () => endedSessions(dir),
 		onFast: async ({ processes }) => {
@@ -340,7 +343,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			disk.tick(engine.state.reading?.freePct);
 			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
 			guards.tick(engine.state.reading);
-			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot" });
+			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes });
 			metrics.tick();
 			if (canary.tick()) engine.runSlow("canary");
 		}, marks.tickMs);

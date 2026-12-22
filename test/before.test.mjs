@@ -163,7 +163,7 @@ test("before-cli: `swarmjanitor report --before` reads the logs under the home f
 		assert.equal(r.stdout, formatBefore(beforeNumbers({ virama: VIRAMA, runs: RUNS, removals: REMOVALS, events: EVENTS }, WINDOW)));
 		const bad = spawnSync(process.execPath, [BIN, "report"], { encoding: "utf8", timeout: 30_000 });
 		assert.equal(bad.status, 64);
-		assert.match(bad.stderr, /needs --before/);
+		assert.match(bad.stderr, /needs --since <date> \(this Mac since the swap\) or --before/);
 	} finally {
 		rmSync(join(home, ".virama"), { recursive: true, force: true });
 		rmSync(join(home, ".trash-panda"), { recursive: true, force: true });

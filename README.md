@@ -242,6 +242,7 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
   moment CPU went over, the processes slowed and paused in it, and the hand step asked (the stays-hot alert) or null.
+- **Disk line, once a minute:** `{"disk":{"lowestBytes"}}`, the lowest free disk read in that minute.
 - **Day line, once a day:** `{"day":{"from","to","acts","unmatched"}}`: the acts summed by rule (count, space and
   memory freed), and the 5 largest folders and processes no rule matched, so new rules get written.
 - **One alert:** when free disk stays under the low mark or the Mac stays hot for 10 minutes, one notification names
@@ -256,6 +257,16 @@ the memory-hot and CPU-hot spells (how many, the longest), the lowest free disk,
 and paused, the items removed by kind and the alerts sent. `--to <date>` (or `--from <date>`) sets the window, so the
 week before the swap is read at the swap. A number no log holds prints as `unknown`, and a log that starts inside the
 window is named with its first time.
+
+## The proof report
+
+`swarmjanitor report --since <date> [--to <date>]` prints, for this Mac, what Swarm Janitor did from `--since` (the
+swap) to `--to` (default now), from its engine log (`~/.swarmjanitor/engine.log`): the memory-hot and CPU-hot spells
+(how many, the longest), the lowest free disk, the space freed, the processes ended and paused, the items removed by
+rule, the alerts sent, its own memory (highest and median) and CPU (mean and highest minute), and the canaries lost.
+Below it come the old tools' numbers from `report --before` for the 7 days before `--since`, in the same order, so the
+two can be set side by side. `--json` prints both as one JSON object (`{ mac, after, before }`) for a done report to
+quote. Run it on each Mac (`src/after.mjs`).
 
 Node cannot read the kernel's memory pressure level or the process list without a program, so the engine starts
 `swarmjanitor-probe` (`mac/Sources/Probe`) once and reads both from it. Build it with

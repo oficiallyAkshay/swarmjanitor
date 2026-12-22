@@ -6,6 +6,8 @@
  *   day line    once a day: `{ day: { from, to, acts, unmatched } }`, the acts summed by rule (count and space or
  *               memory freed), and the largest holders no rule matched (folders by size, processes by memory), so new
  *               rules get written.
+ *   disk line   once a minute: `{ disk: { lowestBytes } }`, the lowest free disk read in that minute, so
+ *               `swarmjanitor report --since` (src/after.mjs) finds the lowest over any window.
  *   alert       one notification when free disk stays low or the Mac stays hot for `staysMs`, naming the 5 biggest
  *               holders kept and why; at most one an hour.
  *
@@ -18,7 +20,7 @@ import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 
-export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5 };
+export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, diskEveryMs: 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5 };
 
 const MB = 1048576;
 const GB = 1024 * MB;
@@ -41,7 +43,8 @@ export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command
 /**
  * The report part. `act(record)` logs one act and counts it for the day. `sawFast({ kept, unmatched })` and
  * `sawSlow({ kept, unmatched })` hold the last pass's kept holders and those no rule matched: processes as
- * `procHolder`s, folders as `{ path, rule, why }`. `tick({ diskLow, hot })`, once a second, writes the day line when a
+ * `procHolder`s, folders as `{ path, rule, why }`. `tick({ diskLow, hot, freeBytes })`, once a second, keeps the lowest
+ * free disk and writes the disk line when a minute has passed, writes the day line when a
  * day has passed and sends the alert when a state has stayed, telling `onAlert(state)`; it gives the promise of what it
  * started, or null.
  */
@@ -52,6 +55,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	const since = { diskLow: null, hot: null };
 	let alertedAt = -Infinity;
 	let busy = null;
+	let disk = { from: now(), lowestBytes: null };
 
 	const biggestFolders = async (list) => {
 		const by = await sizes(list.map((f) => f.path));
@@ -110,8 +114,13 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		sawSlow(seen) {
 			last.slow = seen;
 		},
-		tick({ diskLow, hot }) {
+		tick({ diskLow, hot, freeBytes }) {
 			const t = now();
+			if (Number.isFinite(freeBytes)) disk.lowestBytes = Math.min(disk.lowestBytes ?? freeBytes, freeBytes);
+			if (t - disk.from >= marks.diskEveryMs) {
+				if (disk.lowestBytes !== null) log({ disk: { lowestBytes: disk.lowestBytes } });
+				disk = { from: t, lowestBytes: null };
+			}
 			since.diskLow = diskLow ? (since.diskLow ?? t) : null;
 			since.hot = hot ? (since.hot ?? t) : null;
 			if (busy) return null;

@@ -80,6 +80,22 @@ test("day-line: once a day, acts summed by rule and the largest holders no rule 
 	assert.deepEqual(lines.filter((l) => l.day)[1].day.acts, {});
 });
 
+test("disk-line: once a minute, the lowest free disk read in that minute", async () => {
+	const now = clock();
+	const lines = [];
+	const report = createReport({ log: (o) => lines.push(o), now, notify: async () => assert.fail("no alert") });
+	for (const freeBytes of [9 * GB, 7 * GB, undefined, 8 * GB]) {
+		report.tick({ diskLow: false, hot: false, freeBytes });
+		now.add(REPORT_MARKS.diskEveryMs / 4);
+	}
+	report.tick({ diskLow: false, hot: false, freeBytes: 6 * GB });
+	assert.deepEqual(lines, [{ disk: { lowestBytes: 6 * GB } }]);
+	// A minute with no reading writes no line.
+	now.add(REPORT_MARKS.diskEveryMs);
+	report.tick({ diskLow: false, hot: false });
+	assert.equal(lines.length, 1);
+});
+
 test("stays-alert: one alert names the 5 biggest holders kept and why, only once a state stays, at most once an hour", async () => {
 	const now = clock();
 	const sent = [];
