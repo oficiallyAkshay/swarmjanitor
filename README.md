@@ -22,6 +22,14 @@ One background engine that keeps a Mac's disk, memory and CPU in check while a s
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
 
+## The old tools' numbers
+
+`swarmjanitor report --before` prints what Virama and Trash Panda did in 7 days, from their logs under the home folder:
+the memory-hot and CPU-hot spells (how many, the longest), the lowest free disk, the space freed, the processes ended
+and paused, the items removed by kind and the alerts sent. `--to <date>` (or `--from <date>`) sets the window, so the
+week before the swap is read at the swap. A number no log holds prints as `unknown`, and a log that starts inside the
+window is named with its first time.
+
 Node cannot read the kernel's memory pressure level or the process list without a program, so the engine starts
 `swarmjanitor-probe` (`mac/Sources/Probe`) once and reads both from it. Build it with
 `swift build --package-path mac -c release`; with no probe, the engine runs on CPU and disk alone.

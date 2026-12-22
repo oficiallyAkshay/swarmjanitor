@@ -1,0 +1,221 @@
+// `swarmjanitor report --before`: the numbers of the old tools, Virama and Trash Panda, for one window, read from their
+// own logs, so the week before the swap can be set beside the weeks after it. A number a log does not hold prints as
+// unknown, never as zero.
+//
+//   Virama       <home>/.virama/log.jsonl (and .1): verdict lines (hot spells and their cause), the processes it ended
+//                or paused, and its safety-check alerts.
+//   Trash Panda  <home>/.trash-panda/removals.jsonl: one line per removed item, its kind and size, kept 30 days;
+//                history.jsonl (and .1): one line per run (free space, the warnings it showed as a Mac alert), which
+//                rotates within days; events.jsonl: free space each time it crossed a mark.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const WINDOW_DAYS = 7;
+const DAY_MS = 86_400_000;
+const GIB = 1024 ** 3;
+// A log whose first line is this much after the window start covers only part of the window.
+const SLACK_MS = 3_600_000;
+
+/** The JSON lines of a log and its one rotated copy, oldest first; a line that does not parse is skipped. */
+export function readLog(path) {
+	const out = [];
+	for (const p of [`${path}.1`, path]) {
+		let text;
+		try {
+			text = readFileSync(p, "utf8");
+		} catch {
+			continue;
+		}
+		for (const line of text.split("\n")) {
+			if (!line.trim()) continue;
+			try {
+				out.push(JSON.parse(line));
+			} catch {}
+		}
+	}
+	return out;
+}
+
+/** Reads the two tools' logs under a home folder. */
+export function readOldLogs(home) {
+	return {
+		virama: readLog(join(home, ".virama", "log.jsonl")),
+		runs: readLog(join(home, ".trash-panda", "history.jsonl")),
+		removals: readLog(join(home, ".trash-panda", "removals.jsonl")),
+		events: readLog(join(home, ".trash-panda", "events.jsonl")),
+	};
+}
+
+const timeOf = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
+
+/** The first and last time a log holds, or null for an empty log. */
+function span(lines) {
+	const ts = lines.map(timeOf).filter(Number.isFinite);
+	return ts.length ? { first: Math.min(...ts), last: Math.max(...ts) } : null;
+}
+
+/**
+ * The hot spells in Virama's verdict lines: a hot verdict starts one with its cause, the next cool verdict ends it.
+ * A new life (its `start` line, or its first verdict, `initial`) ends an open spell at the last line before it, so its length is a lower
+ * bound; a spell still open at the end of the log ends at its last line.
+ */
+export function hotSpells(lines) {
+	const spells = [];
+	let cur = null;
+	let lastAt = null;
+	for (const l of lines) {
+		const t = timeOf(l);
+		if (!Number.isFinite(t)) continue;
+		if (cur && l.action === "start") {
+			cur.end = lastAt;
+			spells.push(cur);
+			cur = null;
+		}
+		if (l.action === "verdict") {
+			if (cur && (l.initial || l.verdict !== "hot")) {
+				cur.end = l.initial ? lastAt : t;
+				spells.push(cur);
+				cur = null;
+			}
+			if (l.verdict === "hot" && !cur) cur = { cause: l.cause, start: t };
+		}
+		lastAt = t;
+	}
+	if (cur) spells.push({ ...cur, end: lastAt });
+	return spells;
+}
+
+/** Processes Virama ended and paused, by the same rules as its own incident count. */
+function processCounts(lines) {
+	let ended = 0;
+	let paused = 0;
+	for (const l of lines) {
+		const result = l.result ?? "";
+		if (l.action === "end-dead-work" && /ended orphan|force-ended/.test(result)) ended += l.processes ?? 0;
+		if ((l.action === "end-leftover-tests" || l.action === "end-idle-tool-servers") && result !== "dry-run" && l.processes > 0) ended += l.processes;
+		if ((l.action === "pause-bulk" || l.action === "cap-pause") && /^paused/.test(result)) paused += l.processes ?? 0;
+	}
+	return { ended, paused };
+}
+
+/**
+ * The before numbers for the window [from, to) in ms. Each number is null when the log that would hold it does not
+ * reach into the window; `partial` names each log that starts after the window does.
+ */
+export function beforeNumbers({ virama, runs, removals = [], events }, { from, to }) {
+	const inside = (l) => {
+		const t = timeOf(l);
+		return t >= from && t < to;
+	};
+	const covers = (s) => s !== null && s.first < to && s.last >= from;
+	const partial = [];
+	const vSpan = span(virama);
+	// Trash Panda's three logs reach back different lengths, so each number asks the log it comes from.
+	const hSpan = span(runs);
+	const rSpan = span(removals);
+	for (const [log, s] of [["Virama's log", vSpan], ["Trash Panda's removal log", rSpan], ["Trash Panda's run history", hSpan]]) {
+		if (covers(s) && s.first > from + SLACK_MS) partial.push({ log, from: s.first });
+	}
+
+	let memory = null;
+	let cpu = null;
+	let ended = null;
+	let paused = null;
+	let alertsVirama = null;
+	if (covers(vSpan)) {
+		const spells = hotSpells(virama)
+			.filter((s) => s.start < to && s.end >= from)
+			.map((s) => ({ cause: s.cause, sec: Math.round((Math.min(s.end, to) - Math.max(s.start, from)) / 1000) }));
+		const of = (cause) => {
+			const these = spells.filter((s) => s.cause === cause);
+			return { count: these.length, longestSec: these.length ? Math.max(...these.map((s) => s.sec)) : null };
+		};
+		memory = of("memory");
+		cpu = of("cpu");
+		({ ended, paused } = processCounts(virama.filter(inside)));
+		alertsVirama = virama.filter((l) => inside(l) && l.action === "safety-check" && l.alert === true).length;
+	}
+
+	// Free space is known only from a reading inside the window.
+	const free = [...runs.filter(inside).flatMap((r) => [r.freeBefore, r.freeAfter]), ...events.filter(inside).map((e) => e.freeBytes)].filter(Number.isFinite);
+	const lowestFreeBytes = free.length ? Math.min(...free) : null;
+	let freedBytes = null;
+	let unsized = null;
+	let removed = null;
+	if (covers(rSpan)) {
+		const items = removals.filter(inside);
+		freedBytes = items.reduce((n, r) => n + (Number.isFinite(r.bytes) ? r.bytes : 0), 0);
+		unsized = items.filter((r) => !Number.isFinite(r.bytes)).length;
+		const byKind = {};
+		for (const r of items) byKind[r.kind] = (byKind[r.kind] ?? 0) + 1;
+		removed = { total: items.length, byKind };
+	}
+	const alertsTrashPanda = covers(hSpan) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
+
+	return { from, to, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+}
+
+const UNKNOWN = "unknown";
+const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
+
+/** 45 s, 4 min 10 s, 2 h 5 min. */
+export function duration(sec) {
+	if (sec < 60) return `${sec} s`;
+	if (sec < 3600) return `${Math.floor(sec / 60)} min ${sec % 60} s`;
+	return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+}
+
+const spellsLine = (s) => (s === null ? UNKNOWN : s.count === 0 ? "0" : `${s.count}, longest ${duration(s.longestSec)}`);
+const known = (n, show = String) => (n === null ? UNKNOWN : show(n));
+
+/** The report as text, one number a line. */
+export function formatBefore(n) {
+	const days = Math.round(((n.to - n.from) / DAY_MS) * 10) / 10;
+	const kinds = n.removed ? Object.entries(n.removed.byKind).sort((a, b) => b[1] - a[1]).map(([k, c]) => `${k} ${c}`) : [];
+	const { virama, trashPanda } = n.alerts;
+	const alerts =
+		virama === null && trashPanda === null
+			? UNKNOWN
+			: `${virama === null || trashPanda === null ? UNKNOWN : virama + trashPanda} (Trash Panda run warnings ${known(trashPanda)}, Virama ${known(virama)}; Trash Panda's low-disk alerts are not logged)`;
+	const lines = [
+		"Before Swarm Janitor: Virama and Trash Panda, from their logs",
+		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
+		`Memory-hot spells: ${spellsLine(n.memory)}`,
+		`CPU-hot spells: ${spellsLine(n.cpu)}`,
+		`Lowest free disk: ${known(n.lowestFreeBytes, gb)}`,
+		`Space freed: ${known(n.freedBytes, gb)}${n.unsized ? ` and ${n.unsized} items of unknown size` : ""}`,
+		`Processes ended: ${known(n.ended)}`,
+		`Processes paused: ${known(n.paused)}`,
+		`Items removed: ${n.removed === null ? UNKNOWN : `${n.removed.total}${kinds.length ? ` (${kinds.join(", ")})` : ""}`}`,
+		`Alerts sent: ${alerts}`,
+		...n.partial.map((p) => `Note: ${p.log} starts ${stamp(p.from)}, so its numbers cover only that part of the window.`),
+	];
+	return `${lines.join("\n")}\n`;
+}
+
+/**
+ * The window from `--from` and `--to` (any date Date.parse reads): with neither, the 7 days up to now; with one, the
+ * 7 days after `--from` or before `--to`. Returns { from, to } in ms, or { error }.
+ */
+export function windowOf(args, now = Date.now()) {
+	const value = (name) => {
+		const i = args.indexOf(name);
+		return i >= 0 ? args[i + 1] : undefined;
+	};
+	const parse = (name) => {
+		const v = value(name);
+		if (v === undefined) return undefined;
+		const t = Date.parse(v);
+		return Number.isFinite(t) ? t : NaN;
+	};
+	let from = parse("--from");
+	let to = parse("--to");
+	if (Number.isNaN(from) || Number.isNaN(to)) return { error: "--from and --to need a date, such as 2026-12-21 or 2026-12-21T09:00:00-05:00" };
+	if (from === undefined && to === undefined) to = now;
+	if (from === undefined) from = to - WINDOW_DAYS * DAY_MS;
+	if (to === undefined) to = from + WINDOW_DAYS * DAY_MS;
+	if (from >= to) return { error: "--from must be before --to" };
+	return { from, to };
+}

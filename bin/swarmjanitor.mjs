@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The swarmjanitor command. With no command it prints its version. `run` is the one background engine process
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
-// once that process has exited. On a system with no platform part every command prints the refusal and exits 78.
+// once that process has exited. `report --before [--from <date>] [--to <date>]` prints Virama and Trash Panda's
+// numbers for a 7-day window from their logs (src/before.mjs). On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
 import { refusal } from "../src/platform/index.mjs";
@@ -24,6 +25,14 @@ if (no) {
 		process.stderr.write("swarmjanitor: session-end needs --pid <a process id>\n");
 		process.exitCode = 64;
 	} else noteSessionEnd(platform.settingsDir(), pid);
+} else if (command === "report") {
+	const { beforeNumbers, formatBefore, readOldLogs, windowOf } = await import("../src/before.mjs");
+	const { homedir } = await import("node:os");
+	const window = args.includes("--before") ? windowOf(args) : { error: "report needs --before (the old tools' numbers)" };
+	if (window.error) {
+		process.stderr.write(`swarmjanitor: ${window.error}\n`);
+		process.exitCode = 64;
+	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else {
