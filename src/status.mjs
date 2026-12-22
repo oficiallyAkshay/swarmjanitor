@@ -9,7 +9,11 @@
  *   never      protected, or not safe to touch: no rule clears it
  *   kept       kept for now: its owner is alive or unread, it is in use, it holds unsaved work, its rule is off
  *
- * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "clearable": [paths], "backstop", "never", "kept" }] }`
+ * Each state lists at most `STATUS_LIST_MAX` folders, the first the walk saw, and `counts` gives how many it holds, so
+ * the file stays small on a Mac with tens of thousands of folders:
+ *
+ * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "clearable": [paths],
+ * "backstop", "never", "kept" }] }`
  */
 
 import { renameSync, writeFileSync } from "node:fs";
@@ -17,6 +21,9 @@ import { join } from "node:path";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
 export const STATES = ["clearable", "backstop", "never", "kept"];
+
+/** The most folders one state of one row lists; its count holds them all. */
+export const STATUS_LIST_MAX = 20;
 
 /** The file the Mac app reads. */
 export const statusFile = (dir) => join(dir, "status.json");
@@ -39,8 +46,9 @@ export function statusRows() {
 			const session = verdict.session ?? item.id ?? null;
 			const key = JSON.stringify([agent, session, item.rule]);
 			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, ...Object.fromEntries(STATES.map((s) => [s, []])) }));
-			row[stateOf(verdict)].push(item.path);
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: Object.fromEntries(STATES.map((s) => [s, 0])), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			const state = stateOf(verdict);
+			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
 		},
 		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
 	};

@@ -22,6 +22,15 @@ if (no) {
 	process.stderr.write(`${no.line}\n`);
 	process.exitCode = no.code;
 } else if (command === "run") {
+	// The engine starts again in place, with the same process id, under its node options; a node with no execve, or
+	// one that refuses it, runs the engine as it is.
+	const { ENGINE_NODE_FLAGS } = await import("../src/engine.mjs");
+	const missing = ENGINE_NODE_FLAGS.filter((f) => !process.execArgv.includes(f));
+	if (missing.length && typeof process.execve === "function") {
+		try {
+			process.execve(process.execPath, [process.execPath, ...process.execArgv, ...missing, ...process.argv.slice(1)], process.env);
+		} catch {}
+	}
 	const { runDaemon } = await import("../src/daemon.mjs");
 	process.exitCode = await runDaemon();
 } else if (command === "session-end") {

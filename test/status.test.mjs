@@ -11,7 +11,7 @@ import { openCache } from "../src/cache.mjs";
 import { useRules } from "../src/judge.mjs";
 import { folderFinders } from "../src/rules.mjs";
 import { slowPass } from "../src/slow.mjs";
-import { stateOf, statusFile, statusRows, writeStatus } from "../src/status.mjs";
+import { STATUS_LIST_MAX, stateOf, statusFile, statusRows, writeStatus } from "../src/status.mjs";
 
 const folderRule = (name, find) => ({ name, about: "a test folder", subject: "folder", owner: "session", rebuildable: false, act: "remove", marks: {}, idle: () => null, find });
 
@@ -71,4 +71,15 @@ test("status-state: the judge's questions map to the four states", () => {
 	const s = statusRows();
 	s.seen({ path: "/c" }, {});
 	assert.deepEqual(s.rows(), []);
+});
+
+test("status-small: a row lists at most STATUS_LIST_MAX folders a state, and counts them all", () => {
+	const s = statusRows();
+	for (let i = 0; i < 5000; i++) s.seen({ path: `/t/f${i}`, rule: "no-rule-folder" }, { keep: "its owner cannot be read", question: 1 });
+	s.seen({ path: "/t/go", rule: "no-rule-folder" }, {});
+	const [row] = s.rows();
+	assert.deepEqual(row.counts, { clearable: 1, backstop: 0, never: 0, kept: 5000 });
+	assert.equal(row.kept.length, STATUS_LIST_MAX);
+	assert.deepEqual(row.kept.slice(0, 2), ["/t/f0", "/t/f1"]);
+	assert.deepEqual(row.clearable, ["/t/go"]);
 });

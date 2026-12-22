@@ -29,7 +29,7 @@
  * Its `protected` part adds apps to the protected list (src/protected.mjs); a rule may not take that name.
  */
 
-import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, opendirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
@@ -205,15 +205,25 @@ function folderPrint(path) {
 	}
 }
 
-/** The folders right inside each root, links left out; a root that cannot be read gives none. */
-function foldersIn(roots) {
-	const out = [];
+/**
+ * The folders right inside each root, links left out, one at a time: a temp folder of 70,000 folders is never one list.
+ * A root that cannot be read gives none.
+ */
+function* foldersIn(roots) {
 	for (const root of roots) {
+		let dir;
 		try {
-			for (const e of readdirSync(root, { withFileTypes: true })) if (e.isDirectory()) out.push(join(root, e.name));
-		} catch {}
+			dir = opendirSync(root);
+		} catch {
+			continue;
+		}
+		try {
+			for (let e; (e = dir.readSync()) !== null; ) if (e.isDirectory()) yield join(root, e.name);
+		} catch {
+		} finally {
+			dir.closeSync();
+		}
 	}
-	return out;
 }
 
 /** A slow-loop item: its print, and its check, the judge's verdict. */
@@ -225,7 +235,8 @@ const folderItem = (c, kind, look) => ({
 });
 
 /**
- * The slow loop's finders, one per switched-on folder rule: each gives the items slowPass (src/slow.mjs) takes, and
+ * The slow loop's finders, one per switched-on folder rule: each gives the items slowPass (src/slow.mjs) takes (an
+ * array, or for the backstop roots one folder at a time), and
  * an item's check is the judge's verdict on it. A finder that throws is named in the log and finds nothing; the
  * other rules still run. `look()` gives what the judge reads (owner readers, process lists) at the time of a check.
  * Last, every folder right inside `ctx.backstopRoots` (the temp, scratch and code folders) that no rule found is
@@ -246,7 +257,10 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 		return items.map((c) => folderItem(c, rule.name, look));
 	});
 	const roots = ctx.backstopRoots ?? [];
-	if (roots.length) finders.push(async () => foldersIn(roots).filter((p) => !found.has(p) && !roots.includes(p)).map((path) => folderItem({ path }, "no-rule-folder", look)));
+	function* unruled() {
+		for (const path of foldersIn(roots)) if (!found.has(path) && !roots.includes(path)) yield folderItem({ path }, "no-rule-folder", look);
+	}
+	if (roots.length) finders.push(async () => unruled());
 	return finders;
 }
 

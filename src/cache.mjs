@@ -5,12 +5,15 @@
  * failed write costs only the time to look again.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 const FORMAT = 3;
 // Sessions that are gone are remembered up to this many, newest last.
 const REMEMBERED = 5000;
+
+// Verdicts written in one piece of the file: a cache of 70,000 verdicts is never one string in memory.
+const CHUNK = 1000;
 
 const empty = () => ({ format: FORMAT, records: {}, seen: {}, short: {}, mentions: {}, verdicts: {} });
 const newest = (o) => Object.fromEntries(Object.entries(o).slice(-REMEMBERED));
@@ -18,10 +21,8 @@ const newest = (o) => Object.fromEntries(Object.entries(o).slice(-REMEMBERED));
 export function openCache(dir) {
 	const file = join(dir, "cache.json");
 	let data = empty();
-	let text = "";
 	try {
-		text = readFileSync(file, "utf8");
-		const parsed = JSON.parse(text);
+		const parsed = JSON.parse(readFileSync(file, "utf8"));
 		if (parsed?.format === FORMAT) data = { ...data, ...parsed };
 	} catch {
 		// no cache yet, or not one of ours
@@ -39,15 +40,30 @@ export function openCache(dir) {
 			// Offsets of files that are gone are not kept.
 			for (const k of ["short", "mentions"]) data[k] = Object.fromEntries(Object.entries(data[k]).filter(([f]) => existsSync(f)));
 			// A kept verdict holds until its item changes (its print, checked on use); one of an item that is gone goes.
-			data.verdicts = Object.fromEntries(Object.entries(data.verdicts).filter(([p]) => existsSync(p)));
-			const next = JSON.stringify(data);
-			if (next === text) return;
+			for (const p in data.verdicts) if (!existsSync(p)) delete data.verdicts[p];
+			const tmp = `${file}.tmp-${process.pid}`;
 			try {
 				mkdirSync(dir, { recursive: true });
-				const tmp = `${file}.tmp-${process.pid}`;
-				writeFileSync(tmp, next, { mode: 0o600 });
+				const fd = openSync(tmp, "w", 0o600);
+				try {
+					const { verdicts, ...rest } = data;
+					writeSync(fd, `${JSON.stringify(rest).slice(0, -1)},"verdicts":{`);
+					let part = [];
+					const flush = (last) => {
+						if (part.length) writeSync(fd, part.join(","));
+						part = [];
+						if (!last) writeSync(fd, ",");
+					};
+					for (const p in verdicts) {
+						if (part.length === CHUNK) flush(false);
+						part.push(`${JSON.stringify(p)}:${JSON.stringify(verdicts[p])}`);
+					}
+					flush(true);
+					writeSync(fd, "}}");
+				} finally {
+					closeSync(fd);
+				}
 				renameSync(tmp, file);
-				text = next;
 			} catch {
 				// the next run looks again
 			}

@@ -21,7 +21,8 @@
  * logs one canary line. A lost canary stops the slow loop's removals until a person runs `swarmjanitor resume`.
  *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
- * it again fresh: it never holds more than that for longer than one second.
+ * it again fresh: it never holds more than that for longer than one second. A stop ends a running walk at its next item,
+ * and no loop starts after it, so the next engine starts within seconds.
  *
  * Both loops run every registered rule (src/rules.mjs, one file each in src/rules/): the fast loop the process rules
  * on each process list, the slow loop the folder rules' finders. The user's `rules.json` in the settings folder
@@ -182,7 +183,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {} } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {} } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
@@ -269,23 +270,28 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
 			if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
 			const seen = await look({ processes: listProcesses });
-			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await backstopRoots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
+			const finders = folderFinders(registry.current(), { ctx: { backstopRoots: await roots() }, look: () => ({ ...seen, lowSpace: diskMark.pressed() }), log });
 			const status = statusRows();
 			const held = { kept: [], unmatched: [] };
+			// Only what may go is held past its verdict, so a walk of 70,000 kept folders holds none of them.
 			const verdicts = new Map();
 			const prints = new Map();
 			const onSeen = (item, v) => {
-				verdicts.set(item, v);
-				// The folder as it was judged: it is removed only while it is still this folder.
-				if (!v.keep) prints.set(item, folderPrint(item.path));
+				if (!v.keep) {
+					verdicts.set(item, v);
+					// The folder as it was judged: it is removed only while it is still this folder.
+					prints.set(item, folderPrint(item.path));
+				}
 				status.seen(item, v);
 				if (!item.rule) return;
 				if (item.rule === "no-rule-folder") held.unmatched.push({ path: item.path, rule: item.rule });
 				if (v.keep) held.kept.push({ path: item.path, rule: item.rule, why: v.keep });
 			};
-			const { goes, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen });
-			report.sawSlow(held);
+			const { goes, stopped: cut, ...counts } = await slowPass({ finders: [...finders, canary.finder], cache, onSeen, stopped: () => stopped });
 			cache.save();
+			// A stop ends the walk at once: a cut walk writes no status, checks no canary and removes nothing.
+			if (cut) return { ...counts, stopped: true };
+			report.sawSlow(held);
 			writeStatus(dir, status.rows());
 			await canary.afterRun(goes);
 			const byRule = {};
@@ -301,6 +307,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const { memHot, cpuHot, reading } = engine.state;
 			hooks.observe?.({ memHot, cpuHot, cpuPct: reading?.cpuPct, pressure: reading?.pressure });
 		},
+		stopped: () => stopped,
 		marks,
 		log,
 	});
@@ -310,7 +317,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
 	await hour();
-	log({ start: process.pid, probe: probe?.pid ?? null });
+	log({ start: process.pid, probe: probe?.pid ?? null, node: process.execArgv });
 	const self = selfWatch({ marks, log, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	self.tick();
 	if (!stopped)

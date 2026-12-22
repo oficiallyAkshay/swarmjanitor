@@ -8,14 +8,19 @@
  *      crash resumes what the last engine left paused or slowed.
  *
  * Anything that comes back within 10 minutes of being ended (a process with the same command started after the end,
- * a removed folder that is there again) is respawning: from then on it is only named, never acted on again.
+ * a removed folder that is there again) is respawning: from then on it is only named, never acted on again. An act the
+ * system refused for want of permission (EACCES, EPERM) is only named for a day after, kept in `denied.json`, so a
+ * restart does not try it again either.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { errorClass } from "./metrics.mjs";
 
-export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000 };
+export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, deniedMs: 24 * 60 * 60_000 };
+
+/** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
+const DENIED = new Set(["EACCES", "EPERM"]);
 
 /**
  * The cool mark: `update(hot)` with each reading; `pressed()` is true while hot and until the reading has stayed
@@ -61,11 +66,20 @@ function writeList(file, list) {
  * nothing. `dir` keeps the paused list and the respawning names.
  */
 export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
-	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json") };
+	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
 	const respawning = new Set(files ? readList(files.respawning) : []);
+	/** key -> when the system refused its act for want of permission. */
+	const denied = new Map((files ? readList(files.denied) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])));
+	const isDenied = (key) => {
+		const at = denied.get(key);
+		if (at === undefined) return false;
+		if (now() - at < marks.deniedMs) return true;
+		denied.delete(key);
+		return false;
+	};
 	/** key -> { at, folder } of what was ended or removed in the last `respawnMs`. */
 	const ended = new Map();
 
@@ -73,6 +87,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 		if (!files) return;
 		writeList(files.paused, paused);
 		writeList(files.respawning, [...respawning]);
+		writeList(files.denied, [...denied]);
 	};
 	const cameBack = (key) => {
 		ended.delete(key);
@@ -87,7 +102,12 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 		try {
 			r = (await act({ ...item, act: what })) ?? {};
 		} catch (e) {
-			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e) });
+			const refused = DENIED.has(e?.code);
+			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e), ...(refused ? { next: new Date(now() + marks.deniedMs).toISOString() } : {}) });
+			if (refused) {
+				denied.set(keyOf(item), now());
+				save();
+			}
 			return false;
 		}
 		// A slow at sight (`stays`) lasts until the process exits: it is not kept for the resume.
@@ -114,14 +134,15 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 
 		/**
 		 * One run over `goes`: all waste, then rebuildables while `pressed()`. Gives `{ acted, named, left }`: how many
-		 * acts did something, what was only named for respawning, and the rebuildables left once cool.
+		 * acts did something, what was only named (respawning, or refused for want of permission in the last day), and
+		 * the rebuildables left once cool.
 		 */
 		async run(goes, { pressed = () => false } = {}) {
 			const named = [];
 			const waste = [];
 			const rebuildable = [];
 			for (const item of goes) {
-				if (respawning.has(keyOf(item))) named.push(keyOf(item));
+				if (respawning.has(keyOf(item)) || isDenied(keyOf(item))) named.push(keyOf(item));
 				else (isWaste(item) || actOf(item) === "pause" ? waste : rebuildable).push(item);
 			}
 			let acted = 0;

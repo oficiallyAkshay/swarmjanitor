@@ -37,6 +37,12 @@ export const MARKS = {
 const MB = 1048576;
 
 /**
+ * The node options the engine runs with (`swarmjanitor run` starts itself again in place with them). A 1 MB young
+ * generation keeps the memory a walk of 70,000 folders churns through from piling up: its peak falls by about 35 MB.
+ */
+export const ENGINE_NODE_FLAGS = ["--max-semi-space-size=1"];
+
+/**
  * The hour line: Swarm Janitor's own CPU over the window since the last call, as a percent of one core. `read()`
  * gives its CPU time so far in milliseconds (null when unknown). The first call only sets the start.
  */
@@ -124,15 +130,15 @@ export function cpuSampler(read = cpus) {
  * The engine. `sample()` gives `{ pressure, cpuPct, freePct }` (null where unknown); `processes()` one process list;
  * `endedSessions()` the sessions whose process has exited since the last call. `onFast` and `onSlow` get the reason
  * and the reading. `tick()` is the watch's one-second step; `runSlow(reason)` runs the slow loop now; `settled()` waits
- * for running loops.
+ * for running loops. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, now = Date.now, marks = MARKS, log = () => {} }) {
+export function createEngine({ sample, processes, endedSessions = () => [], onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, marks = MARKS, log = () => {} }) {
 	const state = { memHot: false, cpuHot: false, diskLow: false, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: now(), reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
 	let slowAgain = null;
 
 	const fast = (reason, reading) => {
-		if (running.fast) return;
+		if (running.fast || stopped()) return;
 		const t0 = (state.lastProcsAt = now());
 		running.fast = (async () => {
 			try {
@@ -146,6 +152,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], onFa
 	};
 
 	const slow = (reason, reading) => {
+		if (stopped()) return;
 		state.lastSlowAt = now();
 		if (running.slow) {
 			slowAgain ??= reason;

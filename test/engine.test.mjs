@@ -142,6 +142,38 @@ test("engine-one-at-a-time: a reason that comes while the slow loop runs starts 
 	assert.deepEqual(runs, ["session-end", "session-end"]);
 });
 
+test("engine-stopped: after a stop no loop starts, and a slow loop waiting to run again is dropped", async () => {
+	let t = 0;
+	let release;
+	let stopped = false;
+	const runs = [];
+	let ended = [];
+	const engine = createEngine({
+		now: () => t,
+		sample: () => cool,
+		processes: async () => [],
+		endedSessions: () => ended.splice(0),
+		stopped: () => stopped,
+		onSlow: ({ reason }) => {
+			runs.push(reason);
+			return new Promise((r) => (release = r));
+		},
+	});
+	ended = [1];
+	engine.tick();
+	ended = [2];
+	t += 1000;
+	engine.tick();
+	stopped = true;
+	release();
+	await engine.settled();
+	t += 60_000;
+	engine.tick();
+	engine.runSlow("canary");
+	await engine.settled();
+	assert.deepEqual(runs, ["session-end"]);
+});
+
 test("cpu-sampler: CPU use comes from the kernel's tick counters", () => {
 	let times = { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
 	const read = cpuSampler(() => [{ times }, { times }]);

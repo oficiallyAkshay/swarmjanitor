@@ -79,3 +79,51 @@ test("slow-yields: a walk of many slow items gives the event loop back, so a 1-s
 	}
 	assert.ok(ticks >= 10, `the timer ran ${ticks} times in a 2-second walk`);
 });
+
+test("slow-stopped: a stop ends the walk at the next item, and the walk gives nothing that may go", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	let seen = 0;
+	const many = function* () {
+		for (let i = 0; i < 1000; i++) yield item(`/w/${i}`, { print: String(i), keep: null, checks: 0 });
+	};
+	const r = await slowPass({ finders: [async () => many()], cache, openFiles: async () => [], onSeen: () => seen++, stopped: () => seen >= 10 });
+	assert.deepEqual([r.stopped, r.goes.length, r.candidates], [true, 0, 10]);
+});
+
+test("slow-transient-keep: a keep that only says something could not be read is never cached; an item keep is", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const unread = { print: "a1", keep: "its owner cannot be read: session records unreadable", checks: 0 };
+	const failed = { print: "b1", keep: "processes could not be checked", checks: 0 };
+	const real = { print: "c1", keep: "uncommitted files", checks: 0 };
+	const finders = [async () => [item("/w/a", unread), item("/w/b", failed), item("/w/c", real)]];
+	await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual(Object.keys(cache.data.verdicts), ["/w/c"]);
+	const two = await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual([two.cached, two.checked, unread.checks, failed.checks, real.checks], [1, 2, 2, 2, 1]);
+});
+
+test("slow-transient-cached: a transient keep an older engine cached is asked again and dropped", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	cache.data.verdicts["/w/a"] = { print: "a1", keep: "session records unreadable", at: 1 };
+	const state = { print: "a1", keep: "session records unreadable", checks: 0 };
+	const r = await slowPass({ finders: [async () => [item("/w/a", state)]], cache, openFiles: async () => [] });
+	assert.deepEqual([r.cached, r.checked, state.checks], [0, 1, 1]);
+	assert.deepEqual(cache.data.verdicts, {});
+});
+
+test("cache-chunks: a cache of more verdicts than one written piece reads back whole; a gone item's verdict goes", () => {
+	const dir = mkdtempSync(join(tmpdir(), "c-"));
+	const cache = openCache(dir);
+	for (let i = 0; i < 2500; i++) {
+		const path = join(dir, `f${i}`);
+		mkdirSync(path);
+		cache.data.verdicts[path] = { print: `p${i}`, keep: 'a "quoted" reason', at: i };
+	}
+	cache.data.verdicts[join(dir, "gone")] = { print: "g", keep: "uncommitted files" };
+	cache.data.seen = { s: { cwd: "/w" } };
+	cache.save();
+	const back = openCache(dir).data;
+	assert.equal(Object.keys(back.verdicts).length, 2500);
+	assert.deepEqual(back.verdicts[join(dir, "f1999")], { print: "p1999", keep: 'a "quoted" reason', at: 1999 });
+	assert.deepEqual(back.seen, { s: { cwd: "/w" } });
+});

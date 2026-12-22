@@ -161,3 +161,35 @@ test("slowed work is kept with paused work and resumed when cool, naming what ea
 	await old.relief.resume(() => false);
 	assert.deepEqual(old.done, [60]);
 });
+
+test("relief-denied: an act refused for want of permission is only named for a day, across a restart", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "denied-"));
+	const c = clock();
+	const tries = [];
+	const lines = [];
+	const make = () =>
+		createRelief({
+			now: c.now,
+			dir,
+			log: (o) => lines.push(o),
+			act: async (item) => {
+				tries.push(item.path);
+				if (item.path === "/t/root-owned") throw Object.assign(new Error("EACCES: permission denied, unlink '/t/root-owned/f'"), { code: "EACCES" });
+				return { removed: true };
+			},
+		});
+	const goes = () => [folder("/t/root-owned", 9), folder("/t/fine", 1)];
+	const first = await make().run(goes());
+	assert.deepEqual([first.acted, first.named], [1, []]);
+	assert.equal(lines[0].class, "relief:EACCES");
+
+	// The next run, and a restarted engine, name it and do not try it again.
+	const again = make();
+	assert.deepEqual((await again.run(goes())).named, ["/t/root-owned"]);
+	assert.deepEqual(tries, ["/t/root-owned", "/t/fine", "/t/fine"]);
+
+	// A day later it is tried once more.
+	c.add(RELIEF.deniedMs);
+	await again.run(goes());
+	assert.deepEqual(tries.slice(3), ["/t/root-owned", "/t/fine"]);
+});

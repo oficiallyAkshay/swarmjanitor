@@ -61,12 +61,26 @@ function real(p) {
 	}
 }
 
+// How long the never-reached roots, links followed, are reused: a walk of 70,000 folders resolves them once a second,
+// not once per folder.
+const ROOTS_REUSE_MS = 1000;
+let rootsMemo = null;
+
+/** The never-reached roots of `opts`, each as its name and its compared paths (as given and with links followed). */
+function reachedRoots(opts) {
+	const id = JSON.stringify([opts.home ?? homedir(), (opts.env ?? process.env).CLAUDE_CONFIG_DIR ?? null]);
+	const now = Date.now();
+	if (rootsMemo?.id === id && now - rootsMemo.at < ROOTS_REUSE_MS) return rootsMemo.roots;
+	const roots = neverReachedRoots(opts).map(([name, root]) => [name, [...new Set([root, real(root)].map(key))]]);
+	rootsMemo = { id, at: now, roots };
+	return roots;
+}
+
 /** The name of the never-reached folder `path` is in or holds, or null. Links are followed. */
 export function neverReached(path, opts = {}) {
 	const paths = [...new Set([path, real(path)].map(key))];
 	if (paths.some((p) => TRASH.test(p))) return "the Trash";
-	for (const [name, root] of neverReachedRoots(opts)) {
-		const roots = [...new Set([root, real(root)].map(key))];
+	for (const [name, roots] of reachedRoots(opts)) {
 		if (paths.some((p) => roots.some((r) => inOrEqual(p, r) || inOrEqual(r, p)))) return name;
 	}
 	return null;

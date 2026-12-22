@@ -46,7 +46,7 @@ export async function explainFolder(path, { view, ctx = {}, look = () => ({}), o
 	const target = resolve(path);
 	let item = null;
 	for (const find of folderFinders(view, { ctx, look, log })) {
-		item = (await find()).find((i) => i.path === target) ?? null;
+		for (const i of await find()) if (i.path === target) item = i;
 		if (item) break;
 	}
 	if (!item) {

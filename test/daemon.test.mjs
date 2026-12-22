@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { haltFile, isHalted, resume } from "../src/canary.mjs";
-import { MARKS } from "../src/engine.mjs";
+import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { JUDGE_KINDS } from "../src/judge.mjs";
 import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
@@ -93,6 +93,10 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	await waitFor(() => statSync(verdict).mtimeMs > 0);
 	// The self line comes at the start and then each minute.
 	const self = JSON.parse(out.split("\n").find((l) => l.includes('"self"'))).self;
+	// `run` started again in place under the engine's node options: the same process id holds the lock.
+	const start = JSON.parse(out.split("\n").find((l) => l.includes('"start"')));
+	assert.equal(start.start, first.pid);
+	for (const flag of ENGINE_NODE_FLAGS) assert.ok(start.node.includes(flag), JSON.stringify(start));
 	assert.ok(self.rssMb > 0 && self.rssMb <= MARKS.selfMaxMb && self.peakMb >= self.rssMb, JSON.stringify(self));
 	first.kill("SIGTERM");
 	assert.equal(await exited, 0);

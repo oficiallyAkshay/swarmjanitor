@@ -33,9 +33,13 @@ Each prints one line per change and changes nothing on a second run.
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends.
-  High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes.
+  High CPU never starts it. Open files are read only for candidates; a kept verdict holds until its item changes,
+  except a keep that only says something could not be read (its owner, open files, the process list), which is
+  never cached. A removal the system refuses for want of permission (EACCES) is only named for a day after.
 - **Self line, every minute:** its own resident memory, heap and CPU, and the peak memory since the last line.
-  Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh.
+  Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
+  itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), and a walk holds
+  one candidate at a time, so a walk of 70,000 folders stays far under the mark. A stop ends a running walk at once.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. At start and every hour the
@@ -75,9 +79,9 @@ Each prints one line per change and changes nothing on a second run.
   notification and writes `~/.swarmjanitor/halt`: no act runs in either loop (only a resume of paused or slowed work)
   and nothing is planted until a person looks and runs `swarmjanitor resume`.
 - **Status file, after each walk:** `~/.swarmjanitor/status.json`, for the light Mac app:
-  `{"at", "rows": [{"agent", "session", "kind", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
+  `{"at", "rows": [{"agent", "session", "kind", "counts", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
   owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; null when none did), session and kind
-  (the rule), each state a list of folders: `clearable` goes now, `backstop` has no known owner and changed lately
+  (the rule), each state a list of at most 20 folders, with `counts` giving how many each state holds: `clearable` goes now, `backstop` has no known owner and changed lately
   (it goes once unchanged for the idle days), `never` is protected or not safe to touch, and `kept` is kept for now
   (its owner is alive, it is in use, it holds unsaved work).
 - **Session end:** the session's end hook runs `swarmjanitor session-end --pid <its pid>`; the slow loop runs once that process has exited.
