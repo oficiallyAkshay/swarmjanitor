@@ -4,7 +4,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -137,4 +137,27 @@ test("paused work resumes when cool, and the paused list outlives a restart", as
 	const fresh = rig({ dir });
 	await fresh.relief.resume(() => false);
 	assert.deepEqual(fresh.done, [41]);
+});
+
+test("slowed work is kept with paused work and resumed when cool, naming what each resume undoes", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "relief-slowed-"));
+	const seen = [];
+	const relief = createRelief({
+		dir,
+		act: async (item) => {
+			seen.push([item.act, item.pid, ...(item.was ? [item.was] : [])]);
+			return item.act === "slow" ? { slowed: true } : item.act === "pause" ? { paused: true } : { resumed: true };
+		},
+	});
+	assert.equal((await relief.run([proc(50, "/opt/batch", 10, { act: "slow" }), proc(51, "/opt/other", 5, { act: "slow" })])).acted, 2);
+	await relief.run([proc(50, "/opt/batch", 10, { act: "pause" })]);
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "paused.json"), "utf8")).map((p) => [p.pid, p.was]), [[50, ["slow", "pause"]], [51, ["slow"]]]);
+	await relief.resume(() => false);
+	assert.deepEqual(seen.slice(3), [["resume", 50, ["slow", "pause"]], ["resume", 51, ["slow"]]]);
+
+	// A paused list written before slows were kept resumes its entries as pauses.
+	writeFileSync(join(dir, "paused.json"), JSON.stringify([{ pid: 60, startKey: "k60", command: "/opt/old" }]));
+	const old = rig({ dir });
+	await old.relief.resume(() => false);
+	assert.deepEqual(old.done, [60]);
 });

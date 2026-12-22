@@ -86,8 +86,12 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
 - **Then, only under pressure, rebuildable things, largest first:** memory pressure or hot CPU for the fast loop, low
   disk for the slow loop. It stops as soon as the pressure is back under its cool mark; the mark counts only after
   1 minute back under.
-- **Paused work resumes when cool.** The paused list is kept in `~/.swarmjanitor/paused.json`, so a restart resumes
-  what the last engine left paused.
+- **CPU heat: bulk work is slowed, then paused.** While CPU is hot, the fast loop slows each process of this user that
+  used a fifth of a core or more since the last list (background priority, held to the efficiency cores), a live
+  owner or not. Once CPU has stayed over 80 percent for 2 minutes, it also pauses the ones the protected list does not
+  cover. The owner's apps, the engine and its probe are never touched, and nothing is ended for heat (`src/heat.mjs`).
+- **Paused and slowed work resumes when cool.** The list is kept in `~/.swarmjanitor/paused.json`, so a restart
+  resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
   removed folder that is there again) is respawning, kept in `~/.swarmjanitor/respawning.json`, and only named from
   then on.
@@ -170,6 +174,9 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
   "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went; a process's memory
   is its resident size (`src/act.mjs` `logAct`).
+- **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
+  first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
+  moment CPU went over, the processes slowed and paused in it, and the hand step asked (the stays-hot alert) or null.
 - **Day line, once a day:** `{"day":{"from","to","acts","unmatched"}}`: the acts summed by rule (count, space and
   memory freed), and the 5 largest folders and processes no rule matched, so new rules get written.
 - **One alert:** when free disk stays under the low mark or the Mac stays hot for 10 minutes, one notification names

@@ -42,9 +42,10 @@ export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command
  * The report part. `act(record)` logs one act and counts it for the day. `sawFast({ kept, unmatched })` and
  * `sawSlow({ kept, unmatched })` hold the last pass's kept holders and those no rule matched: processes as
  * `procHolder`s, folders as `{ path, rule, why }`. `tick({ diskLow, hot })`, once a second, writes the day line when a
- * day has passed and sends the alert when a state has stayed; it gives the promise of what it started, or null.
+ * day has passed and sends the alert when a state has stayed, telling `onAlert(state)`; it gives the promise of what it
+ * started, or null.
  */
-export function createReport({ log = () => {}, notify = platform.notify, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf }) {
+export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf }) {
 	let dayFrom = now();
 	let acts = {};
 	const last = { fast: { kept: [], unmatched: [] }, slow: { kept: [], unmatched: [] } };
@@ -77,6 +78,7 @@ export function createReport({ log = () => {}, notify = platform.notify, now = D
 		const state = [what.diskLow && "free disk stays low", what.hot && "the Mac stays hot"].filter(Boolean).join(" and ");
 		const body = `${state[0].toUpperCase()}${state.slice(1)}. Biggest kept: ${lines.length ? lines.join("; ") : "none known"}`;
 		log({ alert: { state, holders: lines } });
+		onAlert(state);
 		await notify({ title: "Swarm Janitor", body });
 	};
 

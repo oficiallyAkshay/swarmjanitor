@@ -31,8 +31,9 @@
  *
  * What the judge lets go goes through relief (relief.mjs): all waste on every run, largest first, then rebuildables
  * only while memory (fast loop) or disk (slow loop) is pressed, until 1 minute back under its mark; paused work
- * resumes when cool, and what comes back within 10 minutes is only named. Nothing acts yet: each act is logged as
- * what it would do.
+ * resumes when cool, and what comes back within 10 minutes is only named. While CPU is hot the fast loop also slows
+ * the bulk work, and pauses the unprotected part after 1 more minute (heat.mjs); each CPU-hot spell logs one
+ * `cpuSpell` line when it ends. Nothing acts yet: each act is logged as what it would do.
  *
  * After each slow-loop walk it writes `status.json` in the settings folder (status.mjs): per agent, session and kind,
  * the folders clearable now, waiting for the backstop, never clearable, and kept for now, for the light Mac app.
@@ -59,6 +60,7 @@ import { probePath, startProbe } from "./probe.mjs";
 import { isAlive } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
+import { bulkPicker, cpuSpells } from "./heat.mjs";
 import { createReport, procHolder } from "./report.mjs";
 import { slowPass } from "./slow.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
@@ -164,7 +166,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	guards ??= createGuards({ dir, log });
 	canary ??= createCanary({ dir, log, notify });
-	report ??= createReport({ log, notify });
+	// A CPU-hot spell notes any alert raised during it as a hand step (heat.mjs).
+	const spells = cpuSpells({ log });
+	report ??= createReport({ log, notify, onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	if (!takeLock(dir)) {
 		log({ exit: "already running", pid: readPid(lockFile(dir)) });
 		return 0;
@@ -193,12 +197,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	useRules(() => registry.current());
 
 	const cpu = cpuSampler();
+	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean) });
 	const cache = openCache(dir);
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	// Nothing acts yet: each act is logged as what it would do, and does nothing.
 	const relief = createRelief({ dir, log, act: async (item) => {
 			if (item.act !== "name") log({ would: item.act, name: item.path ?? item.pid });
+			if (item.act === "slow" || item.act === "pause") spells.acted(item);
 			return {};
 		},
 	});
@@ -216,7 +222,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
-			const relieved = await relief.run(Object.values(rules).flatMap((r) => r.goes), { pressed: memMark.pressed });
+			const heat = pickBulk(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot });
+			const relieved = await relief.run([...Object.values(rules).flatMap((r) => r.goes), ...heat], { pressed: memMark.pressed });
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
@@ -266,6 +273,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			self.tick();
 			if (stopped) return;
 			engine.tick();
+			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
 			diskMark.update(engine.state.diskLow);
 			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));

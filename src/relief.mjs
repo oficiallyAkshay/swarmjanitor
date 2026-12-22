@@ -4,8 +4,8 @@
  *   1. every piece of waste (its owner is over, or it cannot be rebuilt), largest first, hot or cool, with no cap;
  *   2. then, only under pressure, the things kept for being rebuildable, largest first, until the pressure is back
  *      under its cool mark; the mark counts only after 1 minute back under (coolMark);
- *   3. work paused under pressure is resumed when cool; the paused list is kept in `paused.json`, so a start after a
- *      crash resumes what the last engine left paused.
+ *   3. work paused or slowed under pressure is resumed when cool; the list is kept in `paused.json`, so a start after a
+ *      crash resumes what the last engine left paused or slowed.
  *
  * Anything that comes back within 10 minutes of being ended (a process with the same command started after the end,
  * a removed folder that is there again) is respawning: from then on it is only named, never acted on again.
@@ -56,13 +56,15 @@ function writeList(file, list) {
 }
 
 /**
- * `act(item)` runs one act (`item.act`: remove, end, pause or resume) and gives its result (`removed`, `ended`,
- * `paused`, `resumed`); a result without them did nothing. `dir` keeps the paused list and the respawning names.
+ * `act(item)` runs one act (`item.act`: remove, end, pause, slow or resume, a resume's `was` the pauses and slows
+ * it undoes) and gives its result (`removed`, `ended`, `paused`, `slowed`, `resumed`); a result without them did
+ * nothing. `dir` keeps the paused list and the respawning names.
  */
 export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
 	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
-	let paused = files ? readList(files.paused) : [];
+	// A list written before slows were kept holds pauses only.
+	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
 	const respawning = new Set(files ? readList(files.respawning) : []);
 	/** key -> { at, folder } of what was ended or removed in the last `respawnMs`. */
 	const ended = new Map();
@@ -88,12 +90,15 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			log({ relief: what, name: keyOf(item), error: String(e?.message ?? e), class: errorClass("relief", e) });
 			return false;
 		}
-		if (r.paused) {
-			if (!paused.some((p) => p.pid === item.pid && p.startKey === item.startKey)) paused.push({ pid: item.pid, startKey: item.startKey, command: item.command });
+		if (r.paused || r.slowed) {
+			const how = r.paused ? "pause" : "slow";
+			const held = paused.find((p) => p.pid === item.pid && p.startKey === item.startKey);
+			if (!held) paused.push({ pid: item.pid, startKey: item.startKey, command: item.command, was: [how] });
+			else if (!held.was.includes(how)) held.was.push(how);
 			save();
 		}
 		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item) });
-		return Boolean(r.removed || r.ended || r.paused);
+		return Boolean(r.removed || r.ended || r.paused || r.slowed);
 	};
 
 	return {
@@ -128,7 +133,7 @@ export function createRelief({ act, now = Date.now, dir = null, marks = RELIEF, 
 			return { acted, named, left };
 		},
 
-		/** Resumes every paused process once `pressed()` is false. */
+		/** Resumes every paused or slowed process once `pressed()` is false. */
 		async resume(pressed = () => false) {
 			if (!paused.length || pressed()) return;
 			for (const p of [...paused]) {
