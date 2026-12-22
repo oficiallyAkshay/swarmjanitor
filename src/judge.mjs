@@ -38,7 +38,9 @@ const { OPEN_FILES_FAILED, PROCESSES_FAILED } = platform;
 export const HISTORY_KIND = { chrome: "chrome", vm: "vm", devCache: "devcaches", moduleCache: "caches", playwright: "playwright", rebuildable: "rebuildables", testFolder: "tests", worktree: "worktrees", scratch: "scratch", temp: "temp" };
 export const CAP_REASON = "over 3 times this rule's usual count, so the rule stops until the next run";
 
-let tally = newTally({});
+// No run is counted until beginTally(): the engine reads no tally, and one kept for its whole life held the path of
+// every folder it ever let go.
+let tally = null;
 
 function newTally(caps) {
 	return { caps, decided: new Map(), removable: {}, capped: {}, checksFailed: {} };
@@ -56,6 +58,7 @@ export function beginTally(caps = {}) {
 
 /** A remove verdict past its kind's cap is a keep; a path counts once, however often it is judged. */
 function counted(kind, it, v) {
+	if (!tally) return v;
 	const hk = HISTORY_KIND[kind] ?? kind;
 	const seen = (tally.removable[hk] ??= new Set());
 	if (!seen.has(it.path)) {
@@ -90,7 +93,7 @@ export async function judge(kind, item) {
 		}
 		return owned(it, counted(kind, it, { ...it.found, remove: true }));
 	} catch (e) {
-		if (name) tally.checksFailed[name] = (tally.checksFailed[name] ?? 0) + 1;
+		if (name && tally) tally.checksFailed[name] = (tally.checksFailed[name] ?? 0) + 1;
 		return owned(it, question ? { keep: e.message, error: e, question } : { keep: e.message, error: e });
 	}
 }

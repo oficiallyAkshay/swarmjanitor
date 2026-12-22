@@ -324,7 +324,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	act ??= realAct({ report, processes: listProcesses, ...actDeps });
 	const relief = createRelief({ dir, log, act: async (item) => {
 			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
-			if (canary.halted() && item.act !== "resume") return {};
+			// A stop ends a batch of removals at its next folder, so the walk ends, and saves its verdicts, within the stop's wait.
+			if ((stopped || canary.halted()) && item.act !== "resume") return {};
 			const r = await act(item);
 			if (item.act === "slow" || item.act === "pause") spells.acted(item);
 			if (r?.ended && item.rssKb) memSpells.freed(item.rssKb / 1024);
@@ -408,7 +409,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
 		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
-		// Only what may go is held past its verdict, so a walk of 70,000 kept folders holds none of them.
+		// Only what may go is held past its verdict, and only until its batch was acted on, so a walk of 70,000 kept
+		// folders holds none of them and one of 43,000 idle folders holds 1,000.
 		const verdicts = new Map();
 		const prints = new Map();
 		const onSeen = (item, v) => {
@@ -422,8 +424,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 		};
-		// Each rule's finds are removed as soon as it is judged, after the canary, which is judged first: a lost canary
-		// ends the walk before anything is removed.
+		// Each rule's finds are removed as soon as it is judged, and within a rule a batch at a time (the canary's few
+		// folders are never a whole batch), after the canary, which is judged first: a lost canary ends the walk before
+		// anything is removed.
 		const relieved = { acted: 0, named: [], left: [] };
 		const byRule = {};
 		let gone = 0;
@@ -453,14 +456,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				savedChecked = checked;
 			}
 			if (!batch.length) return true;
-			const done = await timed("relief", () => relief.run(batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) })), { pressed: diskMark.pressed }));
-			// Each rule's finds are let go once relief has them: a walk that frees 40,000 folders holds none of them.
-			for (const g of batch) {
-				verdicts.delete(g);
-				prints.delete(g);
-				gone += 1;
-				if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
-			}
+			gone += batch.length;
+			for (const g of batch) if (g.rule) byRule[g.rule] = (byRule[g.rule] ?? 0) + 1;
+			const items = batch.map((g) => ({ path: g.path, rule: g.rule, verdict: verdicts.get(g), item: g, judged: prints.get(g) }));
+			// A batch's verdicts are let go before relief acts on it: a walk that frees 40,000 folders holds 1,000 at most.
+			verdicts.clear();
+			prints.clear();
+			const done = await timed("relief", () => relief.run(items, { pressed: diskMark.pressed }));
 			relieved.acted += done.acted ?? 0;
 			relieved.named.push(...(done.named ?? []));
 			relieved.left.push(...(done.left ?? []));

@@ -48,8 +48,10 @@ so merges in a row never cut every walk.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, every 15 minutes, and when a session ends (at
   most once in 10 minutes: a session that ends sooner after a walk began waits for those 10 minutes); a session that
   ends while a walk runs joins that walk. High CPU never starts it. Open files are read only for
-  candidates, and once more at the end of the walk for what may go, so a folder whose file was opened during the walk
-  is kept; a kept verdict holds until its item changes. A keep that only says something could not be read is never
+  candidates, and once more for what may go, so a folder whose file was opened during the walk
+  is kept; a kept verdict holds until its item changes. What may go is removed as the walk goes: at the end of each
+  rule, and within a rule every 1,000 folders, each batch against its own second open-file list. A walk that is cut
+  so has removed all it judged but its last batch, and one of 43,000 idle temp folders never holds them all. A keep that only says something could not be read is never
   cached, except one that only the walk's look decides (no session records, no process list): it is the same for
   every folder while that lasts, so it is cached with the look's print and the rule that asked, and reused, without
   reading the folder, until either changes. A keep for a recent change is cached the same way for 7.5 to 15 minutes
@@ -74,7 +76,7 @@ so merges in a row never cut every walk.
   last collection left, the engine collects it. A walk holds one candidate at a time, each path once, hands relief its
   finds a thousand at a time, and hands the report at most 1,000 kept and 1,000 unmatched folders; the cache is saved
   at most once a minute during a walk. So a walk of 92,000 folders stays under the mark. A stop ends a running walk at
-  once.
+  once, and a batch of removals at its next folder.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. A minute after start and every hour the

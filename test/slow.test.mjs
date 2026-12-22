@@ -147,6 +147,33 @@ test("slow-memory-hold: while memory is hot the walk waits before each item and 
 	assert.deepEqual(held, [0, 1, 2], "it waits before each item and before the hand-over");
 });
 
+test("slow-goes-in-batches: a walk that acts as it goes hands over one rule's finds a batch at a time, each against its own open-file list, and a cut walk has handed over what it judged", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const state = { print: "x", keep: null, checks: 0 };
+	const N = 2 * GOING_MAX + 500;
+	const many = function* () {
+		for (let i = 0; i < N; i++) yield item(`/w/${i}`, state);
+	};
+	// Two folders are opened after the walk's first list was read: the first batch's own list keeps the one judged in
+	// it, and is the first list of the items that follow, so the other is kept at sight.
+	const opened = [`/w/${GOING_MAX - 1}`, `/w/${2 * GOING_MAX}`];
+	let lists = 0;
+	const openFiles = async () => (lists++ === 0 ? [] : opened.map((p) => `${p}/held.txt`));
+	const batches = [];
+	// What the walk had judged when each batch came: never more than the batch itself ahead of what was handed over.
+	const onRule = async (batch, n, { checked }) => batches.push([batch.length, n, checked]);
+	const r = await slowPass({ finders: [async () => many()], cache, openFiles, onRule });
+	assert.deepEqual(batches, [[GOING_MAX - 1, 0, GOING_MAX], [GOING_MAX, 0, 2 * GOING_MAX], [N - 2 * GOING_MAX - 1, 0, N]]);
+	// The first list, then one for each batch; the items handed over are not held for the walk's end.
+	assert.deepEqual([lists, r.goes.length, r.stopped, r.candidates], [4, 0, undefined, N]);
+
+	// Cut after 2,200 items: the two whole batches judged before the cut were handed over, and only they.
+	const cut = [];
+	state.checks = 0;
+	const c = await slowPass({ finders: [async () => many()], cache, openFiles: async () => [], onRule: async (batch) => cut.push(batch.length), stopped: () => state.checks >= 2 * GOING_MAX + 200 });
+	assert.deepEqual([c.stopped, cut], [true, [GOING_MAX, GOING_MAX]]);
+});
+
 test("slow-transient-keep: a keep that only says something could not be read is never cached; an item keep is", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	const unread = { print: "a1", keep: "its owner cannot be read: session records unreadable", checks: 0 };

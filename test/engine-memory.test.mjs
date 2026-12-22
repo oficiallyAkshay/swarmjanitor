@@ -11,17 +11,21 @@
 // verdicts, 45,000 of them of planted folders, which 15 planted rules find, so the walk saves the cache as it goes as a
 // live walk does. It reads the engine's resident memory from outside, 5 times a second, and fails when the start and
 // one whole walk take it past the budget.
+// A third test plants 3,000 folders that all may go, as the idle folders of a swarm's temp folder do: one walk removes
+// every one of them within the same budget and is not stopped. A fourth stops such a walk at its first removal: the walk
+// had judged no more than one batch beyond what it removed.
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { noteSessionEnd, verdictFile } from "../src/daemon.mjs";
+import { GOING_MAX } from "../src/slow.mjs";
 import { statusFile } from "../src/status.mjs";
 
 const FOLDERS = 92_000;
@@ -99,6 +103,7 @@ test("engine-memory-92k: the engine walks 92,000 candidates three times under it
 	assert.ok(oldest < 30_000, `the verdict file was ${oldest} ms old`);
 	assert.ok(statSync(statusFile(dir)).size < 64 * 1024, `status.json is ${statSync(statusFile(dir)).size} bytes`);
 	assert.equal(MARKS.selfMaxMb, 150);
+
 });
 
 // The engine with a 12 MB cache must start and walk well under its 150 MB mark: at the mark it stops itself.
@@ -154,4 +159,57 @@ test("engine-memory-restart: an engine that starts on a 12 MB cache of 100,000 v
 	assert.ok(cacheMb >= 11, `the cache is ${cacheMb} MB`);
 	assert.ok(walk.candidates >= PLANTED && !walk.stopped && !walk.error, JSON.stringify(walk));
 	assert.ok(peak > 0 && peak <= BUDGET_MB, `resident memory reached ${Math.round(peak)} MB, over the budget of ${BUDGET_MB} MB`);
+});
+
+const GOING = 3000;
+
+/** Runs the engine on `folders` planted folders that all may go until `done(line)`, then stops it. Gives its log lines, the folders' root and its peak resident memory in MB. */
+async function goingWalk(folders, done) {
+	const root = mkdtempSync(join(tmpdir(), "going-"));
+	for (let i = 0; i < folders; i++) mkdirSync(join(root, `desk-test-${String(i).padStart(6, "0")}`));
+	const dir = mkdtempSync(join(tmpdir(), "engine-"));
+	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, "", "gone"], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
+	let peak = 0;
+	const watch = setInterval(() => execFile("/bin/ps", ["-o", "rss=", "-p", String(child.pid)], (_, out) => (peak = Math.max(peak, Number.parseInt(out, 10) / 1024 || 0))), 200);
+	const exited = new Promise((r) => child.on("exit", r));
+	const lines = [];
+	let asked = false;
+	try {
+		for await (const text of createInterface({ input: child.stdout })) {
+			const o = JSON.parse(text);
+			lines.push(o);
+			// A stopped engine still writes its walk's line: the read ends with the walk, or with the engine.
+			if (o.loop === "slow") break;
+			// One signal: a second one would end the engine before it wrote that line.
+			if (!asked && (asked = done(o))) child.kill("SIGTERM");
+		}
+	} finally {
+		clearInterval(watch);
+		child.kill("SIGTERM");
+	}
+	await exited;
+	return { lines, root, peak };
+}
+
+test("engine-memory-goes: one walk removes 3,000 folders that may go, within its memory budget, and is not stopped", { timeout: 10 * 60_000 }, async (t) => {
+	const { lines, root, peak } = await goingWalk(GOING, () => false);
+	const walk = lines.find((o) => o.loop === "slow");
+	t.diagnostic(`peak ${Math.round(peak)} MB; the walk of ${walk?.candidates} candidates removed ${walk?.relief?.acted} in ${walk?.ms} ms`);
+	assert.equal(lines.find((o) => o.stop), undefined);
+	assert.ok(walk && !walk.stopped && !walk.error, JSON.stringify(walk));
+	assert.deepEqual([walk.goes, walk.rules, walk.relief.acted], [GOING, { "no-rule-folder": GOING }, GOING]);
+	assert.deepEqual(readdirSync(root), []);
+	assert.ok(peak > 0 && peak <= BUDGET_MB, `resident memory reached ${Math.round(peak)} MB, over the budget of ${BUDGET_MB} MB`);
+});
+
+test("engine-memory-goes-cut: a walk stopped at its first removal had judged at most one batch more than it removed", { timeout: 10 * 60_000 }, async (t) => {
+	const folders = 2 * GOING_MAX + 500;
+	const { lines, root } = await goingWalk(folders, (o) => o.act?.done === true);
+	const walk = lines.find((o) => o.loop === "slow");
+	const removed = folders - readdirSync(root).length;
+	t.diagnostic(`stopped after ${walk?.candidates} candidates; ${removed} removed`);
+	assert.ok(walk?.stopped, JSON.stringify(walk ?? lines.at(-1)));
+	assert.ok(removed >= 1 && walk.relief.acted === removed, JSON.stringify(walk));
+	// The canary's planted folders are candidates too, at most 3.
+	assert.ok(walk.candidates - removed <= GOING_MAX + 3, `${walk.candidates} candidates judged, ${removed} removed`);
 });

@@ -8,7 +8,10 @@
  * and it holds one item at a time: a walk of 70,000 items stays under the engine's memory mark. A whole walk leaves in the
  * cache only the kept verdicts of the candidates it saw, so the cache never outgrows one walk's keeps.
  * A walk can take a while, so a file opened during it is not in its first open-file list: what may go is asked once more
- * against a second list, read after every item was found, and only then goes.
+ * against a second list, read after every item was found, and only then goes. A walk that acts as it goes (`onRule`)
+ * hands over what may go every GOING_MAX items, each batch against its own second list, so it never holds a whole
+ * rule's finds: 43,000 idle folders in the temp folder are one rule's, and held together they took the engine past its
+ * memory mark before one was removed.
  * A keep that says only that the walk's look could not read the owners (no session records, no process list) is the same
  * for every item while that lasts: on a Mac with tens of thousands of folders in its temp folder nearly every candidate
  * is kept so. It is cached with the look's print and the rule that asked, and reused while both hold, without reading the
@@ -160,9 +163,10 @@ const agingKeep = (verdict, error) => verdict.question === 7 && !error && typeof
  * `stopped()` true ends the walk at the next item, with `stopped: true` and no item that may go; a cut walk drops no
  * cached verdict, a whole one keeps only those of the candidates it saw. `look` is the walk's lookPrint(): without it no
  * look keep is cached or reused. `hold()` is awaited before each item and each hand-over to `onRule`: while memory is
- * hot it waits, so the walk adds nothing to the pressure (src/daemon.mjs).
+ * hot it waits, so the walk adds nothing to the pressure (src/daemon.mjs). With `onRule` the items that may go are
+ * handed to it, at most `batch` at a time, and not held: `goes` is then empty.
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = async () => {} }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = async () => {}, batch = GOING_MAX }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -209,9 +213,13 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			sure.push(item);
 		}
 		going = [];
-		// With `onRule` each rule's finds are handed over and let go: a walk that frees 40,000 folders holds none of them.
 		if (!onRule) goes.push(...sure);
 		return sure;
+	};
+	// Hands what may go to `onRule`. Gives false when the walk ends here.
+	const hand = async (n) => {
+		const sure = await settle();
+		return sure !== false && (await timed("act", () => onRule(sure, n, counts))) !== false;
 	};
 	for (const [n, find] of finders.entries()) {
 		const name = find.rule ?? String(n);
@@ -284,15 +292,14 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 			else going.push([item, verdict]);
 			// A rule that lets thousands go hands them over a thousand at a time, after their own second open-file list:
 			// held to the rule's end, 40,000 of them would lift the engine past its memory mark.
-			if (onRule && going.length >= GOING_MAX) {
+			if (onRule && going.length >= batch) {
 				const h = performance.now();
 				await hold();
 				away += performance.now() - h;
-				const sure = await settle();
-				if (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false) return cut();
+				if (!(await hand(n))) return cut();
 			}
 		}
-		// With `onRule`, what may go is acted on as soon as its rule is judged (and each GOING_MAX of it): a walk of minutes,
+		// With `onRule`, what may go is acted on as soon as its rule is judged (and each `batch` of it): a walk of minutes,
 		// or one cut short, still frees what it has found. `false` from it ends the walk. The open-file list is read once a
 		// walk, and again by each rule that has items that may go (settle): a file opened since the last list keeps its
 		// folder there. It also gets the walk's counts so far: no cached verdict changed while `checked` stayed the same.
