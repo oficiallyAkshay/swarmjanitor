@@ -27,12 +27,13 @@ export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, diskEveryMs: 60_000, stay
 const MB = 1048576;
 const GB = 1024 * MB;
 
-/** The sizes of `paths` in bytes: one listing of each parent folder (du -d 1), never one per path. */
-export async function sizesOf(paths, { childSizes = platform.childSizes } = {}) {
+/** The sizes of `paths` in bytes: one listing of each parent folder (du -d 1), never one per path. `signal` ends the listing. */
+export async function sizesOf(paths, { childSizes = platform.childSizes, signal } = {}) {
 	const want = new Set(paths);
 	const sizes = new Map();
 	for (const parent of new Set(paths.map((p) => dirname(p)))) {
-		for (const { path, bytes } of await childSizes(parent, { lowPriority: true })) if (want.has(path)) sizes.set(path, bytes);
+		if (signal?.aborted) break;
+		for (const { path, bytes } of await childSizes(parent, { lowPriority: true, signal })) if (want.has(path)) sizes.set(path, bytes);
 	}
 	return sizes;
 }
@@ -48,7 +49,7 @@ export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command
  * `procHolder`s, folders as `{ path, rule, why }`. `tick({ diskLow, hot, freeBytes })`, once a second, keeps the lowest
  * free disk and writes the disk line when a minute has passed, writes the day line when a
  * day has passed and sends the alert when a state has stayed, telling `onAlert(state)`; it gives the promise of what it
- * started, or null.
+ * started, or null. `stop()` ends what runs with no line and no alert.
  */
 export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf }) {
 	let dayFrom = now();
@@ -57,10 +58,11 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	const since = { diskLow: null, hot: null };
 	let alertedAt = -Infinity;
 	let busy = null;
+	const halt = new AbortController();
 	let disk = { from: now(), lowestBytes: null };
 
 	const biggestFolders = async (list) => {
-		const by = await sizes(list.map((f) => f.path));
+		const by = await sizes(list.map((f) => f.path), { signal: halt.signal });
 		return list
 			.map((f) => ({ ...f, bytes: by.get(f.path) ?? 0 }))
 			.sort((a, b) => b.bytes - a.bytes)
@@ -71,6 +73,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	const day = async () => {
 		const to = now();
 		const unmatched = { folders: (await biggestFolders(last.slow.unmatched)).map(({ path, bytes }) => ({ path, bytes })), processes: biggestProcs(last.fast.unmatched).map(({ pid, name, rssMb }) => ({ pid, name, rssMb })) };
+		if (halt.signal.aborted) return;
 		log({ day: { from: new Date(dayFrom).toISOString(), to: new Date(to).toISOString(), acts, unmatched } });
 		dayFrom = to;
 		acts = {};
@@ -81,6 +84,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		const lines = [];
 		if (what.diskLow) for (const f of await biggestFolders(last.slow.kept)) lines.push(`${f.path} ${size(f.bytes)}: ${f.why}`);
 		if (what.hot) for (const p of biggestProcs(last.fast.kept)) lines.push(`${p.name} (${p.pid}) ${p.rssMb} MB: ${p.why}`);
+		if (halt.signal.aborted) return;
 		const state = [what.diskLow && "free disk stays low", what.hot && "the Mac stays hot"].filter(Boolean).join(" and ");
 		const body = `${state[0].toUpperCase()}${state.slice(1)}. Biggest kept: ${lines.length ? lines.join("; ") : "none known"}`;
 		log({ alert: { state, holders: lines } });
@@ -132,5 +136,10 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			return null;
 		},
 		settled: () => busy ?? Promise.resolve(),
+		/** Ends a running measure of the holders, so a stop never waits for it: on a full disk it takes minutes. */
+		stop() {
+			halt.abort();
+			return busy ?? Promise.resolve();
+		},
 	};
 }

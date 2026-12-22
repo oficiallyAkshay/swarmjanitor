@@ -288,12 +288,12 @@ export async function duBytes(path, { execImpl = execFileP } = {}) {
 	}
 }
 
-/** `{ path, bytes }` for `dir` and each folder directly under it, from one pass (partial output kept on timeout). */
-export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false } = {}) {
+/** `{ path, bytes }` for `dir` and each folder directly under it, from one pass (partial output kept on timeout or when `signal` ends it). */
+export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false, signal } = {}) {
 	let stdout = "";
 	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-k", "-d", "1", dir];
 	try {
-		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }));
+		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }));
 	} catch (e) {
 		stdout = e?.stdout ?? "";
 	}

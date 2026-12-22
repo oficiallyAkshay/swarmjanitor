@@ -169,3 +169,22 @@ test("no-alert-on-skip: a held lock and a missing probe are log lines, never an 
 		else process.env.SWARMJANITOR_PROBE = saved;
 	}
 });
+
+test("stop: a stop ends the measure of the holders at once, with no alert and no further folder listed", async () => {
+	const now = clock();
+	const sent = [];
+	const lines = [];
+	const asked = [];
+	const childSizes = (dir, { signal }) => {
+		asked.push(dir);
+		return new Promise((r) => signal.addEventListener("abort", () => r([])));
+	};
+	const report = createReport({ now, sizes: (paths, o) => sizesOf(paths, { childSizes, ...o }), notify: async (n) => sent.push(n), log: (o) => lines.push(o) });
+	report.sawSlow({ kept: [{ path: "/x/a", rule: "r", why: "w" }, { path: "/y/a", rule: "r", why: "w" }], unmatched: [] });
+	report.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	report.tick({ diskLow: true, hot: false });
+	await new Promise((r) => setImmediate(r));
+	await report.stop();
+	assert.deepEqual([asked, sent, lines.filter((l) => l.alert)], [["/x"], [], []]);
+});

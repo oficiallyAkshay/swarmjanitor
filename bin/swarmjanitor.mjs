@@ -34,7 +34,8 @@ if (no) {
 		} catch {}
 	}
 	const { runDaemon } = await import("../src/daemon.mjs");
-	process.exitCode = await runDaemon();
+	// Leaves at once: a program the engine still waits on must not keep a stopped engine alive.
+	process.exit(await runDaemon());
 } else if (command === "session-end") {
 	const { noteSessionEnd } = await import("../src/daemon.mjs");
 	const { platform } = await import("../src/platform/index.mjs");

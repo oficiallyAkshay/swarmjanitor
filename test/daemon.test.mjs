@@ -121,6 +121,29 @@ test("self-over: the engine stops with code 75 when its own memory goes over the
 	assert.equal(existsSync(join(dir, "engine.pid")), false);
 });
 
+test("stop-in-time: work that never ends does not hold up a stop, is named in the log, and the lock is freed", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "hang-"));
+	const lines = [];
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	const never = new Promise(() => {});
+	let restored = false;
+	const t0 = Date.now();
+	try {
+		const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {}, stop: async () => (restored = true) };
+		const report = { act() {}, sawFast() {}, sawSlow() {}, tick() {}, stop: () => never, settled: () => never };
+		const code = await runDaemon({ dir, marks: { ...MARKS, selfMaxMb: 1, stopWaitMs: 200 }, log: (o) => lines.push(o), guards, report });
+		assert.equal(code, OVER_CODE);
+	} finally {
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	assert.ok(Date.now() - t0 < 10_000);
+	assert.ok(lines.some((l) => l.stop === "not waited for" && l.what === "report"), JSON.stringify(lines));
+	assert.equal(restored, true, "the paused services still come back");
+	assert.equal(existsSync(join(dir, "engine.pid")), false);
+});
+
 test("hour-line: the engine writes its own CPU as a percent of one core once per window", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "self-"));
 	const lines = [];

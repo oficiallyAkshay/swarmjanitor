@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openCache } from "../src/cache.mjs";
+import { MARKS, createEngine } from "../src/engine.mjs";
 import { slowPass } from "../src/slow.mjs";
 
 const item = (path, state) => ({ path, print: () => state.print, check: async () => (state.checks++, state.keep) });
@@ -126,6 +127,32 @@ test("cache-chunks: a cache of more verdicts than one written piece reads back w
 	assert.equal(Object.keys(back.verdicts).length, 2500);
 	assert.deepEqual(back.verdicts[join(dir, "f1999")], { print: "p1999", keep: 'a "quoted" reason', at: 1999 });
 	assert.deepEqual(back.seen, { s: { cwd: "/w" } });
+});
+
+test("verdict-in-a-walk: the verdict is written on time while a walk that never waits runs", async () => {
+	const wrote = [];
+	const items = Array.from({ length: 250 }, (_, i) => ({
+		path: `/walk/${i}`,
+		print: () => null,
+		check: () => {
+			for (const t = performance.now(); performance.now() - t < 5; );
+			return "kept";
+		},
+	}));
+	const engine = createEngine({
+		sample: () => ({ pressure: "normal", cpuPct: 1, freePct: 5 }),
+		processes: async () => null,
+		onSlow: () => slowPass({ finders: [async () => items], cache: { data: { verdicts: {} } }, openFiles: async () => new Set() }),
+		onVerdict: () => wrote.push(performance.now()),
+		marks: { ...MARKS, verdictEveryMs: 100 },
+	});
+	const timer = setInterval(() => engine.tick(), 20);
+	engine.tick();
+	await engine.settled();
+	clearInterval(timer);
+	const gaps = wrote.slice(1).map((t, i) => t - wrote[i]);
+	assert.ok(wrote.length >= 5, `${wrote.length} writes`);
+	assert.ok(Math.max(...gaps) < 1000, `longest gap ${Math.max(...gaps)} ms`);
 });
 
 test("slow-cache-bounded: a whole walk keeps only the kept verdicts of the candidates it saw; a cut walk drops none", async () => {

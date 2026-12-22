@@ -32,6 +32,7 @@ export const MARKS = {
 	selfMaxMb: 150,
 	selfHourMs: 60 * 60_000,
 	selfMaxPct: 1,
+	stopWaitMs: 10_000,
 };
 
 const MB = 1048576;

@@ -24,7 +24,8 @@
  *
  * Each minute it logs a self line with its own memory and CPU. Over 150 MB it stops with code 75, and launchd starts
  * it again fresh: it never holds more than that for longer than one second. A stop ends a running walk at its next item,
- * and no loop starts after it, so the next engine starts within seconds.
+ * and a running measure of the biggest holders too, and no loop starts after it. launchd starts the next engine only once
+ * this process has gone, so a stop waits at most 10 seconds for what still runs, names what it left, and exits.
  *
  * Both loops run every registered rule (src/rules.mjs, one file each in src/rules/): the fast loop the process rules
  * on each process list, the slow loop the folder rules' finders. The user's `rules.json` in the settings folder
@@ -381,12 +382,22 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await finished;
 	process.off("SIGTERM", onSignal);
 	process.off("SIGINT", onSignal);
-	await Promise.all([engine.settled(), guards.settled()]);
+	// Nothing that still runs holds up the exit: until this process has gone no other engine starts, and the verdict goes stale.
+	let late;
+	const deadline = new Promise((r) => {
+		late = setTimeout(r, marks.stopWaitMs, "late");
+	});
+	const settle = async (what, p) => {
+		if ((await Promise.race([p, deadline])) === "late") log({ stop: "not waited for", what });
+	};
+	const reported = report.stop?.() ?? report.settled();
+	await settle("loops", Promise.all([engine.settled(), guards.settled()]).then(() => {}));
 	// Everything the services guard paused or switched off comes back at a stop (services.mjs).
 	await guards.stop?.();
-	await report.settled();
+	await settle("report", reported.then(() => {}));
 	canary.stop();
-	await metrics.flush();
+	await settle("metrics", metrics.flush().then(() => {}));
+	clearTimeout(late);
 	memSpells.stop();
 	if (holdsLock(dir)) rmSync(lockFile(dir), { force: true });
 	return code;
