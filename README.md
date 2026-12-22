@@ -53,9 +53,11 @@ so merges in a row never cut every walk.
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
   no look at its folder, and after that for as long as the folder's own print (one stat) is the same. A pass asks folders and removes
   waste for 2.5 seconds, and ends whole 3.5 seconds after its start (a look or a walk over kept verdicts takes seconds
-  on a hot Mac) or as soon as memory is hot, so it ends within 5; what it left then (`left` in its line: folders not
-  asked, waste not removed; `rest`: why it ended before it saw every folder) is the clearing's, a walk with no such
-  limit that runs at once after it, before any other walk, and is logged as loop `clear`. Each folder is still judged when found and again just before it is removed, one at a time. What may go is
+  on a hot Mac) or as soon as memory is hot, so it ends within 5. A walk that is not whole then (a folder not yet asked
+  or waste not yet removed after 2.5 seconds, or the 3.5 seconds or hot memory) hands over to the clearing: the pass's
+  line says how far it came and why it ended (`rest`), and the same walk goes on from there with no such limit, before
+  any other walk, so no folder is read twice and the owners are read once. It is logged as loop `clear`, with what it
+  did since the hand-over. Each folder is still judged when found and again just before it is removed, one at a time. What may go is
   removed as the walk goes: within a rule every 1,000 folders, at the end of a rule once 5 seconds have passed since
   the last batch, and at the walk's end, each batch against its own open-file list. A walk that is cut
   so has removed all it judged but its last batch, and one of 43,000 idle temp folders never holds them all. A keep that only says something could not be read is never
@@ -101,9 +103,10 @@ so merges in a row never cut every walk.
   never stays in the engine (node's own delete of 30,000 files left 19 to 55 MB resident outside the heap).
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
-  for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. A minute after start and every hour the
+  for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
   code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
+  A start checks a minute after it, or an hour after the last engine's check when that is later.
 - **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory
   pressure leaves normal, the services guard pauses the busy Apple background services (photo analysis, the search
   indexer updater, Siri, contacts) and runs debloat, which switches off the unused ones that can stay off (the list

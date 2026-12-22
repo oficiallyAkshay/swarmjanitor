@@ -3,7 +3,7 @@
  * settings folder (~/.swarmjanitor). It holds only paths, ids, flags and keep reasons, never
  * anything a session said, only offsets into transcripts and names found there. A missing or broken file is an empty cache, and a
  * failed write costs only the time to look again. The engine also keeps here when the last walk (`walkedAt`) and the
- * last canary plant (`canaryAt`) began, so a restart does not run them again early, and the backstop roots a walk
+ * last canary plant (`canaryAt`) and the last Spotlight check (`spotlightAt`) began, so a restart does not run them again early, and the backstop roots a walk
  * reads (`roots`), so a restart does not wait to find them again, and the code the canary last tested (`testedOn`). A verdict is a kept verdict, or the number of a look
  * keep in `keeps` (src/slow.mjs), so tens of thousands of them stay small. A list too large to write at every save
  * (the transcript folders, src/owners/transcripts.mjs) is a file of its own beside it (`listFile`).
@@ -23,9 +23,14 @@ const TREE = Symbol("verdict tree");
 
 // A path as its parent folder and name; a path with no "/" has the parent NO_DIR.
 const NO_DIR = "\0";
+// The last path split is held: a walk reads, moves and deletes the verdict of one path, then goes to the next.
+let lastPath;
+let lastSplit;
 const split = (p) => {
+	if (p === lastPath) return lastSplit;
 	const i = p.lastIndexOf("/");
-	return i < 0 ? [NO_DIR, p] : [p.slice(0, i), p.slice(i + 1)];
+	lastPath = p;
+	return (lastSplit = i < 0 ? [NO_DIR, p] : [p.slice(0, i), p.slice(i + 1)]);
 };
 const joined = (dir, name) => (dir === NO_DIR ? name : `${dir}/${name}`);
 // Folders hold any name, "__proto__" too: every level is an object with no prototype.

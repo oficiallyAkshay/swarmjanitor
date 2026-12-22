@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { MARKS, cpuSampler, createEngine, diskMeter, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 
@@ -626,6 +626,55 @@ test("engine-clear: what a slow pass left for after it runs before any other wal
 	await engine.settled();
 	await engine.settled();
 	assert.deepEqual(order, ["pass:disk-low", "clear", "pass:canary"]);
-	const slow = lines.filter((o) => o.loop === "slow" || o.loop === "clear").map(({ ms, ...o }) => o);
+	const slow = lines.filter((o) => o.loop === "slow" || o.loop === "clear").map(({ ms, cpuMs, ...o }) => o);
 	assert.deepEqual(slow, [{ loop: "slow", reason: "disk-low", candidates: 3, left: 2 }, { loop: "clear", reason: "disk-low", candidates: 3, goes: 2 }, { loop: "slow", reason: "canary", candidates: 3 }]);
+});
+
+test("engine-walk-cpu: the slow loop line gives the engine's own CPU time the walk cost, read before and after it, and so does the clearing's line", async () => {
+	// The engine's own CPU time so far, in ms: 40 before the pass; the pass costs 1200.4, the time between the pass
+	// and the clearing 7 (not the clearing's), the clearing 300.2, and a pass that fails 90.
+	let cpu = 40;
+	let t = 0;
+	const lines = [];
+	const onSlow = async ({ reason }) => {
+		if (reason === "every-15min") {
+			cpu += 90;
+			throw new Error("the walk failed");
+		}
+		cpu += 1200.4;
+		const after = async () => {
+			cpu += 300.2;
+			return { candidates: 5 };
+		};
+		return { candidates: 5, left: 1, after };
+	};
+	const log = (o) => {
+		lines.push(o);
+		// What the engine uses after a pass's line is not that pass's cost.
+		if (o.loop === "slow") cpu += 7;
+	};
+	const engine = createEngine({ now: () => t++, cpuMs: () => cpu, sample: () => cool, processes: async () => [], onSlow, log });
+	engine.runSlow("session-end");
+	await engine.settled();
+	engine.runSlow("every-15min");
+	await engine.settled();
+	const cost = lines.filter((o) => o.loop === "slow" || o.loop === "clear").map(({ loop, reason, cpuMs }) => ({ loop, reason, cpuMs }));
+	assert.deepEqual(cost, [{ loop: "slow", reason: "session-end", cpuMs: 1200 }, { loop: "clear", reason: "session-end", cpuMs: 300 }, { loop: "slow", reason: "every-15min", cpuMs: 90 }]);
+	assert.match(lines.at(-1).error, /the walk failed/);
+});
+
+test("engine-own-cpu: the engine's own CPU time is its user and system time in ms, and a real walk's line carries it", async () => {
+	const before = ownCpuMs();
+	assert.ok(Number.isFinite(before) && before > 0);
+	const lines = [];
+	// A pass that uses 20 ms of CPU, however long that takes: its line names a whole number of ms of the engine's own CPU.
+	const onSlow = async () => {
+		for (const from = ownCpuMs(); ownCpuMs() - from < 20; ) Math.sqrt(from);
+		return { candidates: 0 };
+	};
+	const engine = createEngine({ sample: () => cool, processes: async () => [], onSlow, log: (o) => lines.push(o) });
+	engine.runSlow("session-end");
+	await engine.settled();
+	const [{ cpuMs }] = lines.filter((o) => o.loop === "slow");
+	assert.ok(Number.isInteger(cpuMs) && cpuMs >= 20 && cpuMs <= ownCpuMs() - before + 1, `cpuMs ${cpuMs}`);
 });

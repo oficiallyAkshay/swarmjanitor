@@ -13,7 +13,8 @@
  */
 
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { under } from "../probes.mjs";
 
 const CHUNK = 256 * 1024;
 const SHORT_KEY = Buffer.from("scratchpadDirectory");
@@ -159,22 +160,28 @@ function keep(dir, store, changed, now) {
 
 /**
  * Every transcript under `dir`, held small: a Mac that ran swarms has tens of thousands of them. `names[i]` is the
- * file's name and `dirs[dirOf[i]]` its folder; `stat(i)` gives its `{ mtimeMs, size }` (null when it is gone), read
+ * file's name and `bases[dirOf[i]]` its folder; `stat(i)` gives its `{ mtimeMs, size }` (null when it is gone), read
  * once, at the first ask. `store` keeps the folders for the next engine (loadKept).
  */
 function transcriptFiles(dir, store = null, now = Date.now()) {
 	if (store) loadKept(dir, store);
-	const dirs = [];
+	// Each folder that holds transcripts, as `under` spells it: a file's path is it and the file's name.
+	const bases = [];
 	const names = [];
 	const dirOf = [];
 	let changed = false;
-	const walk = (d, known, depth) => {
+	// `base` is `d` as `under` spells it. Only the history folder is spelled by `under`: a folder below it is its
+	// parent's `base` and its own name, so 20,000 folders cost no path.join in a walk.
+	const walk = (d, base, known, depth) => {
 		const node = readFolder(d, known, depth);
 		if (node !== known) changed = true;
 		if (!node) return null;
-		for (let k = 0; k < node.subs.length; k++) node.kids[k] = walk(join(d, node.subs[k]), node.kids[k], depth - 1);
+		for (let k = 0; k < node.subs.length; k++) {
+			const sub = base + node.subs[k];
+			node.kids[k] = walk(sub, sub + sep, node.kids[k], depth - 1);
+		}
 		if (node.files.length) {
-			const at = dirs.push(d) - 1;
+			const at = bases.push(base) - 1;
 			for (const name of node.files) {
 				names.push(name);
 				dirOf.push(at);
@@ -182,13 +189,13 @@ function transcriptFiles(dir, store = null, now = Date.now()) {
 		}
 		return node;
 	};
-	const tree = walk(dir, trees.get(dir), DEPTH);
+	const tree = walk(dir, under(dir), trees.get(dir), DEPTH);
 	// A history folder that is gone is let go.
 	if (tree) trees.set(dir, tree);
 	else trees.delete(dir);
 	if (store) keep(dir, store, changed, now);
 	const stats = new Map();
-	const file = (i) => join(dirs[dirOf[i]], names[i]);
+	const file = (i) => bases[dirOf[i]] + names[i];
 	const stat = (i) => {
 		let st = stats.get(i);
 		if (st === undefined) {

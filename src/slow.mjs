@@ -244,14 +244,18 @@ export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookK
  * cached, and counts the rest in `left`, for a walk without that limit to judge. With `onRule` the items that may go are
  * `over()` gives a reason once the pass must end (its time is up for the cached walk too, or memory is hot): the walk
  * ends at the next item or rule, as a cut walk does, with that reason in `rest`: what it did not reach is the walk
- * after it's. With `onRule` the items that may go are
- * handed to it, at most `batch` at a time, and not held: `goes` is then empty. It is called at the end of every rule,
+ * after it's. `carry(sofar)` is asked the first time `spent()` or `over()` would make the walk leave anything, with the
+ * walk's counts and stages so far (`rules` with the time of the rule it is in): when it gives true the walk leaves
+ * nothing and goes on (its caller lifts the limits, src/daemon.mjs), so no walk after it reads every candidate again.
+ * With `onRule` the items that may go are
+ * handed to it, at most `batch` at a time, and not held: `goes` is then empty. Its last argument asks `carry` as the
+ * walk does (true: go on), for an act of its own that meets the limit. It is called at the end of every rule,
  * with what may go only once `handEveryMs` have passed since the last hand-over, at the end of a finder marked `alone`
  * (the canary's: its verdicts are read before anything is removed) and at the end of the walk.
  * `stages` in the result says where the walk's time went, in ms: each rule's finding and judging, the open-file reads
  * (`open`), `onRule` (`act`), and the time given to the event loop and to `hold` (`wait`).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false, carry = null }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look, lowSpace, lowLook);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -272,11 +276,12 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	// marked `alone` (the canary's) has no time limit: its verdicts are the self-test, read whole at the end of its rule.
 	let left = 0;
 	let exempt = false;
-	const timeUp = () => !exempt && spent();
+	const timeUp = () => !exempt && spent() && !goesOn();
 	// The pass is over (`over`): the walk ends here. What might go that was not handed over is asked again after it.
 	const rest = () => {
 		const why = !exempt && over();
-		if (why) left += going.length;
+		if (!why || goesOn()) return false;
+		left += going.length;
 		return why;
 	};
 	// Where the walk's time went, in ms: each rule's finding and judging, the open-file reads, `onRule`'s acts, and the
@@ -291,6 +296,11 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		}
 	};
 	const readOpen = () => timed("open", openFiles);
+	// The rule the walk is in, and its own time so far (`ruleMs`, set at its start; 0 between rules).
+	let rule = null;
+	let ruleMs = () => 0;
+	// A limit was met: with `carry`, the walk says how far it is and may go on with nothing left.
+	const goesOn = () => Boolean(carry?.({ ...counts, stages: rounded({ ...stages, rules: { ...stages.rules, ...(rule !== null && { [rule]: (stages.rules[rule] ?? 0) + ruleMs() }) } }) }));
 	const done = (extra = {}) => ({ ...counts, ...(left ? { left } : {}), ...extra, stages: rounded(stages) });
 	let open;
 	const due = slicer();
@@ -302,7 +312,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	let handedAt = performance.now();
 	const settle = async () => {
 		// A walk past its time hands nothing more over: what might go was not cached, so the walk after it asks again.
-		if (timeUp()) {
+		if (going.length && timeUp()) {
 			left += going.length;
 			going = [];
 		}
@@ -329,7 +339,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	// Hands what may go to `onRule`. Gives false when the walk ends here.
 	const hand = async (n) => {
 		const sure = await settle();
-		return sure !== false && (await timed("act", () => onRule(sure, n, counts))) !== false;
+		return sure !== false && (await timed("act", () => onRule(sure, n, counts, goesOn))) !== false;
 	};
 	// The time the walk gives away: not a rule's own (`away`, taken off the rule that waited).
 	let away = 0;
@@ -348,6 +358,8 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		const before = stages.open;
 		const acted = stages.act;
 		away = 0;
+		ruleMs = () => performance.now() - t0 - away - (stages.open - before) - (stages.act - acted);
+		rule = name;
 		for (const item of await find()) {
 			const y = performance.now();
 			if (due()) await nextTurn();
@@ -442,8 +454,9 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		waited(h);
 		const handNow = going.length > 0 && (find.alone === true || n === finders.length - 1 || performance.now() - handedAt >= handEveryMs);
 		const sure = onRule ? (handNow ? await settle() : []) : null;
-		stages.rules[name] = (stages.rules[name] ?? 0) + performance.now() - t0 - away - (stages.open - before) - (stages.act - acted);
-		if (onRule && (sure === false || (await timed("act", () => onRule(sure, n, counts))) === false)) return cut();
+		stages.rules[name] = (stages.rules[name] ?? 0) + ruleMs();
+		rule = null;
+		if (onRule && (sure === false || (await timed("act", () => onRule(sure, n, counts, goesOn))) === false)) return cut();
 	}
 	if (!onRule && (await settle()) === false) return cut();
 	cache.data.verdicts = fresh;

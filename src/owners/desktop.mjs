@@ -20,7 +20,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pathKeys } from "../probes.mjs";
+import { pathKeys, under } from "../probes.mjs";
 import { shortScratchesOf } from "./transcripts.mjs";
 
 const APP_DIR_RE = /^Claude(-.+)?$/;
@@ -94,8 +94,9 @@ function readRecords(dirs, cache) {
 	const { records } = cache.data;
 	const seen = new Set();
 	const walk = (d, depth) => {
+		const base = under(d);
 		for (const ent of readdirSync(d, { withFileTypes: true })) {
-			const p = join(d, ent.name);
+			const p = base + ent.name;
 			if (ent.isDirectory() && depth > 0) walk(p, depth - 1);
 			else if (ent.isFile() && ent.name.endsWith(".json")) {
 				const { mtimeMs, size } = statSync(p);

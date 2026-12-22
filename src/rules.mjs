@@ -37,6 +37,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
 import { commandName } from "./names.mjs";
+import { under } from "./probes.mjs";
 import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
 export const RULES_DIR = fileURLToPath(new URL("./rules/", import.meta.url));
@@ -215,6 +216,7 @@ function folderPrint(path) {
  */
 function* foldersIn(roots) {
 	for (const root of roots) {
+		const base = under(root);
 		let dir;
 		try {
 			dir = opendirSync(root);
@@ -222,7 +224,7 @@ function* foldersIn(roots) {
 			continue;
 		}
 		try {
-			for (let e; (e = dir.readSync()) !== null; ) if (e.isDirectory()) yield join(root, e.name);
+			for (let e; (e = dir.readSync()) !== null; ) if (e.isDirectory()) yield base + e.name;
 		} catch {
 		} finally {
 			dir.closeSync();

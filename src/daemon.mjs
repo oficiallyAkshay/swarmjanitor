@@ -28,7 +28,8 @@
  * Each minute it reads the commit of its code folder again; once the folder is at another commit (another program pulled
  * it before the update job ran) it stops with code 75 and launchd starts it on the new code.
  * When the last plant and the last walk began is kept in the cache (`canaryAt`, `walkedAt`), so a restart plants no
- * canary before its hour and walks for no low disk within 15 minutes of the last walk.
+ * canary before its hour and walks for no low disk within 15 minutes of the last walk. The last Spotlight check is
+ * kept there too (`spotlightAt`), so a restart does not find the code folders again within the hour.
  *
  * Each minute it logs a self line with its own memory and CPU, and the peak since the last hour line, kept in
  * `self-peak.json` across a restart. Over 150 MB it stops with code 75, and launchd starts
@@ -75,7 +76,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, diskMeter, packHeap, selfMeter, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
@@ -266,8 +267,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		write(o);
 		metrics.see(o);
 	};
-	guards ??= createGuards({ dir, log });
 	const cache = openCache(dir);
+	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
+	guards ??= createGuards({ dir, log, spotlightAt: cache.data.spotlightAt ?? null, onSpotlight: (at) => (cache.data.spotlightAt = at) });
 	const walkRoots = heldRoots(roots, cache);
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
@@ -368,11 +370,20 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async () => {
-			// A pass has passMs for judging and removing, and ends whole at passEndMs or when memory is hot. What it left
-			// (candidates not asked or not reached, waste not removed) is the clearing's, a walk with no such limit that the
-			// engine logs apart, after the pass's line (src/engine.mjs).
-			const out = await guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs }));
-			return out.left || out.rest ? { ...out, after: () => guarded(() => walk()) } : out;
+			// A pass has passMs for judging and removing, and ends at passEndMs or when memory is hot. A walk that is not
+			// whole then hands over to the clearing: the pass's line says how far it came, and the same walk goes on from
+			// there with no such limit, so no candidate is read twice. The engine logs the clearing apart, after the pass's
+			// line, with what it did since (src/engine.mjs).
+			let handed;
+			let since = null;
+			const pass = new Promise((r) => (handed = r));
+			const onPass = (sofar) => {
+				since = performance.now();
+				handed({ pass: sofar });
+			};
+			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass }), () => since);
+			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
+			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
@@ -384,7 +395,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		log,
 	});
 	// One walk as the engine runs it: on record while it runs, and what it held let go at its end.
-	async function guarded(run) {
+	// `since()`: when the walk handed over to the clearing (null: it did not): its stages are then the clearing's.
+	async function guarded(run, since = () => null) {
 		const t0 = performance.now();
 		record({ walkSince: engine.state.slowSince });
 		let out;
@@ -398,23 +410,23 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		}
 		// What no stage timed (the engine's record, that collection, the walk's own bookkeeping), so the stages add up
 		// to the line's `ms` and the slow part of any walk can be named from its line.
-		if (out.stages) out.stages.other = Math.max(0, Math.round(performance.now() - t0) - stageSum(out.stages));
+		if (out.stages) out.stages.other = Math.max(0, Math.round(performance.now() - (since() ?? t0)) - stageSum(out.stages));
 		return out;
 	}
 	// One slow-loop walk: what onSlow runs. `budgetMs`: the time it has to ask candidates and remove waste (none: no limit).
 	// `endMs`: the time after which it ends, whatever it does then (its look, its walk over cached verdicts); such a walk
-	// (a pass) also ends when memory is hot, and never waits. Its line says why in `rest`, and the clearing does the rest.
-	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY } = {}) {
+	// (a pass) also ends when memory is hot, and never waits. With `onPass` it does not end there: `onPass` gets what the
+	// pass did (its line, with why in `rest`), the limits are lifted, and the walk goes on as the clearing. What it gives
+	// at its end is then what the clearing did: the counts, removals and stages since the hand-over.
+	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null } = {}) {
 		const began = performance.now();
-		const pass = endMs !== Number.POSITIVE_INFINITY;
-		const over = () => pass && (engine.state.memHot ? "memory hot" : performance.now() - began >= endMs && "time");
+		// What the pass had done when it handed over to the clearing (null: no hand-over).
+		let handed = null;
+		const limited = () => endMs !== Number.POSITIVE_INFINITY && handed === null;
+		const over = () => limited() && (engine.state.memHot ? "memory hot" : performance.now() - began >= endMs && "time");
 		// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
 		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
 		const judging = canary.planted().length > 0;
-		// A halt pauses the walk, but for the self-test on new code, which may lift it.
-		if (canary.halted() && !judging) return { paused: "canary lost; run swarmjanitor resume" };
-		// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
-		if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
 		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0 };
 		const timed = async (stage, work) => {
@@ -425,27 +437,53 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				stages[stage] += Math.round(performance.now() - t0);
 			}
 		};
+		// Each rule's finds are removed as soon as it is judged, and within a rule a batch at a time (the canary's few
+		// folders are never a whole batch), after the canary, which is judged first: a lost canary ends the walk before
+		// anything is removed.
+		const relieved = { acted: 0, named: [], left: [] };
+		const byRule = {};
+		let gone = 0;
+		// The pass hands over to the clearing, once: true when the walk goes on. `sofar`: the walk's counts and its own
+		// stages (slowPass's `carry`); none before its first candidate.
+		const carry = ({ stages: walk = { rules: {}, open: 0, wait: 0 }, ...sofar } = { candidates: 0, cached: 0, checked: 0 }) => {
+			if (!onPass || !limited()) return false;
+			const rest = over() || "time";
+			const staged = { ...stages, rules: walk.rules, open: walk.open, wait: walk.wait };
+			handed = { ...sofar, goes: gone, rules: { ...byRule }, acted: relieved.acted, named: relieved.named.length, left: relieved.left.length, stages: staged };
+			const relief = { acted: relieved.acted, named: [...relieved.named], left: [...relieved.left] };
+			onPass({ ...sofar, rest, goes: gone, rules: { ...byRule }, relief, stages: { ...staged, other: Math.max(0, Math.round(performance.now() - began) - stageSum(staged)) } });
+			return true;
+		};
+		// A halt pauses the walk, but for the self-test on new code, which may lift it.
+		if (canary.halted() && !judging) return { paused: "canary lost; run swarmjanitor resume" };
+		// Deletes pause while fseventsd is over its mark: every delete is a file event it must hold.
+		if (guards.deletesPaused()) return { paused: "fseventsd", mb: guards.fseventsd().mb };
+		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure. A pass ends instead.
 		let heldMs = 0;
-		const holdForMemory = () => (engine.state.memHot && !stopped && !pass ? untilCool() : undefined);
+		const holdForMemory = () => (engine.state.memHot && !stopped && !limited() ? untilCool() : undefined);
 		const untilCool = async () => {
 			const from = Date.now();
 			log({ loop: "slow", held: "memory hot" });
 			while (engine.state.memHot && !stopped) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
 			heldMs += Date.now() - from;
 		};
-		if (over()) return { candidates: 0, rest: over() };
+		if (over() && !carry()) return { candidates: 0, rest: over() };
 		// The look is read once memory is cool, so the walk judges against the processes and owners of that time.
 		const cooling = holdForMemory();
 		if (cooling) await cooling;
 		// A pass waits for its look only until its end: a look that is still read then is let go.
 		const looking = look({ processes: listProcesses, dir, cache, settings, log });
 		let late;
-		const looked = await timed("look", () => (pass ? Promise.race([looking, new Promise((r) => (late = setTimeout(r, endMs - (performance.now() - began))))]) : looking));
+		let looked = await timed("look", () => (limited() ? Promise.race([looking, new Promise((r) => (late = setTimeout(r, endMs - (performance.now() - began))))]) : looking));
 		clearTimeout(late);
 		if (!looked) {
-			looking.catch(() => {});
-			return { candidates: 0, rest: "time", stages };
+			// The clearing waits for the same look.
+			if (carry()) looked = await timed("look", () => looking);
+			else {
+				looking.catch(() => {});
+				return { candidates: 0, rest: "time", stages };
+			}
 		}
 		// Low space is read once for the walk: it shortens the backstop, so the walk asks again the keeps it can lift.
 		const seen = { ...looked, lowSpace: diskMark.pressed() };
@@ -481,12 +519,6 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 		};
-		// Each rule's finds are removed as soon as it is judged, and within a rule a batch at a time (the canary's few
-		// folders are never a whole batch), after the canary, which is judged first: a lost canary ends the walk before
-		// anything is removed.
-		const relieved = { acted: 0, named: [], left: [] };
-		const byRule = {};
-		let gone = 0;
 		// Waste the walk's time ran out on before it was removed.
 		let waiting = 0;
 		let lost = false;
@@ -495,7 +527,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const save = () => timed("save", () => cache.save());
 		// How many candidates the walk had asked when the cache was last saved.
 		let savedChecked = 0;
-		const onRule = async (batch, n, { checked }) => {
+		const onRule = async (batch, n, { checked }, goesOn) => {
 			if (judging && n === 0) {
 				await timed("canary", async () => {
 					await canary.afterRun(batch);
@@ -523,7 +555,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// A batch's verdicts are let go before relief acts on it: a walk that frees 40,000 folders holds 1,000 at most.
 			verdicts.clear();
 			prints.clear();
-			const done = await timed("relief", () => relief.run(items, { pressed: diskMark.pressed, spent }));
+			// A removal that meets the pass's time hands over too, and the removals go on.
+			const done = await timed("relief", () => relief.run(items, { pressed: diskMark.pressed, spent: () => spent() && !goesOn() }));
 			waiting += done.waiting ?? 0;
 			relieved.acted += done.acted ?? 0;
 			relieved.named.push(...(done.named ?? []));
@@ -531,38 +564,45 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return true;
 		};
 		// The walk's time for asking and removing is up, or the pass is over.
-		const spent = () => performance.now() - began >= budgetMs || Boolean(over());
+		const spent = () => limited() && (performance.now() - began >= budgetMs || Boolean(over()));
 		const lookRules = [rulesPrint(registry.current()), bootMinute()];
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over });
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry });
 		// What this walk left for the clearing: candidates it did not ask, and waste it did not remove.
 		const left = (walked.left ?? 0) + waiting;
+		// After a hand-over the line is the clearing's: what the walk did since, the pass's part taken off.
+		const since = (n, was = 0) => (handed ? Math.max(0, n - was) : n);
+		const sinceEach = (all, was = {}) => (handed ? Object.fromEntries(Object.entries(all).map(([k, n]) => [k, n - (was[k] ?? 0)]).filter(([, n]) => n > 0)) : all);
+		for (const k of ["candidates", "cached", "checked"]) walked[k] = since(walked[k], handed?.[k]);
 		const counts = { ...walked, ...(left ? { left } : {}), ...(heldMs ? { heldMs } : {}) };
 		// The walk's own stages: each rule's finding and judging, the open-file reads, and what it gave to the event loop
 		// and to the memory hold (`wait`). Its `act` is the relief and saves above, and the canary's run.
-		const staged = () => ({ ...stages, rules: walk.rules, open: walk.open, wait: walk.wait });
-		if (lost) return { ...counts, paused: "canary lost", relief: relieved, stages: staged() };
+		const staged = () => {
+			const all = { ...stages, rules: walk.rules, open: walk.open, wait: walk.wait };
+			if (!handed) return all;
+			const { rules, ...rest } = all;
+			return { ...Object.fromEntries(Object.entries(rest).map(([k, ms]) => [k, since(ms, handed.stages[k])])), rules: sinceEach(rules, handed.stages.rules) };
+		};
+		const cleared = () => (handed ? { acted: since(relieved.acted, handed.acted), named: relieved.named.slice(handed.named), left: relieved.left.slice(handed.left) } : relieved);
+		if (lost) return { ...counts, paused: "canary lost", relief: cleared(), stages: staged() };
 		// A canary walk saw no real folder: the status file and the report keep the last real walk's.
 		if (alone) return { ...counts, ...(cut && { stopped: true }), stages: staged() };
 		cache.data.walkedAt = engine.state.lastSlowAt;
 		// A pass that ended before its last rule is followed at once by the clearing, which saves.
 		if (!walked.rest) await save();
 		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
-		if (cut) return { ...counts, stopped: true, relief: relieved, stages: staged() };
+		if (cut) return { ...counts, stopped: true, relief: cleared(), stages: staged() };
 		// A pass that left candidates unasked saw only part of the folders: the clearing after it writes the status.
 		if (!walked.left && !walked.rest) {
 			report.sawSlow(held);
 			await timed("status", () => writeStatus(dir, status.rows()));
 		}
-		return { ...counts, goes: gone, rules: byRule, owners: seen.answers?.readers, relief: relieved, stages: staged() };
+		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
 	}
-	const ownCpuMs = () => {
-		const { user, system } = process.cpuUsage();
-		return (user + system) / 1000;
-	};
 	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));
 	const disk = diskMeter({ marks });
 	await hour();
-	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv });
+	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
+	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));

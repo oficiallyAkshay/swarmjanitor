@@ -98,6 +98,8 @@ test("one-instance: a second start exits while the first runs; the first stops o
 	const start = JSON.parse(out.split("\n").find((l) => l.includes('"start"')));
 	assert.equal(start.start, first.pid);
 	for (const flag of ENGINE_NODE_FLAGS) assert.ok(start.node.includes(flag), JSON.stringify(start));
+	// What the start cost, in ms of the engine's own CPU: a real process has used some before its start line.
+	assert.ok(Number.isInteger(start.cpuMs) && start.cpuMs > 0, JSON.stringify(start));
 	// Beside its lock, the code it started from, which `swarmjanitor update` compares with the installed copy.
 	assert.deepEqual(JSON.parse(readFileSync(join(home, ".swarmjanitor", "engine.json"), "utf8")), { pid: first.pid, code: start.commit });
 	assert.match(start.commit, /^[0-9a-f]{40}$/);
@@ -716,10 +718,12 @@ test("pass-removes-many: a pass that finds 250 folders to remove ends within its
 	const pass = lines.find((o) => o.loop === "slow");
 	const clear = lines.find((o) => o.loop === "clear");
 	assert.ok(pass && clear, JSON.stringify(lines.filter((o) => o.loop !== "fast" && !o.act)));
-	// The pass saw every folder, ended within its time (with room for the removal that ran when it was up), and says what it left.
-	assert.equal(pass.candidates, COUNT);
+	// The pass ended within its time (with room for the removal that ran when it was up) and says why; the clearing went
+	// on from there: each folder was seen once, by the pass or by the clearing.
+	assert.equal(pass.candidates + clear.candidates, COUNT, JSON.stringify([pass, clear]));
+	assert.ok([...asked.values()].every((n) => n === 2), "each folder was asked when found and just before it went, never a third time");
 	assert.ok(pass.ms < 3000, `the pass took ${pass.ms} ms`);
-	assert.ok(pass.left > 0 && pass.relief.acted < COUNT, JSON.stringify(pass));
+	assert.ok(pass.rest === "time" && pass.left === undefined && pass.relief.acted < COUNT, JSON.stringify(pass));
 	assert.ok(lines.indexOf(pass) < lines.indexOf(clear));
 	// Every folder went, in the pass or the clearing: one at a time, and each asked of the judge when found and again just before it went.
 	assert.equal(pass.relief.acted + clear.relief.acted, COUNT, JSON.stringify([pass, clear]));
@@ -796,5 +800,8 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	assert.ok(clear, JSON.stringify(lines.filter((o) => o.loop !== "fast")));
 	assert.equal(pass.rest, "time");
 	assert.ok(clear.candidates > 50_000 && clear.cached >= 50_000 && clear.rest === undefined, JSON.stringify(clear));
+	// The clearing went on with the pass's own look: no second look, and no candidate read twice.
+	assert.equal(looks, 1);
+	assert.equal(pass.candidates, 0);
 	assert.equal(existsSync(join(scene.root, "finished")), false);
 });

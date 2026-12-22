@@ -544,6 +544,34 @@ test("slow-over: a pass that is over ends at the next item, cached or not, and t
 	assert.deepEqual([hot.candidates, hot.rest, got], [1, "memory hot", ["/w/canary"]]);
 });
 
+test("slow-carry: a walk whose time is up asks to go on, once, with its counts and stages so far; told yes it leaves nothing and reads each candidate once", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const kept = { print: "k", keep: "uncommitted files", checks: 0 };
+	const free = Array.from({ length: 6 }, () => ({ print: "f", keep: null, checks: 0 }));
+	let finds = 0;
+	const finders = [Object.assign(async () => (finds++, [item("/w/kept", kept), ...free.map((f, i) => item(`/w/free-${i}`, f))]), { rule: "frees" })];
+	// Time is up once 3 folders that may go were asked, until the walk is told to go on.
+	const sofar = [];
+	const handed = [];
+	const spent = () => sofar.length === 0 && free.filter((f) => f.checks).length >= 3;
+	const r = await slowPass({ finders, cache, openFiles: async () => [], spent, carry: (o) => sofar.push(o) > 0, onRule: (batch) => void handed.push(...batch) });
+	assert.equal(sofar.length, 1);
+	const { stages, ...counts } = sofar[0];
+	assert.deepEqual(counts, { candidates: 5, cached: 0, checked: 4 });
+	assert.deepEqual(Object.keys(stages).sort(), ["act", "open", "rules", "wait"]);
+	assert.deepEqual([r.candidates, r.checked, r.left, r.rest, handed.length, finds], [7, 7, undefined, undefined, 6, 1]);
+	assert.deepEqual(free.map((f) => f.checks), [1, 1, 1, 1, 1, 1]);
+	// A pass that is over (`over`) asks the same way, and a no ends it as before.
+	const again = [];
+	let seen = 0;
+	const over = () => again.length === 0 && seen >= 1 && "time";
+	const later = Object.assign(async () => [item("/w/later", { print: "l", keep: "uncommitted files", checks: 0 })], { rule: "later" });
+	const on = await slowPass({ finders: [...finders, later], cache, openFiles: async () => [], onSeen: () => seen++, over, carry: (o) => again.push(o) > 0, onRule: () => {} });
+	assert.deepEqual([again.length, again[0].candidates, on.candidates, on.rest], [1, 1, 8, undefined]);
+	const no = await slowPass({ finders, cache, openFiles: async () => [], over: () => "time", carry: () => false, onRule: () => {} });
+	assert.deepEqual([no.candidates, no.rest], [0, "time"]);
+});
+
 test("slow-going-max: a rule that lets thousands go hands them over a thousand at a time, each after a fresh open-file list", async () => {
 	// `handEveryMs` 0: each rule hands over at its end, as a walk of minutes does.
 	const cache = { data: { verdicts: {} }, save() {} };

@@ -7,8 +7,9 @@
 import { execFile } from "node:child_process";
 import { uptime } from "node:os";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
+import { under } from "./probes.mjs";
 import { isAlive } from "./proc.mjs";
 import { isInside, platform, within } from "./platform/index.mjs";
 
@@ -61,9 +62,10 @@ export function listEntries({ root, rootRe, own, prefixes = [], unlisted, folder
 	const skipped = skip.filter(Boolean).map((p) => (existsSync(p) ? realpathSync(p) : resolve(p)));
 	const isListed = (name) => prefixes.some((p) => name.startsWith(p));
 	const listedNames = names.filter(isListed);
+	const base = under(realRoot);
 	const found = [];
 	for (const name of [...listedNames, ...(unlisted ? window(names.filter((n) => !isListed(n))) : [])]) {
-		const path = join(realRoot, name);
+		const path = base + name;
 		if (skipped.some((p) => within(p, path))) continue;
 		const listed = isListed(name);
 		if (folders) {

@@ -21,7 +21,7 @@
  * What a loop does with what it reads is the rules' and the judge's (onFast, onSlow). Each run ends in one log line: the
  * loop, its reason, what onFast or onSlow gave back, and its time in ms; a failed run's line has the error and its
  * class (metrics.mjs). A slow pass that left work for after it (`after` in what onSlow gave: its time was up, or memory
- * was hot) is followed by that work
+ * was hot) is followed by that work (the same walk going on, src/daemon.mjs)
  * and its own line (loop "clear"), before any other walk starts. A verdict change is logged with the reading that caused it.
  */
 
@@ -46,12 +46,12 @@ export const MARKS = {
 	stopWaitMs: 10_000,
 	// How often a walk saves the cache as it goes; a whole walk and a stop save it too (daemon.mjs).
 	saveEveryMs: 60_000,
-	// How long a pass of the slow loop asks candidates and removes waste: what is left then is the clearing's, a walk
-	// with no such limit, logged apart (daemon.mjs). With a warm walk of 50,000 folders at 1 to 2 seconds, the pass
+	// How long a pass of the slow loop asks candidates and removes waste: what is left then is the clearing's, the same
+	// walk going on with no such limit, logged apart (daemon.mjs). With a warm walk of 50,000 folders at 1 to 2 seconds, the pass
 	// stays under 5.
 	passMs: 2500,
 	// When a pass ends, whatever it does then: its look, or its walk over cached verdicts, which take seconds on a hot
-	// Mac. What it did not reach is the clearing's too. The second it leaves is for the save and the status file.
+	// Mac. What it did not reach is the clearing's too. The second it leaves is for the pass's line.
 	passEndMs: 3500,
 	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
 	holdEveryMs: 1000,
@@ -215,6 +215,12 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 	};
 }
 
+/** The engine's own CPU time so far (user and system, its programs not counted), in ms: `process.cpuUsage()`, no program. */
+export function ownCpuMs() {
+	const { user, system } = process.cpuUsage();
+	return (user + system) / 1000;
+}
+
 /** CPU use of the whole Mac, in percent, since the last call: the kernel's tick counters (`os.cpus()`), no program. */
 export function cpuSampler(read = cpus) {
 	const sum = () => {
@@ -243,7 +249,7 @@ export function cpuSampler(read = cpus) {
  * and the reading. `tick()` is the watch's one-second step; `runSlow(reason)` runs the slow loop now; `settled()` waits
  * for running loops; `state.slowSince` is when the running walk began (null when none runs). Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, marks = MARKS, log = () => {} }) {
+export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
 	// A walk that began less than 15 minutes ago saw the disk as it is: a low disk at the first tick is no new crossing.
 	const walked = lastSlowAt !== null && now() - lastSlowAt < marks.slowEveryMs;
 	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, lastVerdictAt: -Infinity };
@@ -285,6 +291,9 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			return;
 		}
 		const t0 = (state.slowSince = now());
+		// The engine's own CPU time the walk cost, read before and after it: what ran beside it (the watch's ticks) counts too.
+		const cpu0 = cpuMs();
+		const spent = (since) => Math.round(cpuMs() - since);
 		walking = real ? "real" : "canary";
 		if (real) {
 			walkBeganAt = t0;
@@ -293,18 +302,19 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 		running.slow = (async () => {
 			try {
 				const { after, ...out } = (await onSlow({ reason, reading })) ?? {};
-				log({ loop: "slow", reason, ...out, ms: now() - t0 });
+				log({ loop: "slow", reason, ...out, ms: now() - t0, cpuMs: spent(cpu0) });
 				// What the pass left for after it (`after`) runs before any other walk starts, and has a line of its own.
 				if (after) {
 					const t1 = now();
+					const cpu1 = cpuMs();
 					try {
-						log({ loop: "clear", reason, ...(await after()), ms: now() - t1 });
+						log({ loop: "clear", reason, ...(await after()), ms: now() - t1, cpuMs: spent(cpu1) });
 					} catch (e) {
-						log({ loop: "clear", reason, ms: now() - t1, error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
+						log({ loop: "clear", reason, ms: now() - t1, cpuMs: spent(cpu1), error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
 					}
 				}
 			} catch (e) {
-				log({ loop: "slow", reason, ms: now() - t0, error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
+				log({ loop: "slow", reason, ms: now() - t0, cpuMs: spent(cpu0), error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
 			} finally {
 				running.slow = null;
 				state.slowSince = null;

@@ -195,6 +195,33 @@ test("the guards read top once a minute, restart fseventsd past 200 MB, and chec
 	assert.equal(state.runs.filter((a) => a[0] === "top").length, 0, "top runs only through the one reader");
 });
 
+test("a restart within the hour of the last Spotlight check waits for the hour, and each check's time is handed on", async () => {
+	const s = setup();
+	s.state.mem = "150M";
+	const start = s.state.t;
+	const run = async (spotlightAt, seconds) => {
+		let checks = 0;
+		const kept = [];
+		const g = createGuards({ dir: s.dir, home: "/nowhere", sys: s.deps.sys, top: s.deps.top, spotlight: async () => checks++, spotlightAt, onSpotlight: (at) => kept.push(at), now: () => s.state.t, later: s.deps.later, log: s.deps.log });
+		for (let i = 0; i < seconds; i++) {
+			g.tick();
+			await g.settled();
+			s.state.t += 1000;
+		}
+		return { checks, kept };
+	};
+	// The last engine checked 20 minutes before this start: none in the first 39 minutes, one at the hour.
+	const at = start - 20 * 60_000;
+	assert.deepEqual(await run(at, 39 * 60), { checks: 0, kept: [] });
+	s.state.t = start;
+	assert.deepEqual(await run(at, 41 * 60), { checks: 1, kept: [at + GUARD_MARKS.spotlightEveryMs] });
+	// A check over an hour ago, none on record, or a time ahead of the clock: a minute after the start, as before.
+	for (const last of [start - 2 * GUARD_MARKS.spotlightEveryMs, null, undefined, start + 5 * 60_000, "soon"]) {
+		s.state.t = start;
+		assert.deepEqual(await run(last, 120), { checks: 1, kept: [start + GUARD_MARKS.spotlightFirstMs] }, String(last));
+	}
+});
+
 test("deletes pause while fseventsd is over 200 MB, and go on once it is back under", async () => {
 	const { g, state, tick } = guardSetup("120M");
 	assert.equal(g.deletesPaused(), false, "no reading yet: nothing to pause for");

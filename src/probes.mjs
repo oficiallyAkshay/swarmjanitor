@@ -45,15 +45,54 @@ export async function stillGoes(item) {
 	}
 }
 
+/**
+ * `dir` as path.join spells it, with its separator: a name read from a folder listing, added to it, is the path
+ * `join(dir, name)` gives. join normalizes the whole path again at each call: for the 50,000 folders of a temp folder
+ * and the 20,000 of the history folder that was over a second of the engine's CPU in every walk.
+ */
+export const under = (dir) => join(dir, "x").slice(0, -1);
+
 // Paths compared by the platform's path key: on a case-insensitive volume two spellings are one folder.
 export function pathKeys(p) {
 	const keys = [platform.pathKey(String(p).replace(/\/+$/, ""))];
-	try {
-		keys.push(platform.pathKey(realpathSync(p)));
-	} catch {
-		// gone — the literal path still counts as listed
-	}
+	const real = realOf(p);
+	// gone — the literal path still counts as listed
+	if (real !== null) keys.push(platform.pathKey(real));
 	return keys;
+}
+
+// How long a path's resolved form is reused, and the most paths held.
+export const REAL_REUSE_MS = 10_000;
+const REAL_MAX = 20_000;
+const reals = new Map();
+let realsSince = 0;
+let realsTimer = null;
+
+/**
+ * `p` with its links followed (realpathSync), or null when it cannot be resolved. A resolved path is reused for
+ * REAL_REUSE_MS: each owner reader asks for the keys of the same folder, a look asks for those of every session
+ * record, and a pass and the clearing after it ask seconds apart, which was 3,000 resolutions and a quarter of a
+ * walk's CPU. A path that did not resolve is asked again each time, so a folder made since is seen at once. The
+ * paths are let go when the time is up, so none is held between walks.
+ */
+export function realOf(p, now = Date.now()) {
+	if (now - realsSince >= REAL_REUSE_MS || reals.size >= REAL_MAX) {
+		reals.clear();
+		realsSince = now;
+	}
+	let real = reals.get(p);
+	if (real !== undefined) return real;
+	try {
+		real = realpathSync(p);
+	} catch {
+		return null;
+	}
+	reals.set(p, real);
+	realsTimer ??= setTimeout(() => {
+		realsTimer = null;
+		reals.clear();
+	}, REAL_REUSE_MS).unref();
+	return real;
 }
 
 export async function git(args, execImpl) {
