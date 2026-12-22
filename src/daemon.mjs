@@ -168,7 +168,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
  * Runs the engine until a stop signal. Gives the exit code: 0 when another engine already runs (the second start
  * exits) or on a stop, 1 when the lock was lost, 75 when its memory went over the mark.
  */
-export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report } = {}) {
+export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, marks = MARKS, log: write = (o) => process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...o })}\n`), notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
 	const log = (o) => {
 		write(o);
@@ -216,8 +216,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
-	// Nothing acts yet: each act is logged as what it would do, and does nothing.
-	const act = async (item) => {
+	// Nothing acts yet: each act is logged as what it would do, and does nothing. A test passes `act` to carry out
+	// the acts on what it planted (test/pressure.test.mjs).
+	act ??= async (item) => {
 		if (item.act !== "name") log({ would: item.act, name: item.path ?? item.pid });
 		return {};
 	};

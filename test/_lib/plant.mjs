@@ -67,3 +67,28 @@ export function headlessSession(root, pid, cwd) {
 	mkdirSync(join(root, "projects", claudeScratchName(cwd)), { recursive: true });
 	writeFileSync(join(root, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: `job-${pid}`, cwd, entrypoint: "sdk-cli" }));
 }
+
+// A node program that holds `mb` MB of written memory and says "up" once it does.
+const HOLDER = (mb) => `const b=Buffer.alloc(${mb}*1048576,1);setInterval(()=>{b[0]^=1},60000);console.log("up");`;
+
+/**
+ * A real process shaped like `argv0` that holds `mb` MB of memory, once it holds it: with no parent (`orphan`), or
+ * started by this test (`owned`). Its command is `argv0` then the holder's own file, under `root`.
+ */
+export async function holder(root, argv0, { mb = 64, parent = "orphan" } = {}) {
+	const tag = `holder-${Math.random().toString(36).slice(2, 8)}`;
+	const file = join(root, `${tag}.cjs`);
+	const log = join(root, `${tag}.log`);
+	writeFileSync(file, HOLDER(mb));
+	if (parent === "orphan") {
+		const script = '(exec -a "$1" "$2" "$3" </dev/null >"$4" 2>&1 & echo $! >"$4.pid"); for i in $(seq 200); do grep -q up "$4" && break; sleep 0.05; done; cat "$4.pid"';
+		return { pid: Number(execFileSync("/bin/bash", ["-c", script, "_", argv0, process.execPath, file, log], { encoding: "utf8" }).trim()) };
+	}
+	const child = spawn(process.execPath, [file], { argv0, stdio: ["ignore", "pipe", "ignore"] });
+	await new Promise((ok, fail) => {
+		child.stdout.on("data", (d) => /up/.test(String(d)) && ok());
+		child.once("exit", () => fail(new Error(`holder ${argv0} ended before it held its memory`)));
+	});
+	child.stdout.destroy();
+	return { pid: child.pid };
+}
