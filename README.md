@@ -24,6 +24,15 @@ It runs on macOS only: on any other system every command prints `not supported` 
 - **Logs and metrics:** one JSON line for each loop run, verdict change, act and error (with its class). With
   `swarmjanitor metrics on`, anonymous counts and error classes go to PostHog; off by default. Every field:
   [docs/telemetry.md](docs/telemetry.md).
+- **Memory-spell line, at the end of each spell:** a spell starts when the kernel's memory pressure level reaches
+  warn or critical and ends when it is back to normal. Its line,
+  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[]}}`, gives the highest level, the memory of the
+  processes ended in it, and each hand step the engine can see: an app of the owner's that quit during the spell
+  (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
+  is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
+  the stop and says `"cut":"engine stopped"`.
+- **Memory heat ends within 5 minutes:** once a spell has lasted 2 minutes, work with a live owner that a rule matches
+  is paused too (never ended), and resumes once memory has been cool for 1 minute.
 - **Hour line, every hour:** `{"selfHour":{"cpuMs","windowMs","pct","over"}}`, Swarm Janitor's own CPU over that
   hour as a percent of one core (the engine, the programs it started and reaped, and the probe, read by the kernel).
   `over` is true above 1 percent.
@@ -152,7 +161,7 @@ check that fails or cannot run keeps. Each verdict carries its reason and the nu
 8. Can it be rebuilt? Then it goes only under pressure (low space for a folder, hot memory for a process).
 
 Waste (its owner gone, or idle with nothing unsaved) goes on every run. A process whose owner is alive is never ended,
-even when rebuildable: it is paused while CPU is hot, else kept. Every folder right inside the temp folder, Claude's
+even when rebuildable: it is paused while CPU is hot or once a memory spell has lasted 2 minutes, else kept. Every folder right inside the temp folder, Claude's
 scratch folder and the code folders is judged even when no rule matches (`no-rule-folder`, by the owner questions and
 the backstop); a process of this user that no rule matches is only named (`no-rule-process`).
 

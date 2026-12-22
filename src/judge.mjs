@@ -922,7 +922,7 @@ function questions(kind, { rule, marks }) {
 			}
 			if (answer === "not mine" && !folder) return "the process is no longer in the list";
 			if (answer === "no") {
-				// A process with a live owner is never ended: it is paused when CPU is hot, else kept (asked after 6).
+				// A process with a live owner is never ended: it is paused when CPU is hot or memory stays hot, else kept (asked after 6).
 				// A folder with a live owner is kept, unless it can be rebuilt: then only pressure lets it go.
 				if (folder && !rule.rebuildable) return `its owner is alive: ${why ?? "its session is not over"}`;
 				it.memo.ownerWhy = why;
@@ -949,8 +949,10 @@ function questions(kind, { rule, marks }) {
 		ask(6, "busy", (it) => {
 			if (folder || it.memo.owner !== "alive") return null;
 			const why = it.memo.ownerWhy ?? "its parent process runs";
-			if (!it.look.cpuHot || rule.act === "name") return `its owner is alive: ${why}`;
-			return { pause: `its owner is alive (${why}) and CPU is hot: paused, never ended`, act: "pause" };
+			// Memory that stays hot past the spell's pause mark (src/spells.mjs) pauses it too, so the spell ends.
+			const hot = it.look.cpuHot ? "CPU is hot" : it.look.memLong ? "memory has stayed hot" : null;
+			if (!hot || rule.act === "name") return `its owner is alive: ${why}`;
+			return { pause: `its owner is alive (${why}) and ${hot}: paused, never ended`, act: "pause" };
 		}),
 		ask(7, "idle", (it) => {
 			const own = rule.idle(it, marks);

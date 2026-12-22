@@ -4,7 +4,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -166,4 +166,41 @@ test("canary-daemon: the plant runs the slow loop at once and one canary line fo
 		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
 		else process.env.SWARMJANITOR_PROBE = saved;
 	}
+});
+
+test("memory-spell: the engine logs one memory-spell line when the kernel's pressure goes to warn and back", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "spell-daemon-"));
+	// A stand-in probe: warn at once, normal after 2.5 seconds; an empty process list and its own CPU on request.
+	const probe = join(dir, "probe.mjs");
+	writeFileSync(
+		probe,
+		`#!${process.execPath}
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+say({ pressure: 2 });
+setTimeout(() => say({ pressure: 1 }), 2500);
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: [] }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
+process.stdin.on("end", () => process.exit(0));
+`,
+	);
+	chmodSync(probe, 0o755);
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = probe;
+	const lines = [];
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const running = runDaemon({ dir, log: (o) => lines.push(o), guards });
+	try {
+		await waitFor(() => lines.some((l) => l.memorySpell || l.stop));
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const spell = lines.find((l) => l.memorySpell)?.memorySpell;
+	assert.ok(spell, JSON.stringify(lines));
+	assert.equal(spell.peak, "warn");
+	assert.ok(spell.sec >= 1 && spell.sec <= 5, String(spell.sec));
+	assert.deepEqual([spell.freedMb, spell.handSteps], [0, []]);
+	assert.equal(existsSync(join(dir, "spell.json")), false);
 });

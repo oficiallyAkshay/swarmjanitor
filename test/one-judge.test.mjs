@@ -152,6 +152,11 @@ test("one-judge: a process with a live owner is paused when CPU is hot and never
 			assert.equal(hot.act, "pause");
 			assert.match(hot.pause, /paused, never ended/);
 		}
+		// Memory hot alone keeps it; a memory spell past its pause mark pauses it, so the spell ends.
+		assert.equal((await p(401, { memHot: true })).question, 6);
+		const long = await p(401, { memHot: true, memLong: true });
+		assert.equal(long.act, "pause");
+		assert.match(long.pause, /memory has stayed hot: paused, never ended/);
 		// Owner gone: the rule's act.
 		const orphan = await p(402);
 		assert.equal(orphan.act, "end");

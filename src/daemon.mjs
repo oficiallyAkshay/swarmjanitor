@@ -42,6 +42,11 @@
  * biggest holders kept and why, at most one an hour (report.mjs). Nothing else alerts but a lost canary: an expected
  * skip (the lock held, no probe, a kept item) is a log line.
  *
+ * Each memory-hot spell (warn or critical pressure, back to normal) logs one memory-spell line at its end: start, end,
+ * length, peak, the memory freed and any hand step (spells.mjs). A spell open at a stop goes on in the next engine.
+ * Once a spell has lasted 2 minutes, work with a live owner that a rule matches is paused as well, and resumes when
+ * memory is cool again, so each spell ends within 5 minutes.
+ *
  * Every hour it logs the hour line: its own CPU as a percent of one core over that hour, the engine's, its reaped
  * programs' and the probe's, read by the kernel (with no probe, the engine's alone).
  */
@@ -63,6 +68,7 @@ import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmat
 import { bulkPicker, cpuSpells } from "./heat.mjs";
 import { createReport, procHolder } from "./report.mjs";
 import { slowPass } from "./slow.mjs";
+import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders } from "./spotlight.mjs";
 
@@ -201,11 +207,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const cache = openCache(dir);
 	const memMark = coolMark();
 	const diskMark = coolMark();
+	const memSpells = memorySpells({ dir, log });
 	// Nothing acts yet: each act is logged as what it would do, and does nothing.
+	const act = async (item) => {
+		if (item.act !== "name") log({ would: item.act, name: item.path ?? item.pid });
+		return {};
+	};
 	const relief = createRelief({ dir, log, act: async (item) => {
-			if (item.act !== "name") log({ would: item.act, name: item.path ?? item.pid });
+			const r = await act(item);
 			if (item.act === "slow" || item.act === "pause") spells.acted(item);
-			return {};
+			if (r?.ended && item.rssKb) memSpells.freed(item.rssKb / 1024);
+			return r;
 		},
 	});
 	const engine = createEngine({
@@ -218,7 +230,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
 				if (v.keep !== undefined) seen.kept.push(procHolder(p, kind, v.keep));
 			};
-			const rules = await processPass(registry.current(), { processes, look: { cpuHot: engine.state.cpuHot, memHot: memMark.pressed() }, log, onSeen });
+			memSpells.sawProcesses(processes);
+			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
+			const rules = await processPass(registry.current(), { processes, look, log, onSeen });
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
@@ -274,6 +288,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (stopped) return;
 			engine.tick();
 			spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
+			memSpells.update(engine.state.reading?.pressure ?? null);
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
 			diskMark.update(engine.state.diskLow);
 			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
@@ -308,6 +323,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await report.settled();
 	canary.stop();
 	await metrics.flush();
+	memSpells.stop();
 	if (holdsLock(dir)) rmSync(lockFile(dir), { force: true });
 	return code;
 }

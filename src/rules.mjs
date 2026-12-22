@@ -18,7 +18,7 @@
  * The one judge (src/judge.mjs) asks every candidate the same questions in order, and the first keep wins: can its
  * owner be read, is its owner alive, is it in use, does it hold work saved nowhere else, is it protected, is it safe
  * to touch, is it idle past its mark, can it be rebuilt. Waste goes on every run; a rebuildable thing only under
- * pressure; a process with a live owner is paused when CPU is hot and never ended.
+ * pressure; a process with a live owner is paused when CPU is hot or a memory spell lasts 2 minutes, and never ended.
  *
  * A file that does not load or breaks this contract is refused and named; the others still run. The user's file
  * `rules.json` in the settings folder sets a rule's switch and marks: `{ "<rule>": { "on": false, "marks": { ... } } }`.
