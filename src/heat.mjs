@@ -40,7 +40,7 @@ export const HEAT = { busyPct: 20, busyForMs: 60_000, pauseAfterMs: 120_000 };
  */
 export async function listenerPids({ execImpl = execFile } = {}) {
 	const run = (args) =>
-		new Promise((done) => execImpl(platform.LSOF_BIN, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) => done(err && (err.code !== 1 || out) ? "" : String(out ?? ""))));
+		new Promise((done) => execImpl(platform.LSOF_BIN, args, { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (err, out) => done(err && (err.code !== 1 || out) ? "" : String(out ?? ""))));
 	const [tcp, local] = await Promise.all([run(["-n", "-P", "-w", "-iTCP", "-sTCP:LISTEN", "-F", "p"]), run(["-n", "-P", "-w", "-U", "-F", "pn"])]);
 	const pids = new Set();
 	for (const line of tcp.split("\n")) if (line.startsWith("p")) pids.add(Number(line.slice(1)));

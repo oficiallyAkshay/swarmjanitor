@@ -333,6 +333,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	let listening = new Set();
 	let listeningAt = -Infinity;
 	let released = false;
+	let reading = false;
+	let known = false;
 	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean), listening: () => listening });
 	const memMark = coolMark();
 	const diskMark = coolMark();
@@ -375,20 +377,27 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
-			// The listeners are read while CPU is hot, and once at start to undo what an earlier run left on one.
-			if ((engine.state.cpuHot || !released) && Array.isArray(processes) && Date.now() - listeningAt > 20_000) {
-				listening = await listenerPids();
-				listeningAt = Date.now();
-			}
-			if (!released && Array.isArray(processes)) {
-				released = true;
+			// The listeners are read in the background while CPU is hot, and once at start to undo what an earlier run left on
+			// one: a slow read never holds this pass, and no process is picked as bulk work before the first read ends.
+			if ((engine.state.cpuHot || !released) && Array.isArray(processes) && !reading && Date.now() - listeningAt > 20_000) {
+				reading = true;
 				const byPid = new Map(processes.map((p) => [p.pid, p]));
-				await relief.release((held) => {
-					const p = byPid.get(held.pid);
-					return Boolean(p && p.startKey === held.startKey && serves(p, byPid, listening));
-				});
+				listenerPids()
+					.then(async (pids) => {
+						listening = pids;
+						listeningAt = Date.now();
+						known = true;
+						if (released) return;
+						released = true;
+						await relief.release((held) => {
+							const p = byPid.get(held.pid);
+							return Boolean(p && p.startKey === held.startKey && serves(p, byPid, listening));
+						});
+					})
+					.catch((e) => log({ relief: "listeners", error: String(e?.message ?? e), class: errorClass("relief", e) }))
+					.finally(() => { reading = false; });
 			}
-			const heat = pickBulk(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot });
+			const heat = known ? pickBulk(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot }) : [];
 			const relieved = await relief.run([...Object.values(rules).flatMap((r) => r.goes), ...heat], { pressed: memMark.pressed });
 			// A spell past its pause mark that this pass could not relieve names its biggest holders kept and why, and past
 			// its end mark the alert says so (report.mjs).
