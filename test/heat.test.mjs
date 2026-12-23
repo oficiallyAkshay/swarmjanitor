@@ -4,9 +4,12 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { MARKS, createEngine } from "../src/engine.mjs";
-import { HEAT, bulkPicker, cpuSpells, sightKind } from "../src/heat.mjs";
+import { HEAT, bulkPicker, cpuSpells, listenerPids, serves, sightKind } from "../src/heat.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 import { coolMark, createRelief } from "../src/relief.mjs";
 import { createReport } from "../src/report.mjs";
@@ -137,7 +140,7 @@ async function mac({ bulk, baseCores = 1 }) {
 				spells.tick({ hot: engine.state.cpuHot, since: engine.state.cpuOverSince });
 				memMark.update(engine.state.memHot || engine.state.cpuHot);
 				await engine.settled();
-				await relief.resume(memMark.pressed);
+				await relief.resume(memMark.pressed, { cpuHot: engine.state.cpuHot });
 			}
 		},
 	};
@@ -191,7 +194,8 @@ test("bulk-picker-live: a busy process in the probe's real list is picked as bul
 		if (!first.length) await new Promise((r) => setTimeout(r, 100));
 	}
 	assert.equal(first.length, 1, "the probe lists the busy child");
-	const pick = bulkPicker({ skip: () => [process.pid, probe.pid] });
+	// The real list's shape is under test, not how long work must stay busy: one reading is enough here.
+	const pick = bulkPicker({ skip: () => [process.pid, probe.pid], marks: { ...HEAT, busyForMs: 0 } });
 	assert.deepEqual(pick(first, { hot: true, since: Date.now() }), []);
 	await new Promise((r) => setTimeout(r, 1500));
 	const acts = pick(await child(), { hot: true, since: Date.now() });
@@ -253,7 +257,7 @@ async function sightMac({ cpuPct }) {
 		engine.tick();
 		memMark.update(engine.state.memHot || engine.state.cpuHot);
 		await engine.settled();
-		await relief.resume(memMark.pressed);
+		await relief.resume(memMark.pressed, { cpuHot: engine.state.cpuHot });
 	}
 	return { acts, later };
 }
@@ -284,4 +288,84 @@ test("sight-kind: test runs and headless browsers by their command line, and not
 	};
 	for (const [kind, cmds] of Object.entries(yes)) for (const c of cmds) assert.equal(sightKind(c), kind, c);
 	for (const c of ["node build.mjs", "node --test-reporter=spec x.mjs", "npm run build", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "zsh", "/usr/bin/latest-tests-report"]) assert.equal(sightKind(c), null, c);
+});
+
+test("serving-never-slowed: a busy process that listens on a port is not slowed or paused while CPU is hot, and its busy test child is", () => {
+	let t = 0;
+	const pick = bulkPicker({ now: () => t, uid: UID, skip: () => [], listening: () => new Set([20]) });
+	const list = (cpu) => [
+		p(20, 1, "/opt/homebrew/bin/node serve.mjs", { cpuMs: cpu * 4 }), // listens: serves others
+		p(21, 20, "/opt/homebrew/bin/node --test suite.test.mjs", { cpuMs: cpu * 4 }), // its own busy test child
+		p(22, 20, "/opt/homebrew/bin/node batch.mjs", { cpuMs: cpu * 4 }), // its own busy child
+	];
+	pick(list(0), { hot: false });
+	for (const at of [30_000, 60_000, 90_000, HEAT.pauseAfterMs + 30_000]) {
+		t = at;
+		const acts = pick(list(at), { hot: true, since: 0 });
+		assert.ok(!acts.some((a) => a.pid === 20), "the listener is left alone");
+	}
+	t = 0;
+	const again = bulkPicker({ now: () => t, uid: UID, skip: () => [], listening: () => new Set([20]) });
+	const first = again(list(0), { hot: false });
+	t = 60_000;
+	const later = again(list(60_000), { hot: true, since: 0 });
+	assert.deepEqual([...first, ...later].map((a) => [a.pid, a.act]), [[21, "slow"], [22, "slow"]]);
+});
+
+test("serving-app-child: a direct child of an open app is never slowed", () => {
+	let t = 0;
+	const pick = bulkPicker({ now: () => t, uid: UID, skip: () => [] });
+	const list = (cpu) => [p(30, 1, "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus"), p(31, 30, "/usr/local/bin/helper-thing", { cpuMs: cpu * 4 }), p(32, 31, "/usr/local/bin/grandchild", { cpuMs: cpu * 4 })];
+	pick(list(0), { hot: false });
+	t = 60_000;
+	assert.deepEqual(pick(list(60_000), { hot: true, since: 0 }).map((a) => a.pid), [32]);
+});
+
+test("busy-for-a-while: a process busy in one reading only is not slowed", () => {
+	let t = 0;
+	const pick = bulkPicker({ now: () => t, uid: UID, skip: () => [] });
+	let cpu = 0;
+	const list = (burst) => [p(20, 1, "/opt/homebrew/bin/node burst.mjs", { cpuMs: (cpu += burst ? 30_000 : 0) })];
+	pick(list(false), { hot: true, since: 0 });
+	t = 30_000;
+	assert.deepEqual(pick(list(true), { hot: true, since: 0 }), [], "one busy reading");
+	t = 60_000;
+	assert.deepEqual(pick(list(false), { hot: true, since: 0 }), [], "idle again");
+	t = 90_000;
+	assert.deepEqual(pick(list(true), { hot: true, since: 0 }), [], "busy once more: the count began again");
+	t = 120_000;
+	assert.deepEqual(pick(list(true), { hot: true, since: 100_000 }).map((a) => a.act), ["slow"], "busy for 60 seconds");
+});
+
+test("cpu-slow-ends-with-spell: a slow made for CPU heat is undone when the CPU spell ends while memory is still hot", async () => {
+	const acts = [];
+	const relief = createRelief({ act: async (item) => (acts.push([item.act, item.pid]), item.act === "slow" ? { slowed: true } : item.act === "pause" ? { paused: true } : { resumed: true }) });
+	await relief.run([{ ...p(20, 1, "/x/node a.mjs"), act: "slow", waste: true, cpu: true }, { ...p(21, 1, "/x/node b.mjs"), act: "pause", waste: true }], {});
+	await relief.resume(() => true, { cpuHot: true });
+	assert.deepEqual(acts, [["slow", 20], ["pause", 21]], "still hot: nothing resumed");
+	await relief.resume(() => true, { cpuHot: false });
+	assert.deepEqual(acts.slice(2), [["resume", 20]], "memory still hot: the CPU slow ends, the other hold stays");
+	await relief.resume(() => false, { cpuHot: false });
+	assert.deepEqual(acts.slice(3), [["resume", 21]]);
+});
+
+test("restart-releases-protected: a slowed process the rule now protects is back at normal speed after a restart", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "heat-"));
+	const first = createRelief({ dir, act: async () => ({ slowed: true }) });
+	await first.run([{ ...p(20, 1, "/x/node serve.mjs"), act: "slow", waste: true, cpu: true }, { ...p(21, 1, "/x/node batch.mjs"), act: "slow", waste: true, cpu: true }], {});
+	const acts = [];
+	const second = createRelief({ dir, act: async (item) => (acts.push([item.act, item.pid, item.was]), { resumed: true }) });
+	const byPid = new Map([p(20, 1, "/x/node serve.mjs"), p(21, 1, "/x/node batch.mjs")].map((q) => [q.pid, q]));
+	await second.release((held) => serves(byPid.get(held.pid), byPid, new Set([20])));
+	assert.deepEqual(acts, [["resume", 20, ["slow"]]]);
+	const third = createRelief({ dir, act: async () => ({}) });
+	await third.release(() => false);
+	rmSync(dir, { recursive: true, force: true });
+});
+
+test("listener-pids: the pids with a listening port or a bound local socket, never a connected end", async () => {
+	const out = { "-iTCP": "p100\np101\n", "-U": "p200\nn/tmp/s.sock\np201\nn->0xabc\np202\nn\n" };
+	const execImpl = (bin, args, opts, cb) => cb(null, args.includes("-iTCP") ? out["-iTCP"] : out["-U"]);
+	assert.deepEqual([...(await listenerPids({ execImpl }))].sort(), [100, 101, 200]);
+	assert.deepEqual([...(await listenerPids({ execImpl: (b, a, o, cb) => cb(Object.assign(new Error("x"), { code: 2 }), "") }))], []);
 });

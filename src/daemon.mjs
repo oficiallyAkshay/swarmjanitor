@@ -91,7 +91,7 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
-import { bulkPicker, cpuSpells } from "./heat.mjs";
+import { bulkPicker, cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
@@ -329,7 +329,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const cpu = cpuSampler();
 	// The person's scripts for the Mac turning hot or cold (hooks.json in the settings folder) run on the verdict's changes.
 	const hooks = createHooks({ settings: hooksSettings(hooksFile(dir), { log }), log });
-	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean) });
+	// The pids that listen on a port or a local socket serve other programs and are never slowed or paused (heat.mjs).
+	let listening = new Set();
+	let listeningAt = -Infinity;
+	let released = false;
+	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean), listening: () => listening });
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
@@ -371,6 +375,19 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			report.sawFast(seen);
 			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
+			// The listeners are read while CPU is hot, and once at start to undo what an earlier run left on one.
+			if ((engine.state.cpuHot || !released) && Array.isArray(processes) && Date.now() - listeningAt > 20_000) {
+				listening = await listenerPids();
+				listeningAt = Date.now();
+			}
+			if (!released && Array.isArray(processes)) {
+				released = true;
+				const byPid = new Map(processes.map((p) => [p.pid, p]));
+				await relief.release((held) => {
+					const p = byPid.get(held.pid);
+					return Boolean(p && p.startKey === held.startKey && serves(p, byPid, listening));
+				});
+			}
 			const heat = pickBulk(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot });
 			const relieved = await relief.run([...Object.values(rules).flatMap((r) => r.goes), ...heat], { pressed: memMark.pressed });
 			// A spell past its pause mark that this pass could not relieve names its biggest holders kept and why, and past
@@ -649,7 +666,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			memMark.update(engine.state.memHot || engine.state.cpuHot);
 			diskMark.update(engine.state.diskLow);
 			disk.tick(engine.state.reading?.freePct);
-			relief.resume(memMark.pressed).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
+			relief.resume(memMark.pressed, { cpuHot: engine.state.cpuHot }).catch((e) => log({ relief: "resume", error: String(e?.message ?? e), class: errorClass("relief", e) }));
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes, memStays: memLeft && memSpells.longerThan(SPELL.endWithinMs) });
 			metrics.tick();

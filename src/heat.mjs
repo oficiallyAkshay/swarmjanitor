@@ -1,8 +1,10 @@
 /**
  * src/heat.mjs — CPU heat: what the fast loop slows or pauses while CPU is hot, and one line per CPU-hot spell.
  *
- *   bulk work   a process of this user that used at least `busyPct` of one core since the last process list
- *               (CPU time from the probe), never the engine, its probe, a paused process or the owner's own apps.
+ *   bulk work   a process of this user that stayed over `busyPct` of one core for `busyForMs` (readings of CPU time
+ *               from the probe, one after another: a burst in one reading is not bulk work), never a program that serves
+ *               others (it listens on a TCP port or a local socket, or it is a direct child of an open app; its own busy
+ *               children are still bulk work), never the engine, its probe, a paused process or the owner's own apps.
  *   at sight    a test run or a headless browser, and every process under one, is slowed the first time a process
  *               list shows it (the fast loop reads one every 30 seconds), hot or cool, and stays slowed until it
  *               exits: it is never resumed when cool. CPU heat is judged by idle CPU time (src/engine.mjs), never by
@@ -15,17 +17,52 @@
  *   pause       when CPU has stayed over 80 percent for `pauseAfterMs` (2 minutes: 1 minute after the spell starts),
  *               the bulk work no protected entry covers (an open session's tree, the Outcome Factory engine's tree) is
  *               paused too. Nothing is ever ended here.
- *   resume      relief resumes both once cool (src/relief.mjs `resume`).
+ *   resume      relief resumes both once cool (src/relief.mjs `resume`). A slow or pause made for CPU heat ends with the
+ *               CPU spell, whatever memory does; at start a hold an earlier run left on a program that is now never
+ *               slowed is undone (`release`).
  *   spell line  a spell starts when CPU stays over 80 percent for 1 minute (src/engine.mjs) and ends at the first
  *               reading back under: `{ cpuSpell: { start, end, lengthMs, slowed, paused, handStep } }`, its start the
  *               moment CPU went over, the names slowed and paused in it, and the hand step asked (the stays-hot alert,
  *               src/report.mjs) or null. High CPU never starts the slow loop.
  */
 
+import { execFile } from "node:child_process";
 import { label } from "./names.mjs";
+import { platform } from "./platform/index.mjs";
 import { protectedBy } from "./protected.mjs";
 
-export const HEAT = { busyPct: 20, pauseAfterMs: 120_000 };
+// busyForMs: how long a process must stay over busyPct, reading after reading, before it is bulk work.
+export const HEAT = { busyPct: 20, busyForMs: 60_000, pauseAfterMs: 120_000 };
+
+/**
+ * The pids that listen on a TCP port or a local socket, from two lsof calls: a program that does so serves other
+ * programs. An empty set when lsof cannot be read.
+ */
+export async function listenerPids({ execImpl = execFile } = {}) {
+	const run = (args) =>
+		new Promise((done) => execImpl(platform.LSOF_BIN, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) => done(err && (err.code !== 1 || out) ? "" : String(out ?? ""))));
+	const [tcp, local] = await Promise.all([run(["-n", "-P", "-w", "-iTCP", "-sTCP:LISTEN", "-F", "p"]), run(["-n", "-P", "-w", "-U", "-F", "pn"])]);
+	const pids = new Set();
+	for (const line of tcp.split("\n")) if (line.startsWith("p")) pids.add(Number(line.slice(1)));
+	let pid = null;
+	for (const line of local.split("\n")) {
+		if (line.startsWith("p")) pid = Number(line.slice(1));
+		// A socket with a path of its own and no peer is one it listens on (a connected end shows `->`).
+		else if (line.startsWith("n/") && !line.includes("->") && pid) pids.add(pid);
+	}
+	pids.delete(NaN);
+	return pids;
+}
+
+/**
+ * True when process `p` serves other programs and is never slowed or paused: it listens on a port or a local socket
+ * (`listening`, the pids from listenerPids), or it is a direct child of an open app. Its own busy children are not covered.
+ */
+export function serves(p, byPid, listening, protectedList) {
+	if (listening?.has(p.pid)) return true;
+	const parent = byPid.get(p.ppid);
+	return Boolean(parent && parent.pid > 1 && protectedBy(parent, [], protectedList) === "apps");
+}
 
 const keyOf = (p) => `${p.pid}@${p.startKey}`;
 
@@ -72,8 +109,10 @@ function atSight(p, byPid, protectedList) {
  * for each busy one no protected entry covers. `since` is when CPU went over 80 percent. `skip` gives the pids never
  * touched (the engine, its probe).
  */
-export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = () => [process.pid], marks = HEAT, protectedList } = {}) {
+export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = () => [process.pid], marks = HEAT, protectedList, listening = () => new Set() } = {}) {
 	let last = new Map();
+	// key -> when the process was first read busy, in readings that follow one another.
+	let busySince = new Map();
 	let lastAt = null;
 	const slowed = new Set();
 	const paused = new Set();
@@ -99,6 +138,14 @@ export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = ()
 			lowered.add(k);
 			acts.push({ ...p, act: "slow", waste: true, stays: true, pause: `${why}: slowed at sight, hot or cool, until it exits` });
 		}
+		// Who has stayed busy, reading after reading (hot or cool): its first busy reading began when the last list was read.
+		const stillBusy = new Map();
+		if (window > 0)
+			for (const p of processes) {
+				const k = keyOf(p);
+				if (before.has(k) && (((p.cpuMs ?? 0) - before.get(k)) / window) * 100 >= marks.busyPct) stillBusy.set(k, busySince.get(k) ?? t - window);
+			}
+		busySince = stillBusy;
 		if (!hot) {
 			slowed.clear();
 			paused.clear();
@@ -106,10 +153,15 @@ export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = ()
 		}
 		if (window <= 0) return acts;
 		const busy = [];
+		const quiet = new Set(listening());
 		for (const p of processes) {
 			if (!mine(p) || !before.has(keyOf(p))) continue;
 			const pct = (((p.cpuMs ?? 0) - before.get(keyOf(p))) / window) * 100;
 			if (pct < marks.busyPct) continue;
+			// Bulk work is work that stayed busy: one reading over is no bulk work.
+			if (t - (busySince.get(keyOf(p)) ?? t) < marks.busyForMs) continue;
+			// A program that serves others (a listener, an open app's own child) is never slowed or paused.
+			if (serves(p, byPid, quiet, protectedList)) continue;
 			// The owner's apps and his sessions themselves are never lowered; the work under a session is.
 			const own = protectedBy(p, [], protectedList);
 			if (own === "apps" || own === "open sessions") continue;
@@ -121,10 +173,10 @@ export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = ()
 			const k = keyOf(p);
 			if (!by && !paused.has(k) && since !== null && t - since >= marks.pauseAfterMs) {
 				paused.add(k);
-				acts.push({ ...p, act: "pause", waste: true, pause: `bulk work at ${cpu(pct)} while CPU is hot: paused until cool, never ended` });
+				acts.push({ ...p, act: "pause", waste: true, cpu: true, pause: `bulk work at ${cpu(pct)} while CPU is hot: paused until cool, never ended` });
 			} else if (!slowed.has(k) && !paused.has(k) && !lowered.has(k)) {
 				slowed.add(k);
-				acts.push({ ...p, act: "slow", waste: true, pause: `bulk work at ${cpu(pct)} while CPU is hot: slowed until cool` });
+				acts.push({ ...p, act: "slow", waste: true, cpu: true, pause: `bulk work at ${cpu(pct)} while CPU is hot: slowed until cool` });
 			}
 		}
 		return acts;

@@ -160,8 +160,12 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		if (r.paused || (r.slowed && !item.stays)) {
 			const how = r.paused ? "pause" : "slow";
 			const held = paused.find((p) => p.pid === item.pid && p.startKey === item.startKey);
-			if (!held) paused.push({ pid: item.pid, startKey: item.startKey, command: item.command, was: [how] });
-			else if (!held.was.includes(how)) held.was.push(how);
+			// `cpu`: made only for CPU heat, so it ends with the CPU spell, whatever memory does.
+			if (!held) paused.push({ pid: item.pid, startKey: item.startKey, command: item.command, was: [how], ...(item.cpu ? { cpu: true } : {}) });
+			else {
+				if (!held.was.includes(how)) held.was.push(how);
+				if (!item.cpu) delete held.cpu;
+			}
 			save();
 		}
 		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item) });
@@ -222,9 +226,19 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		},
 
 		/** Resumes every paused or slowed process once `pressed()` is false. */
-		async resume(pressed = () => false) {
-			if (!paused.length || pressed()) return;
-			for (const p of [...paused]) {
+		async resume(pressed = () => false, { cpuHot = false } = {}) {
+			// A hold made for CPU heat ends with the CPU spell, whatever memory does.
+			const list = pressed() ? (cpuHot ? [] : paused.filter((p) => p.cpu)) : paused;
+			for (const p of [...list]) {
+				await one({ ...p, act: "resume", waste: true });
+				paused = paused.filter((q) => q !== p);
+				save();
+			}
+		},
+
+		/** Undoes each hold `protects(held)` covers: a hold an earlier run left on a process this run now protects. */
+		async release(protects) {
+			for (const p of paused.filter((q) => protects(q))) {
 				await one({ ...p, act: "resume", waste: true });
 				paused = paused.filter((q) => q !== p);
 				save();
