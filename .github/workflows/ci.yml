@@ -28,5 +28,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      # The leak guard runs inside this required job, so it adds no job and no run. It scans only the new commits, by the general rules, with no private list. The macOS runner has no gitleaks, which the action looks for first.
+      - run: brew install gitleaks
+      - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
       - run: swift test --package-path mac
       - run: npm test
