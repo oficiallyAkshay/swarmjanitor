@@ -1,4 +1,7 @@
 # swarmjanitor
+
+<a href="https://github.com/oficiallyAkshay/clonometer"><img alt="clones of this repository, last seven days and all time" src="https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/oficiallyAkshay/swarmjanitor/badges/clones.json&query=$.badge&label=clones&logo=github&logoColor=white"></a>
+
 One background engine that keeps a Mac's disk, memory and CPU in check while a swarm of agents works.
 It runs on macOS only: on any other system every command prints `not supported` and exits with code 78.
 
