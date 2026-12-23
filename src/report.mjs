@@ -22,7 +22,7 @@
  * never an alert: this file is the one way the loops reach `notify`, and it sends only the stays alert.
  */
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
@@ -50,6 +50,32 @@ const writeJson = (file, data) => {
 	writeFileSync(tmp, `${JSON.stringify(data)}\n`);
 	renameSync(tmp, file);
 };
+/**
+ * A time kept as the modified time of an empty file, which a full disk still takes: a state file cannot be written
+ * when free disk is low, which is when the alert hour matters. A new file is set to the epoch, which means "never".
+ */
+const stampFile = (dir, name) => join(dir, `${name}.stamp`);
+const readStamp = (file) => {
+	try {
+		const ms = statSync(file).mtimeMs;
+		return ms > 1000 ? ms : null;
+	} catch {
+		return null;
+	}
+};
+const writeStamp = (file, ms) => {
+	try {
+		try {
+			closeSync(openSync(file, "wx"));
+			utimesSync(file, 0, 0);
+		} catch (e) {
+			if (e?.code !== "EEXIST") throw e;
+		}
+		utimesSync(file, ms / 1000, ms / 1000);
+	} catch {
+		// a stamp that cannot be set leaves the saved state to hold the time
+	}
+};
 const count = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
 /** The saved sums by rule, each `{ count, freedBytes, freedMb }`; what is not such a sum is left out. */
 const savedActs = (by) => {
@@ -59,6 +85,8 @@ const savedActs = (by) => {
 	return acts;
 };
 
+// An alert with no holder is still real (the state itself is measured); it says why no holder is named.
+const NONE_KNOWN = "none known yet: no whole pass has named a kept holder since this engine started";
 const MB = 1048576;
 const GB = 1024 * MB;
 
@@ -102,16 +130,23 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	const saved = dir ? readJson(reportFile(dir)) : null;
 	// A saved time after now (the clock was set back) is not kept: the day or the hour would never end.
 	const at = (v) => (Number.isFinite(v) && v <= began ? v : null);
-	let dayFrom = at(saved?.dayFrom) ?? began;
+	// The later of the saved state and its stamp: the state file may have failed to save on a full disk.
+	const later = (v, name) => {
+		const a = at(v);
+		const b = dir ? at(readStamp(stampFile(dir, name))) : null;
+		return a === null ? b : b === null ? a : Math.max(a, b);
+	};
+	const stamp = (name, ms) => dir && Number.isFinite(ms) && writeStamp(stampFile(dir, name), ms);
+	let dayFrom = later(saved?.dayFrom, "day") ?? began;
 	let acts = savedActs(saved?.acts);
 	const heldBefore = dir ? readJson(holdersFile(dir)) : null;
 	// Until this engine's first whole slow pass, the folders no rule matched are those the last engine saw.
 	const last = { fast: { kept: [], unmatched: [] }, slow: { kept: [], unmatched: Array.isArray(heldBefore) ? heldBefore.filter((p) => typeof p === "string").map((path) => ({ path })) : [] } };
 	let sawFast = false;
 	const since = { diskLow: null, hot: null };
-	let alertedAt = at(saved?.alertedAt) ?? -Infinity;
+	let alertedAt = later(saved?.alertedAt, "alert") ?? -Infinity;
 	// The memory-spell alert keeps its own hour, so a disk alert never hides it.
-	let memAlertedAt = at(saved?.memAlertedAt) ?? -Infinity;
+	let memAlertedAt = later(saved?.memAlertedAt, "mem-alert") ?? -Infinity;
 	let unsaved = false;
 	// A save that fails (a full disk) is a log line and is not tried again until the state next changes.
 	const write = (file, data) => {
@@ -141,22 +176,24 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	const day = async () => {
 		const to = now();
 		const unmatched = { folders: (await biggestFolders(last.slow.unmatched)).map(({ path, bytes }) => ({ path, bytes })), processes: biggestProcs(last.fast.unmatched).map(({ pid, name, rssMb }) => ({ pid, name, rssMb })) };
-		if (halt.signal.aborted) return;
+		// A stop mid-measure still writes the line (sizes not read are 0): a day that never ends in a line is the fault.
 		log({ day: { from: new Date(dayFrom).toISOString(), to: new Date(to).toISOString(), acts, unmatched } });
 		dayFrom = to;
 		acts = {};
+		stamp("day", dayFrom);
 		save();
 	};
 
 	const alert = async (what) => {
 		alertedAt = now();
+		stamp("alert", alertedAt);
 		save();
 		const lines = [];
 		if (what.diskLow) for (const f of await biggestFolders(last.slow.kept)) lines.push(`${f.path} ${size(f.bytes)}: ${f.why}`);
 		if (what.hot) for (const p of biggestProcs(last.fast.kept)) lines.push(`${p.name} (${p.pid}) ${p.rssMb} MB: ${p.why}`);
 		if (halt.signal.aborted) return;
 		const state = [what.diskLow && "free disk stays low", what.hot && "the Mac stays hot"].filter(Boolean).join(" and ");
-		const body = `${state[0].toUpperCase()}${state.slice(1)}. Biggest kept: ${lines.length ? lines.join("; ") : "none known"}`;
+		const body = `${state[0].toUpperCase()}${state.slice(1)}. Biggest kept: ${lines.length ? lines.join("; ") : NONE_KNOWN}`;
 		log({ alert: { state, holders: lines } });
 		onAlert(state);
 		await notify({ title: "Swarm Janitor", body });
@@ -164,12 +201,13 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 
 	const memAlert = async () => {
 		memAlertedAt = now();
+		stamp("mem-alert", memAlertedAt);
 		save();
 		const lines = biggestHeld(last.fast);
 		const state = "memory stays hot";
 		log({ alert: { state, holders: lines } });
 		onAlert(state);
-		await notify({ title: "Swarm Janitor", body: `Memory stays hot and nothing is left to end. Biggest kept: ${lines.length ? lines.join("; ") : "none known"}` });
+		await notify({ title: "Swarm Janitor", body: `Memory stays hot and nothing is left to end. Biggest kept: ${lines.length ? lines.join("; ") : NONE_KNOWN}` });
 	};
 
 	const run = (fn) => {

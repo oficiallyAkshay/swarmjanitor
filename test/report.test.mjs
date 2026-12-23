@@ -4,7 +4,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -351,6 +351,8 @@ test("saved-state-refused: a state file that is not JSON, or holds a time after 
 	assert.equal(sent.length, 1);
 
 	const t = now();
+	// The alert stamp of the first report would hold the hour: this case is the state file refused, so the stamps go too.
+	for (const f of readdirSync(dir)) if (f.endsWith(".stamp")) rmSync(join(dir, f));
 	writeFileSync(join(dir, "report.json"), JSON.stringify({ dayFrom: t + REPORT_MARKS.dayMs, acts: { a: { count: "many" }, b: 3, c: { count: 2, freedBytes: -1 } }, alertedAt: t + REPORT_MARKS.dayMs, memAlertedAt: "soon" }));
 	report = createReport({ dir, now, sizes: async () => new Map(), log: (o) => lines.push(o), notify: async (n) => sent.push(n) });
 	report.sawFast({ kept: [], unmatched: [] });
@@ -397,4 +399,48 @@ test("act-log-freed: every remove or end that is done carries what, why and the 
 		assert.ok("freedBytes" in a || "freedMb" in a, JSON.stringify(a));
 	}
 	assert.deepEqual(acts.map((a) => a.freedBytes ?? a.freedMb ?? null), [5 * GB, 2 * GB, null, 256]);
+});
+
+test("restart-keeps-alert-hour-full-disk: when the state file cannot be saved (a full disk), two alert conditions less than an hour apart over a restart give one alert", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-full-"));
+	// A folder where the state file goes: every save of it fails, as on a full disk.
+	mkdirSync(join(dir, "report.json", "x"), { recursive: true });
+	const now = clock();
+	const sent = [];
+	const lines = [];
+	const start = () => createReport({ dir, now, sizes: async () => new Map(), log: (o) => lines.push(o), notify: async (n) => sent.push(n.body) });
+	const first = start();
+	first.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await first.tick({ diskLow: true, hot: false });
+	await first.stop();
+	assert.equal(sent.length, 1);
+	assert.match(sent[0], /none known yet/);
+	now.add(11 * MIN);
+	const second = start();
+	second.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	assert.equal(second.tick({ diskLow: true, hot: false }), null);
+	assert.equal(sent.length, 1);
+	await second.stop();
+	now.add(REPORT_MARKS.alertEveryMs);
+	const third = start();
+	third.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await third.tick({ diskLow: true, hot: false });
+	assert.equal(sent.length, 2);
+});
+
+test("day-line-after-stop: a stop in the middle of measuring the unmatched folders still writes the day line", async () => {
+	const now = clock();
+	const lines = [];
+	const childSizes = (dir, { signal }) => new Promise((r) => signal.addEventListener("abort", () => r([])));
+	const report = createReport({ now, sizes: (paths, o) => sizesOf(paths, { childSizes, ...o }), log: (o) => lines.push(o), notify: async () => {} });
+	report.sawFast({ kept: [], unmatched: [] });
+	report.sawSlow({ kept: [], unmatched: [{ path: "/x/a" }] });
+	now.add(REPORT_MARKS.dayMs);
+	report.tick({ diskLow: false, hot: false });
+	await new Promise((r) => setImmediate(r));
+	await report.stop();
+	assert.equal(lines.filter((l) => l.day).length, 1);
 });

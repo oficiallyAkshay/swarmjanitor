@@ -94,7 +94,11 @@ export async function judge(kind, item) {
 		return owned(it, counted(kind, it, { ...it.found, remove: true }));
 	} catch (e) {
 		if (name && tally) tally.checksFailed[name] = (tally.checksFailed[name] ?? 0) + 1;
-		return owned(it, question ? { keep: e.message, error: e, question } : { keep: e.message, error: e });
+		// The reason is plain words, never the thrown text: a judge that fails keeps the item (the error stays beside it).
+		// A plain Error a check threw on purpose carries its own words; a system or programming error never does.
+		const plain = e?.constructor === Error && !e.code && typeof e.message === "string";
+		const keep = plain ? e.message : `kept: the judge could not finish its check${name ? ` (${name})` : ""}, so it left the item alone`;
+		return owned(it, question ? { keep, error: e, question } : { keep, error: e });
 	}
 }
 
