@@ -36,7 +36,7 @@ for (const name of READS) {
 }
 syncBuiltinESMExports();
 
-test("slow-warm-50000: a full pass over 50,000 planted candidates with a warm cache reads nothing of an unchanged no-rule folder, session scratch folder or worktree", { timeout: 10 * 60_000 }, async (t) => {
+test("slow-warm-50000: a full pass over 50,000 planted candidates with a warm cache reads nothing of an unchanged no-rule folder, session scratch folder or worktree", { timeout: 150_000 }, async (t) => {
 	const fx = scene("warm-");
 	// The worktrees: one git locks (kept by what it is), one made just now (kept for a while), one a live session leases.
 	const locked = fx.wt("locked").path;

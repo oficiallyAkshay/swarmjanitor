@@ -1,7 +1,7 @@
 // The engine holds no more memory outside its JS heap after many hours of work than after the first: the whole engine
 // runs in a process of its own, with the node options `swarmjanitor run` gives it and its clocks set so that an hour
 // takes 2 seconds (test/_lib/engine-cycles-child.mjs). Each round the test plants a tree of 15,000 files that may go
-// and ends a session, so the engine walks and removes it, while each 2 seconds it also does its hourly work (the hour
+// and waits for the whole walk 4 seconds after the last, so the engine removes it, while each 2 seconds it also does its hourly work (the hour
 // lines, the canary self-test, the send of its counts to this test's own HTTP server) and one Spotlight guard run on
 // planted checkouts. The self lines give its resident memory, heap, and the memory outside the heap that node knows of
 // (`externalMb`, `arrayBuffersMb`). The test fails when the resident memory outside the heap, at its lowest in the
@@ -18,7 +18,6 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { ENGINE_NODE_FLAGS } from "../src/engine.mjs";
-import { noteSessionEnd } from "../src/daemon.mjs";
 
 const CHILD = new URL("./_lib/engine-cycles-child.mjs", import.meta.url).pathname;
 const ROUNDS = 6;
@@ -27,7 +26,7 @@ const FILES = 100;
 // What the memory outside the heap may grow by, in MB: since before the first round, and from the first round to the last.
 const GROWTH_MB = { fromStart: 8, fromFirst: 8 };
 
-test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk that removes 15,000 files leave the memory outside the heap where it was", { timeout: 10 * 60_000 }, async (t) => {
+test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk that removes 15,000 files leave the memory outside the heap where it was", { timeout: 150_000 }, async (t) => {
 	// The checkouts the Spotlight guard finds under the test's home folder.
 	for (let i = 0; i < 5; i++) mkdirSync(join(homedir(), "code", `repo-${i}`, ".git"), { recursive: true });
 	let posts = 0;
@@ -78,8 +77,8 @@ test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk
 			}
 			const hour = next((o) => o.selfHour);
 			const guard = next((o) => o.guard === "spotlight");
-			noteSessionEnd(dir, 99_999);
-			const walk = await next((o) => o.loop === "slow" && o.reason === "session-end");
+			// A session's end walks only the sessions' folders, so the whole walk that removes the tree is the one 4 seconds after the last.
+			const walk = await next((o) => o.loop === "slow" && !existsSync(tree));
 			assert.ok(walk.relief?.acted >= 1 && !existsSync(tree), `round ${round} removed nothing: ${JSON.stringify(walk)}`);
 			await Promise.all([hour, guard]);
 			levels.push(await outside());

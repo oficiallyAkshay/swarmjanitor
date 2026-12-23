@@ -30,7 +30,7 @@ process.exitCode = await runDaemon({
 	roots: async () => [root],
 	log,
 	notify,
-	marks: { ...MARKS, sessionWalkGapMs: 0, selfHourMs: HOUR_MS, selfEveryMs: 500 },
+	marks: { ...MARKS, sessionWalkGapMs: 0, passMs: Number.POSITIVE_INFINITY, passEndMs: Number.POSITIVE_INFINITY, slowEveryMs: 4000, selfHourMs: HOUR_MS, selfEveryMs: 500 },
 	metrics: createMetrics({ dir, on: true, version, endpoint, marks: { ...METRIC_MARKS, usageEveryMs: HOUR_MS, sendEveryMs: 500 } }),
 	guards: createGuards({ dir, home: homedir(), sys: { run: () => false }, top: async () => null, log, marks: { ...GUARD_MARKS, spotlightEveryMs: HOUR_MS, spotlightFirstMs: 0 } }),
 	canary: createCanary({ dir, log, notify, everyMs: HOUR_MS }),

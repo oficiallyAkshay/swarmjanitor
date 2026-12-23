@@ -63,7 +63,7 @@ const rssMb = (pid) => {
 	}
 };
 
-test("engine-memory-slow-pass: a slow pass of 2,000 candidates with the dev Mac's cache, ended sessions and transcripts stays under 150 MB", { timeout: 5 * 60_000 }, async (t) => {
+test("engine-memory-slow-pass: a slow pass of 2,000 candidates with the dev Mac's cache, ended sessions and transcripts stays under 150 MB", { timeout: 150_000 }, async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "slow-pass-"));
 	for (let i = 0; i < FOLDERS; i++) mkdirSync(join(root, `desk-test-${String(i).padStart(6, "0")}`));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));

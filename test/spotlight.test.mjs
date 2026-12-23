@@ -106,7 +106,7 @@ test("with no app, or its helper off, the check only names the indexed folders a
 // The search must not hold that level: before, each path on it took about 800 bytes and the search took 59 MB on the dev Mac.
 const SEARCH_BUDGET_MB = 32;
 
-test("spotlight-memory: a search of a home folder with 40,000 folders on one level stays within its memory budget", { timeout: 5 * 60_000 }, (t) => {
+test("spotlight-memory: a search of a home folder with 40,000 folders on one level stays within its memory budget", { timeout: 150_000 }, (t) => {
 	const home = scratch();
 	for (let a = 0; a < 40; a++) for (let b = 0; b < 40; b++) for (let c = 0; c < 25; c++) mkdirSync(join(home, "runs", `job-${a}`, `tree-${b}`, "work", `part-${c}`), { recursive: true });
 	const [repo] = dirs(home, "runs/job-39/tree-39/work/part-24/.git").map((p) => join(p, ".."));

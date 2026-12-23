@@ -1,6 +1,6 @@
 // The engine's memory between walks stays flat: the whole engine runs in a process of its own, with the node options
 // `swarmjanitor run` gives it, its fast loop every second, on a planted tree of 40,000 candidates beside 4,000 session
-// history folders. It walks 6 times, each at a session's end. Before each walk the Mac changes as a busy one does:
+// history folders. It walks 6 times, each a whole walk 5 seconds after the last (a session's end walks only the sessions' folders). Before each walk the Mac changes as a busy one does:
 // 1,500 folders go and 1,500 new ones come (so each walk judges 1,500 again and drops as many kept verdicts), 40 new
 // history folders come and 200 transcripts grow. After each walk the test waits for 3 of the engine's self lines and
 // takes the last one's resident memory as the level between walks. The test fails on the engine's own stop line, on a
@@ -17,7 +17,6 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { noteSessionEnd } from "../src/daemon.mjs";
 import { ENGINE_NODE_FLAGS } from "../src/engine.mjs";
 import { claudeScratchName } from "../src/owners/transcripts.mjs";
 
@@ -46,13 +45,14 @@ function growTranscript(root, n) {
 	appendFileSync(file, lines.join(""));
 }
 
-test("engine-memory-flat: the engine's memory between walks does not grow over 6 walks of a changing tree of 40,000 candidates", { timeout: 15 * 60_000 }, async (t) => {
+test("engine-memory-flat: the engine's memory between walks does not grow over 6 walks of a changing tree of 40,000 candidates", { timeout: 150_000 }, async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "flat-"));
 	for (let i = 0; i < FOLDERS; i++) mkdirSync(folder(root, i));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
 	let histories = 0;
 	for (; histories < HISTORY; histories++) plantHistory(root, histories);
-	const marks = { selfEveryMs: 1000, procsEveryMs: 1000 };
+	// A whole walk comes 5 seconds after the last one ended: the 3 self lines the test waits for take about 3.
+	const marks = { selfEveryMs: 1000, procsEveryMs: 1000, slowEveryMs: 5000 };
 	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none"), ENGINE_CHILD_MARKS: JSON.stringify(marks) }, stdio: ["ignore", "pipe", "inherit"] });
 	const exited = new Promise((r) => child.on("exit", (code) => r(code)));
 	const walks = [];
@@ -67,7 +67,6 @@ test("engine-memory-flat: the engine's memory between walks does not grow over 6
 		for (let i = FOLDERS + (pass - 1) * CHURN; i < FOLDERS + pass * CHURN; i++) mkdirSync(folder(root, i));
 		for (let k = 0; k < 40; k++) plantHistory(root, histories++);
 		for (let k = 0; k < 200; k++) growTranscript(root, (pass * 211 + k * 17) % HISTORY);
-		noteSessionEnd(dir, 99_999);
 	};
 	try {
 		for await (const text of createInterface({ input: child.stdout })) {

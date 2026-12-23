@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
-import { noteSessionEnd, stageSum, verdictFile } from "../src/daemon.mjs";
+import { stageSum, verdictFile } from "../src/daemon.mjs";
 import { GOING_MAX } from "../src/slow.mjs";
 import { statusFile } from "../src/status.mjs";
 
@@ -35,22 +35,21 @@ const FOLDER_RULES = ["session-scratch", "worktrees", "plain-copies", "idle-node
 const CHILD = new URL("./_lib/engine-child.mjs", import.meta.url).pathname;
 
 /**
- * One engine in its own process on `dir` and `root`, until it has logged `walks` walks: its log lines. Before each walk
- * after its first, and before the first when `endFirst`, a session ends. A process id above macOS's highest (99998)
- * never lives: its session has ended.
+ * One engine in its own process on `dir` and `root`, until it has logged `walks` walks: its log lines. Each whole walk comes a second after the
+ * last ended: a session's end walks only the sessions' folders.
  */
-async function engineRun(dir, root, walks, { endFirst = false } = {}) {
-	if (endFirst) noteSessionEnd(dir, 99_999);
-	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, FOLDER_RULES.join(",")], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none") }, stdio: ["ignore", "pipe", "inherit"] });
+async function engineRun(dir, root, walks) {
+	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, FOLDER_RULES.join(",")], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none"), ENGINE_CHILD_MARKS: JSON.stringify({ slowEveryMs: 1000 }) }, stdio: ["ignore", "pipe", "inherit"] });
 	const lines = [];
 	const exited = new Promise((r) => child.on("exit", (code) => r(code)));
-	const done = () => lines.filter((o) => o.loop === "slow").length;
+	// The canary self-test also walks, over its own 2 planted candidates: only the walks of the whole tree count.
+	const whole = (o) => o.loop === "slow" && o.candidates >= FOLDERS;
+	const done = () => lines.filter(whole).length;
 	try {
 		for await (const text of createInterface({ input: child.stdout })) {
 			const o = JSON.parse(text);
 			lines.push(o);
 			if (o.stop || done() === walks) break;
-			if (o.loop === "slow") noteSessionEnd(dir, 99_999);
 		}
 	} finally {
 		child.kill("SIGTERM");
@@ -62,7 +61,7 @@ async function engineRun(dir, root, walks, { endFirst = false } = {}) {
 	return lines;
 }
 
-test("engine-memory-92k: the engine walks 92,000 candidates three times under its memory mark, and after a restart reuses every kept verdict, each repeat within 5 seconds with each stage timed", { timeout: 15 * 60_000 }, async (t) => {
+test("engine-memory-92k: the engine walks 92,000 candidates three times under its memory mark, and after a restart reuses every kept verdict, each repeat within 5 seconds with each stage timed", { timeout: 150_000 }, async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "many-"));
 	for (let i = 0; i < FOLDERS; i++) mkdirSync(join(root, `desk-test-${String(i).padStart(6, "0")}`));
 	const scratch = join(process.env.CLAUDE_CODE_TMPDIR, `claude-${process.getuid()}`, "-w-demo-repo");
@@ -80,7 +79,7 @@ test("engine-memory-92k: the engine walks 92,000 candidates three times under it
 		// The canary's walk judges every folder: no owner can be read. The walks at a session's end reuse that keep, cached
 		// with the look's print, for every folder.
 		first = await engineRun(dir, root, 3);
-		again = await engineRun(dir, root, 1, { endFirst: true });
+		again = await engineRun(dir, root, 1);
 	} finally {
 		clearInterval(watch);
 	}
@@ -89,7 +88,7 @@ test("engine-memory-92k: the engine walks 92,000 candidates three times under it
 	// keeps that much under the mark.
 	const startMb = again.find((o) => o.self)?.self.rssMb;
 	assert.ok(startMb <= 110, `the engine after the restart held ${startMb} MB at its start`);
-	const walks = [...first, ...again].filter((o) => o.loop === "slow");
+	const walks = [...first, ...again].filter((o) => o.loop === "slow" && o.candidates >= FOLDERS);
 	const peak = Math.max(0, ...[...first, ...again].filter((o) => o.self).map((o) => o.self.peakMb ?? 0));
 	t.diagnostic(`walks: ${walks.map((w) => `${w.ms} ms (${w.cached} of ${w.candidates} cached)`).join(", ")}; peak ${peak} MB on the self lines; stages ${JSON.stringify(walks.at(-1).stages)}`);
 	for (const w of walks) assert.ok(w.candidates >= FOLDERS + SCRATCH, JSON.stringify(w));
@@ -115,7 +114,7 @@ const KEPT = 100_000;
 const PLANTED = 45_000;
 const RULES = 15;
 
-test("engine-memory-restart: an engine that starts on a 12 MB cache of 100,000 verdicts walks 45,000 planted candidates within its memory budget", { timeout: 10 * 60_000 }, async (t) => {
+test("engine-memory-restart: an engine that starts on a 12 MB cache of 100,000 verdicts walks 45,000 planted candidates within its memory budget", { timeout: 150_000 }, async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "kept-"));
 	const dir = mkdtempSync(join(tmpdir(), "engine-"));
 	// The cache an earlier engine left: a keep for a recent change for most folders, a whole verdict for one in 10, each
@@ -194,7 +193,7 @@ async function goingWalk(folders, done) {
 	return { lines, root, peak };
 }
 
-test("engine-memory-goes: one walk removes 3,000 folders that may go, within its memory budget, and is not stopped", { timeout: 10 * 60_000 }, async (t) => {
+test("engine-memory-goes: one walk removes 3,000 folders that may go, within its memory budget, and is not stopped", { timeout: 150_000 }, async (t) => {
 	const { lines, root, peak } = await goingWalk(GOING, () => false);
 	const walk = lines.find((o) => o.loop === "slow");
 	t.diagnostic(`peak ${Math.round(peak)} MB; the walk of ${walk?.candidates} candidates removed ${walk?.relief?.acted} in ${walk?.ms} ms`);
@@ -205,7 +204,7 @@ test("engine-memory-goes: one walk removes 3,000 folders that may go, within its
 	assert.ok(peak > 0 && peak <= BUDGET_MB, `resident memory reached ${Math.round(peak)} MB, over the budget of ${BUDGET_MB} MB`);
 });
 
-test("engine-memory-goes-cut: a walk stopped at its first removal had judged at most one batch more than it removed", { timeout: 10 * 60_000 }, async (t) => {
+test("engine-memory-goes-cut: a walk stopped at its first removal had judged at most one batch more than it removed", { timeout: 150_000 }, async (t) => {
 	const folders = 2 * GOING_MAX + 500;
 	const { lines, root } = await goingWalk(folders, (o) => o.act?.done === true);
 	const walk = lines.find((o) => o.loop === "slow");
