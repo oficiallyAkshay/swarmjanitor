@@ -136,7 +136,7 @@ export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_M
  * sums and the alert hours are read from there at the start and saved there: after an alert or a day line at once,
  * after an act on the next tick or stop. Without it they live in memory only.
  */
-export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
+export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, onAct = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
 	const began = now();
 	const saved = dir ? readJson(reportFile(dir)) : null;
 	// A saved time after now (the clock was set back) is not kept: the day or the hour would never end.
@@ -260,6 +260,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		// The space whose app nothing showed: the day line gives its share (a record with no maker is not counted).
 		if (record.maker) sum.unknownBytes = (sum.unknownBytes ?? 0) + (record.maker.app === UNKNOWN ? (record.freedBytes ?? 0) : 0);
 		unsaved = true;
+		onAct(record);
 	};
 
 	return {
