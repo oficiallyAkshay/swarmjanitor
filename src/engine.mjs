@@ -182,12 +182,12 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
  * The engine's watch on itself, ticked once a second: reads its resident memory (`rssMb()`, one system call) each
  * tick, logs one self line a minute (`line()` plus the peak since the last hourly check, so a short slow-loop walk
  * shows), with the commit the engine runs when `commit` is given, and calls `onOver` once when memory goes over
- * `selfMaxMb`. `held` keeps the peak across a restart (`load()` gives `{ peakMb, since }` or null, `save()` takes it
+ * `selfMaxMb`. `fresh()` (async, optional) runs before each line. `held` keeps the peak across a restart (`load()` gives `{ peakMb, since }` or null, `save()` takes it
  * at each new peak): a restart cannot hide a peak. `hour()` starts the next window, at the hour line.
  * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,
  * `collect()` (packHeap) runs, so the garbage of a walk never lifts the resident memory.
  */
-export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, helperMb = () => 0, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap }) {
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, helperMb = () => 0, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap, fresh = null }) {
 	let lastAt = -Infinity;
 	let since = now();
 	let peak = 0;
@@ -223,7 +223,10 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 			const t = now();
 			if (t - lastAt < marks.selfEveryMs) return;
 			lastAt = t;
-			log({ self: { ...line(), ...(helper > 0 ? { rssMb: mb, engineMb, helperMb: helper } : {}), peakMb: peak, ...(commit !== undefined && { commit }) } });
+			// `fresh()` takes a new reading first, so the line's CPU is of this moment (the one-second tick never waits for it).
+			const write = () => log({ self: { ...line(), ...(helper > 0 ? { rssMb: mb, engineMb, helperMb: helper } : {}), peakMb: peak, ...(commit !== undefined && { commit }) } });
+			if (fresh) fresh().then(write, write);
+			else write();
 		},
 		hour() {
 			since = now();
@@ -237,6 +240,26 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 export function ownCpuMs() {
 	const { user, system } = process.cpuUsage();
 	return (user + system) / 1000;
+}
+
+/**
+ * The system's own CPU time of the engine, for the self line: `read()` (the probe's `cpuMs`) gives it in ms, the
+ * engine's, the programs it reaped and the probe together, the same reading the hour line takes. `fresh()` takes a new
+ * reading (a failing or empty one keeps the last); `usage()` gives the last in the shape of `process.cpuUsage()`. With
+ * no reading it gives the node process's own time: that alone leaves out every program the engine ran, so the self
+ * line said 0.4 percent while the hour line said 1.4.
+ */
+export function systemCpu(read, { fallback = process.cpuUsage } = {}) {
+	let ms = null;
+	return {
+		async fresh() {
+			try {
+				const v = await read();
+				if (Number.isFinite(v)) ms = v;
+			} catch {}
+		},
+		usage: () => (ms == null ? fallback() : { user: ms * 1000, system: 0 }),
+	};
 }
 
 /** CPU use of the whole Mac, in percent, since the last call: the kernel's tick counters (`os.cpus()`), no program. */
