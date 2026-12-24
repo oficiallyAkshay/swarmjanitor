@@ -31,8 +31,8 @@ const ENGINE = [
 	line("22T11:05:00.000", { cpuSpell: { ...spell("22T11:00:00.000", "22T11:05:00.000"), lengthMs: 300_000, slowed: [], paused: [], handStep: null } }),
 	line("22T12:00:30.000", { cpuSpell: { ...spell("22T12:00:00.000", "22T12:00:30.000"), lengthMs: 30_000, slowed: [], paused: [], handStep: null } }),
 	line("23T00:00:00.000", { disk: { lowestBytes: 41 * GIB } }),
-	act("23T00:00:01.000", { act: "remove", rule: "caches", done: true, freedBytes: 2 * GIB }),
-	act("23T00:00:02.000", { act: "remove", rule: "caches", done: true, freedBytes: GIB }),
+	act("23T00:00:01.000", { act: "remove", rule: "caches", target: "/tmp/one", done: true, freedBytes: 2 * GIB }),
+	act("23T00:00:02.000", { act: "remove", rule: "caches", target: "/tmp/two", done: true, freedBytes: GIB }),
 	act("23T00:00:03.000", { act: "remove", rule: "worktrees", done: true, freedBytes: GIB }),
 	act("23T00:00:04.000", { act: "remove", rule: "worktrees", done: false, refused: "it changed" }),
 	act("23T00:00:05.000", { act: "end", subject: "process", target: "4101 (sample-runner)", rule: "dead-test-runs", done: true, freedMb: 512 }),
@@ -147,10 +147,26 @@ test("after-numbers: a process the log says it ended twice counts once, with its
 		line("23T00:00:00.000", { disk: { lowestBytes: GIB } }),
 		ended("23T00:00:01.000", "4201 (sample-runner)"),
 		ended("23T00:00:02.000", "4201 (sample-runner)"),
-		ended("23T00:00:03.000", "4202 (sample-runner)"),
-		ended("23T00:00:04.000", "4203 (sample-runner)", false),
+		ended("23T00:00:03.000", "4202 (other-runner)"),
+		ended("23T00:00:04.000", "4203 (third-runner)", false),
 	];
 	const n = afterNumbers(lines, WINDOW);
 	assert.equal(n.ended, 2);
 	assert.equal(n.freedMb, 200);
+});
+
+test("after-came-back: a process or folder that comes back within a day takes its amount out of the total", () => {
+	const jobs = [];
+	// One background job ended 5 times an hour apart, each with a new id: only the last one counts.
+	for (let i = 0; i < 5; i++) jobs.push(act(`23T0${i}:00:00.000`, { act: "end", subject: "process", target: `${100 + i} (agent-loop)`, rule: "idle", done: true, freedMb: 100 }));
+	// A folder removed, made again, removed again two hours later: only the second counts.
+	jobs.push(act("23T01:00:00.000", { act: "remove", rule: "caches", target: "/tmp/again", done: true, freedBytes: 4 * GIB }));
+	jobs.push(act("23T03:00:00.000", { act: "remove", rule: "caches", target: "/tmp/again", done: true, freedBytes: 4 * GIB }));
+	// The same folder a day and an hour later is a new removal, so the first still counts.
+	jobs.push(act("21T01:00:00.000", { act: "remove", rule: "caches", target: "/tmp/slow", done: true, freedBytes: GIB }));
+	jobs.push(act("22T02:00:00.000", { act: "remove", rule: "caches", target: "/tmp/slow", done: true, freedBytes: GIB }));
+	const n = afterNumbers([line("20T00:00:00.000", { start: 1 }), ...jobs], WINDOW);
+	assert.equal(n.freedMb, 100);
+	assert.equal(n.freedBytes, 6 * GIB);
+	assert.equal(n.ended, 5);
 });
