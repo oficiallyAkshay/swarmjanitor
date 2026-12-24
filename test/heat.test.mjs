@@ -369,3 +369,19 @@ test("listener-pids: the pids with a listening port or a bound local socket, nev
 	assert.deepEqual([...(await listenerPids({ execImpl }))].sort(), [100, 101, 200]);
 	assert.deepEqual([...(await listenerPids({ execImpl: (b, a, o, cb) => cb(Object.assign(new Error("x"), { code: 2 }), "") }))], []);
 });
+
+test("bulkPicker: over 400 processes, a test run and what runs under it are lowered at sight once, the same as by a picker that remembers nothing", () => {
+	const list = Array.from({ length: 400 }, (_, i) => p(1000 + i, i % 3 ? 1 : 1000, `/usr/libexec/daemon-${i % 9} --arg ${i}`, { startKey: `s${i}` }));
+	list.push(p(2000, 1, "/usr/local/bin/node --test test/a.test.mjs"), p(2001, 2000, "/usr/local/bin/node worker.mjs"), p(2002, 1, "/Applications/Foo.app/Contents/MacOS/Foo"));
+	const shape = (acts) => acts.map((a) => [a.pid, a.act, a.pause]).sort((x, y) => x[0] - y[0]);
+	const kept = bulkPicker({ uid: UID, skip: () => [] });
+	const first = shape(kept(list, { hot: false }));
+	assert.deepEqual(first.map((a) => a[0]), [2000, 2001]);
+	// A later pass, on the same commands, finds the same and acts on nothing twice.
+	assert.deepEqual(kept(list.map((q) => ({ ...q })), { hot: false }), []);
+	// Another picker, whose memory starts empty, gives the same acts for the same list.
+	assert.deepEqual(shape(bulkPicker({ uid: UID, skip: () => [] })(list, { hot: false })), first);
+	// A command that now names a test run is read anew, not taken from what it was.
+	const changed = list.map((q) => (q.pid === 1005 ? { ...q, command: "/usr/local/bin/node --test x.test.mjs" } : q));
+	assert.deepEqual(shape(kept(changed, { hot: false })).map((a) => a[0]), [1005]);
+});

@@ -375,7 +375,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
 			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards }, look, log, onSeen });
 			report.sawFast(seen);
-			const would = Object.fromEntries(Object.entries(rules).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
+			// Only the rules that found something are in the line: the rest are counts of zero.
+			const would = Object.fromEntries(Object.entries(rules).filter(([, r]) => r.candidates > 0).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			relief.observe({ processes });
 			// The listeners are read in the background while CPU is hot, and once at start to undo what an earlier run left on
 			// one: a slow read never holds this pass, and no process is picked as bulk work before the first read ends.
