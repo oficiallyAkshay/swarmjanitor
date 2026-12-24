@@ -394,3 +394,11 @@ test("act: a plain copy that matches a pushed commit is saved; one that does not
 	writeFileSync(join(copy, "a.txt"), "edited\n");
 	assert.equal(await workSaved({ path: copy, repo }), UNMATCHED_COPY);
 });
+
+test("act-check-throws: a fresh check that throws keeps the folder with a plain reason, never the error text", async () => {
+	const kept = mkdtempSync(join(tmpdir(), "act-throws-"));
+	const r = await removeFolder({ path: kept, check: async () => { undefined.split(" "); } }, folderPrint(kept));
+	assert.equal(r.removed, false);
+	assert.match(r.why, /^kept: the check could not finish/);
+	assert.doesNotMatch(r.why, /split|undefined/);
+});
