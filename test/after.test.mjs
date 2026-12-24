@@ -68,6 +68,7 @@ test("after-numbers: every number for the proof window, from the engine log", ()
 		[
 			"Swarm Janitor on sample-mac, from its engine log",
 			"Window: 2026-12-21 00:00 UTC to 2026-12-28 00:00 UTC (7 days)",
+			"Engine log covers: 7 of 7 days",
 			"Memory-hot spells: 2, longest 1 min 30 s",
 			"CPU-hot spells: 2, longest 5 min 0 s",
 			"Lowest free disk: 41.0 GB",
@@ -99,6 +100,8 @@ test("after-unknown: a number the log does not hold prints as unknown, never as 
 
 test("after-partial: a log that starts inside the window is named with its start", () => {
 	const text = formatAfter(afterNumbers(ENGINE.slice(3), WINDOW));
+	assert.match(text, /^Engine log covers: 5\.6 of 7 days$/m);
+	assert.match(formatAfter(afterNumbers([], WINDOW)), /^Engine log covers: 0 of 7 days$/m);
 	assert.match(text, /^Note: the engine log starts 2026-12-22 10:01 UTC, so its numbers cover only that part of the window\.$/m);
 });
 
