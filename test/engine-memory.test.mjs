@@ -39,7 +39,7 @@ const CHILD = new URL("./_lib/engine-child.mjs", import.meta.url).pathname;
  * last ended: a session's end walks only the sessions' folders.
  */
 async function engineRun(dir, root, walks) {
-	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, FOLDER_RULES.join(",")], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none"), ENGINE_CHILD_MARKS: JSON.stringify({ slowEveryMs: 1000 }) }, stdio: ["ignore", "pipe", "inherit"] });
+	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root, FOLDER_RULES.join(",")], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none"), ENGINE_CHILD_MARKS: JSON.stringify({ slowEveryMs: 1000, walkRestMs: 0 }) }, stdio: ["ignore", "pipe", "inherit"] });
 	const lines = [];
 	const exited = new Promise((r) => child.on("exit", (code) => r(code)));
 	// The canary self-test also walks, over its own 2 planted candidates: only the walks of the whole tree count.

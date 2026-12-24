@@ -51,7 +51,7 @@ so merges in a row never cut every walk.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
   session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
   minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
-  back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. Open files are read only for
+  back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. The 15-minute walk and a session end's walk rest 1 s after each 50 ms slice of work (`walkRestMs`); the rest is no part of the pass's time, so the pass keeps its 3.5 s of work while its CPU spreads over minutes. Open files are read only for
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
   no look at its folder, and after that for as long as the folder's own print (one stat) is the same. A pass asks folders and removes
@@ -109,7 +109,8 @@ so merges in a row never cut every walk.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
-  code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
+  code folders are found again, in slices of 50 ms with a rest of 3 s after each, so the search's CPU spreads over
+  about four minutes and no minute carries it all; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
   A start checks a minute after it, or an hour after the last engine's check when that is later.
 - **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory

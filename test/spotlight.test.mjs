@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ENGINE_NODE_FLAGS } from "../src/engine.mjs";
-import { appProgram, codeFolders, excludeList, findApp, HELPER_FLAG, HELPER_OFF, spotlightCheck } from "../src/spotlight.mjs";
+import { appProgram, codeFolders, excludeList, findApp, HELPER_FLAG, HELPER_OFF, SPOTLIGHT_REST_MS, spotlightCheck } from "../src/spotlight.mjs";
 
 const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), "swarmjanitor-spot-")));
 const dirs = (home, ...paths) => paths.map((p) => (mkdirSync(join(home, p), { recursive: true }), join(home, p)));
@@ -115,4 +115,15 @@ test("spotlight-memory: a search of a home folder with 40,000 folders on one lev
 	assert.deepEqual(found, [repo]);
 	t.diagnostic(`the search took ${Math.round(peakMb - beforeMb)} MB of resident memory on top of ${Math.round(beforeMb)} MB`);
 	assert.ok(peakMb - beforeMb <= SEARCH_BUDGET_MB, `the search took ${Math.round(peakMb - beforeMb)} MB of resident memory, over the budget of ${SEARCH_BUDGET_MB} MB`);
+});
+
+test("the hourly search rests between its slices, so its CPU is spread over minutes, and finds the same folders", async () => {
+	const { home, want } = fixture();
+	const rests = [];
+	const plain = await codeFolders(home);
+	const paced = await codeFolders(home, { restMs: 7, sliceMs: 0, pause: async (ms) => void rests.push(ms) });
+	assert.deepEqual(paced, plain);
+	assert.ok(rests.length > 5 && rests.every((ms) => ms === 7), `${rests.length} rests`);
+	assert.deepEqual(await excludeList({ homeDir: home, restMs: 1 }), want);
+	assert.ok(SPOTLIGHT_REST_MS >= 2000, "the check's default rest keeps its duty under 2 percent of one core");
 });

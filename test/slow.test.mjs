@@ -632,3 +632,40 @@ test("slow-part-walk: a walk of some rules only keeps the cached verdicts of eve
 	const whole = await slowPass({ finders: [async () => [item("/w/a", a)], async () => [item("/w/b", b)]], cache, now });
 	assert.deepEqual([whole.cached, whole.checked, b.checks], [2, 0, 1]);
 });
+
+test("slow-paced: a paced walk rests after each slice in place of the event loop's turn, and an unpaced walk never does", async () => {
+	const finder = async () => Array.from({ length: 40 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
+	let rests = 0;
+	// A slice of 0 ms is over at every item: 40 items, 40 slices.
+	const paced = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0, pause: async () => void rests++ });
+	assert.equal(paced.candidates, 40);
+	assert.equal(rests, 40);
+	rests = 0;
+	const free = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0 });
+	assert.equal(free.candidates, 40);
+	assert.equal(rests, 0);
+});
+
+test("slow-paced-cpu: one burst before and after: the longest stretch of CPU between rests falls from the whole walk to one slice", async () => {
+	const finder = async () => Array.from({ length: 4000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
+	const burst = async (rest) => {
+		let from = process.cpuUsage();
+		let longest = 0;
+		const spent = () => {
+			const c = process.cpuUsage(from);
+			return (c.user + c.system) / 1000;
+		};
+		const pause = rest && (async () => {
+			longest = Math.max(longest, spent());
+			await new Promise((r) => setTimeout(r, 1));
+			from = process.cpuUsage();
+		});
+		await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 5, pause });
+		longest = Math.max(longest, spent());
+		return longest;
+	};
+	const before = await burst(false);
+	const after = await burst(true);
+	console.log(`burst before: ${Math.round(before)} ms of CPU in one stretch; after: ${Math.round(after)} ms in the longest stretch between rests`);
+	assert.ok(after < before / 2 || before < 20);
+});

@@ -8,7 +8,7 @@ import { existsSync, opendirSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 
 const DEPTH = 6; // how far below the home folder a checkout is looked for
 // Never walked: no repositories there, or the folder is excluded whole.
@@ -38,12 +38,18 @@ function subfolders(dir) {
 
 // The longest stretch the search runs without giving the event loop back.
 const SLICE_MS = 50;
+// How long the hourly check rests after each slice. The search took 3.5 s of CPU in about 12 s, which was 5.6 percent of
+// one core in its minute; a slice of 50 ms and a rest of 3 s spread it over about four minutes, under 2 percent a minute.
+export const SPOTLIGHT_REST_MS = 3000;
+
+/** A rest that never holds the process: the engine's stop does not wait for the rest of the search. */
+const rest = (ms) => sleep(ms, undefined, { ref: false });
 
 /**
  * The code folders under the home folder: a folder whose subfolders are all git checkouts (a worktree root, a
  * folder of repositories) whole, else each checkout in it. Never the home folder itself.
  */
-export async function codeFolders(home) {
+export async function codeFolders(home, { restMs = 0, sliceMs = SLICE_MS, pause = rest } = {}) {
 	const found = [];
 	// Depth first: the folders still to read are those beside the path being read, never one whole level of the home
 	// folder (30,000 paths on a busy Mac).
@@ -51,8 +57,8 @@ export async function codeFolders(home) {
 	let since = Date.now();
 	while (todo.length) {
 		const [dir, depth] = todo.pop();
-		if (Date.now() - since >= SLICE_MS) {
-			await nextTurn();
+		if (Date.now() - since >= sliceMs) {
+			await (restMs > 0 ? pause(restMs) : nextTurn());
 			since = Date.now();
 		}
 		const names = subfolders(dir);
@@ -80,7 +86,7 @@ export async function excludeList(cfg) {
 	const home = cfg.homeDir;
 	const wanted = cfg.spotlightExclude
 		? cfg.spotlightExclude.map((p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p))
-		: [...(await codeFolders(home)), join(home, ".claude"), join(home, ".npm"), join(home, ".cache")];
+		: [...(await codeFolders(home, { restMs: cfg.restMs })), join(home, ".claude"), join(home, ".npm"), join(home, ".cache")];
 	const real = new Set();
 	for (const p of wanted) {
 		try {
@@ -123,8 +129,8 @@ export function isIndexed(folder) {
  * the app's helper. Where no app or no helper is on, it only names them in the log: it never asks for a password.
  * `run(argv, { timeoutMs, onExit })` starts the app without waiting (guards.mjs). Resolves when the check is done.
  */
-export async function spotlightCheck({ home = homedir(), app = findApp({ home }), indexed = isIndexed, run, log }) {
-	const folders = await excludeList({ homeDir: home });
+export async function spotlightCheck({ home = homedir(), app = findApp({ home }), indexed = isIndexed, run, log, restMs = SPOTLIGHT_REST_MS }) {
+	const folders = await excludeList({ homeDir: home, restMs });
 	const still = [];
 	for (const f of folders) if (await indexed(f)) still.push(f);
 	const line = { guard: "spotlight", folders: folders.length };
