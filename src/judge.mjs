@@ -650,8 +650,8 @@ export function inspect(path, cutoff, uid, flags) {
 	const checkouts = [];
 	const bares = [];
 	const stack = [[path, top, false]];
-	// A file with several names takes its space once.
-	const linked = new Set();
+	// A file with several names takes its space once, and frees it only when every name is inside the entry.
+	const linked = new Map();
 	let bytes = 0;
 	while (stack.length) {
 		const [at, st, inGit] = stack.pop();
@@ -663,8 +663,13 @@ export function inspect(path, cutoff, uid, flags) {
 		if (st.dev !== top.dev) return { keep: "holds another volume" };
 		// An installer's root-owned file: neither read nor removed.
 		if (process.getuid && st.uid !== uid) return { keep: OTHER_USERS_FILE };
-		if (st.nlink < 2 || st.isDirectory() || !linked.has(st.ino)) bytes += st.blocks === undefined ? st.size : st.blocks * 512;
-		if (st.nlink > 1) linked.add(st.ino);
+		const size = st.blocks === undefined ? st.size : st.blocks * 512;
+		if (st.nlink < 2 || st.isDirectory()) bytes += size;
+		else {
+			const l = linked.get(st.ino) ?? { size, names: 0, nlink: st.nlink };
+			l.names += 1;
+			linked.set(st.ino, l);
+		}
 		if (!st.isDirectory()) continue;
 		const names = readdirSync(at);
 		const lower = new Set(names.map((n) => n.toLowerCase()));
@@ -676,6 +681,7 @@ export function inspect(path, cutoff, uid, flags) {
 			stack.push([child, lstatSync(child), inGit || isGit]);
 		}
 	}
+	for (const l of linked.values()) if (l.names >= l.nlink) bytes += l.size;
 	// One look at the whole tree, only for an entry that may go: a flag that forbids rm keeps it.
 	if (flags !== false && (flags?.get(path) ?? systemProtected(path))) return { keep: SYSTEM_PROTECTS };
 	return { isDir: top.isDirectory(), checkouts, bares, bytes };
