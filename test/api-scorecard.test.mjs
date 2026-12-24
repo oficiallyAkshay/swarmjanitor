@@ -21,14 +21,14 @@ function planted() {
 	const dir = mkdtempSync(join(tmpdir(), "scorecard-"));
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
-		{ at: iso(NOW - 2 * HOUR), act: { act: "remove", rule: "worktrees", done: true, freedBytes: 3e9 } },
-		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, freedMb: 500 } },
+		{ at: iso(NOW - 2 * HOUR), act: { act: "remove", rule: "worktrees", target: "/w/one", done: true, freedBytes: 3e9 } },
+		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", subject: "process", target: "13 server-c", done: true, freedMb: 500 } },
 		{ at: iso(NOW - 2 * HOUR), act: { act: "pause", rule: "bulk-work", done: true } },
 		{ at: iso(NOW - 3 * HOUR), self: { rssMb: 40, peakMb: 55, cpuPct: 0.5 } },
 		{ at: iso(NOW - 3 * HOUR + 60_000), self: { rssMb: 44, peakMb: 60, cpuPct: 1.5 } },
 		{ at: iso(NOW - 2 * HOUR), memorySpell: { start: iso(NOW - 2 * HOUR - 300_000), end: iso(NOW - 2 * HOUR) } },
 		{ at: iso(NOW - 10 * HOUR), cpuSpell: { start: iso(NOW - 10 * HOUR - 120_000), end: iso(NOW - 10 * HOUR) } },
-		{ at: iso(NOW - 3 * 24 * HOUR), act: { act: "remove", rule: "temp", done: true, freedBytes: 1e9 } },
+		{ at: iso(NOW - 3 * 24 * HOUR), act: { act: "remove", rule: "temp", target: "/t/two", done: true, freedBytes: 1e9 } },
 	];
 	writeFileSync(join(dir, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
 	return dir;
@@ -85,8 +85,8 @@ test("scorecard: CPU freed sums the ended processes' CPU once the engine records
 	assert.equal(read(dir).body.windows[0].numbers.cpuFreed, null);
 	const lines = [
 		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
-		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, freedMb: 500, freedCpuPct: 12.5 } },
-		{ at: iso(NOW - 1 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, freedMb: 100, freedCpuPct: 2 } },
+		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, subject: "process", target: "11 server-a", freedMb: 500, freedCpuPct: 12.5 } },
+		{ at: iso(NOW - 1 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, subject: "process", target: "12 server-b", freedMb: 100, freedCpuPct: 2 } },
 	];
 	const withCpu = mkdtempSync(join(tmpdir(), "scorecard-cpu-"));
 	writeFileSync(join(withCpu, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
