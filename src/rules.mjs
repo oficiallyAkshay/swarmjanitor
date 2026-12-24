@@ -312,7 +312,7 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 	}
 	const uid = ctx.uid ?? process.getuid?.();
 	out["no-rule-process"] = await decide("no-rule-process", processes.filter((p) => !found.has(p.pid) && p.uid === uid));
-	memo.sweep(processes);
+	memo.sweep();
 	return out;
 }
 
@@ -326,19 +326,21 @@ const memos = new WeakMap();
 function verdictMemo(view, seen) {
 	let m = view && typeof view === "object" ? memos.get(view) : null;
 	if (!m) {
-		m = new Map();
+		m = { kept: new Map(), pass: 0 };
 		if (view && typeof view === "object") memos.set(view, m);
 	}
+	const pass = ++m.pass;
 	return {
 		get: (key, sig) => {
-			const hit = m.get(key);
-			return hit && hit.sig === sig && hit.protectedList === seen.protected ? hit.v : null;
+			const hit = m.kept.get(key);
+			if (!hit || hit.sig !== sig || hit.protectedList !== seen.protected) return null;
+			hit.pass = pass;
+			return hit.v;
 		},
-		set: (key, sig, v) => m.set(key, { sig, v, protectedList: seen.protected }),
-		// What is no longer in the list is let go, so the memo holds one pass's processes at most.
-		sweep: (processes) => {
-			const live = new Set(processes.map((p) => `${p.pid}@${p.startKey ?? p.started}`));
-			for (const k of m.keys()) if (!live.has(k)) m.delete(k);
+		set: (key, sig, v) => m.kept.set(key, { sig, v, protectedList: seen.protected, pass }),
+		// What this pass did not ask for is no longer in the list, and is let go: the memo holds one pass's processes at most.
+		sweep: () => {
+			for (const [k, e] of m.kept) if (e.pass !== pass) m.kept.delete(k);
 		},
 	};
 }

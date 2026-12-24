@@ -84,17 +84,39 @@ export function sightKind(command) {
 	return null;
 }
 
+/**
+ * What the commands say, kept from pass to pass: both answers are a function of the command line alone (and the protected
+ * list), and most of the 400 commands of a pass were in the pass before. Dropped whole at 4000 commands, so it never grows.
+ */
+function sightMemo(protectedList) {
+	const kinds = new Map();
+	const bys = new Map();
+	const put = (m, k, f) => {
+		let v = m.get(k);
+		if (v === undefined) {
+			if (m.size > 4000) m.clear();
+			m.set(k, (v = f()));
+		}
+		return v;
+	};
+	return {
+		list: protectedList,
+		kind: (command) => (typeof command === "string" ? put(kinds, command, () => sightKind(command)) : null),
+		by: (p) => (typeof p?.command === "string" ? put(bys, p.command, () => protectedBy(p, [], protectedList)) : null),
+	};
+}
+
 /** Why process `p` is lowered at sight, or null: it is a test run or headless browser, or runs under one. */
-function atSight(p, byPid, protectedList) {
+function atSight(p, byPid, protectedList, memo) {
 	// A session's own command line can hold a prompt that names a test run: a session itself is never lowered.
-	const by = protectedBy(p, [], protectedList);
+	const by = memo.by(p);
 	if (by && by !== "apps") return null;
-	const own = sightKind(p.command);
+	const own = memo.kind(p.command);
 	if (own) return own;
 	const seen = new Set([p.pid]);
 	for (let cur = byPid.get(p.ppid); cur && cur.pid > 1 && !seen.has(cur.pid); cur = byPid.get(cur.ppid)) {
 		seen.add(cur.pid);
-		const kind = sightKind(cur.command);
+		const kind = memo.kind(cur.command);
 		if (!kind) continue;
 		// The owner's app or session started from a test run stays his; a headless browser's helpers are the browser's.
 		if (by && kind !== "a headless browser") return null;
@@ -118,8 +140,10 @@ export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = ()
 	const paused = new Set();
 	// Lowered at sight: kept across cool (it stays slowed until it exits), pruned to the live list.
 	const lowered = new Set();
+	let memo = null;
 	return (processes, { since = null, hot = false } = {}) => {
 		if (!Array.isArray(processes)) return [];
+		if (!memo || memo.list !== protectedList) memo = sightMemo(protectedList);
 		const t = now();
 		const before = last;
 		const window = lastAt === null ? 0 : t - lastAt;
@@ -133,7 +157,7 @@ export function bulkPicker({ now = Date.now, uid = process.getuid?.(), skip = ()
 		for (const p of processes) {
 			const k = keyOf(p);
 			if (!mine(p) || lowered.has(k) || slowed.has(k) || paused.has(k)) continue;
-			const why = atSight(p, byPid, protectedList);
+			const why = atSight(p, byPid, protectedList, memo);
 			if (!why) continue;
 			lowered.add(k);
 			acts.push({ ...p, act: "slow", waste: true, stays: true, pause: `${why}: slowed at sight, hot or cool, until it exits` });
