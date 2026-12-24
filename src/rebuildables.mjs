@@ -35,7 +35,7 @@ export function fromLook(it) {
 export const listed = (mark) => String(mark ?? "").split(":").map((s) => s.trim()).filter(Boolean);
 
 /** Why a listed folder is refused, or null: it must be an absolute, existing, real directory. */
-export function refuseListed(dir) {
+function refuseListed(dir) {
 	if (!isAbsolute(dir)) return "not an absolute path";
 	let st;
 	try {
@@ -62,8 +62,8 @@ export function notPlainFolder(it) {
 /** The real folder of each listed folder that passes `refuseListed`. */
 export const realListed = (dirs) => dirs.filter((d) => refuseListed(d) === null).map((d) => realpathSync(d));
 
-export const bootOf = (ctx) => ctx.bootMs ?? Date.now() - uptime() * 1000;
-export const execOf = (ctx) => ctx.execImpl ?? execFileP;
+const bootOf = (ctx) => ctx.bootMs ?? Date.now() - uptime() * 1000;
+const execOf = (ctx) => ctx.execImpl ?? execFileP;
 
 // ── the repositories to visit ───────────────────────────────────────────────
 
@@ -155,7 +155,7 @@ export async function visited(ctx = {}) {
 }
 
 /** True when the app lists `wt` (any spelling of it) in its worktree registry. */
-export const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
+const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
 
 /**
  * The `node_modules` and Swift `.build` folders of the linked worktrees (never a repository's main checkout) of the

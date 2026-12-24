@@ -19,7 +19,7 @@ export const settingsFile = (dir) => join(dir, "settings.json");
 const isBoard = (b) => b !== null && typeof b === "object" && [b.db, b.worktrees].every((p) => typeof p === "string" && isAbsolute(p));
 
 /** The settings in `parsed`, with each refused part and why. */
-export function readBoards(parsed) {
+function readBoards(parsed) {
 	const refused = [];
 	const list = parsed?.boards;
 	if (list === undefined) return { boards: [], refused };
@@ -35,7 +35,7 @@ export function readBoards(parsed) {
 const isCommand = (c) => Array.isArray(c) && c.length > 0 && c.every((a) => typeof a === "string") && isAbsolute(c[0]);
 
 /** The owner commands in `parsed`, with each refused one and why. */
-export function readOwnerCommands(parsed) {
+function readOwnerCommands(parsed) {
 	const list = parsed?.ownerCommands;
 	if (list === undefined) return { ownerCommands: [], refused: [] };
 	if (!Array.isArray(list)) return { ownerCommands: [], refused: ["ownerCommands: not a list"] };
