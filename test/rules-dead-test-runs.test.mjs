@@ -192,11 +192,11 @@ test("dead-test-runs: the real environment read finds this test's own child and 
 	const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { env: { PATH: "/usr/bin:/bin", CLAUDE_PID: "424242", CLAUDE_CODE_SESSION_ID: "swarmjanitor-own-test" }, stdio: "ignore" });
 	try {
 		await new Promise((r) => setTimeout(r, 300));
-		const owners = readOwners(readProcesses());
+		const owners = await readOwners(readProcesses());
 		if (process.platform === "darwin") assert.deepEqual(owners.get(child.pid), { pid: 424242, session: "swarmjanitor-own-test" });
 		else assert.ok(owners === null || owners instanceof Map);
 	} finally {
 		child.kill("SIGKILL");
 	}
-	assert.equal(readOwners([], () => { throw new Error("no ps"); }), null, "an unreadable environment is null, so nothing is ended");
+	assert.equal(await readOwners([], () => { throw new Error("no ps"); }), null, "an unreadable environment is null, so nothing is ended");
 });
