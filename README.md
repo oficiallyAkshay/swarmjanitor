@@ -91,7 +91,8 @@ so merges in a row never cut every walk.
 - **Self line, every minute:** its own resident memory, heap, the memory outside the heap that node knows of
   (`externalMb`, and the buffers among it, `arrayBuffersMb`) and CPU over that minute (`cpuPct`), its CPU average
   since the engine started (`avgPct`, CPU time over uptime) and over the last hour (`hourPct`), each a percent of one
-  core, and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
+  core, read from the system's own CPU time of the engine, the programs it ran and its probe (the hour line's reading;
+  with no probe, the node process's alone), and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
   hide a peak.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
@@ -106,7 +107,7 @@ so merges in a row never cut every walk.
   at most once a minute during a walk. So a walk of 92,000 folders stays under the mark. A stop ends a running walk at
   once, and a batch of removals at its next folder. A folder is removed by `rm -rf`, a program of its own, so its memory
   never stays in the engine (node's own delete of 30,000 files left 19 to 55 MB resident outside the heap).
-- **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
+- **Guards, beside the loops:** one `top` reading a minute (it costs about 0.8 s of system CPU, so every 5 minutes while fseventsd is under 50 MB) gives fseventsd's memory; past 200 MB it is restarted
   through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
   (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
   password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
@@ -214,6 +215,12 @@ that the finished item is removed or ended and the one to keep stays; a rule wit
 parent folders, each at least two levels below your home folder:
 `{ "listed-run-folders": { "marks": { "roots": "/Users/you/tool/runs:/Users/you/other/runs", "idleDays": 14 } } }`.
 Each folder right inside a root is judged like a temp entry: old, unused, named by no process, no unpushed git work.
+
+`finished-board-runs` sorts the folders an agent board keeps for its runs into finished and live, by the board's own
+records (the `boards` setting). A run that is done, failed or cancelled lets its folder go once nothing uses it and no
+git work in it is saved only there; a running or waiting run keeps its folder, and so does a folder no run names. It
+looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
+it finds nothing.
 
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
@@ -386,3 +393,15 @@ npm test                          # Node tests (test/*.test.mjs); the engine tes
 ```
 
 CI runs both on macOS, Swift first.
+
+## The API for the dashboard
+
+The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
+1.1.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+open it; there is no network port. Reads only (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
+`/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
+or by maker) and `/v1/totals` (the help so far today). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
+answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,
+`history.jsonl`): a read starts no walk. The files stay as they are for their readers. `swarmjanitor api-standin [<socket>]` serves the
+examples with no engine. `test/_lib/openapi.mjs` holds the contract tests, which run against any engine on a socket: a field added to an
+answer passes them, a field removed or renamed fails them.

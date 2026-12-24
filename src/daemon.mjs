@@ -76,7 +76,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
@@ -99,6 +99,7 @@ import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
+import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
@@ -122,7 +123,7 @@ const rulesPrint = (view) => [...(view?.rules?.values() ?? [])].filter((a) => a.
 const bootMinute = () => Math.round((Date.now() - uptime() * 1000) / 600_000);
 
 /** How long a walk uses the backstop roots last found before they are looked for again. */
-export const ROOTS_EVERY_MS = 60 * 60_000;
+const ROOTS_EVERY_MS = 60 * 60_000;
 
 /**
  * The backstop roots for a walk, without waiting for `find()`: finding the code folders walks the home folder and
@@ -253,7 +254,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
 }
 
 /** The commit of the checkout at `root` the engine runs, or null when it is no git checkout (a package install). */
-export function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
+function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 	try {
 		return execFileSync("git", ["--no-optional-locks", "-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
 	} catch {
@@ -271,7 +272,9 @@ const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many:
  */
 export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
+	let lastSelf = null;
 	const log = (o) => {
+		if (o.self) lastSelf = o.self;
 		write(o);
 		metrics.see(o);
 	};
@@ -591,7 +594,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs);
 		// the walk's process list tells a finder which processes to ask (src/rules/uv-cache-entries.mjs).
 		const realFinders = async () =>
-			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
+			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
@@ -701,6 +704,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
+	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
+	const startedAt = new Date().toISOString();
+	const api = createApi({ dir, state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));
 	updateJob({ home: dirname(dir), dir })
@@ -711,7 +718,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
 	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeFileSync(peakFile, `${JSON.stringify(o)}\n`) };
-	const self = selfWatch({ marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
+	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
+	await sysCpu.fresh();
+	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
 	const helperTimer = setInterval(() => probe?.cpuMs(), 10_000);
 	helperTimer.unref();
@@ -791,6 +801,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));
 	canary.stop();
+	await api.close();
 	await settle("metrics", metrics.flush().then(() => {}));
 	clearTimeout(late);
 	memSpells.stop();

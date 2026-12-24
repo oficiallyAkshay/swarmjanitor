@@ -70,7 +70,7 @@ export async function ensureErrorTicketsJob({ home, root, config, nodePath = pro
 }
 
 /** The last pass in the loop's log: `{ at, ok }` (at in ms), or null when there is none. */
-export function lastPass(file) {
+function lastPass(file) {
 	let text;
 	try {
 		text = readFileSync(file, "utf8");
