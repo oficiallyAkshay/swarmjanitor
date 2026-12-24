@@ -46,7 +46,7 @@ test("history-stats: the window holds only its days; each rule's passes, most at
 	assert.deepEqual(s.rules["idle-runs"], { passes: 1, mostCandidates: 2, goes: 2, lastGoes: lines[2].at });
 	const text = formatStats(s);
 	assert.match(text, /the last 7 days: 2 slow loop passes, 1 fast loop passes/);
-	assert.match(text, /^dead-copies: 1 would go, candidates in 2 passes \(at most 4 at once\), last at /m);
+	assert.match(text, /^dead-copies: candidates found in 2 passes \(at most 4 at once\); folders that would go, a separate total: 1, last at /m);
 	assert.equal(formatStats(historyStats([], { now: NOW })), "Swarm Janitor, the last 7 days: 0 slow loop passes, 0 fast loop passes with something to act on.\nNo history yet.\n");
 });
 
@@ -57,7 +57,7 @@ test("history-stats-command: swarmjanitor stats prints the last days from the se
 	const r = spawnSync(process.execPath, [bin, "stats", "--days", "3"], { encoding: "utf8", timeout: 30_000 });
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /the last 3 days: 1 slow loop passes/);
-	assert.match(r.stdout, /^dead-copies: 2 would go/m);
+	assert.match(r.stdout, /^dead-copies: candidates found in 1 passes \(at most 2 at once\); folders that would go, a separate total: 2/m);
 	const bad = spawnSync(process.execPath, [bin, "stats", "--days", "none"], { encoding: "utf8", timeout: 30_000 });
 	assert.equal(bad.status, 64);
 	assert.match(bad.stderr, /--days needs a number of days/);

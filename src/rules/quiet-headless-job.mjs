@@ -4,7 +4,8 @@
  * keeps its job however quiet it is; with no board set, no job is known to be free of one, so every job is kept.
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { boardOwner } from "../owners/board.mjs";
 import { claudeScratchName } from "../owners/transcripts.mjs";
@@ -16,12 +17,7 @@ const mtime = (p) => statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 /** The headless sessions in `dir` by their process id: `{ id, cwd }`. A file that cannot be read is skipped. */
 export function headlessJobs(dir) {
 	const out = new Map();
-	let names = [];
-	try {
-		names = readdirSync(dir).filter((n) => n.endsWith(".json"));
-	} catch {
-		return out;
-	}
+	const names = listDir(dir).filter((n) => n.endsWith(".json"));
 	for (const name of names) {
 		try {
 			const r = JSON.parse(readFileSync(join(dir, name), "utf8"));

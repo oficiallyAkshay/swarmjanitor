@@ -6,7 +6,8 @@
 
 import { execFile } from "node:child_process";
 import { uptime } from "node:os";
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { listDir } from "./walk.mjs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { under } from "./probes.mjs";
@@ -52,7 +53,7 @@ export function listEntries({ root, rootRe, own, prefixes = [], unlisted, folder
 		realRoot = realpathSync(root);
 		if (!rootRe.test(realRoot)) return [];
 		if (own && lstatSync(realRoot).uid !== uid) return [];
-		names = readdirSync(realRoot);
+		names = listDir(realRoot);
 	} catch {
 		return [];
 	}

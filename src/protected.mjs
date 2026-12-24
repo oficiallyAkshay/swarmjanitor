@@ -29,7 +29,7 @@ import { pidMap } from "./proc.mjs";
 const BROWSERS = ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware", "Microsoft Edge", "Arc", "Vivaldi", "Firefox", "zen"];
 
 /** The folders no rule reaches, each with its name; the more exact first. */
-export function neverReachedRoots({ home = homedir(), env = process.env } = {}) {
+function neverReachedRoots({ home = homedir(), env = process.env } = {}) {
 	const lib = join(home, "Library");
 	const claude = [...new Set([join(home, ".claude"), env.CLAUDE_CONFIG_DIR].filter(Boolean))];
 	return [

@@ -8,7 +8,8 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { listDir } from "./walk.mjs";
 import { homedir, uptime } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -35,7 +36,7 @@ export function fromLook(it) {
 export const listed = (mark) => String(mark ?? "").split(":").map((s) => s.trim()).filter(Boolean);
 
 /** Why a listed folder is refused, or null: it must be an absolute, existing, real directory. */
-export function refuseListed(dir) {
+function refuseListed(dir) {
 	if (!isAbsolute(dir)) return "not an absolute path";
 	let st;
 	try {
@@ -62,8 +63,8 @@ export function notPlainFolder(it) {
 /** The real folder of each listed folder that passes `refuseListed`. */
 export const realListed = (dirs) => dirs.filter((d) => refuseListed(d) === null).map((d) => realpathSync(d));
 
-export const bootOf = (ctx) => ctx.bootMs ?? Date.now() - uptime() * 1000;
-export const execOf = (ctx) => ctx.execImpl ?? execFileP;
+const bootOf = (ctx) => ctx.bootMs ?? Date.now() - uptime() * 1000;
+const execOf = (ctx) => ctx.execImpl ?? execFileP;
 
 // ── the repositories to visit ───────────────────────────────────────────────
 
@@ -82,13 +83,7 @@ async function resolveRepo(baseRepo, { home, execImpl, gitMemo }) {
 function findCodeRepos(roots) {
 	const found = [];
 	const walk = (dir, depth) => {
-		let ents;
-		try {
-			ents = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const ent of ents) {
+		for (const ent of listDir(dir, { types: true })) {
 			if (!ent.isDirectory() || ent.name.startsWith(".") || ent.name === "node_modules") continue;
 			const p = join(dir, ent.name);
 			let dotGit = null;
@@ -155,7 +150,7 @@ export async function visited(ctx = {}) {
 }
 
 /** True when the app lists `wt` (any spelling of it) in its worktree registry. */
-export const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
+const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
 
 /**
  * The `node_modules` and Swift `.build` folders of the linked worktrees (never a repository's main checkout) of the

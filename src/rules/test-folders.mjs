@@ -3,7 +3,7 @@
  * and no file is open inside. Nothing is listed by default, so nothing is read. A link is never followed.
  */
 
-import { readdirSync } from "node:fs";
+import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { isAlive } from "../proc.mjs";
@@ -22,7 +22,7 @@ export default {
 		const alive = ctx.alive ?? isAlive;
 		const out = [];
 		for (const dir of realListed(listed(testDirs))) {
-			for (const ent of readdirSync(dir, { withFileTypes: true })) {
+			for (const ent of listDir(dir, { types: true })) {
 				const m = /^(\d+)-./.exec(ent.name);
 				if (m) out.push({ path: join(dir, ent.name), testPid: Number(m[1]), alive });
 			}

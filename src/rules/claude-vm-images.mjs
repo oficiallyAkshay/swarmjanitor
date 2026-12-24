@@ -3,7 +3,8 @@
  * app downloads it again, so it goes once no process is inside it, has a file open in it or names it.
  */
 
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { platform } from "../platform/index.mjs";
 import { ruleFacts } from "../facts.mjs";
@@ -13,13 +14,9 @@ const VM_BUNDLE = "claudevm.bundle";
 
 /** The `vm_bundles` folder of each Claude desktop app data folder under `dir`, or [] when it cannot be read. */
 export function vmBundleRoots(dir = platform.appSupportDir) {
-	try {
-		return readdirSync(dir)
-			.filter((n) => CLAUDE_APP_DIR_RE.test(n))
-			.map((n) => join(dir, n, "vm_bundles"));
-	} catch {
-		return [];
-	}
+	return listDir(dir)
+		.filter((n) => CLAUDE_APP_DIR_RE.test(n))
+		.map((n) => join(dir, n, "vm_bundles"));
 }
 
 // A link is never removed, whatever it points at.
