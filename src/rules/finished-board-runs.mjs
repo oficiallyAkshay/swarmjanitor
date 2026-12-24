@@ -37,7 +37,7 @@ const names = (dir) => {
 };
 
 /** The run folders under each board's worktrees folder, each named by a run or not: `{ path, run }`. */
-export function boardFolders(boards, ask) {
+function boardFolders(boards, ask) {
 	const found = [];
 	for (const { worktrees } of boards) {
 		let root;
