@@ -31,12 +31,12 @@ const ENGINE = [
 	line("22T11:05:00.000", { cpuSpell: { ...spell("22T11:00:00.000", "22T11:05:00.000"), lengthMs: 300_000, slowed: [], paused: [], handStep: null } }),
 	line("22T12:00:30.000", { cpuSpell: { ...spell("22T12:00:00.000", "22T12:00:30.000"), lengthMs: 30_000, slowed: [], paused: [], handStep: null } }),
 	line("23T00:00:00.000", { disk: { lowestBytes: 41 * GIB } }),
-	act("23T00:00:01.000", { act: "remove", rule: "caches", done: true, freedBytes: 2 * GIB }),
-	act("23T00:00:02.000", { act: "remove", rule: "caches", done: true, freedBytes: GIB }),
+	act("23T00:00:01.000", { act: "remove", rule: "caches", target: "/tmp/one", done: true, freedBytes: 2 * GIB }),
+	act("23T00:00:02.000", { act: "remove", rule: "caches", target: "/tmp/two", done: true, freedBytes: GIB }),
 	act("23T00:00:03.000", { act: "remove", rule: "worktrees", done: true, freedBytes: GIB }),
 	act("23T00:00:04.000", { act: "remove", rule: "worktrees", done: false, refused: "it changed" }),
-	act("23T00:00:05.000", { act: "end", subject: "process", rule: "dead-test-runs", done: true, freedMb: 512 }),
-	act("23T00:00:06.000", { act: "end", subject: "process", rule: "dead-test-runs", done: true, freedMb: 512 }),
+	act("23T00:00:05.000", { act: "end", subject: "process", target: "11 (node)", rule: "dead-test-runs", done: true, freedMb: 512 }),
+	act("23T00:00:06.000", { act: "end", subject: "process", target: "12 (python)", rule: "dead-test-runs", done: true, freedMb: 512 }),
 	act("23T00:00:07.000", { act: "pause", subject: "process", rule: "bulk-work", done: true }),
 	act("23T00:00:08.000", { act: "slow", subject: "process", rule: "bulk-work", done: true }),
 	line("24T00:00:00.000", { alert: { state: "free disk stays low", holders: [] } }),
@@ -139,4 +139,20 @@ test("after-cli: `swarmjanitor report --since` prints this Mac's numbers, then t
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("after-came-back: a process or folder that comes back within a day takes its amount out of the total", () => {
+	const jobs = [];
+	// One background job ended 5 times an hour apart, each with a new id: only the last one counts.
+	for (let i = 0; i < 5; i++) jobs.push(act(`23T0${i}:00:00.000`, { act: "end", subject: "process", target: `${100 + i} (agent-loop)`, rule: "idle", done: true, freedMb: 100 }));
+	// A folder removed, made again, removed again two hours later: only the second counts.
+	jobs.push(act("23T01:00:00.000", { act: "remove", rule: "caches", target: "/tmp/again", done: true, freedBytes: 4 * GIB }));
+	jobs.push(act("23T03:00:00.000", { act: "remove", rule: "caches", target: "/tmp/again", done: true, freedBytes: 4 * GIB }));
+	// The same folder a day and an hour later is a new removal, so the first still counts.
+	jobs.push(act("21T01:00:00.000", { act: "remove", rule: "caches", target: "/tmp/slow", done: true, freedBytes: GIB }));
+	jobs.push(act("22T02:00:00.000", { act: "remove", rule: "caches", target: "/tmp/slow", done: true, freedBytes: GIB }));
+	const n = afterNumbers([line("20T00:00:00.000", { start: 1 }), ...jobs], WINDOW);
+	assert.equal(n.freedMb, 100);
+	assert.equal(n.freedBytes, 6 * GIB);
+	assert.equal(n.ended, 5);
 });
