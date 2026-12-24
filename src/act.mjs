@@ -187,10 +187,25 @@ const cpuOf = (proc) => (Number.isFinite(proc?.cpu) ? proc.cpu : null);
  * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder), or `{ act, proc }` for a process:
  * `end` (endProcess), or `pause`, `slow`, `lower` or `resume` (holdProcess), with its `rule` and `why`. Gives the record.
  */
-export async function logAct(entry, { report, size = platform.duBytes, ...opts }) {
+export async function logAct(entry, { report, size = platform.duBytes, freeBytes = () => platform.diskSpace().freeBytes, settleMs = 1000, ...opts }) {
 	const { act, rule, why } = entry;
 	let record;
-	if (act === "remove") record = folderRecord(entry, await removeFolder(entry.item, entry.judged, { ...opts, size }));
+	if (act === "remove") {
+		// A folder of cloned files lists each clone in full, while the disk gets back only the blocks nothing else shares:
+		// its figure is the rise in free disk, never more than the listed size.
+		const cloned = isCloneFolder(entry.item.path);
+		const before = cloned ? readFree(freeBytes) : null;
+		const r = await removeFolder(entry.item, entry.judged, { ...opts, size });
+		if (cloned && r.removed && before !== null && Number.isFinite(r.bytes)) {
+			if (settleMs > 0) await new Promise((res) => setTimeout(res, settleMs));
+			const after = readFree(freeBytes);
+			if (after !== null) {
+				r.listedBytes = r.bytes;
+				r.bytes = Math.max(0, Math.min(r.bytes, after - before));
+			}
+		}
+		record = folderRecord(entry, r);
+	}
 	else if (act === "end") {
 		const { proc } = entry;
 		const r = await endProcess(proc, opts);
@@ -204,8 +219,19 @@ export async function logAct(entry, { report, size = platform.duBytes, ...opts }
 	return record;
 }
 
+/** Chrome's code-signing copies (and anything else named like them) are cloned files: they share blocks with their original. */
+export const isCloneFolder = (path) => String(path).split("/").some((n) => n.endsWith(".code_sign_clone"));
+const readFree = (freeBytes) => {
+	try {
+		const n = freeBytes();
+		return Number.isFinite(n) ? n : null;
+	} catch {
+		return null;
+	}
+};
+
 /** The act line of the removal `entry` (logAct's), from removeFolder's result `r`. */
-const folderRecord = ({ act, item, rule, why }, r) => ({ act, subject: "folder", target: item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null } : { refused: r.why }) });
+const folderRecord = ({ act, item, rule, why }, r) => ({ act, subject: "folder", target: item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : { refused: r.why }) });
 
 /** What relief reads from each act's record (src/relief.mjs). */
 const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed", lower: "lowered", resume: "resumed" };
