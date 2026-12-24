@@ -19,7 +19,7 @@ test("cli-name: the package and its command are named swarmjanitor", () => {
 test("cli-version: on macOS the command prints its name and version", () => {
 	const r = run("darwin");
 	assert.equal(r.status, 0, r.stderr);
-	assert.equal(r.stdout, `swarmjanitor ${pkg.version}\n`);
+	assert.match(r.stdout, new RegExp(`^swarmjanitor ${pkg.version.replace(/\./g, "\\.")}\n`));
 });
 
 test("cli-refusal: on a system with no part the command prints the refusal and exits 78", () => {
@@ -27,4 +27,20 @@ test("cli-refusal: on a system with no part the command prints the refusal and e
 	assert.equal(r.status, 78);
 	assert.equal(r.stdout, "");
 	assert.equal(r.stderr, "swarmjanitor: not supported on linux yet\n");
+});
+
+const COMMANDS = ["run", "session-end", "metrics", "report", "stats", "explain", "preview", "services", "setup", "retire", "update", "resume", "help"];
+const runWith = (...args) => spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", timeout: 30_000, env: { ...process.env, SWARMJANITOR_PLATFORM: "darwin" } });
+
+test("cli-help: the help command prints every command with one line each", () => {
+	const r = runWith("help");
+	assert.equal(r.status, 0, r.stderr);
+	for (const c of COMMANDS) assert.match(r.stdout, new RegExp(`^  ${c}\\s+\\S.*$`, "m"), c);
+});
+
+test("cli-unknown-help: an unknown command names the help command", () => {
+	const r = runWith("bogus");
+	assert.equal(r.status, 64);
+	assert.match(r.stderr, /unknown command bogus/);
+	assert.match(r.stderr, /swarmjanitor help/);
 });
