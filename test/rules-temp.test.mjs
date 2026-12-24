@@ -274,7 +274,7 @@ test("an unlisted link or pipe stays", { skip: process.platform === "win32" }, a
 test("an unlisted entry that is open, named by a process or holds a running process's folder stays", async () => {
 	const { root, at } = scene(["open", "named", "live", "gone"]);
 	mkdirSync(join(at("live"), "4242-x"));
-	const look = { openPaths: [join(at("open"), "f")], procs: [{ startMs: 0, args: `node server.js --data=${at("named")}/f` }] };
+	const look = { openPaths: [join(at("open"), "f")], procs: [{ started: 0, command: `node server.js --data=${at("named")}/f` }] };
 	const r = await unlisted(root, { ctx: { alive: (pid) => pid === 4242 }, look });
 	assert.deepEqual(r.goes, ["gone"]);
 	assert.deepEqual(r.kept, { "a process has it open or works inside": 1, "a live process names it": 1, "holds the folder of a running process": 1 });

@@ -23,7 +23,6 @@ export const systemName = "macOS";
 // Absolute, because scheduled jobs run with a PATH that has no /usr/sbin: by
 // bare name the lookup failed there and every pass read "could not verify".
 export const LSOF_BIN = "/usr/sbin/lsof";
-export const PS_BIN = "/bin/ps";
 export const TOP_BIN = "/usr/bin/top";
 const DU_BIN = "/usr/bin/du";
 const RM_BIN = "/bin/rm";
@@ -238,32 +237,6 @@ export async function fileHolders(file, { execImpl = execFileP, pids = null } = 
 		stdout = e?.stdout;
 	}
 	return parseLockHolders(stdout);
-}
-
-/** ps `etime` (`[[dd-]hh:]mm:ss`) in ms, or NaN. */
-function etimeMs(s) {
-	const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s);
-	if (!m) return Number.NaN;
-	const [, d = 0, h = 0, min, sec] = m;
-	return (((Number(d) * 24 + Number(h)) * 60 + Number(min)) * 60 + Number(sec)) * 1000;
-}
-
-/** Every process's start time and command line, or null when ps failed or gave an unreadable line. */
-export async function processList({ execImpl = execFileP, now = Date.now() } = {}) {
-	try {
-		const { stdout } = await execImpl(PS_BIN, ["-axww", "-o", "etime=", "-o", "args="], { maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
-		const procs = [];
-		for (const line of String(stdout).split("\n")) {
-			const m = /^\s*(\S+)\s+(.*)$/.exec(line);
-			if (!m) continue;
-			const ms = etimeMs(m[1]);
-			if (Number.isNaN(ms)) return null;
-			procs.push({ startMs: now - ms, args: m[2] });
-		}
-		return procs;
-	} catch {
-		return null;
-	}
 }
 
 // The free-space figure lives on the data volume; `/` is the sealed system one.

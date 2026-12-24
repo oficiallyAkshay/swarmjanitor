@@ -5,6 +5,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { JUDGE_KINDS, judge, useRules } from "../../src/judge.mjs";
 import { platform } from "../../src/platform/index.mjs";
+import { readProcesses } from "../../src/proc.mjs";
 import { RULES_DIR, createRegistry } from "../../src/rules.mjs";
 
 /** A folder with a file in it, `daysOld` days old. */
@@ -30,7 +31,7 @@ export async function holdOpen(file, seconds = 30) {
 
 /** One real look at this Mac as the judge reads it. `procs` may be swapped, `lowSpace` is the pair's to say. */
 export async function lookNow({ lowSpace = true, procs } = {}) {
-	const [cwds, openPaths, list] = await Promise.all([platform.liveCwds(), platform.openFilePaths(), platform.processList()]);
+	const [cwds, openPaths, list] = await Promise.all([platform.liveCwds(), platform.openFilePaths(), readProcesses()]);
 	return { cwds, openPaths, procs: procs ?? list, lowSpace };
 }
 

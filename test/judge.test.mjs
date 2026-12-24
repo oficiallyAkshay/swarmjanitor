@@ -200,7 +200,7 @@ test("judge-scratch-agent: a scratch folder whose session is over names the read
 
 test("judge: a check that throws keeps the item with a plain reason, never the error text", async () => {
 	const path = mkdtempSync(join(tmpdir(), "tp-judge-throw-"));
-	const v = await judge("chrome", { path, look: { openPaths: [], procs: [{ args: 5, startMs: 1 }] } });
+	const v = await judge("chrome", { path, look: { openPaths: [], procs: [{ command: 5, started: 1 }] } });
 	assert.ok(v.error instanceof Error);
 	assert.match(v.keep, /^kept: the judge could not finish its check/);
 	assert.ok(!v.keep.includes(v.error.message));

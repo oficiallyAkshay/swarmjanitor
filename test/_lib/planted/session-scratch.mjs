@@ -5,7 +5,7 @@ let fx;
 
 export default {
 	ctx: () => ctxOf(fx),
-	look: () => ({ owners: [(c) => (c.id === "finished" ? "yes" : "maybe")], cwds: [], openPaths: [], procs: [] }),
+	look: () => ({ owners: [(c) => (c.id === "finished" ? "yes" : "not mine")], cwds: [], openPaths: [], procs: [] }),
 	plant() {
 		fx = scene("planted-scratch-");
 		const dirs = scratchDirs(fx, ["finished", "keep"]);

@@ -62,10 +62,9 @@ export async function judge(kind, item) {
 
 // ── in use ──────────────────────────────────────────────────────────────────
 
-// A process's command line and start time, as either process list gives them: the engine's (the probe's and ps's
-// `command` and `started`) and the platform's own (`args` and `startMs`).
-const argsOf = (p) => p.args ?? p.command ?? "";
-const startOf = (p) => p.startMs ?? p.started;
+// A process's command line and start time, as the engine's process list gives them (the probe's and ps's `command` and `started`).
+const argsOf = (p) => p.command ?? "";
+const startOf = (p) => p.started;
 
 // Every command line of one look as one string, so a path is searched for once.
 const commandText = new WeakMap();

@@ -50,7 +50,7 @@ function cacheFixture() {
 	symlinkSync(at("linked"), envLink);
 	symlinkSync(at("gone"), join(cacheDir, "environments-v2", "dangling"));
 	const ctx = (over = {}) => ({ uvBin: FAKE_UV, execImpl: uvExec(cacheDir), fileHolders: async () => HOLDERS, ...over });
-	const look = (over = {}) => quietLook({ openPaths: [join(at("open"), "lib", "f")], procs: [{ startMs: 0, args: `${envLink}/bin/python server` }], ...over });
+	const look = (over = {}) => quietLook({ openPaths: [join(at("open"), "lib", "f")], procs: [{ started: 0, command: `${envLink}/bin/python server` }], ...over });
 	return { cacheDir, at, envLink, ctx, look };
 }
 
