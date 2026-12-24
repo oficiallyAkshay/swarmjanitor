@@ -36,7 +36,7 @@ export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, dayWaitMs: 60_000, diskEv
 /** The report's saved state, in the settings folder. */
 export const reportFile = (dir) => join(dir, "report.json");
 /** The folders no rule matched on the last whole slow pass, in the settings folder. */
-export const holdersFile = (dir) => join(dir, "report-holders.json");
+const holdersFile = (dir) => join(dir, "report-holders.json");
 
 const readJson = (file) => {
 	try {
@@ -134,7 +134,7 @@ export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_M
  * sums and the alert hours are read from there at the start and saved there: after an alert or a day line at once,
  * after an act on the next tick or stop. Without it they live in memory only.
  */
-export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
+export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, onAct = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
 	const began = now();
 	const saved = dir ? readJson(reportFile(dir)) : null;
 	// A saved time after now (the clock was set back) is not kept: the day or the hour would never end.
@@ -252,6 +252,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		sum.freedBytes += record.freedBytes ?? 0;
 		sum.freedMb += record.freedMb ?? 0;
 		unsaved = true;
+		onAct(record);
 	};
 
 	return {

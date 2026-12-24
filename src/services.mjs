@@ -24,6 +24,7 @@
 
 import { execFile } from "node:child_process";
 import { judgeService } from "./judge.mjs";
+import { parseJobs } from "./launchd.mjs";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { errorClass } from "./metrics.mjs";
@@ -124,16 +125,6 @@ function writeRecord(dir, record) {
 	renameSync(tmp, recordFile(dir));
 }
 
-/** `launchctl list` (this user's domain): label to running pid. */
-export function parseList(text) {
-	const pids = new Map();
-	for (const line of String(text ?? "").split("\n")) {
-		const [pid, , label] = line.trim().split(/\s+/);
-		if (label && /^\d+$/.test(pid) && Number(pid) > 0) pids.set(label, Number(pid));
-	}
-	return pids;
-}
-
 /** `ps -o pid=,%cpu=`: pid to its CPU in percent of one core. */
 export function parseCpu(text) {
 	const cpu = new Map();
@@ -189,7 +180,7 @@ async function helper(dirn, labels, d) {
  */
 export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.busyCpuPct) {
 	const d = defaults(deps);
-	const pids = parseList((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
 	const busy = await busyPids(list.map((s) => pids.get(s.label)).filter(Boolean), busyPct, d);
 	const rec = { at: new Date(d.now?.() ?? Date.now()).toISOString(), off: [], paused: [], slowed: [], system: list.filter((s) => s.system).map((s) => s.label), helper: null };
 	writeRecord(dir, rec);
@@ -234,7 +225,7 @@ export async function reapply(dir, list, deps = {}, busyPct = SERVICE_MARKS.busy
 	const d = defaults(deps);
 	const rec = readRecord(dir);
 	if (!rec) return null;
-	const pids = parseList((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
 	const user = list.filter((x) => !x.system);
 	const busy = await busyPids(user.map((s) => pids.get(s.label)).filter(Boolean), busyPct, d);
 	for (const s of user) {
@@ -254,7 +245,7 @@ export async function restoreAll(dir, deps = {}) {
 	const d = defaults(deps);
 	const rec = readRecord(dir);
 	if (!rec) return { restored: 0 };
-	const pids = parseList((await d.run([LAUNCHCTL, "list"])).out);
+	const pids = parseJobs((await d.run([LAUNCHCTL, "list"])).out);
 	let n = 0;
 	for (const { label, ran } of rec.off ?? []) {
 		if ((await d.run([LAUNCHCTL, "enable", `gui/${d.uid}/${label}`])).code === 0) n++;

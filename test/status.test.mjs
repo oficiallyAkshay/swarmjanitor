@@ -83,3 +83,15 @@ test("status-small: a row lists at most STATUS_LIST_MAX folders a state, and cou
 	assert.deepEqual(row.kept.slice(0, 2), ["/t/f0", "/t/f1"]);
 	assert.deepEqual(row.clearable, ["/t/go"]);
 });
+
+test("status-bytes: a row sums the bytes the walk measured, and counts the folders it measured", () => {
+	const s = statusRows();
+	s.seen({ path: "/t/a", rule: "built" }, { bytes: 100 });
+	s.seen({ path: "/t/b", rule: "built" }, { bytes: 50 });
+	s.seen({ path: "/t/c", rule: "built" }, {});
+	s.seen({ path: "/t/d", rule: "built" }, { keep: "its rule is off" });
+	const [row] = s.rows();
+	assert.deepEqual(row.bytes, { clearable: 150, backstop: 0, never: 0, kept: 0 });
+	assert.deepEqual(row.sized, { clearable: 2, backstop: 0, never: 0, kept: 0 });
+	assert.deepEqual(row.counts, { clearable: 3, backstop: 0, never: 0, kept: 1 });
+});
