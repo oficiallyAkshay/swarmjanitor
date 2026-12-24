@@ -71,7 +71,7 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `candidates` | items the slow loop's finders named |
 | `checked` | items whose kept verdict was not cached |
 | `goes` | items that may go |
-| `hot_changes` | times the verdict became hot |
+| `hot_changes` | times the verdict became hot (a return to hot within a minute of cool is not counted) |
 | `cool_changes` | times the verdict became cool |
 | `fseventsd_restarts` | fseventsd restarts |
 | `fseventsd_restart_fails` | fseventsd restarts that failed |

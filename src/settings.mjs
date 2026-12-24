@@ -1,7 +1,7 @@
 /**
  * src/settings.mjs — the user's `settings.json` in the settings folder: the engine's settings that are not a rule's
  * switch or marks (those are rules.json). For now it holds `boards`, a list of `{ "db": <a board's records file>,
- * "worktrees": <its run worktrees folder> }`, both absolute paths; the process rules that read board runs get it on
+ * "worktrees": <its run worktrees folder>, "work": <optional: the folder it keeps a folder per ticket in> }`, absolute paths; the process rules that read board runs get it on
  * each fast-loop pass, and the slow loop's owner readers too (src/owners/board.mjs); `ownerCommands`, a list of
  * commands, each a list of strings with an absolute program path first, that the slow loop asks as owner readers
  * (src/owners/command.mjs); and `autoUpdate` (true or false), which only `swarmjanitor update --auto` reads (src/setup.mjs).
@@ -26,7 +26,7 @@ function readBoards(parsed) {
 	if (!Array.isArray(list)) return { boards: [], refused: ["boards: not a list"] };
 	const boards = [];
 	list.forEach((b, i) => {
-		if (isBoard(b)) boards.push({ db: b.db, worktrees: b.worktrees });
+		if (isBoard(b)) boards.push({ db: b.db, worktrees: b.worktrees, ...(typeof b.work === "string" && isAbsolute(b.work) ? { work: b.work } : {}) });
 		else refused.push(`boards[${i}]: not { db, worktrees } as absolute paths`);
 	});
 	return { boards, refused };

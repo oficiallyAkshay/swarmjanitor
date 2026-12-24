@@ -18,6 +18,7 @@
 
 import { lstatSync } from "node:fs";
 import { makerOf } from "./makers.mjs";
+import { realMb } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 import { isAlive, samePid } from "./proc.mjs";
@@ -221,7 +222,7 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 	else if (act === "end") {
 		const { proc } = entry;
 		const r = await endProcess(proc, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: Math.round((proc.rssKb ?? 0) / 1024) } : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: Math.round(realMb(proc)) } : { refused: r.why }) };
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
