@@ -20,6 +20,23 @@ import { refusal } from "../src/platform/index.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const no = refusal();
+// The one table of commands: `help` prints from it, and a test checks every dispatched command has a row.
+const COMMANDS = [
+	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
+	{ name: "session-end", usage: "session-end --pid <pid>", description: "tell the engine a session is ending" },
+	{ name: "metrics", usage: "metrics [on|off]", description: "show or set the anonymous metrics" },
+	{ name: "report", usage: "report --before | --since <date>", description: "print the numbers for a window, from the logs" },
+	{ name: "stats", usage: "stats [--days <n>]", description: "print what each rule found in the last days" },
+	{ name: "explain", usage: "explain <pid or folder>", description: "print the rule, owner and verdict for one thing" },
+	{ name: "preview", usage: "preview", description: "list what a run would do, and do nothing" },
+	{ name: "services", usage: "services [restore]", description: "show or restore what the services guard switched off" },
+	{ name: "api-standin", usage: "api-standin [<socket>]", description: "serve the engine API examples on a socket, with no engine" },
+	{ name: "setup", usage: "setup", description: "move the old tools' settings in and install the jobs" },
+	{ name: "retire", usage: "retire", description: "remove the old tools, keeping their logs" },
+	{ name: "update", usage: "update [--auto]", description: "update the installed copy" },
+	{ name: "resume", usage: "resume", description: "lift the stop a lost canary put on removals" },
+	{ name: "help", usage: "help", description: "print this list" },
+];
 const [command, ...args] = process.argv.slice(2);
 if (no) {
 	process.stderr.write(`${no.line}\n`);
@@ -144,22 +161,7 @@ if (no) {
 	const { platform } = await import("../src/platform/index.mjs");
 	resume(platform.settingsDir());
 } else if (command === "help") {
-	const lines = [
-		["run", "run the background engine (launchd starts it)"],
-		["session-end --pid <pid>", "tell the engine a session is ending"],
-		["metrics [on|off]", "show or set the anonymous metrics"],
-		["report --before | --since <date>", "print the numbers for a window, from the logs"],
-		["stats [--days <n>]", "print what each rule found in the last days"],
-		["explain <pid or folder>", "print the rule, owner and verdict for one thing"],
-		["preview", "list what a run would do, and do nothing"],
-		["services [restore]", "show or restore what the services guard switched off"],
-		["setup", "move the old tools' settings in and install the jobs"],
-		["retire", "remove the old tools, keeping their logs"],
-		["update [--auto]", "update the installed copy"],
-		["resume", "lift the stop a lost canary put on removals"],
-		["help", "print this list"],
-	];
-	process.stdout.write(`swarmjanitor ${version}\n\n${lines.map(([c, d]) => `  ${c.padEnd(34)} ${d}`).join("\n")}\n`);
+	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => `  ${c.usage.padEnd(34)} ${c.description}`).join("\n")}\n`);
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\nRun "swarmjanitor help" to list the commands.\n`);
 } else {
