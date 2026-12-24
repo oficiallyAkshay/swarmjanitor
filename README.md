@@ -107,7 +107,7 @@ so merges in a row never cut every walk.
   at most once a minute during a walk. So a walk of 92,000 folders stays under the mark. A stop ends a running walk at
   once, and a batch of removals at its next folder. A folder is removed by `rm -rf`, a program of its own, so its memory
   never stays in the engine (node's own delete of 30,000 files left 19 to 55 MB resident outside the heap).
-- **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
+- **Guards, beside the loops:** one `top` reading a minute (it costs about 0.8 s of system CPU, so every 5 minutes while fseventsd is under 50 MB) gives fseventsd's memory; past 200 MB it is restarted
   through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
   (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
   password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
