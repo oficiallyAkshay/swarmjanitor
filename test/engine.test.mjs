@@ -779,3 +779,28 @@ test("self-helper: the self line and its peak hold the memory of the engine and 
 	watch.tick();
 	assert.deepEqual(lines[0], { rssMb: 67, engineMb: 60, helperMb: 7, heapMb: 9, peakMb: 67 });
 });
+
+test("engine-verdict-flicker: a hot time that ends and returns within a minute is one hot line in the log", async () => {
+	let t = 0;
+	let reading = cool;
+	const lines = [];
+	const engine = createEngine({ now: () => t, sample: () => reading, processes: async () => [], onFast: async () => {}, onSlow: async () => {}, log: (l) => l.verdict && l.was !== undefined && lines.push(`${t / 1000}s:${l.verdict}`) });
+	const run = async (seconds, r) => {
+		reading = r;
+		for (let i = 0; i < seconds; i++) {
+			t += MARKS.tickMs;
+			engine.tick();
+			await engine.settled();
+		}
+	};
+	const warn = { ...cool, pressure: "warn" };
+	await run(1, cool);
+	await run(5, warn);
+	await run(10, cool);
+	await run(5, warn);
+	await run(5, cool);
+	await run(20, warn);
+	// Cool for a whole minute: the one cool line comes, after the hold.
+	await run(70, cool);
+	assert.deepEqual(lines, ["1s:cool", "2s:hot", "107s:cool"]);
+});

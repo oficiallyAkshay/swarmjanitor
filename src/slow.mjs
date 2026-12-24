@@ -75,7 +75,7 @@ function heldOpen(open, path) {
  * item: it holds no longer than the fault, so it is never cached. Cached, it would outlive the fault, and on a Mac with tens of
  * thousands of such items it fills the cache past the engine's memory mark.
  */
-const transientKeep = (keep) => /unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
+const transientKeep = (keep) => /^(ps|lsof) failed$|unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
 
 // A keep that says the look could not read the owners: the same for every item while that lasts.
 const OWNER_RE = /^(its owner cannot be read: )?(session records unreadable|the process list is unknown)$/;
