@@ -646,21 +646,26 @@ test("slow-paced: a paced walk rests after each slice in place of the event loop
 	assert.equal(rests, 0);
 });
 
-test("slow-paced-cpu: one burst before and after: the busiest 100 ms window of a walk's CPU falls when it rests after each slice", async () => {
-	const finder = async () => Array.from({ length: 6000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
-	const busiest = async (pause) => {
-		const marks = [];
-		const sampler = setInterval(() => marks.push(process.cpuUsage()), 100);
-		let total = process.cpuUsage();
+test("slow-paced-cpu: one burst before and after: the longest stretch of CPU between rests falls from the whole walk to one slice", async () => {
+	const finder = async () => Array.from({ length: 4000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
+	const burst = async (rest) => {
+		let from = process.cpuUsage();
+		let longest = 0;
+		const spent = () => {
+			const c = process.cpuUsage(from);
+			return (c.user + c.system) / 1000;
+		};
+		const pause = rest && (async () => {
+			longest = Math.max(longest, spent());
+			await new Promise((r) => setTimeout(r, 1));
+			from = process.cpuUsage();
+		});
 		await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 5, pause });
-		clearInterval(sampler);
-		total = process.cpuUsage(total);
-		const windows = marks.slice(1).map((m, i) => (m.user + m.system - marks[i].user - marks[i].system) / 1000);
-		return { peakMs: Math.max(0, ...windows), totalMs: (total.user + total.system) / 1000 };
+		longest = Math.max(longest, spent());
+		return longest;
 	};
-	const before = await busiest(null);
-	const after = await busiest(() => new Promise((r) => setTimeout(r, 40)));
-	console.log(`burst before: peak ${Math.round(before.peakMs)} ms of CPU in 100 ms, ${Math.round(before.totalMs)} ms in all; after: peak ${Math.round(after.peakMs)} ms, ${Math.round(after.totalMs)} ms in all`);
-	// The same work: the rests move it apart, they do not add to it by much.
-	assert.ok(after.peakMs < before.peakMs || before.peakMs < 20);
+	const before = await burst(false);
+	const after = await burst(true);
+	console.log(`burst before: ${Math.round(before)} ms of CPU in one stretch; after: ${Math.round(after)} ms in the longest stretch between rests`);
+	assert.ok(after < before / 2 || before < 20);
 });
