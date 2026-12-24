@@ -303,3 +303,15 @@ test("deletes never stay paused past the bound when fseventsd stays over its mar
 	for (let i = 0; i < 61; i++) await tick();
 	assert.equal(g.deletesPaused(), false);
 });
+
+test("the guards read top every 5 minutes while fseventsd is under 50 MB, and every minute from 50 MB up", async () => {
+	const calm = guardSetup("30M");
+	for (let i = 0; i < 900; i++) await calm.tick();
+	assert.equal(calm.state.tops, 3, "readings at 0, 5 and 10 minutes");
+	const warm = guardSetup("60M");
+	for (let i = 0; i < 300; i++) await warm.tick();
+	assert.equal(warm.state.tops, 5, "one reading a minute");
+	calm.state.mem = "60M";
+	for (let i = 0; i < 300; i++) await calm.tick();
+	assert.ok(calm.state.tops >= 6, "a reading at 50 MB or more brings back the minute");
+});
