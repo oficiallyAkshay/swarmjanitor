@@ -210,6 +210,11 @@ that the finished item is removed or ended and the one to keep stays; a rule wit
 { "orphan-headless-browser": { "on": false, "marks": { "graceMinutes": 10 } } }
 ```
 
+`listed-run-folders` clears the old run folders a tool leaves in a folder you name. It finds nothing until you list the
+parent folders, each at least two levels below your home folder:
+`{ "listed-run-folders": { "marks": { "roots": "/Users/you/tool/runs:/Users/you/other/runs", "idleDays": 14 } } }`.
+Each folder right inside a root is judged like a temp entry: old, unused, named by no process, no unpushed git work.
+
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
