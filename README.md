@@ -91,7 +91,8 @@ so merges in a row never cut every walk.
 - **Self line, every minute:** its own resident memory, heap, the memory outside the heap that node knows of
   (`externalMb`, and the buffers among it, `arrayBuffersMb`) and CPU over that minute (`cpuPct`), its CPU average
   since the engine started (`avgPct`, CPU time over uptime) and over the last hour (`hourPct`), each a percent of one
-  core, and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
+  core, read from the system's own CPU time of the engine, the programs it ran and its probe (the hour line's reading;
+  with no probe, the node process's alone), and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
   hide a peak.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
