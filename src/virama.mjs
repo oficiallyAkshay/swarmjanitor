@@ -6,8 +6,9 @@
  * Every reader is a seam in `ctx` with a production default here, so a test hands its own.
  */
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { basename } from "node:path";
+import { promisify } from "node:util";
 import { label, splitExe } from "./names.mjs";
 import { childMap, isAlive, matches, subtree } from "./proc.mjs";
 
@@ -197,19 +198,33 @@ export function parseOwners(text, procs) {
 	return out;
 }
 
-/** pid -> { pid, session } of the session that started each process; null when it cannot be read. */
-export function readOwners(procs, run = execFileSync) {
+const execFileP = promisify(execFile);
+
+// Fixed program paths, as the platform's own readers use (src/platform/darwin.mjs): a scheduled job's PATH has no /usr/sbin.
+const darwin = process.platform === "darwin";
+const PS = darwin ? "/bin/ps" : "ps";
+const LAUNCHCTL = darwin ? "/bin/launchctl" : "launchctl";
+const LSOF = darwin ? "/usr/sbin/lsof" : "lsof";
+
+/** How long each reader waits for its program: the fast loop's one-second watch never waits on one longer. */
+export const READ_TIMEOUT_MS = 20_000;
+
+/** The default runner of the readers: the program's output as text, ended by the timeout (a rejection then). */
+export const runText = async (file, args, opts = {}) => (await execFileP(file, args, { encoding: "utf8", timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", ...opts })).stdout;
+
+/** pid -> { pid, session } of the session that started each process; null when it cannot be read in time. */
+export async function readOwners(procs, run = runText) {
 	try {
-		return parseOwners(run("ps", ["-Eaxww", "-o", "pid=,lstart=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), procs);
+		return parseOwners(await run(PS, ["-Eaxww", "-o", "pid=,lstart=,command="], { maxBuffer: 64 * 1024 * 1024 }), procs);
 	} catch {
 		return null;
 	}
 }
 
 /** The pids launchd runs as jobs; null when unknown (then nothing counts as adopted). */
-export function readLaunchdPids(run = execFileSync) {
+export async function readLaunchdPids(run = runText) {
 	try {
-		const out = run("launchctl", ["list"], { encoding: "utf8" });
+		const out = await run(LAUNCHCTL, ["list"]);
 		return new Set(out.split("\n").map((l) => Number(l.split(/\s+/)[0])).filter((n) => n > 0));
 	} catch {
 		return null;
@@ -217,12 +232,12 @@ export function readLaunchdPids(run = execFileSync) {
 }
 
 /** Each pid's working folder, from one lsof call; an unreadable pid is left out. */
-export function readCwds(pids, run = execFileSync) {
+export async function readCwds(pids, run = runText) {
 	const out = new Map();
 	if (pids.length === 0) return out;
 	try {
 		let pid = null;
-		for (const line of run("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], { encoding: "utf8" }).split("\n")) {
+		for (const line of (await run(LSOF, ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")])).split("\n")) {
 			if (line.startsWith("p")) pid = Number(line.slice(1));
 			else if (line.startsWith("n") && pid !== null) out.set(pid, line.slice(1));
 		}
@@ -231,11 +246,11 @@ export function readCwds(pids, run = execFileSync) {
 }
 
 /** Which of these pids a terminal's foreground group holds (state with "+"), from one ps call. */
-export function readForeground(pids, run = execFileSync) {
+export async function readForeground(pids, run = runText) {
 	const out = new Set();
 	if (pids.length === 0) return out;
 	try {
-		for (const line of run("ps", ["-o", "pid=,stat=", "-p", pids.join(",")], { encoding: "utf8" }).split("\n")) {
+		for (const line of (await run(PS, ["-o", "pid=,stat=", "-p", pids.join(",")])).split("\n")) {
 			const [pid, stat] = line.trim().split(/\s+/);
 			if (stat?.includes("+")) out.add(Number(pid));
 		}
@@ -320,7 +335,7 @@ export function connected(server, files) {
 /** The open files of these processes from one `lsof` call, or null when it fails. A gone pid is no failure. */
 export function readOpenFiles(pids) {
 	return new Promise((done) => {
-		execFile("lsof", ["-n", "-P", "-F", "pftdn", "-p", pids.join(",")], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) =>
+		execFile(LSOF, ["-n", "-P", "-F", "pftdn", "-p", pids.join(",")], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) =>
 			done(err && !out ? null : parseLsof(out ?? "")),
 		);
 	});
