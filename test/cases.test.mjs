@@ -23,7 +23,7 @@ for (const c of cases) {
 }
 
 /** Rules whose cases are not recorded yet: each is named so the gap is seen. A rule leaves this list when it has its cases, and the test below fails until it does. */
-export const NOT_YET = ['plain-copies', 'uv-cache-entries', 'worktrees'];
+export const NOT_YET = [];
 
 export const goesAndKept = (rule, list = cases) => {
 	const own = list.filter((c) => c.rule === rule);
