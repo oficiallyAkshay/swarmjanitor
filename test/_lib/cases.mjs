@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JUDGE_KINDS, useRules } from "../../src/judge.mjs";
 import { createRegistry, processPass } from "../../src/rules.mjs";
+import { judgeFolderCase } from "./folder-cases.mjs";
 
 const DIR = new URL("../cases/", import.meta.url);
 const MIN = 60_000;
@@ -34,6 +35,7 @@ export const loadCases = () => readdirSync(DIR).filter((f) => f.endsWith(".json"
  * by pid. `left`: the pids of the other processes in the list, which the rule did not find and so leaves alone.
  */
 export async function judgeCase(c) {
+	if (c.tree) return judgeFolderCase(c, await registryOf());
 	const now = c.now ?? Date.now();
 	const uid = process.getuid();
 	const processes = c.processes.map((p) => {
@@ -62,6 +64,13 @@ export async function judgeCase(c) {
 	}
 	const found = new Set(seen.map((s) => s.pid));
 	return { expect: seen.sort((a, b) => a.pid - b.pid), left: processes.map((p) => p.pid).filter((pid) => !found.has(pid)) };
+}
+
+async function registryOf() {
+	const registry = createRegistry({ taken: JUDGE_KINDS });
+	await registry.load();
+	useRules(() => registry.current());
+	return registry;
 }
 
 /** A board's records file (its `runs` table) in `dir`, and the board as the setting names it. */
