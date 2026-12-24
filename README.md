@@ -216,6 +216,12 @@ parent folders, each at least two levels below your home folder:
 `{ "listed-run-folders": { "marks": { "roots": "/Users/you/tool/runs:/Users/you/other/runs", "idleDays": 14 } } }`.
 Each folder right inside a root is judged like a temp entry: old, unused, named by no process, no unpushed git work.
 
+`finished-board-runs` sorts the folders an agent board keeps for its runs into finished and live, by the board's own
+records (the `boards` setting). A run that is done, failed or cancelled lets its folder go once nothing uses it and no
+git work in it is saved only there; a running or waiting run keeps its folder, and so does a folder no run names. It
+looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
+it finds nothing.
+
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
