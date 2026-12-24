@@ -36,6 +36,7 @@ import { lstatSync, opendirSync, readFileSync, readdirSync, statSync } from "nod
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
+import { askOnce, jobKeep } from "./launchd.mjs";
 import { commandName } from "./names.mjs";
 import { under } from "./probes.mjs";
 import { pidMap } from "./proc.mjs";
@@ -289,10 +290,16 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 	const found = new Set();
 	const byPid = pidMap(processes);
 	const memo = verdictMemo(view, seen);
+	// Asked once a pass, and only when something would go: a job launchd runs is kept by every rule.
+	const jobs = askOnce(seen.launchdJobs);
 	const decide = async (kind, list) => {
 		const goes = [];
 		for (const p of list) {
-			const v = kind === "no-rule-process" ? await settled(memo, kind, p, byPid, seen) : await judge(kind, { ...p, look: seen, now: Date.now() });
+			let v = kind === "no-rule-process" ? await settled(memo, kind, p, byPid, seen) : await judge(kind, { ...p, look: seen, now: Date.now() });
+			if (v.keep === undefined && v.act !== "name") {
+				const why = jobKeep(p, processes, await jobs());
+				if (why) v = { keep: why };
+			}
 			onSeen(p, v, kind);
 			if (v.keep === undefined) goes.push({ ...p, rule: kind, act: v.act, waste: v.waste, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
 		}

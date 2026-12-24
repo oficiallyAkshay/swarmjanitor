@@ -88,7 +88,7 @@ function writeList(file, list) {
  * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
 export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
-	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json") };
+	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
@@ -99,6 +99,15 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		if (at === undefined) return false;
 		if (now() - at < marks.respawnHoldMs) return true;
 		respawning.delete(key);
+		return false;
+	};
+	/** key -> when a process with that command was ended: a second end of it in a day is a fault, named and not done. */
+	const endedDay = new Map((files ? readList(files.endedDay) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])));
+	const endedToday = (key) => {
+		const at = endedDay.get(key);
+		if (at === undefined) return false;
+		if (now() - at < marks.respawnHoldMs) return true;
+		endedDay.delete(key);
 		return false;
 	};
 	/** key -> when the system refused its act for want of permission. */
@@ -118,6 +127,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		writeList(files.paused, paused);
 		writeList(files.respawning, [...respawning]);
 		writeList(files.denied, [...denied]);
+		writeList(files.endedDay, [...endedDay]);
 	};
 	const cameBack = (key) => {
 		ended.delete(key);
@@ -168,6 +178,10 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			}
 			save();
 		}
+		if (r.ended && !isFolder(item)) {
+			endedDay.set(keyOf(item), now());
+			save();
+		}
 		if (r.removed || r.ended) ended.set(keyOf(item), { at: now(), folder: isFolder(item), bytes: r.bytes ?? sizeOf(item) });
 		return Boolean(r.removed || r.ended || r.paused || r.slowed || r.lowered);
 	};
@@ -193,7 +207,11 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			const waste = [];
 			const rebuildable = [];
 			for (const item of goes) {
-				if (isRespawning(keyOf(item)) || isDenied(keyOf(item))) named.push(keyOf(item));
+				// The same command ended twice in a day is a fault: it is named, never ended again, and frees nothing.
+				if (!isFolder(item) && actOf(item) === "end" && endedToday(keyOf(item))) {
+					log({ relief: "ended-again", name: keyOf(item), fault: "the same command came back after it was ended, and is not ended again today" });
+					named.push(keyOf(item));
+				} else if (isRespawning(keyOf(item)) || isDenied(keyOf(item))) named.push(keyOf(item));
 				else (isWaste(item) || actOf(item) === "pause" ? waste : rebuildable).push(item);
 			}
 			let acted = 0;

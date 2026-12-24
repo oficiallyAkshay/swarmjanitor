@@ -533,6 +533,13 @@ export function defaultLaunchctl(args, execImpl = execFileSync) {
 	}
 }
 
+/** What `launchctl list` prints (the jobs launchd runs for this user, with their pids), or null when it cannot be read. */
+export function launchctlList({ execImpl = execFile } = {}) {
+	return new Promise((done) => {
+		execImpl(LAUNCHCTL_BIN, ["list"], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => done(err || !String(out ?? "").trim() ? null : String(out)));
+	});
+}
+
 /** The options a test may pass to replace the job's loader, user id and wait between tries. */
 export const JOB_SEAMS = ["launchctl", "uid", "wait"];
 const ctl = (o) => o.launchctl ?? defaultLaunchctl;
