@@ -220,16 +220,10 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
 - **Then, only under pressure, rebuildable things, largest first:** memory pressure or hot CPU for the fast loop, low
   disk for the slow loop. It stops as soon as the pressure is back under its cool mark; the mark counts only after
   1 minute back under.
-- **CPU heat: bulk work is slowed, then paused.** While CPU is hot, the fast loop slows each process of this user that
-  used a fifth of a core or more since the last list (background priority, held to the efficiency cores), a live
-  owner or not. Once CPU has stayed over 80 percent for 2 minutes, it also pauses the ones the protected list does not
-  cover. The owner's apps, his sessions, the engine and its probe are never touched, and nothing is ended for heat
-  (`src/heat.mjs`).
-- **Test runs and headless browsers are slowed at sight, hot or cool.** A test run (`node --test`, `npm test`,
-  vitest, jest, pytest, `swift test`, `xcodebuild test` and the like), a headless browser, and every process under
-  one are slowed the first time the fast loop's process list shows them, so within 30 seconds of their start. They
-  stay slowed until they exit. The owner's apps (calls included) and his sessions are never lowered, at sight or for
-  heat. Heat is judged by idle CPU time, never by load: slowed work waits in the queue and reads as high load.
+- **CPU heat: bulk work is lowered and paused by the bulk-work rules.** While CPU is hot, `lower-bulk-work` lowers the
+  processes of a bulk run (the bulk list) and `pause-bulk-work` pauses the newest run, both through the one judge. The
+  engine, its probe, a program that listens on a port or a local socket, and a run that holds one are never touched,
+  and nothing is ended for heat (`src/rules/`, `src/heat.mjs`).
 - **Paused and slowed work resumes when cool.** The list is kept in `~/.swarmjanitor/paused.json`, so a restart
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
