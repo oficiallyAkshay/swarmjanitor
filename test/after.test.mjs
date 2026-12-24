@@ -35,8 +35,8 @@ const ENGINE = [
 	act("23T00:00:02.000", { act: "remove", rule: "caches", done: true, freedBytes: GIB }),
 	act("23T00:00:03.000", { act: "remove", rule: "worktrees", done: true, freedBytes: GIB }),
 	act("23T00:00:04.000", { act: "remove", rule: "worktrees", done: false, refused: "it changed" }),
-	act("23T00:00:05.000", { act: "end", subject: "process", rule: "dead-test-runs", done: true, freedMb: 512 }),
-	act("23T00:00:06.000", { act: "end", subject: "process", rule: "dead-test-runs", done: true, freedMb: 512 }),
+	act("23T00:00:05.000", { act: "end", subject: "process", target: "4101 (sample-runner)", rule: "dead-test-runs", done: true, freedMb: 512 }),
+	act("23T00:00:06.000", { act: "end", subject: "process", target: "4102 (sample-runner)", rule: "dead-test-runs", done: true, freedMb: 512 }),
 	act("23T00:00:07.000", { act: "pause", subject: "process", rule: "bulk-work", done: true }),
 	act("23T00:00:08.000", { act: "slow", subject: "process", rule: "bulk-work", done: true }),
 	line("24T00:00:00.000", { alert: { state: "free disk stays low", holders: [] } }),
@@ -139,4 +139,18 @@ test("after-cli: `swarmjanitor report --since` prints this Mac's numbers, then t
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("after-numbers: a process the log says it ended twice counts once, with its memory once", () => {
+	const ended = (when, target, done = true) => act(when, { act: "end", subject: "process", target, rule: "dead-test-runs", done, freedMb: 100 });
+	const lines = [
+		line("23T00:00:00.000", { disk: { lowestBytes: GIB } }),
+		ended("23T00:00:01.000", "4201 (sample-runner)"),
+		ended("23T00:00:02.000", "4201 (sample-runner)"),
+		ended("23T00:00:03.000", "4202 (sample-runner)"),
+		ended("23T00:00:04.000", "4203 (sample-runner)", false),
+	];
+	const n = afterNumbers(lines, WINDOW);
+	assert.equal(n.ended, 2);
+	assert.equal(n.freedMb, 200);
 });
