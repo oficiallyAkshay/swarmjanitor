@@ -3,11 +3,11 @@
  * data a Rust engine can read too: a folder tree planted under a made-up root, the seams the rule reads (`ctx`, `marks`),
  * what the judge sees (`openFiles`, `cwds`, `processes`, `lowSpace`) and, for each item the rule finds, the verdict it must give.
  *
- *   { id, rule, tree: [{ path, type?: "dir"|"file"|"link", to?, ageDays?, content? }], ctx?, marks?, now?,
+ *   { id, rule, tree: [{ path, type?: "dir"|"file"|"link"|"repo", to?, ageDays?, content?, ignore?, tracked? }], ctx?, marks?, now?,
  *     alive?: [pid], openFiles?: [path], cwds?: [path], processes?: [{ pid, command }], lowSpace?: bool, boards?: [{ runs: { id: state } }],
  *     expect: [{ path, verdict: "go", act } | { path, verdict: "keep", reason }], left: [path] }
  *
- * Every path is relative to the root; `$ROOT` in a string of `ctx`, `marks`, `content` or `to` stands for the root. A key of
+ * Every path is relative to the root; a `repo` is a git checkout with one commit (`ignore`: the names its .gitignore holds; `tracked`: files it commits, `{ name: text }`). `$ROOT` in a string of `ctx`, `marks`, `content` or `to` stands for the root. A key of
  * `ctx` that ends in `Re` is a pattern. `ageDays` is how old the entry's modified time is when the judge runs (default 60);
  * the judge runs `laterDays` (default 40) after the files were written, so that is also how old their change time is.
  * `bootedDaysAgo` (default 30) is when the Mac last started. `left` lists the tree entries the rule does not find.
@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { judge } from "../../src/judge.mjs";
 import { boardOwner } from "../../src/owners/board.mjs";
 import { platform } from "../../src/platform/index.mjs";
+import { git } from "./git.mjs";
 import { board } from "./plant.mjs";
 
 const DAY = 86_400_000;
@@ -35,7 +36,15 @@ function plant(root, tree, now) {
 		const path = join(root, e.path);
 		mkdirSync(dirname(path), { recursive: true });
 		if (e.type === "link") symlinkSync(e.to.replaceAll("$ROOT", root), path);
-		else if (e.type === "file") writeFileSync(path, (e.content ?? "x").replaceAll("$ROOT", root));
+		else if (e.type === "repo") {
+			// A git checkout with one commit; what its entries ignore is `ignore`, so a folder of them is no local change.
+			mkdirSync(path, { recursive: true });
+			writeFileSync(join(path, ".gitignore"), `${(e.ignore ?? []).join("\n")}\n`);
+			git(path, "init", "-q", "-b", "trunk");
+			for (const [name, text] of Object.entries(e.tracked ?? {})) writeFileSync(join(path, name), text);
+			git(path, "add", ".");
+			git(path, "commit", "-q", "-m", "init");
+		} else if (e.type === "file") writeFileSync(path, (e.content ?? "x").replaceAll("$ROOT", root));
 		else mkdirSync(path, { recursive: true });
 	}
 	// Ages last, so a folder keeps the time set for it after its children are written.
