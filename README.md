@@ -51,7 +51,7 @@ so merges in a row never cut every walk.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
   session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
   minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
-  back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. Open files are read only for
+  back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. The 15-minute walk and a session end's walk rest 1 s after each 50 ms slice of work (`walkRestMs`); the rest is no part of the pass's time, so the pass keeps its 3.5 s of work while its CPU spreads over minutes. Open files are read only for
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
   no look at its folder, and after that for as long as the folder's own print (one stat) is the same. A pass asks folders and removes
