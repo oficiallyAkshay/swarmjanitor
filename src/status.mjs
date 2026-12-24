@@ -23,7 +23,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
-const STATES = ["clearable", "backstop", "never", "kept"];
+export const STATES = ["clearable", "backstop", "never", "kept"];
 
 /** The most folders one state of one row lists; its count holds them all. */
 export const STATUS_LIST_MAX = 20;
