@@ -34,6 +34,16 @@ function spellNumbers(spells, { from, to }) {
 	return { count: secs.length, longestSec: secs.length ? Math.max(...secs) : null };
 }
 
+/** The spells of `kind` that touch the window as points `{ kind, start, end, seconds }`, the seconds cut to the window, oldest first. */
+export function spellPoints(lines, kind, { from, to }) {
+	return lines
+		.map((l) => l[`${kind}Spell`])
+		.filter(Boolean)
+		.map((s) => ({ kind, start: s.start, end: s.end, s: Date.parse(s.start), e: Date.parse(s.end) }))
+		.filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.s < to && p.e >= from)
+		.map((p) => ({ kind, start: p.start, end: p.end, seconds: Math.round((Math.min(p.e, to) - Math.max(p.s, from)) / 1000), at: p.s }));
+}
+
 const median = (xs) => {
 	const s = [...xs].sort((a, b) => a - b);
 	return s.length % 2 ? s[(s.length - 1) / 2] : Math.round(((s[s.length / 2 - 1] + s[s.length / 2]) / 2) * 10) / 10;
