@@ -702,3 +702,24 @@ test("engine-session-scope: a session end's walk does not move the 15-minute wal
 	}
 	assert.deepEqual(walks, ["slow:session-end", "slow:every-15min"]);
 });
+
+test("self-line-system-cpu: the self line reads the system's count of the process, after a fresh read, not node's count of itself", async () => {
+	let t = 0;
+	let systemUs = 0;
+	const lines = [];
+	const line = selfSampler({ memoryUsage: () => ({ rss: 0, heapUsed: 0 }), cpuUsage: () => ({ user: systemUs, system: 0 }), now: () => t });
+	let reads = 0;
+	const fresh = async () => {
+		reads++;
+		// The system counts the programs the engine ran too: 0.6 s in the minute, where node's own count says 0.
+		systemUs = 600_000;
+	};
+	const watch = selfWatch({ now: () => t, rssMb: () => 1, line, fresh, collect: null, log: (o) => lines.push(o.self) });
+	t = 60_000;
+	watch.tick();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(reads, 1);
+	assert.equal(lines.length, 1);
+	assert.equal(lines[0].cpuPct, 1);
+	assert.equal(lines[0].avgPct, 1);
+});
