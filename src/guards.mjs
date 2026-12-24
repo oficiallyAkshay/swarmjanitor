@@ -1,7 +1,7 @@
 /**
  * src/guards.mjs — the standing guards that run beside the engine's two loops, ticked by the same one-second watch:
  *
- *   fseventsd: one `top` reading a minute gives its memory, compressed memory included; past 200 MB it is
+ *   fseventsd: one `top` reading a minute (every 5 minutes while it is under 50 MB) gives its memory, compressed memory included; past 200 MB it is
  *   restarted (fseventsd.mjs, through the Mac app's named helper), and the
  *   slow loop's deletes pause while it stays over 200 MB, for at most fseventsdPauseMaxMs (30 minutes) in a row: where no helper can
  *   restart it, deletes go on after that and the log names the fault once.
@@ -27,6 +27,10 @@ import { spotlightCheck } from "./spotlight.mjs";
 
 export const GUARD_MARKS = {
 	readEveryMs: 60_000,
+	// A `top` reading costs about 0.8 s of system CPU (it walks every process), so while fseventsd sits under the calm
+	// mark it is read this often; from the calm mark up, every readEveryMs.
+	calmEveryMs: 5 * 60_000,
+	fseventsdCalmMb: 50,
 	spotlightEveryMs: 60 * 60_000,
 	// The first Spotlight check waits this long after a start: finding the code folders costs about a second of CPU, and
 	// a start keeps its first minute light.
@@ -96,6 +100,10 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 	let ran = false;
 	let overSince = null; // when deletes first paused for the present stretch over the mark
 	let gaveUp = false;
+	const readGap = () => {
+		const { mb } = fseventsd.state();
+		return mb !== null && mb < marks.fseventsdCalmMb ? marks.calmEveryMs : marks.readEveryMs;
+	};
 	const start = (name, job) => {
 		last[name] = now();
 		running[name] = job()
@@ -108,7 +116,7 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 		tick(reading) {
 			const t = now();
 			services.tick(reading ?? {});
-			if (!running.fseventsd && t - last.fseventsd >= marks.readEveryMs) start("fseventsd", async () => fseventsd.sample(await readMb()));
+			if (!running.fseventsd && t - last.fseventsd >= readGap()) start("fseventsd", async () => fseventsd.sample(await readMb()));
 			if (!running.spotlight && t - last.spotlight >= marks.spotlightEveryMs && (!ran || inPhase(t, phaseMs))) {
 				ran = true;
 				start("spotlight", () => spotlight({ home, run: sys.run, log }));
