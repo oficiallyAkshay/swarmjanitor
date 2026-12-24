@@ -245,7 +245,7 @@ test("engine-session-join: session ends during a long walk join it, and the next
 	const engine = createEngine({
 		now: () => t,
 		// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
-		marks: { ...MARKS, slowEveryMs: 60 * 60_000 },
+		marks: { ...MARKS, slowEveryMs: 60 * 60_000, slowDeadlineMs: 60 * 60_000 },
 		sample: () => cool,
 		processes: async () => [],
 		endedSessions: () => ended.splice(0),
