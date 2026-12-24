@@ -7,6 +7,7 @@
 
 import { childMap, subtree } from "../proc.mjs";
 import { createQuiet, roots } from "../shapes.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const DEVICE = /\/Devices\/([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})\//i;
 const quiet = createQuiet();
@@ -15,14 +16,7 @@ const quiet = createQuiet();
 export const deviceOf = (command) => (typeof command === "string" ? (DEVICE.exec(command)?.[1]?.toUpperCase() ?? null) : null);
 
 export default {
-	name: "idle-simulator",
-	about: "a booted device simulator no session used for its idle minutes",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { idleMinutes: 30 },
+	...ruleFacts("idle-simulator"),
 	find({ processes, now = Date.now(), quietDevices: q = quiet }) {
 		const kids = childMap(processes);
 		const booted = roots(processes.filter((p) => deviceOf(p.command)));

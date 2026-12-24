@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const execFileP = promisify(execFile);
 const UV_ARCHIVE = "archive-v0";
@@ -40,16 +41,8 @@ function uvEnvLinks(cacheDir) {
 const stillThere = ({ path }) => (lstatSync(path, { throwIfNoEntry: false }) ? null : "gone since it was listed");
 
 export default {
-	name: "uv-cache-entries",
-	about: "an archive entry of uv's cache, found while a uv holds the cache lock, which no process uses and which is a day old",
-	subject: "folder",
-	owner: "none",
+	...ruleFacts("uv-cache-entries"),
 	checks: [stillThere, ...JUDGE_CHECKS.uvEntry],
-	rebuildable: true,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: {},
 	// uv always runs from the home folder: a run a session started sits in that session's folder, which can be removed.
 	// `processes` is the walk's process list (the slow loop gives it): the lock's holder is a uv, so only the uv
 	// processes are asked for it, and with none running nothing holds it and no program starts at all.

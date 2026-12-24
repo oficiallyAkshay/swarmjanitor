@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { boardOwner } from "../owners/board.mjs";
 import { claudeScratchName } from "../owners/transcripts.mjs";
 import { platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const mtime = (p) => statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
@@ -43,14 +44,7 @@ function noLiveBoardRun({ cwd, boards }) {
 }
 
 export default {
-	name: "quiet-headless-job",
-	about: "a headless agent job with no output for its quiet minutes and no live board run",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { quietMinutes: 30 },
+	...ruleFacts("quiet-headless-job"),
 	find({ processes, now = Date.now(), sessionsDir = platform?.headlessSessionsDir, historyDir = platform?.historyDir, boards = [] }) {
 		const jobs = headlessJobs(sessionsDir);
 		return processes

@@ -6,18 +6,11 @@
  */
 
 import { scanRepos, linkedCopies } from "../worktrees-find.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "worktrees",
-	about: "a linked git worktree of a known repository, whose session is over or that nothing owns and nothing touched",
-	subject: "folder",
-	owner: "session",
-	judge: "worktree",
-	rebuildable: false,
-	act: "remove",
-	on: true,
+	...ruleFacts("worktrees"),
 	// repoRoots: folders joined with ":" ("" is the known repositories' parent folders, "none" no search).
-	marks: { idleDays: 7, worktreesAnywhere: true, repoRoots: "" },
 	async find(ctx, marks) {
 		const scan = await scanRepos(ctx, marks);
 		return scan.ok ? linkedCopies(scan, { anywhere: marks.worktreesAnywhere, idleDays: marks.idleDays }) : [];
