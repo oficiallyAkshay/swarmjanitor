@@ -10,18 +10,11 @@
 
 import { childMap, subtree } from "../proc.mjs";
 import { anyHot, connected, listsOf, neverEndAny, neverEndReason, readOpenFiles, sameProcess, toolServers } from "../virama.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "idle-tool-servers",
-	about: "a tool server copy an agent session started, over 10 minutes old, that never connected while another copy with the same command line did",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
+	...ruleFacts("idle-tool-servers"),
 	// Its copies are an open session's spare parts: while memory is hot they go under it too, as rebuildable things.
-	inSessions: true,
-	act: "end",
-	on: true,
-	marks: { idleMinutes: 10, neverTouch: "" },
 	async find(ctx, marks) {
 		if (!anyHot(ctx)) return [];
 		const now = ctx.now ?? Date.now();

@@ -26,7 +26,7 @@ import { shortScratchesOf } from "./transcripts.mjs";
 const APP_DIR_RE = /^Claude(-.+)?$/;
 
 /** `path`, and the same file in each sibling app folder when it sits in the one named `Claude`. */
-export function appFolderCopies(path) {
+function appFolderCopies(path) {
 	if (typeof path !== "string") return [];
 	const parts = path.split("/");
 	const at = parts.lastIndexOf("Claude");
@@ -68,7 +68,7 @@ export function readWorktreeRegistry(path) {
 }
 
 /** The path keys of every copy the registry names, or null when it cannot be read. */
-export function registryListed(path) {
+function registryListed(path) {
 	const reg = readWorktreeRegistry(path);
 	return reg.ok ? new Set(reg.entries.flatMap((e) => (typeof e.path === "string" ? pathKeys(e.path) : []))) : null;
 }
