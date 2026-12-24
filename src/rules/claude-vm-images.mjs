@@ -7,6 +7,7 @@ import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const CLAUDE_APP_DIR_RE = /^Claude(-.+)?$/;
 const VM_BUNDLE = "claudevm.bundle";
@@ -22,16 +23,8 @@ export function vmBundleRoots(dir = platform.appSupportDir) {
 const notALink = ({ path }) => (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? "not a plain directory" : null);
 
 export default {
-	name: "claude-vm-images",
-	about: "the claudevm.bundle image in a Claude app's vm_bundles folder, which no process uses",
-	subject: "folder",
-	owner: "none",
-	judge: "vm",
+	...ruleFacts("claude-vm-images"),
 	checks: [notALink],
-	rebuildable: false,
-	act: "remove",
-	on: true,
-	marks: {},
 	find({ vmRoots = vmBundleRoots(), uid = platform.userId?.() } = {}) {
 		const found = [];
 		for (const root of vmRoots) {

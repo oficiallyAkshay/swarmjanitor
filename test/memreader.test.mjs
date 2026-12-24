@@ -41,3 +41,24 @@ test("a memory reading counts what top shows, compressed memory included, and fi
 	if (process.platform === "darwin") assert.ok(memoryReading(real).byPid.size > 0);
 	else assert.ok(real === null || typeof real === "string");
 });
+
+test("a process of small resident size and large real size ranks first and is logged by its real size", async () => {
+	const { realMb, withRealMemory } = await import("../src/memreader.mjs");
+	const { unmatched } = await import("../src/rules.mjs");
+	const { procHolder, biggestHeld } = await import("../src/report.mjs");
+	const { createRelief } = await import("../src/relief.mjs");
+	const text = "PID COMMAND MEM\n10 /bin/swapped 10G\n11 /bin/plain 490M\n";
+	const procs = [
+		{ pid: 11, command: "/bin/plain", rssKb: 490 * 1024, startKey: "a", started: 0 },
+		{ pid: 10, command: "/bin/swapped", rssKb: 43 * 1024, startKey: "b", started: 0 },
+	];
+	withRealMemory(procs, text);
+	assert.equal(realMb(procs[1]), 10240);
+	assert.equal(realMb({ rssKb: 2048 }), 2, "no reading: the resident size");
+	assert.deepEqual(unmatched(procs, {}, { self: -1 }).map((p) => [p.pid, p.mb]), [[10, 10240], [11, 490]]);
+	assert.equal(biggestHeld({ unmatched: procs.map((p) => procHolder(p, "no-rule-process")) })[0].includes("10240 MB"), true);
+	const order = [];
+	const relief = createRelief({ act: async (i) => (order.push(i.pid), { ended: true }) });
+	await relief.run(procs.map((p) => ({ ...p, act: "end", waste: true })));
+	assert.deepEqual(order, [10, 11]);
+});

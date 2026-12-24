@@ -7,21 +7,14 @@
 
 import { existsSync, lstatSync } from "node:fs";
 import { platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 // Without a go to run, the module cache cannot be cleared the one way it may be.
 const goIsThere = ({ goModCache, goBin }) => (goModCache && !goBin ? "go not found" : null);
 
 export default {
-	name: "dev-caches",
-	about: "a developer cache (npm, npx, pre-commit, gh, Go, SwiftPM, Xcode) that is made again when needed, unused while space is low",
-	subject: "folder",
-	owner: "none",
-	judge: "devCache",
+	...ruleFacts("dev-caches"),
 	checks: [goIsThere],
-	rebuildable: true,
-	act: "remove",
-	on: true,
-	marks: {},
 	find({ devCacheDirs = platform.devCacheDirs ?? [], goModCacheDir = platform.goModCacheDir?.(), goBin = platform.findGo?.() ?? null, uid = platform.userId?.() } = {}) {
 		const found = [];
 		for (const path of devCacheDirs) {
