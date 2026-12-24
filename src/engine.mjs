@@ -187,7 +187,7 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
  * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,
  * `collect()` (packHeap) runs, so the garbage of a walk never lifts the resident memory.
  */
-export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap }) {
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, helperMb = () => 0, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap }) {
 	let lastAt = -Infinity;
 	let since = now();
 	let peak = 0;
@@ -208,23 +208,26 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 				collect();
 				live = heapMb();
 			}
-			const mb = Math.round(rssMb());
+			const engineMb = Math.round(rssMb());
+			const helper = Math.round(helperMb() || 0);
+			// The cell shows the engine and its helper (the probe) together; the limit still reads the engine alone.
+			const mb = engineMb + helper;
 			if (mb > peak) {
 				peak = mb;
 				save();
 			}
-			if (mb > marks.selfMaxMb && !over) {
+			if (engineMb > marks.selfMaxMb && !over) {
 				over = true;
-				onOver(mb);
+				onOver(engineMb);
 			}
 			const t = now();
 			if (t - lastAt < marks.selfEveryMs) return;
 			lastAt = t;
-			log({ self: { ...line(), peakMb: peak, ...(commit !== undefined && { commit }) } });
+			log({ self: { ...line(), ...(helper > 0 ? { rssMb: mb, engineMb, helperMb: helper } : {}), peakMb: peak, ...(commit !== undefined && { commit }) } });
 		},
 		hour() {
 			since = now();
-			peak = Math.round(rssMb());
+			peak = Math.round(rssMb()) + Math.round(helperMb() || 0);
 			save();
 		},
 	};

@@ -27,7 +27,7 @@ Thread.detachNewThread {
             let engine = Probe.cpuMs(parent)
             let me = Probe.cpuMs(getpid())
             let total = engine.flatMap { e in me.map { e.own + e.children + $0.own } }
-            emit("{\"self\":{\"cpuMs\":" + (total.map { String(Int($0.rounded())) } ?? "null") + "}}")
+            emit("{\"self\":{\"cpuMs\":" + (total.map { String(Int($0.rounded())) } ?? "null") + ",\"rssKb\":\(Probe.rssKb(getpid()))}}")
         }
     }
     exit(0) // input closed: the engine is gone

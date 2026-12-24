@@ -702,3 +702,11 @@ test("engine-session-scope: a session end's walk does not move the 15-minute wal
 	}
 	assert.deepEqual(walks, ["slow:session-end", "slow:every-15min"]);
 });
+
+test("self-helper: the self line and its peak hold the memory of the engine and of its helper", () => {
+	let helper = 7;
+	const lines = [];
+	const watch = selfWatch({ now: () => 0, rssMb: () => 60, line: () => ({ rssMb: 60, heapMb: 9 }), helperMb: () => helper, log: (o) => lines.push(o.self) });
+	watch.tick();
+	assert.deepEqual(lines[0], { rssMb: 67, engineMb: 60, helperMb: 7, heapMb: 9, peakMb: 67 });
+});

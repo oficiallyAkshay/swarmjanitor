@@ -30,6 +30,14 @@ public enum Probe {
                 Double(info.ri_child_user_time + info.ri_child_system_time) * tickMs)
     }
 
+    /// Resident memory of process `pid` in KB; 0 when the kernel does not give it.
+    public static func rssKb(_ pid: pid_t) -> UInt64 {
+        var task = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, size) == size else { return 0 }
+        return task.pti_resident_size / 1024
+    }
+
     public struct Proc: Encodable, Equatable {
         public let pid: Int32
         public let ppid: Int32
