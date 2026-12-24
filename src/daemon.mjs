@@ -99,6 +99,7 @@ import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
+import { rotateLog } from "./history.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -694,6 +695,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
+	rotateLog(join(dir, "engine.log"));
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
@@ -739,6 +741,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				self.hour();
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
+				rotateLog(join(dir, "engine.log"));
 				if (!stopped) await checkTickets();
 			});
 		}, marks.selfHourMs);

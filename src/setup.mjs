@@ -406,7 +406,7 @@ export function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
  * the installed copy, however the copy got there: this run, or another program's `git pull`; while a git checkout's
  * engine walks (engineWalking), it is left to restart itself once the walk ends, when its minute check sees the new commit.
  */
-export function update({ dir, root, auto = false, git = defaultGit, npm = defaultNpm, swift = defaultSwift, launchctl, uid, alive = isAlive, now = Date.now() }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, launchctl, uid, alive = isAlive, now = Date.now() }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
 	let moved = false;
 	let installed;
@@ -419,11 +419,7 @@ export function update({ dir, root, auto = false, git = defaultGit, npm = defaul
 			installed = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
 			moved = installed !== before;
 			if (moved) git(["-C", root, "checkout", "-q", "-B", "main", installed]);
-		} else {
-			moved = npm(["view", "swarmjanitor@latest", "version"]).trim() !== installedVersion(root);
-			if (moved) npm(["install", "-g", "swarmjanitor@latest"]);
-			installed = installedVersion(root);
-		}
+		} else installed = installedVersion(root);
 	} catch (e) {
 		return { changes: [], problems: [`update failed: ${e.message}`] };
 	}

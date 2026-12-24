@@ -21,8 +21,8 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `io.github.trash-panda.app`, removes Trash Panda's session-start and session-end hooks, quits and deletes `Virama.app` and
   `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` (from npm's global folder and from `~/.local`) and deletes
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
-  `/etc/sudoers.d` (the fseventsd guard uses the same one-command rule).
-- **`swarmjanitor update`** moves the installed git checkout to the remote's main, or installs a newer package. It
+  `/etc/sudoers.d` (the fseventsd guard still tries the same one-command rule when the Mac app's helper is off).
+- **`swarmjanitor update`** moves the installed git checkout to the remote's main. It
   restarts the engine through launchd, after building the probe again, whenever the code the engine started from
   (`engine.json` beside its lock) differs from the installed copy, however the copy got there: this run, or another
   program's `git pull`. While a git checkout's engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
@@ -107,8 +107,9 @@ so merges in a row never cut every walk.
   once, and a batch of removals at its next folder. A folder is removed by `rm -rf`, a program of its own, so its memory
   never stays in the engine (node's own delete of 30,000 files left 19 to 55 MB resident outside the heap).
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
-  with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
-  for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
+  through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
+  (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
+  password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
   code folders are found again, in slices of 50 ms with a rest of 3 s after each, so the search's CPU spreads over
   about four minutes and no minute carries it all; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.

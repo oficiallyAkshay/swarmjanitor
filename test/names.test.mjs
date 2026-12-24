@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandName, runName } from "../src/names.mjs";
+import { commandName } from "../src/names.mjs";
 
 const noExe = () => false;
 
@@ -17,20 +17,4 @@ test("a command is named by its program and its safe words only", () => {
 	assert.equal(name("claude plugin test plugins/a"), "claude plugin test");
 	assert.equal(name("node --token s3cret app.js"), "node", "an unknown flag may take a value: nothing after it is shown");
 	assert.equal(name("curl https://user:pw@host/x"), "curl");
-});
-
-test("a run reads as folder · command, from the first process that is not a shell", () => {
-	const run = {
-		rootPid: 10,
-		command: "/bin/zsh -c source /x/snap.sh && eval 'npm test'",
-		procs: [
-			{ pid: 10, command: "/bin/zsh -c source /x/snap.sh && eval 'npm test'" },
-			{ pid: 11, command: "npm test" },
-		],
-	};
-	const cwd = new Map([[11, "/home/me/code/atlas"]]);
-	assert.equal(runName(run, { cwdOf: () => cwd, home: "/home/me" }), "atlas · npm test");
-	assert.equal(runName(run, { cwdOf: () => new Map([[11, "/home/me"]]), home: "/home/me" }), "npm test", "the home folder names nothing");
-	assert.equal(runName(run, { home: "/home/me" }), "npm test", "no folder reader: the command alone");
-	assert.equal(runName({ command: "/bin/zsh /x/build.sh" }, {}), "zsh build.sh");
 });

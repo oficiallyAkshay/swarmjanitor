@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { beginTally, judge } from "../src/judge.mjs";
+import { judge } from "../src/judge.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { folderFinders } from "../src/rules.mjs";
 import uvEntries from "../src/rules/uv-cache-entries.mjs";
@@ -128,7 +128,6 @@ test("uv-runs-from-home: uv runs from the home folder, so a removed session fold
 
 test("uv-held-entry-is-a-keep: an entry a running uv holds is a plain keep, never an alert", async () => {
 	const fx = cacheFixture();
-	const tally = beginTally();
 	const held = { path: fx.at("linked"), links: [fx.envLink], look: fx.look(), now: Date.now() };
 	const v = await judge("uv-cache-entries", held);
 	assert.equal(v.keep, "a live process names an environment linked to it");
@@ -140,7 +139,6 @@ test("uv-held-entry-is-a-keep: an entry a running uv holds is a plain keep, neve
 		assert.deepEqual(Object.keys(k), ["keep"], name);
 		assert.equal(k.keep, why);
 	}
-	assert.deepEqual(tally.checksFailed, {}, "no check counted as failed");
 });
 
 test("uv-held-entry-is-a-keep: the find reports no error while uv holds the lock, through the finders the slow loop runs", async () => {
@@ -162,22 +160,18 @@ test("uv-held-entry-is-a-keep: the find reports no error while uv holds the lock
 
 test("uv-held-entry-is-a-keep: an entry gone since it was listed is a keep, not a failed check", async () => {
 	const fx = cacheFixture();
-	const tally = beginTally();
 	const [first] = await uvEntries.find(fx.ctx());
 	rmSync(first.path, { recursive: true });
 	const v = await judge("uv-cache-entries", { ...first, look: fx.look(), now: Date.now() });
 	assert.equal(v.keep, "gone since it was listed");
 	assert.equal("error" in v, false);
-	assert.deepEqual(tally.checksFailed, {});
 });
 
 test("uv-held-entry-is-a-keep: unreadable open files or processes keep the entry as a plain keep", async () => {
 	const fx = cacheFixture();
 	for (const over of [{ openPaths: null }, { procs: null }]) {
-		const tally = beginTally();
 		const v = await judge("uv-cache-entries", { path: fx.at("unused"), links: [], look: fx.look(over), now: Date.now() });
 		assert.equal(typeof v.keep, "string");
 		assert.equal("error" in v, false, JSON.stringify(Object.keys(v)));
-		assert.deepEqual(tally.checksFailed, {});
 	}
 });

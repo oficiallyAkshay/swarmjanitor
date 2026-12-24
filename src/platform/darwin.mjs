@@ -9,7 +9,7 @@
  */
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { chmod, lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -33,7 +33,6 @@ const TASKPOLICY_BIN = "/usr/sbin/taskpolicy";
 const OSASCRIPT_BIN = "/usr/bin/osascript";
 const GETCONF_BIN = "/usr/bin/getconf";
 const LAUNCHCTL_BIN = "/bin/launchctl";
-const SW_VERS_BIN = "/usr/bin/sw_vers";
 const OPEN_BIN = "/usr/bin/open";
 const CURL_BIN = "/usr/bin/curl";
 // launchd's own PATH for the scheduled job.
@@ -82,9 +81,6 @@ export const TEMP_ROOT_RE = /^\/private\/var\/folders\/[^/]{2}\/[^/]+\/T$/;
 /** The temp folder every user shares; its entries of this user are swept as the user temp folder's. */
 export const sharedTempDir = () => "/tmp";
 export const SHARED_TEMP_RE = /^\/private\/tmp$/;
-// A temp pass stops when fseventsd uses too much memory; only macOS has it.
-export const FSEVENTSD = true;
-
 // ── user, paths, processes ──────────────────────────────────────────────────
 
 // Guarded as Claude Code guards it: a system with no getuid reads 0.
@@ -92,11 +88,6 @@ export const userId = () => process.getuid?.() ?? 0;
 
 // APFS compares names case-insensitively, so two spellings are one folder.
 export const pathKey = (p) => String(p).toLowerCase();
-
-/** Kill the process group `pid` leads; `killImpl` is only swapped by a test. */
-export function killGroup(pid, killImpl = process.kill) {
-	killImpl(-pid, "SIGKILL");
-}
 
 // Absolute, because a detached session-start process may have no PATH to it.
 const UV_CANDIDATES = [join(homedir(), ".local/bin/uv"), join(homedir(), ".cargo/bin/uv"), "/opt/homebrew/bin/uv", "/usr/local/bin/uv"];
@@ -110,9 +101,6 @@ const GO_CANDIDATES = ["/opt/homebrew/bin/go", "/usr/local/go/bin/go", "/usr/loc
 export function findGo({ existsSyncImpl = existsSync } = {}) {
 	return GO_CANDIDATES.find((p) => existsSyncImpl(p)) ?? null;
 }
-
-/** The folder `npm install --global --prefix <prefix>` puts packages in. */
-export const globalModulesDir = (prefix) => join(prefix, "lib", "node_modules");
 
 // The system's error codes by the words the system gives them, in lower case ("permission denied": EACCES).
 const CODE_OF = new Map([...getSystemErrorMap().values()].map(([code, words]) => [words, code]));
@@ -180,12 +168,6 @@ async function ownFoldersWritable(path, uid) {
 		return;
 	}
 	for (const name of names) await ownFoldersWritable(join(path, name), uid);
-}
-
-/** npm run by the given Node when npm sits beside it, so a job with a bare PATH finds it. */
-export function npmCommand(nodePath) {
-	const cli = join(dirname(dirname(nodePath)), "lib", "node_modules", "npm", "bin", "npm-cli.js");
-	return existsSync(cli) ? [nodePath, cli] : ["npm"];
 }
 
 // ── probes ──────────────────────────────────────────────────────────────────
@@ -374,15 +356,6 @@ export async function fseventsdMb({ execImpl = execFileP } = {}) {
 	}
 }
 
-/** The system's version ("15.2"), or null when it cannot be read. */
-export function osVersion({ execImpl = execFileSync, timeout } = {}) {
-	try {
-		return String(execImpl(SW_VERS_BIN, ["-productVersion"], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"] })).trim();
-	} catch {
-		return null;
-	}
-}
-
 // ── the notification ────────────────────────────────────────────────────────
 
 // The words arrive as arguments, never as script text: a folder name cannot run as AppleScript.
@@ -520,9 +493,6 @@ export function readJob(file) {
 	}
 }
 
-/** Delete the job file. */
-export const removeJob = (file) => rmSync(file);
-
 /** The real launchctl; `execImpl` is only swapped by a test. A failure carries launchctl's own error text. */
 export function defaultLaunchctl(args, execImpl = execFileSync) {
 	try {
@@ -540,8 +510,6 @@ export function launchctlList({ execImpl = execFile } = {}) {
 	});
 }
 
-/** The options a test may pass to replace the job's loader, user id and wait between tries. */
-export const JOB_SEAMS = ["launchctl", "uid", "wait"];
 const ctl = (o) => o.launchctl ?? defaultLaunchctl;
 const uidOf = (o) => o.uid ?? userId();
 
@@ -606,23 +574,4 @@ export function jobLoaded({ label = LABEL, ...opts } = {}) {
 	} catch {
 		return false;
 	}
-}
-
-/** The other background jobs of this user, as `{ label, text }`; [] when there are none to read. */
-export function otherJobs({ home, launchAgentsDir = agentsDir(home) }) {
-	let files = [];
-	try {
-		files = readdirSync(launchAgentsDir).filter((f) => f !== `${LABEL}.plist`);
-	} catch {
-		// no LaunchAgents folder
-	}
-	return files.map((f) => {
-		let text = "";
-		try {
-			text = readFileSync(join(launchAgentsDir, f), "utf8");
-		} catch {
-			// unreadable: names nothing
-		}
-		return { label: `a LaunchAgents file (${f})`, text };
-	});
 }
