@@ -5,6 +5,7 @@
  */
 
 import { isScriptHost, roots } from "../shapes.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 // A test by its shape: the --test flag, a test or spec file, a `test` command word, or a test runner's worker file.
 // One name character before `.test.` or `_test.` is enough: a `[^\s/]+` there is tried again at every place of a long
@@ -18,14 +19,7 @@ export function testShaped(command) {
 }
 
 export default {
-	name: "orphan-test-run",
-	about: "a test run whose runner, its parent process, is gone",
-	subject: "process",
-	owner: "parent",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { graceMinutes: 2 },
+	...ruleFacts("orphan-test-run"),
 	find({ processes }) {
 		return roots(processes.filter((p) => testShaped(p.command)));
 	},
