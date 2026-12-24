@@ -20,7 +20,7 @@ import { errorClass } from "./metrics.mjs";
 export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, backMinBytes: 1024 * 1024 };
 
 /** True when the folder at `path` holds at least `want` bytes; it stops counting once it has them. No link is followed. */
-function holdsBytes(path, want) {
+export function holdsBytes(path, want) {
 	let bytes = 0;
 	const stack = [path];
 	try {
