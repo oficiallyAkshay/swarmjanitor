@@ -69,8 +69,9 @@ export function afterNumbers(lines, { from, to }) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	const covers = ts.length > 0 && Math.min(...ts) < to && Math.max(...ts) >= from;
 	const partial = covers && Math.min(...ts) > from + SLACK_MS ? Math.min(...ts) : null;
-	const none = { from, to, covered: false, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, covered: false, coveredDays: 0, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
+	const coveredDays = Math.round(((Math.min(Math.max(...ts), to) - Math.max(Math.min(...ts), from)) / DAY_MS) * 10) / 10;
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
 	const memory = spellNumbers(lines.filter((l) => l.memorySpell).map((l) => l.memorySpell), { from, to });
@@ -101,6 +102,7 @@ export function afterNumbers(lines, { from, to }) {
 		from,
 		to,
 		covered: true,
+		coveredDays,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
@@ -132,6 +134,7 @@ export function formatAfter(n, { mac = null } = {}) {
 	const lines = [
 		`Swarm Janitor${mac ? ` on ${mac}` : ""}, from its engine log`,
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
+		`Engine log covers: ${n.coveredDays} of ${days} days`,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
 		`CPU-hot spells: ${spellsLine(n.cpu)}`,
 		`Lowest free disk: ${known(n.lowestFreeBytes, gb)}`,
