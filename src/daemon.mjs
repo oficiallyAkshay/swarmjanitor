@@ -99,8 +99,10 @@ import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
+import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
+import { claimMeter } from "./claims.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -271,7 +273,9 @@ const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many:
  */
 export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
+	let lastSelf = null;
 	const log = (o) => {
+		if (o.self) lastSelf = o.self;
 		write(o);
 		metrics.see(o);
 	};
@@ -300,7 +304,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		return 0;
 	}
 	// Made once the lock is held: the saved day and alert hours are read after the engine before this one has written them.
-	report ??= createReport({ log, notify, dir, onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	const claims = claimMeter({ freeBytes: () => platform.diskSpace().freeBytes });
+	report ??= createReport({ log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and leaves it to restart itself while `walkSince` names a running walk.
 	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
@@ -701,6 +706,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
+	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
+	const startedAt = new Date().toISOString();
+	const api = createApi({ dir, state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));
 	updateJob({ home: dirname(dir), dir })
@@ -754,6 +763,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				self.hour();
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
+				const claimed = claims.line();
+				if (claimed && !stopped) log({ claimHour: claimed });
 				rotateLog(join(dir, "engine.log"));
 				if (!stopped) await checkTickets();
 			});
@@ -794,6 +805,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));
 	canary.stop();
+	await api.close();
 	await settle("metrics", metrics.flush().then(() => {}));
 	clearTimeout(late);
 	memSpells.stop();
