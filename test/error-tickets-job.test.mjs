@@ -163,3 +163,12 @@ test("live shape: a new class in PostHog gets its ticket in the next pass, and a
 	const again = await pass({ posthogKey: "ph-test", linearKey: "ln-test", parent: "P-1", fetchImpl, now });
 	assert.deepEqual(again.filed, []);
 });
+
+test("a failed pass names its cause in the line it logs, cut short and on one line", async () => {
+	const w = watched();
+	writeFileSync(logFileOf(w.dir), `${JSON.stringify({ at: new Date(w.at() - 1000).toISOString(), error: `Linear call failed: 401\n${"x".repeat(500)}` })}\n`);
+	await w.watch.check();
+	const line = w.lines.find((l) => l.class === "error-tickets:PassFailed");
+	assert.ok(line.error.includes("Linear call failed: 401 xxx"), line.error);
+	assert.ok(!line.error.includes("\n") && line.error.length < 300);
+});
