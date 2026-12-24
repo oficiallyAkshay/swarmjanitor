@@ -100,3 +100,14 @@ test("hourly-measured: each job logs its CPU time and wall time as one hourJob l
 		{ hourJob: "spotlight", cpuMs: 0, ms: 5 },
 	]);
 });
+
+test("claim-hour: each hour gives the claimed space beside the real change in free disk, then starts again", async () => {
+	const { claimMeter } = await import("../src/claims.mjs");
+	const free = [1000, 1010, 1010];
+	const m = claimMeter({ freeBytes: () => free.shift() });
+	m.claim({ act: "remove", done: true, freedBytes: 500 });
+	m.claim({ act: "remove", done: false, refused: "x" });
+	m.claim({ act: "end", done: true, freedMb: 9 });
+	assert.deepEqual(m.line(), { claimedBytes: 500, freeChangeBytes: 10 });
+	assert.deepEqual(m.line(), { claimedBytes: 0, freeChangeBytes: 0 });
+});
