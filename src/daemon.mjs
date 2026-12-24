@@ -76,7 +76,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, hourJob, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
@@ -704,7 +704,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			metrics.tick();
 			if (canary.tick()) {
 				cache.data.canaryAt = Date.now();
-				engine.runSlow("canary");
+				hourJob(log, "canary", () => engine.runSlow("canary")).catch(() => {});
 			}
 		}, marks.tickMs);
 	if (!stopped)
@@ -714,7 +714,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			self.hour();
 			const free = disk.line();
 			if (free && !stopped) log({ diskHour: free });
-			if (!stopped) checkTickets();
+			if (!stopped) hourJob(log, "errorTickets", checkTickets);
 		}, marks.selfHourMs);
 
 	function stop(c, why) {

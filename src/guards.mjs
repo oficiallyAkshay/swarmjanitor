@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { hourJob } from "./engine.mjs";
 import { createFseventsd } from "./fseventsd.mjs";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
@@ -102,7 +103,7 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 			services.tick(reading ?? {});
 			if (!running.fseventsd && t - last.fseventsd >= marks.readEveryMs) start("fseventsd", async () => fseventsd.sample(await readMb()));
 			if (!running.spotlight && t - last.spotlight >= marks.spotlightEveryMs) {
-				start("spotlight", () => spotlight({ home, run: sys.run, log }));
+				start("spotlight", () => hourJob(log, "spotlight", () => spotlight({ home, run: sys.run, log })));
 				onSpotlight(t);
 			}
 		},
