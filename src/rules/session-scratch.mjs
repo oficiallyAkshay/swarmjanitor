@@ -5,17 +5,10 @@
  */
 
 import { scratchCandidates } from "../worktrees-find.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "session-scratch",
-	about: "a session's scratch folder in Claude's scratch root",
-	subject: "folder",
-	owner: "session",
-	judge: "scratch",
-	rebuildable: false,
-	act: "remove",
-	on: true,
-	marks: { idleDays: 7 },
+	...ruleFacts("session-scratch"),
 	find: (ctx, marks) => scratchCandidates(ctx, { idleDays: marks.idleDays }),
 	idle: () => null,
 };
