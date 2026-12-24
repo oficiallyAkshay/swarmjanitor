@@ -423,3 +423,19 @@ test("a folder that is already gone is gone, not a failed removal; one that chan
 	assert.equal(changed.changed, true);
 	rmSync(root, { recursive: true });
 });
+
+test("clone-folder: a folder of cloned files counts the rise in free disk, never more than its listed size", async () => {
+	const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const root = mkdtempSync(join(tmpdir(), "clone-act-"));
+	const dir = join(root, "X", "com.google.Chrome.code_sign_clone");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "f"), "x");
+	const acts = [];
+	const free = [100, 100 + 3];
+	await logAct({ act: "remove", item: { path: dir, check: async () => ({}) }, judged: folderPrint(dir), rule: "r", why: "w" }, { report: { act: (r) => acts.push(r) }, remove: async (p) => rmSync(p, { recursive: true }), size: async () => 50, freeBytes: () => free.shift(), settleMs: 0 });
+	assert.equal(acts[0].freedBytes, 3);
+	assert.equal(acts[0].listedBytes, 50);
+	rmSync(root, { recursive: true, force: true });
+});
