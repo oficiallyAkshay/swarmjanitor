@@ -182,7 +182,7 @@ async function ensureJob(home, label, text, opts) {
 export const refreshUpdateJob = (opts) => refreshJob({ ...opts, label: UPDATE_LABEL });
 
 /** The same for job `label`, the engine's or the update job's: reloading the engine's starts it again. */
-export async function refreshJob({ home, dir = settingsDir(home), label, launchctl, uid, wait }) {
+async function refreshJob({ home, dir = settingsDir(home), label, launchctl, uid, wait }) {
 	const file = labelPlistPath(home, label);
 	const old = readJob(file);
 	const args = [...(old ?? "").matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
@@ -212,9 +212,9 @@ export async function refreshEngineJob({ home, dir = settingsDir(home), auto = f
 }
 
 /** The real swift; a release build of the probe takes about half a minute. */
-export const defaultSwift = (args) => execFileSync("swift", args, { stdio: "ignore", timeout: 15 * 60_000 });
+const defaultSwift = (args) => execFileSync("swift", args, { stdio: "ignore", timeout: 15 * 60_000 });
 /** The probe the engine starts (src/probe.mjs reads the same place). */
-export const probeBuilt = (root) => join(root, "mac", ".build", "release", "swarmjanitor-probe");
+const probeBuilt = (root) => join(root, "mac", ".build", "release", "swarmjanitor-probe");
 /** Builds the probe in the installed copy `root`: `{ skipped }` when the copy holds no Swift package, else `{ error }` (null when built). */
 function buildProbe(root, swift) {
 	if (!existsSync(join(root, "mac", "Package.swift"))) return { skipped: true };
@@ -287,7 +287,7 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 }
 
 /** The real npm, and the global packages it lists (none when npm cannot list). */
-export const defaultNpm = (args) => execFileSync("npm", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+const defaultNpm = (args) => execFileSync("npm", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 function globalPackages(npm, prefixArgs = []) {
 	try {
 		return Object.keys(JSON.parse(npm(["ls", "-g", "--depth=0", "--json", ...prefixArgs])).dependencies ?? {});
@@ -302,7 +302,7 @@ function npmPrefixes(home) {
 }
 
 /** Asks a running app to quit; an app that does not run is not started. */
-export function defaultQuitApp(id) {
+function defaultQuitApp(id) {
 	try {
 		execFileSync("/usr/bin/osascript", ["-e", `if application id "${id}" is running then tell application id "${id}" to quit`], { stdio: "ignore", timeout: 15_000 });
 	} catch {
@@ -374,7 +374,7 @@ export async function retire({ home, launchctl, uid, npm = defaultNpm, quitApp =
 }
 
 /** The real git. */
-export const defaultGit = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const defaultGit = (args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 /** The version of the package installed at `root`. */
 const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -383,7 +383,7 @@ const installedVersion = (root) => JSON.parse(readFileSync(join(root, "package.j
  * The code the running engine started from (`engine.json` beside its lock, written by daemon.mjs), `null` when its
  * record is missing or names another process, or `undefined` when no engine runs (no lock held by a live process).
  */
-export function engineCode(dir, alive = isAlive) {
+function engineCode(dir, alive = isAlive) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	if (!pid || !alive(pid)) return undefined;
 	const rec = readJson(join(dir, "engine.json")).value;
@@ -394,7 +394,7 @@ export function engineCode(dir, alive = isAlive) {
 export const WALK_HOLD_MS = 15 * 60_000;
 
 /** True while the running engine records a walk that began under WALK_HOLD_MS ago. */
-export function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
+function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	const pid = Number.parseInt(readText(join(dir, "engine.pid")) ?? "", 10);
 	const rec = readJson(join(dir, "engine.json")).value;
 	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < WALK_HOLD_MS);

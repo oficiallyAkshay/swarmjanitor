@@ -75,7 +75,7 @@ export function verdictTree(tree = bare()) {
 }
 
 /** The tree of a verdictTree, or null for a plain object of verdicts. */
-export const treeOf = (verdicts) => verdicts?.[TREE] ?? null;
+const treeOf = (verdicts) => verdicts?.[TREE] ?? null;
 
 /**
  * Every verdict of `verdicts` (a verdictTree or a plain object) as `[names, name]`, one at a time, so no whole path is
@@ -244,7 +244,7 @@ const LIST_PIECE = 500;
  * hundred lines at a time, so a list of 20,000 values is never one string in memory. A failed write costs only the
  * time to make the list again.
  */
-export function listFile(file) {
+function listFile(file) {
 	return {
 		read() {
 			try {

@@ -7,14 +7,14 @@
 
 import { pidMap } from "./proc.mjs";
 
-/** The pids of the running jobs in `launchctl list` output (lines of pid, last exit status and label). */
-export function parseJobPids(text) {
-	const pids = new Set();
+/** The running jobs in `launchctl list` output (lines of pid, last exit status and label): label to pid. */
+export function parseJobs(text) {
+	const jobs = new Map();
 	for (const line of String(text ?? "").split("\n")) {
-		const m = /^\s*(\d+)\s+(?:-?\d+|-)\s+\S+/.exec(line);
-		if (m) pids.add(Number(m[1]));
+		const m = /^\s*(\d+)\s+(?:-?\d+|-)\s+(\S+)/.exec(line);
+		if (m && Number(m[1]) > 0) jobs.set(m[2], Number(m[1]));
 	}
-	return pids;
+	return jobs;
 }
 
 /**
@@ -41,5 +41,5 @@ export function askOnce(ask) {
 /** The running jobs' pids from the platform's `launchctl list`, or null when it cannot be read. */
 export async function readJobPids(list) {
 	const text = await list();
-	return typeof text === "string" ? parseJobPids(text) : null;
+	return typeof text === "string" ? new Set(parseJobs(text).values()) : null;
 }
