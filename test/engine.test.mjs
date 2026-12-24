@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, selfMeter, selfSampler, selfWatch, systemCpu } from "../src/engine.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 
@@ -701,6 +701,56 @@ test("engine-session-scope: a session end's walk does not move the 15-minute wal
 		walks.push(...(await r.run(60)).filter((l) => l.startsWith("slow")));
 	}
 	assert.deepEqual(walks, ["slow:session-end", "slow:every-15min"]);
+});
+
+test("self-line-system-cpu: the self line reads the system's count of the process, after a fresh read, not node's count of itself", async () => {
+	let t = 0;
+	let systemUs = 0;
+	const lines = [];
+	const line = selfSampler({ memoryUsage: () => ({ rss: 0, heapUsed: 0 }), cpuUsage: () => ({ user: systemUs, system: 0 }), now: () => t });
+	let reads = 0;
+	const fresh = async () => {
+		reads++;
+		// The system counts the programs the engine ran too: 0.6 s in the minute, where node's own count says 0.
+		systemUs = 600_000;
+	};
+	const watch = selfWatch({ now: () => t, rssMb: () => 1, line, fresh, collect: null, log: (o) => lines.push(o.self) });
+	t = 60_000;
+	watch.tick();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(reads, 1);
+	assert.equal(lines.length, 1);
+	assert.equal(lines[0].cpuPct, 1);
+	assert.equal(lines[0].avgPct, 1);
+});
+
+test("system-cpu: the self line counts the system's CPU time of the engine, its programs and the probe, not the node process alone", async () => {
+	let t = 0;
+	let system = 0;
+	const feed = systemCpu(async () => system);
+	await feed.fresh();
+	const read = selfSampler({ memoryUsage: () => ({ rss: 0, heapUsed: 0 }), cpuUsage: feed.usage, now: () => t });
+	// The node process used 0.3 s in the minute; the system counts 1.2 s with the programs it ran.
+	system = 1200;
+	await feed.fresh();
+	t = 60_000;
+	assert.equal(read().cpuPct, 2);
+});
+
+test("system-cpu: with no reading it gives the node process's own CPU time, and a failing read keeps the last one", async () => {
+	const none = systemCpu(async () => null);
+	await none.fresh();
+	const u = none.usage();
+	assert.ok(u.user + u.system > 0);
+	let fail = false;
+	const feed = systemCpu(async () => {
+		if (fail) throw new Error("probe gone");
+		return 7;
+	});
+	await feed.fresh();
+	fail = true;
+	await feed.fresh();
+	assert.deepEqual(feed.usage(), { user: 7000, system: 0 });
 });
 
 test("self-helper: the self line and its peak hold the memory of the engine and of its helper", () => {

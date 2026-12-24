@@ -91,7 +91,8 @@ so merges in a row never cut every walk.
 - **Self line, every minute:** its own resident memory, heap, the memory outside the heap that node knows of
   (`externalMb`, and the buffers among it, `arrayBuffersMb`) and CPU over that minute (`cpuPct`), its CPU average
   since the engine started (`avgPct`, CPU time over uptime) and over the last hour (`hourPct`), each a percent of one
-  core, and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
+  core, read from the system's own CPU time of the engine, the programs it ran and its probe (the hour line's reading;
+  with no probe, the node process's alone), and the peak memory since the last hour line, kept in `self-peak.json` across a restart, so a restart cannot
   hide a peak.
   Its memory is read each second; over 150 MB it exits with code 75 and launchd starts it again fresh. `run` starts
   itself again in place (same process id) with a 1 MB young generation (`--max-semi-space-size=1`), a heap that
@@ -106,7 +107,7 @@ so merges in a row never cut every walk.
   at most once a minute during a walk. So a walk of 92,000 folders stays under the mark. A stop ends a running walk at
   once, and a batch of removals at its next folder. A folder is removed by `rm -rf`, a program of its own, so its memory
   never stays in the engine (node's own delete of 30,000 files left 19 to 55 MB resident outside the heap).
-- **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
+- **Guards, beside the loops:** one `top` reading a minute (it costs about 0.8 s of system CPU, so every 5 minutes while fseventsd is under 50 MB) gives fseventsd's memory; past 200 MB it is restarted
   through the Mac app's named helper; with no app, or the helper off, the guard tries the old one-command rule once
   (`sudo -n /usr/bin/killall fseventsd`), which works only where that rule is already there and never asks for a
   password. Swarm Janitor never writes, changes or asks for a sudo rule. Where both fail, it names the fault once, and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
@@ -320,7 +321,8 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
   number of the judge's question that kept it. It asks the same rules, judge and settings the loops ask.
 - **`swarmjanitor preview`** lists every act one run of both loops would make (act, item, rule, why) and does nothing.
 - **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
-  "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went; a process's memory
+  "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went (cloned files on a Mac count in full, so the disk can get back
+  less; `test/clone-free-space.test.mjs` measures it); a process's memory
   is its resident size (`src/act.mjs` `logAct`).
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
