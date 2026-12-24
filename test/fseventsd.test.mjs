@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createFseventsd, LOG_SHOW, RESTART } from "../src/fseventsd.mjs";
+import { createFseventsd, LOG_SHOW, RESTART_FLAG, restartCommand } from "../src/fseventsd.mjs";
 import { createGuards, GUARD_MARKS } from "../src/guards.mjs";
 import { memoryReading } from "../src/memreader.mjs";
 
@@ -30,6 +30,8 @@ function config(extra = {}) {
 	return { dir, cfg: { logPath: join(dir, "engine.log"), dryRun: false, fseventsdRestart: true, fseventsdRestartMb: 500, fseventsdLogMb: 100, fseventsdRestartMinGapSec: 3600, ...extra } };
 }
 
+const RESTART = Object.freeze(["/Applications/Swarm Janitor.app/Contents/MacOS/Swarm Janitor", RESTART_FLAG]);
+
 function setup(extra = {}) {
 	const { dir, cfg } = config(extra);
 	const state = { mem: "600M", restartCode: 0, t: 1_000_000, timers: [], runs: [], lines: [] };
@@ -49,7 +51,7 @@ function setup(extra = {}) {
 		return text === null ? null : memoryReading(text).fseventsdMb;
 	};
 	state.tops = 0;
-	const deps = { sys, top, readMb, log: (l) => state.lines.push(l), now: () => state.t, later: (fn) => state.timers.push(fn) };
+	const deps = { sys, top, readMb, restartCommand: () => (state.noApp ? null : RESTART), log: (l) => state.lines.push(l), now: () => state.t, later: (fn) => state.timers.push(fn) };
 	const f = createFseventsd(cfg, deps);
 	// The minute's reading, as the guard hands it over.
 	f.read = () => f.sample(state.mem === null ? null : memoryReading(topOf(state.mem)).fseventsdMb);
@@ -147,7 +149,7 @@ test("a dry run and fseventsdRestart: false restart nothing", () => {
 	}
 });
 
-test("the only root command the engine runs is the fseventsd restart, and nothing asks for a password", () => {
+test("the engine runs no sudo command, and nothing asks for a password", () => {
 	// Every command the code runs with sudo, read from the source.
 	const root = new URL("..", import.meta.url).pathname;
 	const files = [...readdirSync(join(root, "src"), { recursive: true }).map((f) => join("src", f)), ...readdirSync(join(root, "bin")).map((f) => join("bin", f))].filter((f) => f.endsWith(".mjs"));
@@ -159,11 +161,10 @@ test("the only root command the engine runs is the fseventsd restart, and nothin
 			if (/with administrator privileges/.test(line)) admin.push(f);
 		});
 	}
-	assert.deepEqual(found, ["src/fseventsd.mjs"]);
+	assert.deepEqual(found, [], "no sudo rule is used or set up");
 	// Nothing asks for administrator rights through a script: the Spotlight helper is the Mac app's signed launch daemon.
 	assert.deepEqual(admin, []);
-	// -n: with no sudo rule it fails at once, never prompts. The rule Virama installed names this command and no tool.
-	assert.deepEqual(RESTART, ["sudo", "-n", "/usr/bin/killall", "fseventsd"]);
+	assert.deepEqual(RESTART, ["/Applications/Swarm Janitor.app/Contents/MacOS/Swarm Janitor", "--fseventsd-restart"]);
 });
 
 /** The guards on a fake clock, with fseventsd at `mem` and a counted Spotlight check. */
@@ -171,7 +172,7 @@ function guardSetup(mem) {
 	const s = setup();
 	s.state.mem = mem;
 	s.state.checks = 0;
-	const g = createGuards({ dir: s.dir, home: "/nowhere", sys: s.deps.sys, top: s.deps.top, spotlight: async () => s.state.checks++, now: () => s.state.t, later: s.deps.later, log: s.deps.log });
+	const g = createGuards({ dir: s.dir, home: "/nowhere", restartCommand: s.deps.restartCommand, sys: s.deps.sys, top: s.deps.top, spotlight: async () => s.state.checks++, now: () => s.state.t, later: s.deps.later, log: s.deps.log });
 	const tick = async (ms = 1000) => {
 		g.tick();
 		await g.settled();
@@ -202,7 +203,7 @@ test("a restart within the hour of the last Spotlight check waits for the hour, 
 	const run = async (spotlightAt, seconds) => {
 		let checks = 0;
 		const kept = [];
-		const g = createGuards({ dir: s.dir, home: "/nowhere", sys: s.deps.sys, top: s.deps.top, spotlight: async () => checks++, spotlightAt, onSpotlight: (at) => kept.push(at), now: () => s.state.t, later: s.deps.later, log: s.deps.log });
+		const g = createGuards({ dir: s.dir, home: "/nowhere", restartCommand: s.deps.restartCommand, sys: s.deps.sys, top: s.deps.top, spotlight: async () => checks++, spotlightAt, onSpotlight: (at) => kept.push(at), now: () => s.state.t, later: s.deps.later, log: s.deps.log });
 		for (let i = 0; i < seconds; i++) {
 			g.tick();
 			await g.settled();
@@ -233,5 +234,35 @@ test("deletes pause while fseventsd is over 200 MB, and go on once it is back un
 	assert.equal(g.deletesPaused(), true);
 	state.mem = "180M";
 	await tick(60_000);
+	assert.equal(g.deletesPaused(), false);
+});
+
+test("the restart goes through the Mac app's helper; with no app or the helper off it is named once, not run as sudo", () => {
+	assert.equal(restartCommand("/nowhere"), null);
+	const none = setup();
+	none.state.noApp = true;
+	none.f.read();
+	none.state.t += 3600_000;
+	none.f.read();
+	assert.equal(restarts(none.state), 0);
+	assert.deepEqual(none.state.lines.filter((l) => l.action === "fseventsd-restart").map((l) => l.result.slice(0, 9)), ["no helper"], "named once while the crossing lasts");
+	const off = setup();
+	off.state.restartCode = 69;
+	off.f.read();
+	assert.match(off.state.lines.find((l) => l.action === "fseventsd-restart").result, /^no helper/);
+});
+
+test("deletes never stay paused past the bound when fseventsd stays over its mark", async () => {
+	const { g, state, tick } = guardSetup("600M");
+	state.noApp = true;
+	await tick();
+	assert.equal(g.deletesPaused(), true, "paused at first");
+	state.t += GUARD_MARKS.fseventsdPauseMaxMs;
+	assert.equal(g.deletesPaused(), false, "released after the bound");
+	assert.equal(state.lines.filter((l) => l.result?.startsWith("deletes resume")).length, 1);
+	g.deletesPaused();
+	assert.equal(state.lines.filter((l) => l.result?.startsWith("deletes resume")).length, 1, "named once");
+	state.mem = "10M";
+	for (let i = 0; i < 61; i++) await tick();
 	assert.equal(g.deletesPaused(), false);
 });
