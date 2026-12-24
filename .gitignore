@@ -4,3 +4,4 @@ coverage/
 lcov.info
 .DS_Store
 mac/.build/
+rust/target/
