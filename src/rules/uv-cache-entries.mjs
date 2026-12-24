@@ -7,7 +7,8 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { listDir } from "../walk.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -22,8 +23,8 @@ const UV_COMMAND = /(?:^|\/)uvx?(?:\s|$)/;
 /** The links in the cache's `environments-v*` folders, by the archive entry each points to. */
 function uvEnvLinks(cacheDir) {
 	const links = new Map();
-	for (const bucket of readdirSync(cacheDir).filter((n) => /^environments-v\d+$/.test(n))) {
-		for (const name of readdirSync(join(cacheDir, bucket))) {
+	for (const bucket of listDir(cacheDir).filter((n) => /^environments-v\d+$/.test(n))) {
+		for (const name of listDir(join(cacheDir, bucket))) {
 			const link = join(cacheDir, bucket, name);
 			try {
 				const target = realpathSync(link);
@@ -64,7 +65,7 @@ export default {
 			if (!Array.isArray(holders) || !holders.length) return [];
 			const archive = realpathSync(join(cacheDir, UV_ARCHIVE));
 			const links = uvEnvLinks(cacheDir);
-			return readdirSync(archive).map((name) => {
+			return listDir(archive).map((name) => {
 				const path = join(archive, name);
 				return { path, links: links.get(path) ?? [] };
 			});

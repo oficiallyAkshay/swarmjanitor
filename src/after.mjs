@@ -39,6 +39,27 @@ const median = (xs) => {
 	return s.length % 2 ? s[(s.length - 1) / 2] : Math.round(((s[s.length / 2 - 1] + s[s.length / 2]) / 2) * 10) / 10;
 };
 
+const DAY = 86_400_000;
+
+/**
+ * The act lines (`{ at, act }`, done ones, the whole log) whose thing came back within a day: a folder made again at
+ * the same path and removed again, or a process of the same rule and name ended again. Such an act won nothing, so its
+ * amount is taken out of the total; only the last act of a chain counts, and only if nothing comes back after it.
+ */
+export function cameBack(lines) {
+	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
+	const acts = lines.filter((l) => l.act?.done && (l.act.act === "remove" || l.act.act === "end") && Number.isFinite(timeOf(l))).map((l) => ({ line: l, t: timeOf(l), key: keyOf(l.act) }));
+	acts.sort((a, b) => a.t - b.t);
+	const next = new Map();
+	const back = new Set();
+	for (let i = acts.length - 1; i >= 0; i--) {
+		const later = next.get(acts[i].key);
+		if (later !== undefined && later - acts[i].t <= DAY) back.add(acts[i].line);
+		next.set(acts[i].key, acts[i].t);
+	}
+	return back;
+}
+
 /**
  * The after numbers for the window [from, to) in ms. Every number is null when the log does not reach into the
  * window; the lowest free disk is null also when no disk line is in it (an engine from before disk lines).
@@ -48,8 +69,9 @@ export function afterNumbers(lines, { from, to }) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	const covers = ts.length > 0 && Math.min(...ts) < to && Math.max(...ts) >= from;
 	const partial = covers && Math.min(...ts) > from + SLACK_MS ? Math.min(...ts) : null;
-	const none = { from, to, covered: false, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, covered: false, coveredDays: 0, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
+	const coveredDays = Math.round(((Math.min(Math.max(...ts), to) - Math.max(Math.min(...ts), from)) / DAY_MS) * 10) / 10;
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
 	const memory = spellNumbers(lines.filter((l) => l.memorySpell).map((l) => l.memorySpell), { from, to });
@@ -60,7 +82,9 @@ export function afterNumbers(lines, { from, to }) {
 	});
 
 	const free = inside.map((l) => l.disk?.lowestBytes).filter(Number.isFinite);
+	const back = cameBack(lines);
 	const acts = inside.map((l) => l.act).filter((a) => a?.done);
+	const won = inside.filter((l) => l.act?.done && !back.has(l)).map((l) => l.act);
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
@@ -78,11 +102,12 @@ export function afterNumbers(lines, { from, to }) {
 		from,
 		to,
 		covered: true,
+		coveredDays,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
-		freedBytes: removes.reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		freedMb: acts.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
+		freedBytes: won.filter((a) => a.act === "remove").reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
+		freedMb: won.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
 		ended: acts.filter((a) => a.act === "end").length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
@@ -109,6 +134,7 @@ export function formatAfter(n, { mac = null } = {}) {
 	const lines = [
 		`Swarm Janitor${mac ? ` on ${mac}` : ""}, from its engine log`,
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
+		`Engine log covers: ${n.coveredDays} of ${days} days`,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
 		`CPU-hot spells: ${spellsLine(n.cpu)}`,
 		`Lowest free disk: ${known(n.lowestFreeBytes, gb)}`,
