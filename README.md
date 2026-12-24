@@ -109,7 +109,8 @@ so merges in a row never cut every walk.
 - **Guards, beside the loops:** one `top` reading a minute gives fseventsd's memory; past 200 MB it is restarted
   with `sudo -n /usr/bin/killall fseventsd` (the one root command; with no sudo rule it fails at once and never asks
   for a password), and the slow loop deletes nothing while fseventsd stays over 200 MB. Every hour the
-  code folders are found again; the ones Spotlight still indexes go to the Mac app's named helper
+  code folders are found again, in slices of 50 ms with a rest of 3 s after each, so the search's CPU spreads over
+  about four minutes and no minute carries it all; the ones Spotlight still indexes go to the Mac app's named helper
   (`Swarm Janitor.app --spotlight-add <folder>...`), or, with no app or the helper off, are only named in the log.
   A start checks a minute after it, or an hour after the last engine's check when that is later.
 - **Busy Apple services, a little before the Mac is hot:** when CPU stays over 65 percent for 30 seconds or memory
