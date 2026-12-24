@@ -10,7 +10,7 @@ import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 import { label, splitExe } from "./names.mjs";
-import { childMap, matches, subtree } from "./proc.mjs";
+import { childMap, isAlive, matches, subtree } from "./proc.mjs";
 
 // ── the lists, as marks ─────────────────────────────────────────────────────
 
@@ -173,16 +173,6 @@ export const isStopped = (p) => p.stat.startsWith("T");
 
 // ── readers the fast loop does not carry ────────────────────────────────────
 
-/** True while a process exists (a process of another user still counts). */
-export function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (e) {
-		return e.code === "EPERM";
-	}
-}
-
 /**
  * The session marks of each process, from `ps -E` lines of "pid start command environment". Only what follows the
  * known command line is read, and only these two names; two different answers count as none. A process with either
@@ -274,11 +264,21 @@ export const readersOf = (ctx) => ({
 	launchdPids: ctx.launchdPids ?? readLaunchdPids,
 	cwdOf: ctx.cwdOf ?? readCwds,
 	foreground: ctx.foreground ?? readForeground,
-	alive: ctx.alive ?? alive,
+	alive: ctx.alive ?? isAlive,
 });
 
 /** The Mac is hot on memory, or on memory or CPU. The engine hands both in `ctx`; a missing one is not hot. */
 export const memoryHot = (ctx) => ctx.memHot === true;
+/**
+ * What bulk work may never touch, as a test on one process: the engine and its probe (`ctx.skipPids`), and a program
+ * that serves others (it listens on a port or a local socket: its pid is in `ctx.listening`, from heat.mjs listenerPids).
+ * `ctx.listening` null means the listeners are not read yet: the rules act on nothing until they are.
+ */
+export function untouchable(ctx) {
+	const skip = new Set(ctx.skipPids ?? []);
+	return (p) => skip.has(p.pid) || Boolean(ctx.listening?.has(p.pid));
+}
+export const listenersUnread = (ctx) => ctx.listening === null;
 export const anyHot = (ctx) => ctx.memHot === true || ctx.cpuHot === true;
 export const isCool = (ctx) => ctx.memHot === false && ctx.cpuHot === false;
 

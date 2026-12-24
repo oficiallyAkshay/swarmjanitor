@@ -5,7 +5,7 @@
  * and rule names only, never a path. At 5 MB it moves to `history.jsonl.1`, so two files at most are kept.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 
 export const historyFile = (dir) => join(dir, "history.jsonl");
@@ -22,6 +22,22 @@ export function appendHistory(dir, { loop, rules }, { now = Date.now(), maxBytes
 		} catch {}
 		appendFileSync(file, `${JSON.stringify({ at: new Date(now).toISOString(), loop, rules })}\n`);
 	} catch {}
+}
+
+/**
+ * Keeps a log that launchd holds open (the engine's standard output) from growing for ever: past `maxBytes` it is
+ * copied to `<file>.1` (the older copy goes) and emptied in place, so the writer goes on at its start and two files
+ * at most are kept. True when it rotated; a missing or unreadable log is false, never an error.
+ */
+export function rotateLog(file, { maxBytes = MAX_BYTES } = {}) {
+	try {
+		if (statSync(file).size < maxBytes) return false;
+		copyFileSync(file, `${file}.1`);
+		truncateSync(file, 0);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** Every readable line of both files, oldest first; a broken line is skipped. */

@@ -68,21 +68,3 @@ export function commandName(command, exists) {
 	if (SUBCOMMANDS.test(head)) for (; i < t.length && out.length < 2 && WORD.test(t[i]); i++) out.push(t[i]);
 	return [head, ...out].join(" ");
 }
-
-/** The process a run is named after: the first in its tree that is not a shell. */
-export function mainProc(run, exists) {
-	const procs = run.procs?.length ? run.procs : [{ pid: run.rootPid, command: run.command }];
-	return procs.find((p) => !SHELLS.test(basename(splitExe(p.command, exists)[0] ?? ""))) ?? procs[0];
-}
-
-/**
- * A run as "folder · command". The command is that of the first process in the tree that is not a shell, so a
- * run started through `zsh -c` reads as the tool it runs. The folder is that process's working folder; the
- * home folder, "/" or an unreadable one names nothing.
- */
-export function runName(run, { cwdOf, home = process.env.HOME, exists } = {}) {
-	const main = mainProc(run, exists);
-	const name = commandName(main.command, exists);
-	const dir = cwdOf?.([main.pid])?.get(main.pid);
-	return dir && dir !== "/" && dir !== home ? `${basename(dir)} · ${name}` : name;
-}

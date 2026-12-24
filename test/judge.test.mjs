@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openCache } from "../src/cache.mjs";
-import { folderTreeId, judge, mustGo, stillRemovable } from "../src/judge.mjs";
+import { folderTreeId, judge } from "../src/judge.mjs";
 import { commandOwner } from "../src/owners/command.mjs";
 import { desktopOwner } from "../src/owners/desktop.mjs";
 import { headlessOwner } from "../src/owners/headless.mjs";
@@ -23,9 +23,7 @@ test("judge: an unknown kind, a thrown check and a probe that did not answer all
 	assert.equal(gone.error.code, "ENOENT");
 	const look = { cwds: null, openPaths: null, procs: null };
 	assert.equal((await judge("vm", { path, look })).keep, "a process is inside, or that could not be checked");
-	assert.equal(await stillRemovable("vm", { path, look }), false);
-	await assert.rejects(mustGo("vm", { path, look }), /could not be checked/);
-	assert.equal(await stillRemovable("vm", { path, look: { cwds: [], openPaths: [], procs: [] } }), true);
+	assert.equal((await judge("vm", { path, look: { cwds: [], openPaths: [], procs: [] } })).keep, undefined);
 });
 
 const DAY = 24 * 60 * 60 * 1000;

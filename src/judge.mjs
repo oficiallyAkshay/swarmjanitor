@@ -32,47 +32,6 @@ import { holdsAny, isInside, platform, within } from "./platform/index.mjs";
 
 const { OPEN_FILES_FAILED, PROCESSES_FAILED } = platform;
 
-// ── the run's tally ─────────────────────────────────────────────────────────
-
-/** The kind of a history line each judge kind adds up under. */
-export const HISTORY_KIND = { chrome: "chrome", vm: "vm", devCache: "devcaches", moduleCache: "caches", playwright: "playwright", rebuildable: "rebuildables", testFolder: "tests", worktree: "worktrees", scratch: "scratch", temp: "temp" };
-export const CAP_REASON = "over 3 times this rule's usual count, so the rule stops until the next run";
-
-// No run is counted until beginTally(): the engine reads no tally, and one kept for its whole life held the path of
-// every folder it ever let go.
-let tally = null;
-
-function newTally(caps) {
-	return { caps, decided: new Map(), removable: {}, capped: {}, checksFailed: {} };
-}
-
-/**
- * Start counting for one run: what each removal was decided by, which checks
- * failed, and the removals each kind may make (`caps`, by history kind; a kind
- * not named has no cap). Returns the tally the run reads at its end.
- */
-export function beginTally(caps = {}) {
-	tally = newTally(caps);
-	return tally;
-}
-
-/** A remove verdict past its kind's cap is a keep; a path counts once, however often it is judged. */
-function counted(kind, it, v) {
-	if (!tally) return v;
-	const hk = HISTORY_KIND[kind] ?? kind;
-	const seen = (tally.removable[hk] ??= new Set());
-	if (!seen.has(it.path)) {
-		const cap = tally.caps[hk];
-		if (Number.isFinite(cap) && seen.size >= cap) {
-			tally.capped[hk] = (tally.capped[hk] ?? 0) + 1;
-			return { keep: CAP_REASON };
-		}
-		seen.add(it.path);
-	}
-	tally.decided.set(it.path, { kind: hk, reader: it.memo.reader ?? null, session: it.id ?? null });
-	return v;
-}
-
 /** The owner the questions found, added to a verdict: `agent` (the owner reader that knew it) and `session`. */
 const owned = (it, v) => ({ ...v, ...(it.memo.agent ? { agent: it.memo.agent } : {}), ...(it.memo.session ? { session: it.memo.session } : {}) });
 
@@ -89,11 +48,10 @@ export async function judge(kind, item) {
 			question = check.question;
 			const v = await check(it);
 			if (typeof v === "string") return owned(it, { keep: v, ...(check.question ? { question: check.question } : {}), ...(it.memo.liftsAt ? { liftsAt: it.memo.liftsAt, liftsAtLow: it.memo.liftsAtLow } : {}) });
-			if (v) return owned(it, counted(kind, it, { ...it.found, ...v }));
+			if (v) return owned(it, { ...it.found, ...v });
 		}
-		return owned(it, counted(kind, it, { ...it.found, remove: true }));
+		return owned(it, { ...it.found, remove: true });
 	} catch (e) {
-		if (name && tally) tally.checksFailed[name] = (tally.checksFailed[name] ?? 0) + 1;
 		// The reason is plain words, never the thrown text: a judge that fails keeps the item (the error stays beside it).
 		// A plain Error a check threw on purpose carries its own words; a system or programming error never does.
 		const plain = e?.constructor === Error && !e.code && typeof e.message === "string";
@@ -101,16 +59,6 @@ export async function judge(kind, item) {
 		return owned(it, question ? { keep, error: e, question } : { keep, error: e });
 	}
 }
-
-/** judge(), for a finder that counts a failed check: the error is thrown, and so is a keep. */
-export async function mustGo(kind, item) {
-	const v = await judge(kind, item);
-	if (v.keep !== undefined) throw v.error ?? new Error(v.keep);
-	return v;
-}
-
-/** The last check before a delete: true only for a clean remove. */
-export const stillRemovable = async (kind, item) => (await judge(kind, item)).keep === undefined;
 
 // ── in use ──────────────────────────────────────────────────────────────────
 
@@ -696,8 +644,7 @@ export const systemProtected = (path) => systemProtectedMany([path]).get(path) =
 export function inspect(path, cutoff, uid, flags) {
 	const top = lstatSync(path);
 	if (!top.isDirectory() && !top.isFile()) return { keep: "a link, socket or pipe" };
-	// Windows has no uid to compare.
-	if (process.getuid && top.uid !== uid) return { keep: "owned by another user" };
+	if (top.uid !== uid) return { keep: "owned by another user" };
 	const young = stillYoung(path, cutoff, true);
 	if (young !== null) return { keep: TOO_YOUNG, at: young };
 	const checkouts = [];
@@ -947,7 +894,7 @@ export function folderTreeId(dir, algo = "sha1") {
 			const sub = folderTreeId(p, algo);
 			if (!sub) continue;
 			[mode, id] = ["40000", Buffer.from(sub, "hex")];
-		} else if (st.isFile()) [mode, id] = [process.platform !== "win32" && st.mode & 0o100 ? "100755" : "100644", blobHash(p, st.size, algo)];
+		} else if (st.isFile()) [mode, id] = [st.mode & 0o100 ? "100755" : "100644", blobHash(p, st.size, algo)];
 		else throw new Error("a file git cannot store");
 		// git orders a folder as if its name ended in a slash.
 		entries.push({ key: Buffer.from(mode === "40000" ? `${ent.name}/` : ent.name), head: Buffer.from(`${mode} ${ent.name}\0`), id });

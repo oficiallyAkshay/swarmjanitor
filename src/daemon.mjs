@@ -46,9 +46,8 @@
  *
  * What the judge lets go goes through relief (relief.mjs): all waste on every run, largest first, then rebuildables
  * only while memory (fast loop) or disk (slow loop) is pressed, until 1 minute back under its mark; paused work
- * resumes when cool, and what comes back within 10 minutes is only named. Test runs and headless browsers are slowed
- * at sight, hot or cool, until they exit (heat.mjs). While CPU is hot the fast loop also slows
- * the bulk work, and pauses the unprotected part after 1 more minute (heat.mjs); each CPU-hot spell logs one
+ * resumes when cool, and what comes back within 10 minutes is only named. While CPU is hot the bulk-work rules
+ * (lower-bulk-work, pause-bulk-work) slow and pause bulk work through the one judge; each CPU-hot spell logs one
  * `cpuSpell` line when it ends. Every act goes through one queue (act.mjs `realAct`): a process is ended, paused,
  * slowed, lowered or resumed by its id and start time, a folder removed only while it is the folder judged, and each
  * act is logged with what it freed. While a lost canary halts the engine no act runs but a resume.
@@ -92,13 +91,14 @@ import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
-import { bulkPicker, cpuSpells, listenerPids, serves } from "./heat.mjs";
+import { cpuSpells, listenerPids, serves } from "./heat.mjs";
 import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mjs";
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
+import { rotateLog } from "./history.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -334,13 +334,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const cpu = cpuSampler();
 	// The person's scripts for the Mac turning hot or cold (hooks.json in the settings folder) run on the verdict's changes.
 	const hooks = createHooks({ settings: hooksSettings(hooksFile(dir), { log }), log });
-	// The pids that listen on a port or a local socket serve other programs and are never slowed or paused (heat.mjs).
+	// The pids that listen on a port or a local socket serve other programs and are never slowed or paused (the bulk-work rules).
 	let listening = new Set();
 	let listeningAt = -Infinity;
 	let released = false;
 	let reading = false;
 	let known = false;
-	const pickBulk = bulkPicker({ skip: () => [process.pid, probe?.pid].filter(Boolean), listening: () => listening });
 	const memMark = coolMark();
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
@@ -386,7 +385,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			memSpells.sawProcesses(processes);
 			// memSpell: a memory spell is open (the kernel's pressure, not CPU heat); memLong: it passed its pause mark.
 			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
-			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards }, look, log, onSeen });
+			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
 			report.sawFast(seen);
 			// Only the rules that found something are in the line: the rest are counts of zero.
 			const would = Object.fromEntries(Object.entries(rules).filter(([, r]) => r.candidates > 0).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
@@ -411,8 +410,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 					.catch((e) => log({ relief: "listeners", error: String(e?.message ?? e), class: errorClass("relief", e) }))
 					.finally(() => { reading = false; });
 			}
-			const heat = known ? pickBulk(processes, { since: engine.state.cpuOverSince, hot: engine.state.cpuHot }) : [];
-			const relieved = await relief.run([...Object.values(rules).flatMap((r) => r.goes), ...heat], { pressed: memMark.pressed });
+			const relieved = await relief.run([...Object.values(rules).flatMap((r) => r.goes)], { pressed: memMark.pressed });
 			// A spell past its pause mark that this pass could not relieve names its biggest holders kept and why, and past
 			// its end mark the alert says so (report.mjs).
 			memLeft = look.memLong && relieved.acted === 0 && relieved.left.length === 0;
@@ -696,6 +694,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
+	rotateLog(join(dir, "engine.log"));
 	updateJob({ home: dirname(dir), dir })
 		.then((r) => r.error ? log({ updateJob: "not refreshed", error: r.error, class: "update:NotLoaded" }) : r.changed && log({ updateJob: "refreshed" }))
 		.catch((e) => log({ updateJob: "not refreshed", error: String(e?.message ?? e), class: errorClass("update", e) }));
@@ -741,6 +740,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				self.hour();
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
+				rotateLog(join(dir, "engine.log"));
 				if (!stopped) await checkTickets();
 			});
 		}, marks.selfHourMs);

@@ -12,7 +12,6 @@
  * refusal tests clear it to see the real choice.
  */
 
-import { sep } from "node:path";
 import * as darwin from "./darwin.mjs";
 
 const PARTS = { darwin };
@@ -37,38 +36,28 @@ export function refusal(part = platform) {
 	return part.supported ? null : { line: `swarmjanitor: not supported on ${part.systemName} yet`, code: UNSUPPORTED_EXIT };
 }
 
-// On Windows a path may use either separator and names compare case-insensitively.
-const winKey = (p) => String(p).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
-
-/** True when `child` is strictly inside `root`, by the separator rules of the system the paths come from. */
-export function isInside(child, root, { windows = sep === "\\" } = {}) {
-	if (!windows) return child.startsWith(`${root}/`);
-	return winKey(child).startsWith(`${winKey(root)}\\`);
-}
+/** True when `child` is strictly inside `root`. */
+export const isInside = (child, root) => child.startsWith(`${root}/`);
 
 /** True when `p` is `root` or inside it. */
-export function within(p, root, { windows = sep === "\\" } = {}) {
-	return p === root || (windows && winKey(p) === winKey(root)) || isInside(p, root, { windows });
-}
+export const within = (p, root) => p === root || isInside(p, root);
 
 // Per list of open paths: each path and every folder above it, built on first use.
 const insideIndex = new WeakMap();
 
 /** `paths.some((p) => within(p, root))`, at one lookup however long the list is. */
-export function holdsAny(paths, root, { windows = sep === "\\" } = {}) {
-	const key = windows ? winKey : String;
+export function holdsAny(paths, root) {
 	let index = insideIndex.get(paths);
 	if (!index) {
 		index = new Set();
-		const cut = windows ? "\\" : "/";
 		for (const path of paths) {
 			// Stops at the first folder already listed: those above it are listed too.
-			for (let p = key(path); !index.has(p); p = p.slice(0, p.lastIndexOf(cut))) {
+			for (let p = path; !index.has(p); p = p.slice(0, p.lastIndexOf("/"))) {
 				index.add(p);
-				if (p.lastIndexOf(cut) < 1) break;
+				if (p.lastIndexOf("/") < 1) break;
 			}
 		}
 		insideIndex.set(paths, index);
 	}
-	return index.has(key(root));
+	return index.has(root);
 }
