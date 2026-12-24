@@ -14,6 +14,7 @@ import { ENGINE_NODE_FLAGS, MARKS } from "../src/engine.mjs";
 import { JUDGE_KINDS } from "../src/judge.mjs";
 import { RULES_DIR, loadRules, rulesFile } from "../src/rules.mjs";
 import { statusFile } from "../src/status.mjs";
+import { historyFile, readHistory } from "../src/history.mjs";
 import { OVER_CODE, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
 
@@ -426,6 +427,20 @@ test("real-acts: a default run ends and removes what the judge decides through t
 	assert.equal(existsSync(join(scene.root, "finished")), false);
 	assert.ok(existsSync(join(scene.root, "fresh")));
 	assert.ok(!lines.some((l) => "would" in l), "a default run writes no would line");
+});
+
+test("history-written: a fast pass with a find and a slow pass each leave one history line of counts and rule names, no path", async () => {
+	const scene = boardScene();
+	const kill = (pid) => rmSync(join(scene.dir, `alive-${pid}`), { force: true });
+	const has = () => {
+		const h = readHistory(scene.dir);
+		return h.some((l) => l.loop === "fast") && h.some((l) => l.loop === "slow");
+	};
+	await runScene(scene, (l) => l.some((o) => o.act?.done) && has(), { actDeps: { kill } });
+	const history = readHistory(scene.dir);
+	assert.deepEqual(history.find((l) => l.loop === "fast").rules["gone-job-app"], { candidates: 2, goes: 1 });
+	assert.deepEqual(history.find((l) => l.loop === "slow").rules["old-stamp"], { candidates: 2, goes: 1 });
+	assert.doesNotMatch(readFileSync(historyFile(scene.dir), "utf8"), /folders/, "no path in the log");
 });
 
 test("memory-hold-walk: while memory is hot the slow walk waits and removes nothing; once cool it goes on", async () => {
