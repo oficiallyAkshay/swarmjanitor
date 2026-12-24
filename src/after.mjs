@@ -58,7 +58,7 @@ export function afterNumbers(lines, { from, to }) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	const covers = ts.length > 0 && Math.min(...ts) < to && Math.max(...ts) >= from;
 	const partial = covers && Math.min(...ts) > from + SLACK_MS ? Math.min(...ts) : null;
-	const none = { from, to, covered: false, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, covered: false, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
@@ -92,6 +92,8 @@ export function afterNumbers(lines, { from, to }) {
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
 		freedBytes: removes.reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
+		// The CPU the ended processes were using, in percent of one core, summed: null until some end line carries it.
+		freedCpuPct: lines.some((l) => l.act?.act === "end" && Number.isFinite(l.act.freedCpuPct)) ? Math.round(acts.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedCpuPct) ? a.freedCpuPct : 0), 0) * 10) / 10 : null,
 		freedMb: acts.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
 		ended: acts.filter((a) => a.act === "end").length,
 		paused: acts.filter((a) => a.act === "pause").length,

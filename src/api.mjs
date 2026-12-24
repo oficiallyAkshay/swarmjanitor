@@ -26,8 +26,8 @@ const MINUTE_MS = 60_000;
 // The scorecard's windows, each ending now.
 const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
 // What the engine does not record yet: each is null, never zero, until a line for it exists in the log.
-const NOT_MEASURED = { right: null, wrong: null, missed: null, unclassifiedGb: null, cpuFreed: null };
-const MEASURED = ["diskFreedBytes", "memoryFreedMb", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
+const NOT_MEASURED = { right: null, wrong: null, missed: null, unclassifiedGb: null };
+const MEASURED = ["diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
 const WHY = {
 	clearable: "the judge lets it go now",
 	backstop: "no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days",
@@ -186,7 +186,7 @@ export function createApi({ dir, state, now = Date.now }) {
 				const n = afterNumbers(lines, range);
 				const hot = n.covered ? [...spellPoints(lines, "memory", range), ...spellPoints(lines, "cpu", range)].sort((a, b) => a.at - b.at).map(({ at, ...p }) => p) : null;
 				const numbers = { ...NOT_MEASURED, ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
-				if (n.covered) Object.assign(numbers, { diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
+				if (n.covered) Object.assign(numbers, { diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
 				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), numbers, hot };
 			});
 			return { data: { windows } };

@@ -57,7 +57,7 @@ test("scorecard: each number of a window equals the report's number for the same
 test("scorecard: a number the engine does not record is null, never zero", () => {
 	const dir = planted();
 	const six = read(dir).body.windows[0].numbers;
-	for (const name of ["right", "wrong", "missed", "unclassifiedGb", "cpuFreed"]) {
+	for (const name of ["right", "wrong", "missed", "unclassifiedGb"]) {
 		assert.ok(name in six, name);
 		assert.equal(six[name], null, name);
 	}
@@ -78,4 +78,19 @@ test("scorecard: the read starts no walk and answers the same cursor while nothi
 	const api = createApi({ dir, state: live, now: () => NOW });
 	const a = api.answer("/v1/scorecard", new URLSearchParams()).body;
 	assert.equal(api.answer("/v1/scorecard", new URLSearchParams(`since=${a.cursor}`)).body.changed, false);
+});
+
+test("scorecard: CPU freed sums the ended processes' CPU once the engine records it, and is null before", () => {
+	const dir = planted();
+	assert.equal(read(dir).body.windows[0].numbers.cpuFreed, null);
+	const lines = [
+		{ at: iso(NOW - 40 * 24 * HOUR), start: true },
+		{ at: iso(NOW - 2 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, freedMb: 500, freedCpuPct: 12.5 } },
+		{ at: iso(NOW - 1 * HOUR), act: { act: "end", rule: "idle-tool-servers", done: true, freedMb: 100, freedCpuPct: 2 } },
+	];
+	const withCpu = mkdtempSync(join(tmpdir(), "scorecard-cpu-"));
+	writeFileSync(join(withCpu, "engine.log"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	const six = read(withCpu).body.windows[0].numbers;
+	assert.equal(six.cpuFreed, 14.5);
+	assert.equal(six.cpuFreed, afterNumbers(readEngineLog(withCpu), { from: NOW - 6 * HOUR, to: NOW }).freedCpuPct);
 });

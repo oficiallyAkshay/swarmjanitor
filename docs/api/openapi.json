@@ -1270,7 +1270,7 @@
                 },
                 "numbers": {
                   "type": "object",
-                  "description": "Each number is null when the engine does not record it or its log does not reach the window: not measured, never zero. right, wrong, missed, unclassifiedGb and cpuFreed are not recorded yet.",
+                  "description": "Each number is null when the engine does not record it or its log does not reach the window: not measured, never zero. right, wrong, missed and unclassifiedGb are not recorded yet. cpuFreed is the percent of one core the ended processes used, summed.",
                   "required": [
                     "right",
                     "wrong",
