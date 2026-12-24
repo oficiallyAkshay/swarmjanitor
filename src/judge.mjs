@@ -303,7 +303,7 @@ const isChrome = (args) => CHROME_EXEC_RE.test(args.split(" -")[0].trimEnd());
 // birth counts as started before it.
 const PS_CLOCK_SLACK_MS = 5_000;
 
-const chromeListsKnown = ({ look }) => (!Array.isArray(look.openPaths) ? OPEN_FILES_FAILED : !Array.isArray(look.procs) ? PROCESSES_FAILED : null);
+const chromeListsKnown = ({ look }) => (!Array.isArray(look?.openPaths) ? OPEN_FILES_FAILED : !Array.isArray(look?.procs) ? PROCESSES_FAILED : null);
 const noOpenFile = ({ path, look }) => (holdsAny(look.openPaths, path) ? "a process has a file open inside" : null);
 function noOlderChrome({ path, look }) {
 	const st = lstatSync(path);

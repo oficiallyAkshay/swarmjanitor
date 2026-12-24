@@ -194,6 +194,17 @@ test("slow-transient-keep: a keep that only says something could not be read is 
 	assert.deepEqual([two.cached, two.checked, unread.checks, failed.checks, real.checks], [1, 2, 2, 2, 1]);
 });
 
+test("slow-ps-failed-judged-again: a copy kept for a failed process or open-file list is asked again on the next pass", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const ps = { print: "a1", keep: "ps failed", checks: 0 };
+	const lsof = { print: "b1", keep: "lsof failed", checks: 0 };
+	const finders = [async () => [item("/w/a", ps), item("/w/b", lsof)]];
+	await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual(Object.keys(cache.data.verdicts), []);
+	const two = await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual([two.cached, two.checked, ps.checks, lsof.checks], [0, 2, 2, 2]);
+});
+
 test("slow-transient-cached: a transient keep an older engine cached is asked again and dropped", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	cache.data.verdicts["/w/a"] = { print: "a1", keep: "session records unreadable", at: 1 };
