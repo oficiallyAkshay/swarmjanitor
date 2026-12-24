@@ -363,7 +363,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return r;
 		},
 	});
+	// Where the running walk is, for the line that ends a hung one: the stage it is in and the last rule it judged.
+	// `epoch` moves when the watch ends a hung loop: that walk stops at its next item and never meets the next walk.
+	let epoch = 0;
+	const at = { stage: null, stageAt: 0, rule: null, ruleAt: 0 };
 	const engine = createEngine({
+		onHung: () => epoch++,
+		where: () => ({ stage: at.stage, stageMs: at.stage ? Date.now() - at.stageAt : null, lastRule: at.rule, lastRuleMs: at.rule ? Date.now() - at.ruleAt : null }),
 		sample: () => {
 			const { freePct, freeBytes } = platform.diskSpace();
 			return { pressure: probe?.pressure() ?? null, cpuPct: cpu(), freePct, freeBytes };
@@ -496,6 +502,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// as low for them, and memory being hot does not end it (its time does).
 	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false, memory = false, paced = false } = {}) {
 		const began = performance.now();
+		const mine = epoch;
+		const ended = () => stopped || epoch !== mine;
+		Object.assign(at, { stage: null, rule: null });
 		// A paced walk rests after each slice of work (`walkRestMs`); the rest is no part of its time, which counts work.
 		let rested = 0;
 		const restMs = marks.walkRestMs ?? MARKS.walkRestMs;
@@ -516,9 +525,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0 };
 		const timed = async (stage, work) => {
 			const t0 = performance.now();
+			if (epoch === mine) Object.assign(at, { stage, stageAt: Date.now() });
 			try {
 				return await work();
 			} finally {
+				if (epoch === mine) at.stage = null;
 				stages[stage] += Math.round(performance.now() - t0);
 			}
 		};
@@ -546,11 +557,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
 		// While memory is hot the walk waits: its reads and removals would only add to the pressure. A pass ends instead.
 		let heldMs = 0;
-		const holdForMemory = () => (engine.state.memHot && !stopped && !limited() ? untilCool() : undefined);
+		const holdForMemory = () => (engine.state.memHot && !ended() && !limited() ? untilCool() : undefined);
 		const untilCool = async () => {
 			const from = Date.now();
 			log({ loop: "slow", held: "memory hot" });
-			while (engine.state.memHot && !stopped) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
+			while (engine.state.memHot && !ended()) await new Promise((r) => setTimeout(r, marks.holdEveryMs ?? MARKS.holdEveryMs));
 			heldMs += Date.now() - from;
 		};
 		if (over() && !carry()) return { candidates: 0, rest: over() };
@@ -600,6 +611,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				prints.set(item, folderPrint(item.path));
 			}
 			status.seen(item, v);
+			if (item.rule && epoch === mine) Object.assign(at, { rule: item.rule, ruleAt: Date.now() });
 			if (!item.rule) return;
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
@@ -651,7 +663,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The walk's time for asking and removing is up, or the pass is over.
 		const spent = () => limited() && (worked() >= budgetMs || Boolean(over()));
 		const lookRules = [rulesPrint(registry.current()), bootMinute()];
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope || memory, pause });
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: ended, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope || memory, pause });
 		// What this walk left for the clearing: candidates it did not ask, and waste it did not remove.
 		const left = (walked.left ?? 0) + waiting;
 		// After a hand-over the line is the clearing's: what the walk did since, the pass's part taken off.

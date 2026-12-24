@@ -64,6 +64,12 @@ export const MARKS = {
 	// not part of the pass's time (passMs, passEndMs): the pass keeps its 3.5 s of work, and the clearing after it, which
 	// has no limit, runs at the same pace. A walk's 3.5 s of CPU then falls under 5 percent of one core in each minute.
 	walkRestMs: 1000,
+	// How long a loop may run before the watch calls it hung, logs it and clears its flag, so the next loop starts on time.
+	// A fast pass reads one process list and acts: seconds. A slow pass ends at passEndMs. The clearing has no work limit
+	// (a paced walk of 50,000 folders took 33 minutes), so its deadline is the longest.
+	fastDeadlineMs: 2 * 60_000,
+	slowDeadlineMs: 10 * 60_000,
+	clearDeadlineMs: 90 * 60_000,
 };
 
 const MB = 1048576;
@@ -256,13 +262,20 @@ export function cpuSampler(read = cpus) {
  * `endedSessions()` the sessions whose process has exited since the last call; `lastSlowAt` when the last walk began, kept
  * across restarts: a start within 15 minutes of it walks for no low disk until the next 15-minute walk. `onFast` and `onSlow` get the reason
  * and the reading. `tick()` is the watch's one-second step; `runSlow(reason)` runs the slow loop now; `settled()` waits
- * for running loops; `state.slowSince` is when the running walk began (null when none runs). Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
+ * for running loops; `state.slowSince` is when the running walk began (null when none runs). A loop that runs past its
+ * deadline (`fastDeadlineMs`, `slowDeadlineMs`, `clearDeadlineMs`) is ended by the watch: one line `{ loop, reason, pass: "hung",
+ * ms, at }` (`at`: what `where()` says the loop is in), its flag is cleared, `onHung(loop)` is called so the daemon cuts
+ * the walk, and the next loop starts on its own clock. What the abandoned run gives later is dropped. Once `stopped()` is true no loop starts, a slow loop waiting to run again among them.
  */
-export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, stopped = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
+export function createEngine({ sample, processes, endedSessions = () => [], lastSlowAt = null, onFast = async () => {}, onSlow = async () => {}, onVerdict = () => {}, onHung = () => {}, where = () => null, stopped = () => false, now = Date.now, cpuMs = ownCpuMs, marks = MARKS, log = () => {} }) {
 	// A walk that began less than 15 minutes ago saw the disk as it is: a low disk at the first tick is no new crossing.
 	const walked = lastSlowAt !== null && now() - lastSlowAt < marks.slowEveryMs;
 	const state = { memHot: false, cpuHot: false, diskLow: walked, cpuOverSince: null, lastProcsAt: -Infinity, lastSlowAt: lastSlowAt ?? now(), slowSince: null, reading: null, verdict: null, lastVerdictAt: -Infinity };
 	const running = { fast: null, slow: null };
+	// Each loop run has a number; the watch bumps it when it ends a hung run, so that run's late end changes nothing.
+	const run = { fast: 0, slow: 0 };
+	// When the running fast loop, and the running slow loop's current part ("slow" or "clear"), began.
+	const began = { fast: null, slow: null, part: "slow", reason: null, fastReason: null };
 	let slowAgain = null;
 	// When the last walk began, this engine's or the one before a restart (null: none known, so the first session end
 	// walks at once), and whether a session ended that no walk since has seen. A restart so never walks again at once:
@@ -283,15 +296,54 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	const fast = (reason, reading) => {
 		if (running.fast || stopped()) return;
 		const t0 = (state.lastProcsAt = now());
+		const id = ++run.fast;
+		began.fast = t0;
+		began.fastReason = reason;
 		running.fast = (async () => {
 			try {
 				log({ loop: "fast", reason, ...(await onFast({ reason, reading, processes: await processes() })), ms: now() - t0 });
 			} catch (e) {
 				log({ loop: "fast", reason, ms: now() - t0, error: String(e?.message ?? e), class: errorClass("fast-loop", e) });
 			} finally {
-				running.fast = null;
+				if (id === run.fast) running.fast = null;
 			}
 		})();
+	};
+
+	// The running slow loop is over, by its end or by the watch: its clocks move, and a reason that waited runs.
+	const endSlow = () => {
+		running.slow = null;
+		state.slowSince = null;
+		if (walking === "real") walkEndedAt = now();
+		if (walking === "real" && began.reason !== "session-end") wholeEndedAt = walkEndedAt;
+		walking = null;
+		if (slowAgain) {
+			const again = slowAgain;
+			slowAgain = null;
+			slow(again, state.reading);
+		}
+	};
+
+	// A loop past its deadline is ended: the line says where it was, and its flag is cleared at once.
+	const hungCheck = () => {
+		const t = now();
+		const hung = (loop, reason, since) => {
+			log({ loop, reason, pass: "hung", ms: t - since, at: where() });
+			try {
+				onHung(loop);
+			} catch {}
+		};
+		if (running.fast && t - began.fast >= (marks.fastDeadlineMs ?? MARKS.fastDeadlineMs)) {
+			run.fast++;
+			running.fast = null;
+			hung("fast", began.fastReason, began.fast);
+		}
+		const limit = began.part === "clear" ? (marks.clearDeadlineMs ?? MARKS.clearDeadlineMs) : (marks.slowDeadlineMs ?? MARKS.slowDeadlineMs);
+		if (running.slow && t - began.slow >= limit) {
+			run.slow++;
+			hung(began.part === "clear" ? "clear" : "slow", began.reason, began.slow);
+			endSlow();
+		}
 	};
 
 	const slow = (reason, reading) => {
@@ -310,6 +362,10 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 		// The engine's own CPU time the walk cost, read before and after it: what ran beside it (the watch's ticks) counts too.
 		const cpu0 = cpuMs();
 		const spent = (since) => Math.round(cpuMs() - since);
+		const id = ++run.slow;
+		began.slow = t0;
+		began.part = "slow";
+		began.reason = reason;
 		walking = real ? "real" : "canary";
 		if (real) {
 			walkBeganAt = t0;
@@ -320,8 +376,9 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 				const { after, ...out } = (await onSlow({ reason, reading })) ?? {};
 				log({ loop: "slow", reason, ...out, ms: now() - t0, cpuMs: spent(cpu0) });
 				// What the pass left for after it (`after`) runs before any other walk starts, and has a line of its own.
-				if (after) {
-					const t1 = now();
+				if (after && id === run.slow) {
+					const t1 = (began.slow = now());
+					began.part = "clear";
 					const cpu1 = cpuMs();
 					try {
 						log({ loop: "clear", reason, ...(await after()), ms: now() - t1, cpuMs: spent(cpu1) });
@@ -332,16 +389,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			} catch (e) {
 				log({ loop: "slow", reason, ms: now() - t0, cpuMs: spent(cpu0), error: String(e?.message ?? e), class: errorClass("slow-loop", e) });
 			} finally {
-				running.slow = null;
-				state.slowSince = null;
-				if (walking === "real") walkEndedAt = now();
-				if (walking === "real" && reason !== "session-end") wholeEndedAt = walkEndedAt;
-				walking = null;
-				if (slowAgain) {
-					const again = slowAgain;
-					slowAgain = null;
-					slow(again, state.reading);
-				}
+				if (id === run.slow) endSlow();
 			}
 		})();
 	};
@@ -349,6 +397,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	return {
 		state,
 		tick() {
+			hungCheck();
 			const t = now();
 			const reading = sample();
 			state.reading = reading;
