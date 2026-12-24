@@ -68,7 +68,7 @@ test("after-numbers: every number for the proof window, from the engine log", ()
 		[
 			"Swarm Janitor on sample-mac, from its engine log",
 			"Window: 2026-12-21 00:00 UTC to 2026-12-28 00:00 UTC (7 days)",
-			"Engine log covers: 7 of 7 days",
+			"Engine log covers: 0.3 of 7 days",
 			"Memory-hot spells: 2, longest 1 min 30 s",
 			"CPU-hot spells: 2, longest 5 min 0 s",
 			"Lowest free disk: 41.0 GB",
@@ -83,6 +83,13 @@ test("after-numbers: every number for the proof window, from the engine log", ()
 			"",
 		].join("\n"),
 	);
+});
+
+test("after-hours: days the engine was down are not counted as covered", () => {
+	const text = formatAfter(afterNumbers([line("21T00:01:00.000", { self: {} }), line("27T23:59:00.000", { self: {} })], WINDOW));
+	assert.match(text, /^Engine log covers: 0\.1 of 7 days$/m);
+	const busy = Array.from({ length: 48 }, (_, i) => line(`22T${String(i % 24).padStart(2, "0")}:30:00.000`, { self: {} }));
+	assert.equal(afterNumbers(busy, WINDOW).coveredDays, 1);
 });
 
 test("after-unknown: a number the log does not hold prints as unknown, never as zero", () => {
@@ -100,7 +107,7 @@ test("after-unknown: a number the log does not hold prints as unknown, never as 
 
 test("after-partial: a log that starts inside the window is named with its start", () => {
 	const text = formatAfter(afterNumbers(ENGINE.slice(3), WINDOW));
-	assert.match(text, /^Engine log covers: 5\.6 of 7 days$/m);
+	assert.match(text, /^Engine log covers: 0\.3 of 7 days$/m);
 	assert.match(formatAfter(afterNumbers([], WINDOW)), /^Engine log covers: 0 of 7 days$/m);
 	assert.match(text, /^Note: the engine log starts 2026-12-22 10:01 UTC, so its numbers cover only that part of the window\.$/m);
 });

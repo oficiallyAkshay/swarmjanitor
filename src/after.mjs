@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { WINDOW_DAYS, duration, formatBefore, readLog } from "./before.mjs";
 
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 const GIB = 1024 ** 3;
 const MB = 1048576;
 // A log whose first line is this much after the window start covers only part of the window.
@@ -71,7 +72,9 @@ export function afterNumbers(lines, { from, to }) {
 	const partial = covers && Math.min(...ts) > from + SLACK_MS ? Math.min(...ts) : null;
 	const none = { from, to, covered: false, coveredDays: 0, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
-	const coveredDays = Math.round(((Math.min(Math.max(...ts), to) - Math.max(Math.min(...ts), from)) / DAY_MS) * 10) / 10;
+	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
+	const hours = new Set(ts.filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
+	const coveredDays = Math.round((hours.size / 24) * 10) / 10;
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
 	const memory = spellNumbers(lines.filter((l) => l.memorySpell).map((l) => l.memorySpell), { from, to });
