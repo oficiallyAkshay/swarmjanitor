@@ -71,13 +71,13 @@ test("explain-folder: prints the rule, owner, verdict and why of a folder that g
 test("explain-process: a process a rule finds, one no rule finds, and one of another user", async () => {
 	const view = setup([]);
 	try {
-		const a = await explainProcess(4242, { view, processes: procs, look: {} });
+		const a = await explainProcess(4242, { view, processes: procs, look: { launchdJobs: async () => new Set() } });
 		assert.deepEqual(a, { subject: "process", target: "4242 (orphan)", rule: "test-orphans", owner: "parent process 999999", verdict: "clearable", why: "rule test-orphans: a test process; its owner is gone" });
-		const child = await explainProcess(600, { view, processes: procs, look: {} });
+		const child = await explainProcess(600, { view, processes: procs, look: { launchdJobs: async () => new Set() } });
 		assert.deepEqual([child.rule, child.verdict, child.why], ["no-rule-process", "kept", "its owner is alive: its parent process runs"]);
-		const other = await explainProcess(500, { view, processes: procs, look: {} });
+		const other = await explainProcess(500, { view, processes: procs, look: { launchdJobs: async () => new Set() } });
 		assert.deepEqual([other.rule, other.verdict], [null, "never"]);
-		assert.equal((await explainProcess(7, { view, processes: procs, look: {} })).why, "no such process");
+		assert.equal((await explainProcess(7, { view, processes: procs, look: { launchdJobs: async () => new Set() } })).why, "no such process");
 	} finally {
 		useRules(null);
 	}
@@ -89,7 +89,7 @@ test("preview: lists what a run would do and does nothing", async () => {
 	const kept = folder(root, "alive");
 	const view = setup([goes, kept]);
 	try {
-		const rows = await preview(view, { processes: procs, look, openFiles: noOpen });
+		const rows = await preview(view, { processes: procs, look, processLook: { launchdJobs: async () => new Set() }, openFiles: noOpen });
 		assert.deepEqual(
 			rows.map((r) => [r.act, r.subject, r.target, r.rule]),
 			[

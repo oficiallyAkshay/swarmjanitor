@@ -204,7 +204,7 @@ test("one-judge: a process no rule matches is only named, never ended or paused"
 			{ pid: 403, ppid: 999, uid, command: "matched" },
 			{ pid: 404, ppid: 999, uid: uid + 1, command: "/x/other-user" },
 		];
-		const r = await processPass(view, { processes, look: { cpuHot: true } });
+		const r = await processPass(view, { processes, look: { cpuHot: true, launchdJobs: async () => new Set() } });
 		assert.deepEqual(r.p.goes.map((g) => [g.pid, g.act]), [[403, "end"]]);
 		const unmatched = r["no-rule-process"];
 		assert.equal(unmatched.candidates, 3, "only this user's processes no rule found");

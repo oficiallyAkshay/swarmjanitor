@@ -175,7 +175,7 @@ test("orphan-headless-browser: the fast loop ends one whose parent is gone, and 
 			{ pid: 400, ppid: 1, uid, started: now - 60 * MIN, command: "/usr/bin/node runner.js" },
 			{ pid: 503, ppid: 999, uid, started: now - 60 * MIN, command: cmd("parent-gone") },
 		];
-		const r = (await processPass(registry.current(), { processes, ctx: { tempRoots: ["/tmp"] } }))["orphan-headless-browser"];
+		const r = (await processPass(registry.current(), { processes, look: { launchdJobs: async () => new Set() }, ctx: { tempRoots: ["/tmp"] } }))["orphan-headless-browser"];
 		assert.equal(r.candidates, 4);
 		assert.deepEqual(
 			r.goes.map((g) => [g.pid, g.act]),

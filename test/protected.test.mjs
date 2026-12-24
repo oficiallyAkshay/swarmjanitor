@@ -168,7 +168,7 @@ test("protected-list: no process rule ends or pauses a protected process, and th
 		{ pid: 31, ppid: 1, uid, started: now - 60 * MIN, command: "/opt/Paint Box.app/Contents/MacOS/Paint Box" },
 		{ pid: 40, ppid: 1, uid, started: now - 60 * MIN, command: "/usr/bin/node /tmp/stray.mjs" },
 	];
-	const goes = async () => (await processPass(registry.current(), { processes }))["end-all"].goes.map((g) => g.pid);
+	const goes = async () => (await processPass(registry.current(), { processes, look: { launchdJobs: async () => new Set() } }))["end-all"].goes.map((g) => g.pid);
 	try {
 		assert.deepEqual(await goes(), [30, 31, 40]);
 		const v = await judge("end-all", { ...processes[0], look: { procs: processes }, now });
@@ -205,7 +205,7 @@ test("protected-list: quitting the owner's own apps is never an act, whatever th
 	writeFileSync(settings, JSON.stringify({ protected: [] }));
 	const processes = [{ pid: 10, ppid: 1, started: 0, command: "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus" }];
 	try {
-		assert.deepEqual((await processPass(registry.current(), { processes }))["end-all"].goes, []);
+		assert.deepEqual((await processPass(registry.current(), { processes, look: { launchdJobs: async () => new Set() } }))["end-all"].goes, []);
 	} finally {
 		useRules(null);
 	}
