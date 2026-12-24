@@ -37,7 +37,7 @@ test("spells: one line per spell, from warn or critical back to normal, with its
 	at(5 * MIN);
 	s.update(null); // an unknown reading neither starts nor ends a spell
 	s.update("normal");
-	assert.deepEqual(spells(), [{ start: "2026-12-21T10:01:00.000Z", end: "2026-12-21T10:04:30.000Z", sec: 210, peak: "critical", freedMb: 512, handSteps: [] }]);
+	assert.deepEqual(spells(), [{ start: "2026-12-21T10:01:00.000Z", end: "2026-12-21T10:04:30.000Z", sec: 210, peak: "critical", freedMb: 512, handSteps: [], tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 } }]);
 });
 
 test("spells: longerThan is true only once the open spell has lasted that long", () => {
@@ -97,7 +97,7 @@ test("spells: a spell open when the engine stops goes on in the next engine, or 
 	assert.equal(existsSync(spellFile(dir)), false);
 	b.at(4 * MIN);
 	b.s.update("normal");
-	assert.deepEqual(b.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:04:00.000Z", sec: 240, peak: "critical", freedMb: 100, handSteps: [] }]);
+	assert.deepEqual(b.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:04:00.000Z", sec: 240, peak: "critical", freedMb: 100, handSteps: [], tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 } }]);
 
 	// Restarted cool: the spell ended by the stop, at the last time it was known hot.
 	const c = clocked({ dir });
@@ -107,5 +107,33 @@ test("spells: a spell open when the engine stops goes on in the next engine, or 
 	const d = clocked({ dir });
 	d.at(3 * MIN);
 	d.s.update("normal");
-	assert.deepEqual(d.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:01:00.000Z", sec: 60, peak: "warn", freedMb: 0, handSteps: [], cut: "engine stopped" }]);
+	assert.deepEqual(d.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:01:00.000Z", sec: 60, peak: "warn", freedMb: 0, handSteps: [], tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 }, why: "no process list was read in the spell", cut: "engine stopped" }]);
+});
+
+test("spells: a spell that freed nothing names why no act was possible, from what its passes saw", () => {
+	const { s, at, spells } = clocked();
+	s.update("warn");
+	at(10_000);
+	s.update("normal");
+	assert.equal(spells()[0].why, "no process list was read in the spell");
+
+	at(20_000);
+	s.update("warn");
+	s.tried({ processes: 300, candidates: 0, kept: [] });
+	s.tried({ processes: 310, candidates: 2, acted: 0, named: 1, kept: ["a person works in it", "a person works in it", "its parent runs"] });
+	s.tried({ folders: 0, folderCandidates: 0 });
+	at(30_000);
+	s.update("normal");
+	const line = spells()[1];
+	assert.equal(line.freedMb, 0);
+	assert.deepEqual(line.tried, { passes: 2, processes: 310, candidates: 2, acted: 0, named: 1, folders: 0, folderCandidates: 0 });
+	assert.equal(line.why, "1 candidates were only named (respawning, or refused for want of permission); kept: a person works in it (2); its parent runs (1)");
+
+	at(40_000);
+	s.update("warn");
+	s.tried({ processes: 50, candidates: 0 });
+	s.freed(100);
+	at(50_000);
+	s.update("normal");
+	assert.equal("why" in spells()[2], false, "a spell that freed memory has no why");
 });

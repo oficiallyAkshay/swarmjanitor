@@ -44,7 +44,7 @@ the engine exits with code 75 and launchd starts it on the new code; a walk that
 so merges in a row never cut every walk.
 
 - **Watch, every second:** memory pressure, CPU and free disk, by system calls. No program starts.
-- **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
+- **Fast loop (memory, CPU):** one process list when memory pressure reaches warn or critical, then every 5 seconds while it stays there, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
   Its verdict, `hot` while memory pressure is at warn or critical or CPU stays over 80 percent for 1 minute, else `cool`,
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
@@ -129,12 +129,13 @@ so merges in a row never cut every walk.
   [docs/telemetry.md](docs/telemetry.md).
 - **Memory-spell line, at the end of each spell:** a spell starts when the kernel's memory pressure level reaches
   warn or critical and ends when it is back to normal. Its line,
-  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[]}}`, gives the highest level, the memory of the
-  processes ended in it, and each hand step the engine can see: an app of the owner's that quit during the spell
+  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"tried":{...}}}`, gives the highest level, the memory of the
+  processes ended in it, what its passes tried (`tried`: process lists read, most candidates, acts, folders removed) and, when `freedMb` is 0, `why` no act was possible, and each hand step the engine can see: an app of the owner's that quit during the spell
   (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
   is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
   the stop and says `"cut":"engine stopped"`.
-- **Memory heat ends within 5 minutes:** while a spell lasts, idle tool server copies go even under an open session,
+- **Memory heat ends within 5 minutes:** when a spell starts, the process list is read at once and every 5 seconds, and the
+  rebuildable cache folders (rules marked rebuildable) are removed at once, largest first, in a short walk beside it. While a spell lasts, idle tool server copies go even under an open session,
   largest first, until memory is cool. Once it has lasted 2 minutes, work with a live owner that a rule matches is
   paused too (never ended), and resumes once memory has been cool for 1 minute. A spell restarted by a new engine counts
   from its first start at once. While memory is hot a slow pass ends at once (`rest` "memory hot" in its line) and the

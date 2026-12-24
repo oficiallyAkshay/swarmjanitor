@@ -805,3 +805,96 @@ test("pass-slow-look: a pass whose look takes 6 seconds ends within 5, and the c
 	assert.equal(pass.candidates, 0);
 	assert.equal(existsSync(join(scene.root, "finished")), false);
 });
+
+test("memory-relief: the first act starts within 5 seconds of the warn reading, and the spell ends a planted idle headless browser and a planted rebuildable cache, largest first, and leaves a live-owner browser and a protected app", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "relief-daemon-"));
+	const old = Date.now() - 60 * 60_000;
+	const uid = process.getuid();
+	const profile = (n) => join(tmpdir(), `relief-profile-${n}`);
+	const exe = "/opt/demo/Chromium.app/Contents/MacOS/chrome-headless-shell";
+	const procs = [
+		{ pid: process.pid, ppid: 1, uid, startMs: old, rssKb: 1024, cpuMs: 5, command: "/usr/bin/node demo-test-runner" },
+		{ pid: 81001, ppid: 1, uid, startMs: old, rssKb: 200_000, cpuMs: 5, command: `${exe} --headless=new --user-data-dir=${profile("idle")}` },
+		{ pid: 81002, ppid: process.pid, uid, startMs: old, rssKb: 300_000, cpuMs: 5, command: `${exe} --headless=new --user-data-dir=${profile("live")}` },
+		{ pid: 81003, ppid: 1, uid, startMs: old, rssKb: 900_000, cpuMs: 5, command: "/Applications/Demo Editor.app/Contents/MacOS/Demo Editor" },
+	];
+	for (const p of procs) writeFileSync(join(dir, `alive-${p.pid}`), "");
+	// A stand-in probe: warn, normal after 7 seconds; on each process-list request the processes whose file is still there.
+	const probe = join(dir, "probe.mjs");
+	writeFileSync(
+		probe,
+		`#!${process.execPath}
+import { existsSync } from "node:fs";
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+say({ pressure: 1 });
+setTimeout(() => say({ pressure: 2 }), 300);
+setTimeout(() => say({ pressure: 1 }), 7000);
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: ${JSON.stringify(procs)}.filter((p) => existsSync(${JSON.stringify(dir)} + "/alive-" + p.pid)) }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
+process.stdin.on("end", () => process.exit(0));
+`,
+	);
+	chmodSync(probe, 0o755);
+	// Two rebuildable caches of different sizes, found by a rule of their own.
+	const root = join(dir, "caches");
+	for (const [name, kb] of [["small-cache", 8], ["big-cache", 64]]) {
+		mkdirSync(join(root, name), { recursive: true });
+		writeFileSync(join(root, name, "blob"), "x".repeat(kb * 1024));
+	}
+	const rulesDir = join(dir, "rules");
+	mkdirSync(rulesDir);
+	for (const name of ["orphan-headless-browser"]) writeFileSync(join(rulesDir, `${name}.mjs`), `export { default } from ${JSON.stringify(new URL(`../src/rules/${name}.mjs`, import.meta.url).href)};\n`);
+	writeFileSync(
+		join(rulesDir, "demo-caches.mjs"),
+		`import { readdirSync } from "node:fs";
+import { join } from "node:path";
+export default {
+	name: "demo-caches",
+	about: "a demo cache that is made again when needed, unused while space is low",
+	subject: "folder",
+	owner: "none",
+	rebuildable: true,
+	act: "remove",
+	on: true,
+	marks: {},
+	find: () => readdirSync(${JSON.stringify(root)}).map((n) => ({ path: join(${JSON.stringify(root)}, n) })),
+	idle: () => null,
+};
+`,
+	);
+	writeFileSync(rulesFile(dir), JSON.stringify({ "orphan-headless-browser": { marks: { graceMinutes: 0 } } }));
+	const signals = [];
+	const kill = (pid, sig) => {
+		signals.push([pid, sig]);
+		rmSync(join(dir, `alive-${pid}`), { force: true });
+	};
+	const t0 = Date.now();
+	const stamped = [];
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = probe;
+	const lines = [];
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const quiet = async () => ({ cwds: [], openPaths: [], procs: [] });
+	const running = runDaemon({ dir, rulesDir, marks: TEST_MARKS, look: quiet, log: (o) => (lines.push(o), o.act?.done && stamped.push([o.act, Date.now() - t0])), guards, actDeps: { kill } });
+	try {
+		await waitFor(() => lines.some((l) => l.memorySpell || l.stop));
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const spell = lines.find((l) => l.memorySpell)?.memorySpell;
+	assert.ok(spell, JSON.stringify(lines));
+	// The first act began within 5 seconds of the reading (the probe says warn at 0.3 s), not at the 30-second list.
+	assert.ok(stamped.length > 0 && stamped[0][1] <= 5000, JSON.stringify(stamped.map(([a, ms]) => [a.act, a.target, ms])));
+	// The idle headless browser is ended; the one with a live owner and the protected app stay.
+	assert.deepEqual(signals, [[81001, "SIGTERM"]]);
+	assert.ok(existsSync(join(dir, "alive-81002")) && existsSync(join(dir, "alive-81003")));
+	// Both caches go during the spell, the bigger one first.
+	const removed = stamped.filter(([a]) => a.act === "remove").map(([a]) => a.target);
+	assert.deepEqual(removed, [join(root, "big-cache"), join(root, "small-cache")], JSON.stringify(lines.filter((l) => !l.self && !l.verdict)));
+	assert.ok(stamped.every(([, ms]) => ms < 7000), "all of it during the spell");
+	assert.ok(spell.freedMb >= 195, String(spell.freedMb));
+	assert.ok(spell.tried.passes >= 2 && spell.tried.candidates >= 1 && spell.tried.folderCandidates >= 2, JSON.stringify(spell.tried));
+});

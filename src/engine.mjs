@@ -2,8 +2,8 @@
  * src/engine.mjs — one engine, two loops. A watch reads memory pressure, CPU and free disk every second by system
  * calls, and decides what starts a loop and why:
  *
- *   fast loop (memory and CPU): one process list when memory pressure reaches warn or critical, when CPU stays
- *   over 80 percent for 1 minute, and every 30 seconds.
+ *   fast loop (memory and CPU): one process list when memory pressure reaches warn or critical, every 5 seconds
+ *   while it stays there, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
  *   slow loop (disk): a folder walk as soon as free space falls under the 20 percent low mark, 15 minutes after the
  *   last walk ended, and when a session ends (after its process exits), at most once in 10 minutes after the last walk ended: a session
  *   that ends sooner waits for those 10 minutes, and one that ends while a walk runs joins that walk, so a swarm whose
@@ -34,6 +34,9 @@ export const MARKS = {
 	cpuHotMs: 60_000,
 	diskLowPct: 20,
 	procsEveryMs: 30_000,
+	// While memory pressure is at warn or critical the process list is read this often, so relief does not wait for the
+	// 30-second scan.
+	memProcsEveryMs: 5000,
 	verdictEveryMs: 10_000,
 	slowEveryMs: 15 * 60_000,
 	sessionWalkGapMs: 10 * 60_000,
@@ -55,6 +58,8 @@ export const MARKS = {
 	passEndMs: 3500,
 	// How often a walk held for hot memory looks again whether memory is cool (daemon.mjs).
 	holdEveryMs: 1000,
+	// How long the walk of a memory spell asks and removes rebuildable folders (daemon.mjs).
+	memWalkMs: 5000,
 };
 
 const MB = 1048576;
@@ -351,6 +356,7 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 
 			if (memHot && !state.memHot) fast("memory", reading);
 			else if (cpuHot && !state.cpuHot) fast("cpu", reading);
+			else if (memHot && t - state.lastProcsAt >= (marks.memProcsEveryMs ?? MARKS.memProcsEveryMs)) fast("memory-hot", reading);
 			else if (t - state.lastProcsAt >= marks.procsEveryMs) fast("every-30s", reading);
 
 			// A session that ends while a real walk runs joins it: sessions end about every minute on a busy Mac, and a walk
