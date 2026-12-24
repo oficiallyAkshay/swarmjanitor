@@ -444,3 +444,51 @@ test("day-line-after-stop: a stop in the middle of measuring the unmatched folde
 	await report.stop();
 	assert.equal(lines.filter((l) => l.day).length, 1);
 });
+
+test("restart-before-any-act: an engine that restarts every 20 minutes with nothing to do still writes its day line after 24 hours", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-idle-"));
+	const now = clock();
+	const lines = [];
+	const start = () => createReport({ dir, now, sizes: async () => new Map(), log: (o) => lines.push(o), notify: async () => assert.fail("no alert") });
+	const from = now();
+	for (let i = 0; i < 71; i++) {
+		const report = start();
+		report.sawFast({ kept: [], unmatched: [] });
+		now.add(20 * MIN);
+		assert.equal(report.tick({ diskLow: false, hot: false }), null);
+		// Killed with no stop and no act: nothing but the start of the engine saved the day.
+	}
+	now.add(21 * MIN);
+	const report = start();
+	report.sawFast({ kept: [], unmatched: [] });
+	await report.tick({ diskLow: false, hot: false });
+	assert.deepEqual(lines.filter((l) => l.day).map((l) => l.day.from), [new Date(from).toISOString()]);
+	await report.stop();
+});
+
+test("restart-two-alerts: two alert conditions less than an hour apart, with an engine restart between, send one alert only", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "report-two-"));
+	const now = clock();
+	const sent = [];
+	const start = () => createReport({ dir, now, sizes: async () => new Map(), notify: async (n) => sent.push(n.body) });
+	const first = start();
+	first.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	await first.tick({ diskLow: true, hot: false });
+	assert.equal(sent.length, 1);
+	// Killed with no stop; the state file is lost with a full disk, and only the stamp file is left.
+	rmSync(join(dir, "report.json"), { force: true });
+	now.add(11 * MIN);
+	const second = start();
+	second.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.staysMs);
+	assert.equal(second.tick({ diskLow: true, hot: false }), null);
+	// Two engines on one folder: the one that alerts first holds the hour for the other.
+	const other = start();
+	other.tick({ diskLow: true, hot: false });
+	now.add(REPORT_MARKS.alertEveryMs);
+	await second.tick({ diskLow: true, hot: false });
+	assert.equal(sent.length, 2);
+	assert.equal(other.tick({ diskLow: true, hot: false }), null);
+	assert.equal(sent.length, 2);
+});

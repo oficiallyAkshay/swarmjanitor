@@ -108,7 +108,8 @@ async function mayRemove(item, judged, { size = null } = {}) {
 		keep = typeof said === "string" ? said : (said?.keep ?? null);
 		if (Number.isFinite(said?.bytes)) bytes = said.bytes;
 	} catch (e) {
-		keep = String(e?.message ?? e);
+		// The reason is plain words, never the thrown text: a check that throws keeps the folder.
+		keep = "kept: the check could not finish, so it left the folder alone";
 	}
 	if (keep) return { go: false, result: { removed: false, why: keep } };
 	if (bytes === undefined && size) bytes = await size(item.path);

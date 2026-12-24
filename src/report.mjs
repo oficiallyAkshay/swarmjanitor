@@ -76,6 +76,15 @@ const writeStamp = (file, ms) => {
 		// a stamp that cannot be set leaves the saved state to hold the time
 	}
 };
+/** An empty stamp file, set to the epoch ("never"), when none is there yet: a later change of its time needs no new space. */
+const ensureStamp = (file) => {
+	try {
+		closeSync(openSync(file, "wx"));
+		utimesSync(file, 0, 0);
+	} catch {
+		// there already, or the disk cannot take it: the saved state holds the time
+	}
+};
 const count = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
 /** The saved sums by rule, each `{ count, freedBytes, freedMb }`; what is not such a sum is left out. */
 const savedActs = (by) => {
@@ -137,7 +146,8 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		return a === null ? b : b === null ? a : Math.max(a, b);
 	};
 	const stamp = (name, ms) => dir && Number.isFinite(ms) && writeStamp(stampFile(dir, name), ms);
-	let dayFrom = later(saved?.dayFrom, "day") ?? began;
+	const savedDay = later(saved?.dayFrom, "day");
+	let dayFrom = savedDay ?? began;
 	let acts = savedActs(saved?.acts);
 	const heldBefore = dir ? readJson(holdersFile(dir)) : null;
 	// Until this engine's first whole slow pass, the folders no rule matched are those the last engine saw.
@@ -147,19 +157,31 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 	let alertedAt = later(saved?.alertedAt, "alert") ?? -Infinity;
 	// The memory-spell alert keeps its own hour, so a disk alert never hides it.
 	let memAlertedAt = later(saved?.memAlertedAt, "mem-alert") ?? -Infinity;
+	// The latest alert time of a kind as the stamp file holds it now, which another engine of the same folder may have moved.
+	const stamped = (name, own, t) => {
+		const v = dir ? readStamp(stampFile(dir, name)) : null;
+		return v !== null && v <= t ? Math.max(own, v) : own;
+	};
 	let unsaved = false;
 	// A save that fails (a full disk) is a log line and is not tried again until the state next changes.
-	const write = (file, data) => {
+	const write = (file, data, quiet = false) => {
 		try {
 			writeJson(file, data);
 		} catch (e) {
-			log({ report: "failed", error: String(e?.message ?? e), class: errorClass("report", e) });
+			if (!quiet) log({ report: "failed", error: String(e?.message ?? e), class: errorClass("report", e) });
 		}
 	};
-	const save = () => {
+	const save = (quiet = false) => {
 		unsaved = false;
-		if (dir) write(reportFile(dir), { dayFrom, acts, alertedAt: Number.isFinite(alertedAt) ? alertedAt : null, memAlertedAt: Number.isFinite(memAlertedAt) ? memAlertedAt : null });
+		if (dir) write(reportFile(dir), { dayFrom, acts, alertedAt: Number.isFinite(alertedAt) ? alertedAt : null, memAlertedAt: Number.isFinite(memAlertedAt) ? memAlertedAt : null }, quiet);
 	};
+	// The start of the day and the stamp files are written at once, while the disk can still take a new file: an engine that
+	// restarts before any act or alert would otherwise start a new day each time, and a full disk takes no new file later.
+	if (dir) {
+		for (const name of ["day", "alert", "mem-alert"]) ensureStamp(stampFile(dir, name));
+		if (savedDay === null) stamp("day", dayFrom);
+		save(true);
+	}
 	let busy = null;
 	const halt = new AbortController();
 	let disk = { from: now(), lowestBytes: null };
@@ -266,8 +288,9 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			// A day that ended while no engine ran is written at the start, once the first fast pass has named the processes.
 			if (t - dayFrom >= marks.dayMs && (sawFast || t - began >= (marks.dayWaitMs ?? REPORT_MARKS.dayWaitMs))) return run(day);
 			const stays = { diskLow: since.diskLow !== null && t - since.diskLow >= marks.staysMs, hot: since.hot !== null && t - since.hot >= marks.staysMs };
-			if ((stays.diskLow || stays.hot) && t - alertedAt >= marks.alertEveryMs) return run(() => alert(stays));
-			if (memStays && t - memAlertedAt >= marks.alertEveryMs) return run(memAlert);
+			// The hour is read from the stamp files at the moment of sending, so no other copy of this state lets one through.
+			if ((stays.diskLow || stays.hot) && t - stamped("alert", alertedAt, t) >= marks.alertEveryMs) return run(() => alert(stays));
+			if (memStays && t - stamped("mem-alert", memAlertedAt, t) >= marks.alertEveryMs) return run(memAlert);
 			return null;
 		},
 		settled: () => busy ?? Promise.resolve(),
