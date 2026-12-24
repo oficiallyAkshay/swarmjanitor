@@ -8,7 +8,7 @@
 
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
-import { listDir } from "../walk.mjs";
+import { listDir, listDirStrict } from "../walk.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -20,11 +20,14 @@ const UV_ARCHIVE = "archive-v0";
 // A command line that runs uv or uvx: the program's own name, at any path.
 const UV_COMMAND = /(?:^|\/)uvx?(?:\s|$)/;
 
-/** The links in the cache's `environments-v*` folders, by the archive entry each points to. */
+/**
+ * The links in the cache's `environments-v*` folders, by the archive entry each points to. A bucket that cannot be
+ * read throws: with its links unknown, an entry a live process names could be offered, so the rule finds nothing.
+ */
 function uvEnvLinks(cacheDir) {
 	const links = new Map();
 	for (const bucket of listDir(cacheDir).filter((n) => /^environments-v\d+$/.test(n))) {
-		for (const name of listDir(join(cacheDir, bucket))) {
+		for (const { name } of listDirStrict(join(cacheDir, bucket))) {
 			const link = join(cacheDir, bucket, name);
 			try {
 				const target = realpathSync(link);
