@@ -226,20 +226,6 @@ export function ownCpuMs() {
 	return (user + system) / 1000;
 }
 
-/**
- * Runs one hourly job and logs its cost as one `hourJob` line: `ms` it took and `cpuMs`, the engine's own CPU time over
- * that span (work the engine does beside it counts too, so a long job reads high). The job's own result or error goes on.
- */
-export async function hourJob(log, name, job, { now = Date.now, cpu = ownCpuMs } = {}) {
-	const t = now();
-	const c = cpu();
-	try {
-		return await job();
-	} finally {
-		log({ hourJob: name, ms: now() - t, cpuMs: Math.round(cpu() - c) });
-	}
-}
-
 /** CPU use of the whole Mac, in percent, since the last call: the kernel's tick counters (`os.cpus()`), no program. */
 export function cpuSampler(read = cpus) {
 	const sum = () => {

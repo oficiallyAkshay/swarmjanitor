@@ -17,11 +17,11 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { hourJob } from "./engine.mjs";
 import { createFseventsd } from "./fseventsd.mjs";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 import { servicesGuard } from "./services.mjs";
+import { inPhase } from "./hourly.mjs";
 import { spotlightCheck } from "./spotlight.mjs";
 
 export const GUARD_MARKS = {
@@ -76,7 +76,7 @@ export function runCommand(argv, { timeoutMs = 60_000, outFile, onExit = () => {
  * `onSpotlight(at)` gets the time of each check, to keep for the next engine: the check finds the code folders under
  * the whole home folder and asks Spotlight about each, which was 3.4 s of the engine's CPU after every restart.
  */
-export function createGuards({ dir, home = homedir(), sys = { run: runCommand }, top = readTop, spotlight = spotlightCheck, spotlightAt = null, onSpotlight = () => {}, services, now = Date.now, later, log = () => {}, marks = GUARD_MARKS }) {
+export function createGuards({ dir, home = homedir(), sys = { run: runCommand }, top = readTop, spotlight = spotlightCheck, spotlightAt = null, onSpotlight = () => {}, services, now = Date.now, later, log = () => {}, marks = GUARD_MARKS, phaseMs = 0 }) {
 	const readMb = async () => {
 		const text = await top();
 		return text === null ? null : memoryReading(text).fseventsdMb;
@@ -89,6 +89,8 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 	const first = now() - marks.spotlightEveryMs + (marks.spotlightFirstMs ?? 0);
 	const last = { fseventsd: -Infinity, spotlight: Number.isFinite(spotlightAt) && spotlightAt <= now() ? Math.max(first, spotlightAt) : first };
 	const running = { fseventsd: null, spotlight: null };
+	// The first check after a start with no check on record is not held to the phase; the checks after a run are.
+	let ran = false;
 	const start = (name, job) => {
 		last[name] = now();
 		running[name] = job()
@@ -102,8 +104,9 @@ export function createGuards({ dir, home = homedir(), sys = { run: runCommand },
 			const t = now();
 			services.tick(reading ?? {});
 			if (!running.fseventsd && t - last.fseventsd >= marks.readEveryMs) start("fseventsd", async () => fseventsd.sample(await readMb()));
-			if (!running.spotlight && t - last.spotlight >= marks.spotlightEveryMs) {
-				start("spotlight", () => hourJob(log, "spotlight", () => spotlight({ home, run: sys.run, log })));
+			if (!running.spotlight && t - last.spotlight >= marks.spotlightEveryMs && (!ran || inPhase(t, phaseMs))) {
+				ran = true;
+				start("spotlight", () => spotlight({ home, run: sys.run, log }));
 				onSpotlight(t);
 			}
 		},

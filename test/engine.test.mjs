@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { MARKS, cpuSampler, createEngine, diskMeter, hourJob, ownCpuMs, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, selfMeter, selfSampler, selfWatch } from "../src/engine.mjs";
 import { platform } from "../src/platform/index.mjs";
 import { probePath, startProbe } from "../src/probe.mjs";
 
@@ -701,17 +701,4 @@ test("engine-session-scope: a session end's walk does not move the 15-minute wal
 		walks.push(...(await r.run(60)).filter((l) => l.startsWith("slow")));
 	}
 	assert.deepEqual(walks, ["slow:session-end", "slow:every-15min"]);
-});
-
-test("hourJob logs the time and the engine's CPU of one hourly job, also when the job throws", async () => {
-	const lines = [];
-	let t = 1000;
-	let cpu = 10;
-	const clock = { now: () => t, cpu: () => cpu };
-	assert.equal(await hourJob((l) => lines.push(l), "canary", async () => ((t += 250), (cpu += 40.4), "ok"), clock), "ok");
-	await assert.rejects(hourJob((l) => lines.push(l), "spotlight", async () => ((t += 5), (cpu += 1), Promise.reject(new Error("boom"))), clock), /boom/);
-	assert.deepEqual(lines, [
-		{ hourJob: "canary", ms: 250, cpuMs: 40 },
-		{ hourJob: "spotlight", ms: 5, cpuMs: 1 },
-	]);
 });

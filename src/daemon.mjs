@@ -76,7 +76,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { openCache } from "./cache.mjs";
-import { MARKS, cpuSampler, createEngine, diskMeter, hourJob, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
+import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
@@ -97,7 +97,8 @@ import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
-import { codeFolders } from "./spotlight.mjs";
+import { codeFolders, spotlightCheck } from "./spotlight.mjs";
+import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
  * The folders whose every folder the slow loop judges, a rule matching it or not: the temp folder, Claude's scratch
@@ -126,7 +127,7 @@ export const ROOTS_EVERY_MS = 60 * 60_000;
  * in the cache as `roots`, so a restart has them), and once they are an hour old they are found again beside the walk,
  * for the walks after it; only a walk with none yet waits for them.
  */
-export function heldRoots(find, cache, { now = Date.now, everyMs = ROOTS_EVERY_MS } = {}) {
+export function heldRoots(find, cache, { now = Date.now, everyMs = ROOTS_EVERY_MS, phaseMs = 0 } = {}) {
 	let finding = null;
 	const again = () =>
 		(finding ??= (async () => {
@@ -141,7 +142,7 @@ export function heldRoots(find, cache, { now = Date.now, everyMs = ROOTS_EVERY_M
 	return async () => {
 		const held = cache.data.roots;
 		if (!Array.isArray(held?.list)) return again();
-		if (!(now() - held.at < everyMs)) again().catch(() => {});
+		if (!(now() - held.at < everyMs) && inPhase(now(), phaseMs)) again().catch(() => {});
 		return held.list;
 	};
 }
@@ -279,11 +280,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	const cache = openCache(dir);
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
-	guards ??= createGuards({ dir, log, spotlightAt: cache.data.spotlightAt ?? null, onSpotlight: (at) => (cache.data.spotlightAt = at) });
-	const walkRoots = heldRoots(roots, cache);
+	// Each hourly job logs its own CPU and time (hourly.mjs), and has its own minute of the hour.
+	const job = jobMeter({ log });
+	guards ??= createGuards({ dir, log, spotlightAt: cache.data.spotlightAt ?? null, onSpotlight: (at) => (cache.data.spotlightAt = at), spotlight: (a) => job("spotlight", () => spotlightCheck(a)), phaseMs: HOUR_PHASES.spotlight });
+	const walkRoots = heldRoots(() => job("roots", () => roots()), cache, { phaseMs: HOUR_PHASES.roots });
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
-	canary ??= createCanary({ dir, commit: tested, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested });
+	canary ??= createCanary({ dir, commit: tested, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -704,17 +707,19 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			metrics.tick();
 			if (canary.tick()) {
 				cache.data.canaryAt = Date.now();
-				hourJob(log, "canary", () => engine.runSlow("canary")).catch(() => {});
+				job("canary", () => engine.runSlow("canary")).catch(() => {});
 			}
 		}, marks.tickMs);
 	if (!stopped)
 		hourTimer = setInterval(async () => {
-			const line = await hour();
-			if (line && !stopped) log({ selfHour: line });
-			self.hour();
-			const free = disk.line();
-			if (free && !stopped) log({ diskHour: free });
-			if (!stopped) hourJob(log, "errorTickets", checkTickets);
+			await job("hour", async () => {
+				const line = await hour();
+				if (line && !stopped) log({ selfHour: line });
+				self.hour();
+				const free = disk.line();
+				if (free && !stopped) log({ diskHour: free });
+				if (!stopped) await checkTickets();
+			});
 		}, marks.selfHourMs);
 
 	function stop(c, why) {
