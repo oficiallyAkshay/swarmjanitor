@@ -57,7 +57,7 @@ const worktreeKeeps = (async () => {
 	symlinkSync(join(fx.root, "nothing-here"), join(k["dangling-link"].path, "node_modules", "broken"));
 	mkdirSync(join(k.unreadable.path, "node_modules", "locked-away"), { recursive: true });
 	chmodSync(join(k.unreadable.path, "node_modules", "locked-away"), 0o000);
-	const look = lookOf(fx, { cwds: [k.cwd.path], openPaths: [join(k["open-file"].path, "open-file.txt")], procs: [{ args: `claude --add-dir ${k["live-session"].path}` }] });
+	const look = lookOf(fx, { cwds: [k.cwd.path], openPaths: [join(k["open-file"].path, "open-file.txt")], procs: [{ command: `claude --add-dir ${k["live-session"].path}` }] });
 	return { fx, k, v: await ruleJudged(fx, look) };
 })();
 

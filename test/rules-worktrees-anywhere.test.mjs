@@ -103,7 +103,7 @@ test("worktrees-anywhere: each keep reason keeps its worktree while the twin goe
 	git(fx.repo, "worktree", "lock", k.locked);
 	fx.session(join(k.session, "sub"), false);
 	fx.writeRegistry({ mine: { name: "mine", path: k.registry, baseRepo: fx.repo } });
-	const look = lookOf(fx, { cwds: [k.cwd], openPaths: [join(k["open-file"], "a.txt")], procs: [{ args: `node ${k["named-by-process"]}/server.js` }], lowSpace: true });
+	const look = lookOf(fx, { cwds: [k.cwd], openPaths: [join(k["open-file"], "a.txt")], procs: [{ command: `node ${k["named-by-process"]}/server.js` }], lowSpace: true });
 	// Low space eases nothing here and forces nothing.
 	const v = await run(fx, look);
 	const why = {
