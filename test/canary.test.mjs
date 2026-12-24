@@ -150,3 +150,28 @@ test("canary-retest-lost: a canary lost in the self-test on new code keeps the h
 	s.later(CANARY_EVERY_MS);
 	assert.equal(s.canary.tick(), false);
 });
+
+test("canary-judge-keeps-unsaved: the unsaved canary is a real checkout kept only by the judge's saved-work check, and the process canary has a test shape", async () => {
+	const { canary, cache } = setup();
+	canary.tick();
+	const [unsaved, inUse, proc] = canary.planted();
+	// Nothing is seen open, so only the saved-work check stands between the unsaved folder and removal.
+	const none = async () => [];
+	const { goes, candidates } = await slowPass({ finders: [canary.finder], cache, openFiles: none });
+	assert.equal(candidates, 2);
+	assert.deepEqual(goes.map((i) => i.path), [inUse.path], "the judge's check keeps the unsaved folder");
+	const items = await canary.finder();
+	assert.equal(items.length, 2);
+	assert.match(String(await items.find((i) => i.path === unsaved.path).check()), /local changes|untracked/);
+	// Once its work is saved the check lets it go: nothing else of the canary's keeps it.
+	const git = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", unsaved.path, ...a], { encoding: "utf8" });
+	assert.equal(git("add", "-A").status, 0);
+	assert.equal(git("commit", "-q", "-m", "more").status, 0);
+	assert.equal(git("update-ref", "refs/remotes/origin/main", "HEAD").status, 0);
+	const saved = await slowPass({ finders: [canary.finder], cache: setup().cache, openFiles: none });
+	assert.deepEqual(saved.goes.map((i) => i.path).sort(), [inUse.path, unsaved.path].sort());
+	const { testShaped } = await import("../src/rules/orphan-test-run.mjs");
+	const command = spawnSync("ps", ["-o", "command=", "-p", String(proc.pid)], { encoding: "utf8" }).stdout.trim();
+	assert.equal(testShaped(command), true, command);
+	canary.stop();
+});

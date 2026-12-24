@@ -5,7 +5,7 @@
  * lowering costs it nothing but speed. Lowering again a process already lowered changes nothing.
  */
 
-import { anyHot, bulkRuns, inRun, listsOf, runIn, sameProcess } from "../virama.mjs";
+import { anyHot, bulkRuns, listenersUnread, untouchable, inRun, listsOf, runIn, sameProcess } from "../virama.mjs";
 
 export default {
 	name: "lower-bulk-work",
@@ -17,9 +17,10 @@ export default {
 	on: true,
 	marks: { bulk: "", neverTouch: "" },
 	async find(ctx, marks) {
-		if (!anyHot(ctx)) return [];
+		if (!anyHot(ctx) || listenersUnread(ctx)) return [];
 		const { runs } = await bulkRuns(ctx, marks);
-		return runs.filter((r) => !r.neverTouch).flatMap((r) => r.procs.map((p) => inRun(r, p)));
+		const never = untouchable(ctx);
+		return runs.filter((r) => !r.neverTouch).flatMap((r) => r.procs.filter((p) => !never(p)).map((p) => inRun(r, p)));
 	},
 	checks: [
 		({ pid, startKey, look }) => (sameProcess(look.procs, { pid, startKey }) ? null : "the process is gone"),
