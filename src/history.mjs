@@ -96,7 +96,7 @@ export function formatStats({ days, first, passes, rules }) {
 	if (!names.length) out.push("No rule had candidates.");
 	for (const name of names) {
 		const r = rules[name];
-		out.push(`${name}: ${r.goes} would go, candidates in ${r.passes} passes (at most ${r.mostCandidates} at once)${r.lastGoes ? `, last at ${r.lastGoes}` : ""}`);
+		out.push(`${name}: candidates found in ${r.passes} passes (at most ${r.mostCandidates} at once); folders that would go, a separate total: ${r.goes}${r.lastGoes ? `, last at ${r.lastGoes}` : ""}`);
 	}
 	return `${out.join("\n")}\n`;
 }

@@ -216,6 +216,12 @@ parent folders, each at least two levels below your home folder:
 `{ "listed-run-folders": { "marks": { "roots": "/Users/you/tool/runs:/Users/you/other/runs", "idleDays": 14 } } }`.
 Each folder right inside a root is judged like a temp entry: old, unused, named by no process, no unpushed git work.
 
+`finished-board-runs` sorts the folders an agent board keeps for its runs into finished and live, by the board's own
+records (the `boards` setting). A run that is done, failed or cancelled lets its folder go once nothing uses it and no
+git work in it is saved only there; a running or waiting run keeps its folder, and so does a folder no run names. It
+looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
+it finds nothing.
+
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
@@ -387,3 +393,15 @@ npm test                          # Node tests (test/*.test.mjs); the engine tes
 ```
 
 CI runs both on macOS, Swift first.
+
+## The API for the dashboard
+
+The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
+1.1.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+open it; there is no network port. Reads only (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
+`/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
+or by maker) and `/v1/totals` (the help so far today). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
+answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,
+`history.jsonl`): a read starts no walk. The files stay as they are for their readers. `swarmjanitor api-standin [<socket>]` serves the
+examples with no engine. `test/_lib/openapi.mjs` holds the contract tests, which run against any engine on a socket: a field added to an
+answer passes them, a field removed or renamed fails them.
