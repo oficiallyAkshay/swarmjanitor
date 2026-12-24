@@ -714,7 +714,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The self line reads the system's CPU time of the engine, its programs and the probe, as the hour line does.
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
-	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
+	const helperTimer = setInterval(() => probe?.cpuMs(), 10_000);
+	helperTimer.unref();
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {
@@ -763,6 +766,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		log({ stop: why });
 		clearInterval(timer);
 		clearInterval(hourTimer);
+		clearInterval(helperTimer);
 		probe?.stop();
 		done();
 	}

@@ -187,7 +187,7 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
  * Each tick it also reads the heap (`heapMb()`): once it is `selfGcGrowMb` over what the last collection left,
  * `collect()` (packHeap) runs, so the garbage of a walk never lifts the resident memory.
  */
-export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap, fresh = null }) {
+export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line = selfSampler(), now = Date.now, marks = MARKS, log = () => {}, onOver = () => {}, commit, held = null, helperMb = () => 0, heapMb = () => process.memoryUsage().heapUsed / MB, collect = packHeap, fresh = null }) {
 	let lastAt = -Infinity;
 	let since = now();
 	let peak = 0;
@@ -208,26 +208,29 @@ export function selfWatch({ rssMb = () => process.memoryUsage.rss() / MB, line =
 				collect();
 				live = heapMb();
 			}
-			const mb = Math.round(rssMb());
+			const engineMb = Math.round(rssMb());
+			const helper = Math.round(helperMb() || 0);
+			// The cell shows the engine and its helper (the probe) together; the limit still reads the engine alone.
+			const mb = engineMb + helper;
 			if (mb > peak) {
 				peak = mb;
 				save();
 			}
-			if (mb > marks.selfMaxMb && !over) {
+			if (engineMb > marks.selfMaxMb && !over) {
 				over = true;
-				onOver(mb);
+				onOver(engineMb);
 			}
 			const t = now();
 			if (t - lastAt < marks.selfEveryMs) return;
 			lastAt = t;
 			// `fresh()` takes a new reading first, so the line's CPU is of this moment (the one-second tick never waits for it).
-			const write = () => log({ self: { ...line(), peakMb: peak, ...(commit !== undefined && { commit }) } });
+			const write = () => log({ self: { ...line(), ...(helper > 0 ? { rssMb: mb, engineMb, helperMb: helper } : {}), peakMb: peak, ...(commit !== undefined && { commit }) } });
 			if (fresh) fresh().then(write, write);
 			else write();
 		},
 		hour() {
 			since = now();
-			peak = Math.round(rssMb());
+			peak = Math.round(rssMb()) + Math.round(helperMb() || 0);
 			save();
 		},
 	};

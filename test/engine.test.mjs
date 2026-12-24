@@ -752,3 +752,11 @@ test("system-cpu: with no reading it gives the node process's own CPU time, and 
 	await feed.fresh();
 	assert.deepEqual(feed.usage(), { user: 7000, system: 0 });
 });
+
+test("self-helper: the self line and its peak hold the memory of the engine and of its helper", () => {
+	let helper = 7;
+	const lines = [];
+	const watch = selfWatch({ now: () => 0, rssMb: () => 60, line: () => ({ rssMb: 60, heapMb: 9 }), helperMb: () => helper, log: (o) => lines.push(o.self) });
+	watch.tick();
+	assert.deepEqual(lines[0], { rssMb: 67, engineMb: 60, helperMb: 7, heapMb: 9, peakMb: 67 });
+});
