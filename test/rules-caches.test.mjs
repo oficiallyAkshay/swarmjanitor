@@ -21,7 +21,7 @@ await useRegistry();
 const HOUR = 3_600_000;
 const base = () => realpathSync(mkdtempSync(join(tmpdir(), "rules-caches-")));
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const OLD_CHROME = { startMs: Date.now() - 10 * 24 * HOUR, args: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" };
+const OLD_CHROME = { started: Date.now() - 10 * 24 * HOUR, command: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" };
 
 // ── chrome-copies ───────────────────────────────────────────────────────────
 
@@ -91,7 +91,7 @@ test("Chrome: the root itself is never a candidate", async () => {
 
 test("Chrome: a process that only names Chromium in its arguments does not keep a copy", async () => {
 	const fx = chromeFixture();
-	const helper = { startMs: Date.now() - 4 * 24 * HOUR, args: "/Applications/Some App.app/Contents/Frameworks/Some Helper.app/Contents/MacOS/Some Helper --type=renderer --product=Chromium --flag=/x/Google Chrome" };
+	const helper = { started: Date.now() - 4 * 24 * HOUR, command: "/Applications/Some App.app/Contents/Frameworks/Some Helper.app/Contents/MacOS/Some Helper --type=renderer --product=Chromium --flag=/x/Google Chrome" };
 	const v = await sweep(chromeCopies, fx.ctx, fx.look({ procs: [helper] }));
 	assert.equal(v.get(fx.old).act, "remove", "old copy kept for a non-Chrome process");
 });
@@ -99,7 +99,7 @@ test("Chrome: a process that only names Chromium in its arguments does not keep 
 test("Chrome: a Chrome or Chromium executable started before a copy keeps it", async () => {
 	for (const exe of ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium --user-data-dir=/tmp/p"]) {
 		const fx = chromeFixture();
-		const v = await sweep(chromeCopies, fx.ctx, fx.look({ procs: [{ startMs: Date.now() - 4 * 24 * HOUR, args: exe }] }));
+		const v = await sweep(chromeCopies, fx.ctx, fx.look({ procs: [{ started: Date.now() - 4 * 24 * HOUR, command: exe }] }));
 		assert.equal(v.get(fx.old).keep, "a Chrome started before it is running", `old copy removed while ${exe} runs`);
 	}
 });
@@ -150,7 +150,7 @@ test("chrome-keep-reasons: a running Chrome that started before the copy was mad
 	const v = await sweep(chromeCopies, fx.ctx, fx.look({ procs: [OLD_CHROME] }));
 	assert.match(v.get(fx.old).keep, /Chrome started before/);
 	const fx2 = chromeFixture();
-	const v2 = await sweep(chromeCopies, fx2.ctx, fx2.look({ procs: [{ startMs: Date.now() - 10 * 24 * HOUR, args: "/usr/bin/vim" }] }));
+	const v2 = await sweep(chromeCopies, fx2.ctx, fx2.look({ procs: [{ started: Date.now() - 10 * 24 * HOUR, command: "/usr/bin/vim" }] }));
 	assert.equal(v2.get(fx2.old).act, "remove", "an old process that is not Chrome kept the copy");
 });
 
@@ -213,7 +213,7 @@ test("claude-vm-images: a process inside, or naming the image, keeps it", async 
 	const fx = vmFixture();
 	const inside = await sweep(claudeVmImages, fx.ctx, quietLook({ cwds: [join(fx.unused, "x")] }));
 	assert.equal(inside.get(fx.unused).keep, "a process is inside, or that could not be checked");
-	const named = await sweep(claudeVmImages, fx.ctx, quietLook({ procs: [{ startMs: 0, args: `qemu -drive file=${fx.unused}/rootfs.img` }] }));
+	const named = await sweep(claudeVmImages, fx.ctx, quietLook({ procs: [{ started: 0, command: `qemu -drive file=${fx.unused}/rootfs.img` }] }));
 	assert.equal(named.get(fx.unused).keep, "a live process names it");
 });
 
@@ -297,7 +297,7 @@ test("dev-caches: the rule's switch off keeps every cache", async () => {
 
 test("dev-caches: a process inside, with a file open inside or naming it keeps that cache", async () => {
 	fill();
-	const look = quietLook({ cwds: [join(npm, "sub")], openPaths: [join(goBuild, "sub", "f")], procs: [{ startMs: 0, args: `swift build --cache-path ${swiftpm}` }] });
+	const look = quietLook({ cwds: [join(npm, "sub")], openPaths: [join(goBuild, "sub", "f")], procs: [{ started: 0, command: `swift build --cache-path ${swiftpm}` }] });
 	const v = await sweep(devCaches, devCtx, look);
 	assert.deepEqual(
 		[...v].filter(([, x]) => x.keep !== undefined).map(([p]) => p),

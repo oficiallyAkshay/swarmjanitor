@@ -1,12 +1,12 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { platform } from "../../../src/platform/index.mjs";
+import { readProcesses } from "../../../src/proc.mjs";
 import { git } from "../git.mjs";
 
 const LATER = () => Date.now() + 3_600_000;
 
 /** The look the slow loop gives: the real process list, no open files, no session records. */
-export const tempLook = async () => ({ procs: await platform.processList(), openPaths: [], owners: [] });
+export const tempLook = async () => ({ procs: readProcesses(), openPaths: [], owners: [] });
 
 /** A folder `temp` under `root` to stand for the temp folder, and a remote outside it. */
 export function plantTemp(root) {
