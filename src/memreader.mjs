@@ -32,3 +32,17 @@ export function readTop() {
 		execFile("top", ["-l", "1", "-stats", "pid,command,mem"], { encoding: "utf8", timeout: 20_000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => done(err ? null : out));
 	});
 }
+
+/** A process's memory in MB as macOS counts it (`memMb`, from `top`) when read, else its resident size. */
+export const realMb = (p) => p.memMb ?? (p.rssKb ?? 0) / 1024;
+
+/**
+ * Gives each process its `memMb` from one `top` reading (`text`); a process `top` did not list keeps its resident size.
+ * Returns the same list, so every ranking and log line after it uses the real size.
+ */
+export function withRealMemory(processes, text) {
+	if (!Array.isArray(processes) || typeof text !== "string") return processes;
+	const { byPid } = memoryReading(text);
+	for (const p of processes) if (byPid.has(p.pid)) p.memMb = byPid.get(p.pid);
+	return processes;
+}

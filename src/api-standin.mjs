@@ -8,7 +8,7 @@
 import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 
-export const CONTRACT = new URL("../docs/api/openapi.json", import.meta.url);
+const CONTRACT = new URL("../docs/api/openapi.json", import.meta.url);
 
 /** The contract's examples by path: `{ [path]: { ok, error } }`. */
 export function examplesOf(spec = JSON.parse(readFileSync(CONTRACT, "utf8"))) {

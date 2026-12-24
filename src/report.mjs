@@ -24,6 +24,7 @@
 
 import { closeSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -113,7 +114,7 @@ export async function sizesOf(paths, { childSizes = platform.childSizes, signal 
 const size = (bytes) => (bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`);
 
 /** One process as a holder: `{ pid, name, rssMb, rule, why }`. */
-export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round((p.rssKb ?? 0) / 1024), rule, why });
+export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round(realMb(p)), rule, why });
 
 /** The `count` biggest processes of one fast pass's holders, kept or matched by no rule, each as "<name> (<pid>) <MB> MB: <why>". */
 export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_MARKS.holders) {
@@ -134,7 +135,7 @@ export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_M
  * sums and the alert hours are read from there at the start and saved there: after an alert or a day line at once,
  * after an act on the next tick or stop. Without it they live in memory only.
  */
-export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
+export function createReport({ log = () => {}, notify = platform.notify, onAlert = () => {}, onAct = () => {}, now = Date.now, marks = REPORT_MARKS, sizes = sizesOf, dir = null }) {
 	const began = now();
 	const saved = dir ? readJson(reportFile(dir)) : null;
 	// A saved time after now (the clock was set back) is not kept: the day or the hour would never end.
@@ -252,6 +253,7 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		sum.freedBytes += record.freedBytes ?? 0;
 		sum.freedMb += record.freedMb ?? 0;
 		unsaved = true;
+		onAct(record);
 	};
 
 	return {
