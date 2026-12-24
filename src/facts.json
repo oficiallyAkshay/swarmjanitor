@@ -42,6 +42,15 @@
 			"rebuildable": true,
 			"marks": {}
 		},
+		"finished-board-runs": {
+			"about": "a board run's folder whose run is over, that nothing uses and no unsaved git work sits in",
+			"subject": "folder",
+			"owner": "session",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {}
+		},
 		"gone-job-app": {
 			"about": "a process running from a board job's folder whose board run is over",
 			"subject": "process",
