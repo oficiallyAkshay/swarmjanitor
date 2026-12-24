@@ -6,8 +6,9 @@
  * so the report names it. With no `work` folder set the rule finds nothing.
  */
 
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { listDirStrict } from "../walk.mjs";
 
 const isDir = (p) => {
 	try {
@@ -37,7 +38,7 @@ export default {
 			} catch {
 				continue;
 			}
-			for (const name of readdirSync(root)) if (isDir(join(root, name))) found.push({ path: join(root, name) });
+			for (const { name } of listDirStrict(root)) if (isDir(join(root, name))) found.push({ path: join(root, name) });
 		}
 		return found;
 	},
