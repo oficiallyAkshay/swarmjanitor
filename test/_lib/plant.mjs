@@ -61,6 +61,19 @@ export function board(root, runs) {
 	return { db, worktrees };
 }
 
+/** A board with a `work` folder of one folder per ticket: `tickets` is `{ id: stage }`. */
+export function workBoard(root, tickets) {
+	const { db, worktrees } = board(root, {});
+	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+	const d = new DatabaseSync(db);
+	d.exec("CREATE TABLE tickets (id TEXT, stage TEXT)");
+	for (const [id, stage] of Object.entries(tickets)) d.prepare("INSERT INTO tickets VALUES (?, ?)").run(id, stage);
+	d.close();
+	const work = join(root, "work");
+	mkdirSync(work, { recursive: true });
+	return { db, worktrees, work };
+}
+
 /** Writes the session file of a headless job `pid` working in `cwd`, as an agent writes it when a program starts it. */
 export function headlessSession(root, pid, cwd) {
 	mkdirSync(join(root, "sessions"), { recursive: true });

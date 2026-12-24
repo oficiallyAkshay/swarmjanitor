@@ -29,7 +29,7 @@ export const systemKey = (env = process.env) => env[PLATFORM_ENV] || process.pla
 
 export const platform = choosePlatform(systemKey());
 
-export const UNSUPPORTED_EXIT = 78;
+const UNSUPPORTED_EXIT = 78;
 
 /** The line and exit code for a system swarmjanitor does not support yet; null when it is supported. */
 export function refusal(part = platform) {

@@ -9,6 +9,7 @@
 
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { ruleFacts } from "../facts.mjs";
 import { listDir } from "../walk.mjs";
 import { boardOwner } from "../owners/board.mjs";
 
@@ -30,7 +31,7 @@ const isLinkedWorktree = (p) => {
 };
 
 /** The run folders under each board's worktrees folder, each named by a run or not: `{ path, run }`. */
-export function boardFolders(boards, ask) {
+function boardFolders(boards, ask) {
 	const found = [];
 	for (const { worktrees } of boards) {
 		let root;
@@ -51,14 +52,7 @@ export function boardFolders(boards, ask) {
 }
 
 export default {
-	name: "finished-board-runs",
-	about: "a board run's folder whose run is over, that nothing uses and no unsaved git work sits in",
-	subject: "folder",
-	owner: "session",
-	rebuildable: false,
-	act: "remove",
-	on: true,
-	marks: {},
+	...ruleFacts("finished-board-runs"),
 	find(ctx) {
 		const boards = ctx.boards ?? [];
 		if (!boards.length) return [];

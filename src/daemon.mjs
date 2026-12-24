@@ -81,6 +81,7 @@ import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
+import { readTop, realMb, withRealMemory } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
@@ -166,7 +167,10 @@ export async function engineLook({ processes = readProcesses, dir = platform.set
 	let procs = null;
 	try {
 		procs = await processes();
-	} catch {}
+	} catch (e) {
+		// How often the list fails, and why, goes to the log: every folder is kept and asked again on the next pass.
+		log({ procs: "unreadable", error: String(e?.killed ? `ps killed after ${e.signal ?? "timeout"}` : (e?.message ?? e)).split("\n")[0].slice(0, 200) });
+	}
 	const { boards, ownerCommands } = settings.current();
 	const answers = newAnswers();
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
@@ -348,6 +352,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	let reading = false;
 	let known = false;
 	const memMark = coolMark();
+	// One `top` reading at most every 10 seconds, shared by the passes of a memory spell (a test passes `topText`).
+	let topAt = -Infinity;
+	let topText = null;
+	const topReader = async () => {
+		if (Date.now() - topAt >= 10_000) {
+			topAt = Date.now();
+			topText = await (actDeps.topText ?? readTop)();
+		}
+		return topText;
+	};
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
 	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
@@ -364,7 +378,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if ((stopped || canary.halted()) && item.act !== "resume") return {};
 			const r = await act(item);
 			if (item.act === "slow" || item.act === "pause") spells.acted(item);
-			if (r?.ended && item.rssKb) memSpells.freed(item.rssKb / 1024);
+			if (r?.ended && realMb(item) > 0) memSpells.freed(realMb(item));
 			return r;
 		},
 	});
@@ -383,6 +397,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		endedSessions: () => endedSessions(dir),
 		lastSlowAt: cache.data.walkedAt ?? null,
 		onFast: async ({ processes }) => {
+			// While memory is short every process is ranked and logged by the memory macOS counts (compressed memory
+			// included), not its resident size, which a compressed or swapped process shows far too small.
+			if (memMark.pressed()) withRealMemory(processes, await topReader());
 			const seen = { kept: [], unmatched: [] };
 			const onSeen = (p, v, kind) => {
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
