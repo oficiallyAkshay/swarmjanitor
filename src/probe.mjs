@@ -46,6 +46,8 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 	let rest = "";
 	// How many pieces the probe has written so far: a new piece shows that it is answering.
 	let heard = 0;
+	// The probe's own resident memory in KB, as of its last self reply.
+	let rssKb = 0;
 	const settle = (value) => {
 		const w = waiting.shift();
 		if (!w) return;
@@ -67,7 +69,10 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 			}
 			if ("pressure" in msg) level = LEVELS[msg.pressure] ?? null;
 			if (Array.isArray(msg.procs)) settle(msg.procs.map(asProc));
-			else if (msg.self) settle(msg.self.cpuMs ?? null);
+			else if (msg.self) {
+				if (Number.isFinite(msg.self.rssKb)) rssKb = msg.self.rssKb;
+				settle(msg.self.cpuMs ?? null);
+			}
 		}
 	});
 	const end = (reason) => {
@@ -108,6 +113,7 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 		pressure: () => level,
 		processes: () => ask("procs"),
 		cpuMs: () => ask("self"),
+		helperMb: () => rssKb / 1024,
 		stop() {
 			stopping = true;
 			child.stdin.end();
@@ -148,6 +154,7 @@ export function keepProbe(bin, { start = startProbe, onRestart = () => {}, onExi
 		pressure: () => probe.pressure(),
 		processes: () => probe.processes(),
 		cpuMs: () => probe.cpuMs(),
+		helperMb: () => probe.helperMb(),
 		stop() {
 			stopped = true;
 			probe.stop();
