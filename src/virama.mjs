@@ -202,7 +202,7 @@ const execFileP = promisify(execFile);
 
 // Fixed program paths, as the platform's own readers use (src/platform/darwin.mjs): a scheduled job's PATH has no /usr/sbin.
 const darwin = process.platform === "darwin";
-const PS = darwin ? "/bin/ps" : "ps";
+export const PS = darwin ? "/bin/ps" : "ps";
 const LAUNCHCTL = darwin ? "/bin/launchctl" : "launchctl";
 const LSOF = darwin ? "/usr/sbin/lsof" : "lsof";
 

@@ -114,7 +114,7 @@ export async function engineView(dir, { now = Date.now() } = {}) {
 	useRules(() => registry.current());
 	let processes = null;
 	try {
-		processes = readProcesses();
+		processes = await readProcesses();
 	} catch {}
 	const { MARKS } = await import("./engine.mjs");
 	// Low space as the engine's slow loop reads it: it shortens the backstop.

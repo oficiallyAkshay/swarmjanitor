@@ -43,7 +43,7 @@ export const unplanted = (rules, pairs = PLANTED) => rules.map((r) => r.name).fi
 /** One process list, from the probe the fast loop reads when it is built, else from `ps`. */
 async function processList() {
 	const bin = probePath();
-	if (!bin) return readProcesses();
+	if (!bin) return await readProcesses();
 	const probe = startProbe(bin);
 	try {
 		return await probe.processes();

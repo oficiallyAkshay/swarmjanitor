@@ -158,7 +158,7 @@ export function heldRoots(find, cache, { now = Date.now, everyMs = ROOTS_EVERY_M
  * `owners` is null, so every folder whose rule asks its session is kept, and one log line names that reader. The open
  * files are the walk's own check (slow.mjs). `swarmjanitor explain` and `preview` read the same.
  */
-export async function engineLook({ processes = async () => readProcesses(), dir = platform.settingsDir(), cache = openCache(dir), settings = createSettings(dir), alive = isAlive, log = () => {} } = {}) {
+export async function engineLook({ processes = readProcesses, dir = platform.settingsDir(), cache = openCache(dir), settings = createSettings(dir), alive = isAlive, log = () => {} } = {}) {
 	// The working folders are one lsof run: it runs beside the process list and the owner readers.
 	const cwds = platform.liveCwds();
 	let procs = null;

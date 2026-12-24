@@ -74,9 +74,9 @@ test("act: a real process that ignores the stop is force-ended by its id and sta
 	const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('ready')"], { stdio: ["ignore", "pipe", "ignore"] });
 	await new Promise((r) => child.stdout.once("data", r));
 	const exited = new Promise((r) => child.once("exit", (code, sig) => r(sig)));
-	const me = readProcesses().find((p) => p.pid === child.pid);
+	const me = (await readProcesses()).find((p) => p.pid === child.pid);
 	assert.ok(me, "the child is in the process list");
-	const r = await endProcess({ pid: me.pid, startKey: me.startKey }, { processes: async () => readProcesses(), waitMs: 600, pollMs: 100 });
+	const r = await endProcess({ pid: me.pid, startKey: me.startKey }, { processes: readProcesses, waitMs: 600, pollMs: 100 });
 	assert.deepEqual(r, { ended: "forced" });
 	assert.equal(await exited, "SIGKILL");
 });
@@ -171,18 +171,20 @@ test("act-hold-exited: a process that has exited is refused without reading the 
 test("act-hold-real: a real process is paused, then resumed, by the engine's act", async () => {
 	const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
 	try {
-		const me = () => readProcesses().find((p) => p.pid === child.pid);
-		const state = () => me()?.stat ?? "";
-		const proc = me();
-		assert.deepEqual(await holdProcess(proc, "pause", { processes: async () => readProcesses() }), { held: true });
-		for (let i = 0; i < 40 && !state().startsWith("T"); i++) await new Promise((r) => setTimeout(r, 50));
+		const me = async () => (await readProcesses()).find((p) => p.pid === child.pid);
+		let last = "";
+		const refresh = async () => (last = (await me())?.stat ?? "");
+		const state = () => last;
+		const proc = await me();
+		assert.deepEqual(await holdProcess(proc, "pause", { processes: readProcesses }), { held: true });
+		for (let i = 0; i < 40 && !state().startsWith("T"); i++) { await new Promise((r) => setTimeout(r, 50)); await refresh(); }
 		assert.ok(state().startsWith("T"), state());
-		assert.deepEqual(await holdProcess({ ...proc, was: ["pause"] }, "resume", { processes: async () => readProcesses() }), { held: true });
-		for (let i = 0; i < 40 && state().startsWith("T"); i++) await new Promise((r) => setTimeout(r, 50));
+		assert.deepEqual(await holdProcess({ ...proc, was: ["pause"] }, "resume", { processes: readProcesses }), { held: true });
+		for (let i = 0; i < 40 && state().startsWith("T"); i++) { await new Promise((r) => setTimeout(r, 50)); await refresh(); }
 		assert.ok(!state().startsWith("T"), state());
 		// Slowed and given normal priority again through the system's own call: each call succeeds.
-		assert.deepEqual(await holdProcess(proc, "slow", { processes: async () => readProcesses() }), { held: true });
-		assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: async () => readProcesses() }), { held: true });
+		assert.deepEqual(await holdProcess(proc, "slow", { processes: readProcesses }), { held: true });
+		assert.deepEqual(await holdProcess({ ...proc, was: ["slow"] }, "resume", { processes: readProcesses }), { held: true });
 	} finally {
 		child.kill("SIGKILL");
 	}
@@ -193,7 +195,7 @@ test("act-hold-gone: a process that exits between the list read and the call is 
 	const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
 	const proc = await (async () => {
 		for (let i = 0; i < 40; i++) {
-			const p = readProcesses().find((q) => q.pid === child.pid);
+			const p = (await readProcesses()).find((q) => q.pid === child.pid);
 			if (p) return p;
 			await new Promise((r) => setTimeout(r, 50));
 		}
@@ -216,7 +218,7 @@ test("act-hold-gone-relief: relief logs no error class when the slowed process i
 	const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
 	let proc = null;
 	for (let i = 0; i < 40 && !proc; i++) {
-		proc = readProcesses().find((q) => q.pid === child.pid) ?? null;
+		proc = (await readProcesses()).find((q) => q.pid === child.pid) ?? null;
 		if (!proc) await new Promise((r) => setTimeout(r, 50));
 	}
 	assert.ok(proc);

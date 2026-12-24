@@ -36,9 +36,9 @@ let level = 0;
 const check = () => { const l = pids.some(isAlive) ? 2 : 1; if (l !== level) say({ pressure: (level = l) }); };
 check();
 setInterval(check, 200);
-const procs = () => readProcesses().map((p) => ({ pid: p.pid, ppid: p.ppid, uid: p.uid, startMs: p.started, rssKb: p.rssKb, cpuMs: 0, stopped: p.stat.startsWith("T"), command: p.command }));
+const procs = async () => (await readProcesses()).map((p) => ({ pid: p.pid, ppid: p.ppid, uid: p.uid, startMs: p.started, rssKb: p.rssKb, cpuMs: 0, stopped: p.stat.startsWith("T"), command: p.command }));
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: procs() }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
+process.stdin.on("data", async (d) => { for (const l of d.split("\\n")) if (l === "procs") say({ procs: await procs() }); else if (l === "self") say({ self: { cpuMs: 1 } }); });
 process.stdin.on("end", () => process.exit(0));
 `,
 	);
