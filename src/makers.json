@@ -13,6 +13,7 @@
 		"listed-run-folders": "work folder",
 		"plain-copies": "work folder",
 		"worktrees": "work folder",
+		"finished-board-runs": "work folder",
 		"dev-caches": "package cache",
 		"idle-node-modules": "package cache",
 		"module-caches": "package cache",
