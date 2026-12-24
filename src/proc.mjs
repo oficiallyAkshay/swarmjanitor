@@ -1,7 +1,7 @@
 // Reads the process table: the processes, their children and who is alive.
 
-import { execFileSync } from "node:child_process";
 import { splitExe } from "./names.mjs";
+import { PS, runText } from "./virama.mjs";
 
 const PS_ARGS = ["-axww", "-o", "pid=,ppid=,uid=,stat=,pcpu=,rss=,lstart=,command="];
 // The user id is optional (the judge reads it: a process of another user is never touched); stat starts with a
@@ -30,8 +30,9 @@ export function parsePs(text) {
 	return out;
 }
 
-export function readProcesses() {
-	return parsePs(execFileSync("ps", PS_ARGS, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+/** The process table, read with the one reader of virama.mjs: ended by its timeout (a rejection then), never blocking the loop. */
+export async function readProcesses(run = runText) {
+	return parsePs(await run(PS, PS_ARGS, { maxBuffer: 64 * 1024 * 1024 }));
 }
 
 /** Is a process alive? A process of another user still counts. */

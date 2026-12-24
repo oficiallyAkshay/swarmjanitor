@@ -6,7 +6,7 @@ import { git } from "../git.mjs";
 const LATER = () => Date.now() + 3_600_000;
 
 /** The look the slow loop gives: the real process list, no open files, no session records. */
-export const tempLook = async () => ({ procs: readProcesses(), openPaths: [], owners: [] });
+export const tempLook = async () => ({ procs: await readProcesses(), openPaths: [], owners: [] });
 
 /** A folder `temp` under `root` to stand for the temp folder, and a remote outside it. */
 export function plantTemp(root) {
