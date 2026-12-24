@@ -103,6 +103,7 @@ import { statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
+import { claimMeter } from "./claims.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -305,7 +306,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		return 0;
 	}
 	// Made once the lock is held: the saved day and alert hours are read after the engine before this one has written them.
-	report ??= createReport({ log, notify, dir, onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	const claims = claimMeter({ freeBytes: () => platform.diskSpace().freeBytes });
+	report ??= createReport({ log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and leaves it to restart itself while `walkSince` names a running walk.
 	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
@@ -767,6 +769,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				self.hour();
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
+				const claimed = claims.line();
+				if (claimed && !stopped) log({ claimHour: claimed });
 				rotateLog(join(dir, "engine.log"));
 				if (!stopped) await checkTickets();
 			});
