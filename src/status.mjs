@@ -12,8 +12,9 @@
  * Each state lists at most `STATUS_LIST_MAX` folders, the first the walk saw, and `counts` gives how many it holds, so
  * the file stays small on a Mac with tens of thousands of folders:
  *
- * `bytes` sums the sizes the walk measured for the folders of each state, and `sized` counts the folders that had one
- * (a size is only what the walk already listed; the rest are counted, never sized).
+ * `bytes` sums the sizes of the folders of each state, and `sized` counts the folders that had one. A folder left alone
+ * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
+ * is counted once, in the outer one, so `sized` is every outer folder once the job has caught up.
  *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "bytes", "sized", "clearable": [paths],
  * "backstop", "never", "kept" }] }`
@@ -41,9 +42,27 @@ export function stateOf(verdict) {
 
 const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
 
-/** Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file. */
-export function statusRows() {
+/**
+ * Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file.
+ * A folder left alone (any state but clearable) takes its size from the walk when it listed one, else from `sizes` (a
+ * Map of path to bytes the sizing job measured over earlier passes, src/sizer.mjs). A folder inside another left-alone
+ * folder is counted once, in the outer one. `unsized()` lists the outer left-alone folders with no size yet.
+ */
+export function statusRows({ sizes = new Map() } = {}) {
 	const byKey = new Map();
+	const left = new Map();
+	const sizeOf = (e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(e.path));
+	/** The left-alone folders that are not inside another one, in path order. */
+	const outer = () => {
+		const out = [];
+		let top = null;
+		for (const e of [...left.values()].sort((a, b) => (a.path < b.path ? -1 : 1))) {
+			if (top && e.path.startsWith(top.endsWith("/") ? top : `${top}/`)) continue;
+			top = e.path;
+			out.push(e);
+		}
+		return out;
+	};
 	return {
 		seen(item, verdict) {
 			if (!item.rule) return; // the canary's planted folders are no one's
@@ -53,14 +72,28 @@ export function statusRows() {
 			let row = byKey.get(key);
 			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
 			const state = stateOf(verdict);
-				// The size the walk already measured (a scratch walk lists it); none is guessed and none starts a walk.
+			if (state === "clearable") {
+				// The size the walk already measured (a scratch walk lists it); none is guessed.
 				if (Number.isFinite(verdict.bytes)) {
 					row.bytes[state] += verdict.bytes;
 					row.sized[state]++;
 				}
+			} else left.set(item.path, { path: item.path, row, state, bytes: verdict.bytes });
 			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
 		},
-		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
+		leftPaths: () => [...left.keys()],
+		unsized: () => outer().filter((e) => sizeOf(e) === undefined).map((e) => e.path),
+		rows() {
+			const add = new Map([...byKey.values()].map((row) => [row, { bytes: { ...row.bytes }, sized: { ...row.sized } }]));
+			for (const e of outer()) {
+				const n = sizeOf(e);
+				if (n === undefined) continue;
+				const a = add.get(e.row);
+				a.bytes[e.state] += n;
+				a.sized[e.state]++;
+			}
+			return [...byKey.entries()].sort(([x], [y]) => (x < y ? -1 : 1)).map(([, row]) => ({ ...row, ...add.get(row) }));
+		},
 	};
 }
 
