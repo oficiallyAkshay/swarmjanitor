@@ -2,7 +2,7 @@
  * src/report.mjs — what the engine tells a person, and when.
  *
  *   act line    each act, done or refused: `{ act: { act, subject, target, rule, why, done, freedBytes | freedMb } }`.
- *               A folder's space is its listed size just before it went; a process's memory is its resident size.
+ *               A folder's space is its listed size just before it went (the rise in free disk when its files are shared); a process's memory is its private footprint, null when unreadable. An act that comes back within a day leaves the saved sums (`cameBack`).
  *   day line    once a day: `{ day: { from, to, acts, unmatched } }`, the acts summed by rule (count and space or
  *               memory freed), and the largest holders no rule matched (folders by size, processes by memory), so new
  *               rules get written.
@@ -163,6 +163,9 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		return v !== null && v <= t ? Math.max(own, v) : own;
 	};
 	let unsaved = false;
+	// The acts counted today, newest last, by what they were done to: what comes back is taken out of the sums once.
+	const counted = new Map();
+	const keyOfAct = (record) => (record.subject === "process" ? `process:${String(record.target).replace(/^\d+\s*\((.*)\)$/, "$1")}` : `folder:${record.target}`);
 	// A save that fails (a full disk) is a log line and is not tried again until the state next changes.
 	const write = (file, data, quiet = false) => {
 		try {
@@ -251,6 +254,10 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		sum.count++;
 		sum.freedBytes += record.freedBytes ?? 0;
 		sum.freedMb += record.freedMb ?? 0;
+		if (record.act === "remove" || record.act === "end") {
+			const key = keyOfAct(record);
+			counted.set(key, [...(counted.get(key) ?? []), { rule: record.rule, day: dayFrom, freedBytes: record.freedBytes ?? 0, freedMb: record.freedMb ?? 0 }]);
+		}
 		unsaved = true;
 		onAct(record);
 	};
@@ -266,6 +273,16 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 			if (log.many) log.many(records.map((record) => ({ act: record })));
 			else for (const record of records) log({ act: record });
 			records.forEach(count);
+		},
+		/** What was removed or ended came back within a day (`name` its path or command): the act's amount leaves today's sums. */
+		cameBack({ name, folder }) {
+			const key = folder ? `folder:${name}` : `process:${label(name)}`;
+			const e = (counted.get(key) ?? []).pop();
+			const sum = e && e.day === dayFrom ? acts[e.rule] : null;
+			if (!sum) return;
+			sum.freedBytes = Math.max(0, sum.freedBytes - e.freedBytes);
+			sum.freedMb = Math.max(0, sum.freedMb - e.freedMb);
+			unsaved = true;
 		},
 		sawFast(seen) {
 			last.fast = seen;
