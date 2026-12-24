@@ -248,3 +248,15 @@ test("a command that comes back after it was ended is not ended again that day a
 	assert.deepEqual(r.named, ["/opt/tool/server --port 4"]);
 	assert.equal(r.acted, 0);
 });
+
+test("an entry found changed since it was judged is not tried again within the hour", async () => {
+	const c = clock();
+	const tried = [];
+	const relief = createRelief({ now: c.now, act: async (item) => (tried.push(item.path), { changed: true }) });
+	await relief.run([folder("/t/lock", 1)]);
+	await relief.run([folder("/t/lock", 1)]);
+	assert.equal(tried.length, 1);
+	c.add(RELIEF.changedMs + 1);
+	await relief.run([folder("/t/lock", 1)]);
+	assert.equal(tried.length, 2);
+});
