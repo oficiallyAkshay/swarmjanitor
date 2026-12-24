@@ -99,6 +99,7 @@ import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
+import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
@@ -272,7 +273,9 @@ const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many:
  */
 export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
+	let lastSelf = null;
 	const log = (o) => {
+		if (o.self) lastSelf = o.self;
 		write(o);
 		metrics.see(o);
 	};
@@ -703,6 +706,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
+	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
+	const startedAt = new Date().toISOString();
+	const api = createApi({ dir, state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));
 	updateJob({ home: dirname(dir), dir })
@@ -798,6 +805,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));
 	canary.stop();
+	await api.close();
 	await settle("metrics", metrics.flush().then(() => {}));
 	clearTimeout(late);
 	memSpells.stop();

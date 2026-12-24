@@ -12,7 +12,10 @@
  * Each state lists at most `STATUS_LIST_MAX` folders, the first the walk saw, and `counts` gives how many it holds, so
  * the file stays small on a Mac with tens of thousands of folders:
  *
- * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "clearable": [paths],
+ * `bytes` sums the sizes the walk measured for the folders of each state, and `sized` counts the folders that had one
+ * (a size is only what the walk already listed; the rest are counted, never sized).
+ *
+ * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "bytes", "sized", "clearable": [paths],
  * "backstop", "never", "kept" }] }`
  */
 
@@ -36,6 +39,8 @@ export function stateOf(verdict) {
 	return "kept";
 }
 
+const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
+
 /** Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file. */
 export function statusRows() {
 	const byKey = new Map();
@@ -46,8 +51,13 @@ export function statusRows() {
 			const session = verdict.session ?? item.id ?? null;
 			const key = JSON.stringify([agent, session, item.rule]);
 			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: Object.fromEntries(STATES.map((s) => [s, 0])), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
 			const state = stateOf(verdict);
+				// The size the walk already measured (a scratch walk lists it); none is guessed and none starts a walk.
+				if (Number.isFinite(verdict.bytes)) {
+					row.bytes[state] += verdict.bytes;
+					row.sized[state]++;
+				}
 			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
 		},
 		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
