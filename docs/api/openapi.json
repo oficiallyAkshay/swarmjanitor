@@ -3,7 +3,7 @@
   "info": {
     "title": "Swarm Janitor engine API",
     "version": "1.1.0",
-    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a size is only what the engine's walk already measured, so `sized` may be under `counts`. `maker` in the history is the rule that found the item."
+    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a left-alone folder is sized at low priority over later passes, one inside another is counted once in the outer one, so `sized` reaches `counts` once the sizing has caught up. `maker` in the history is the rule that found the item."
   },
   "paths": {
     "/v1/state": {

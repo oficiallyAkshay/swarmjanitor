@@ -21,7 +21,7 @@ test("status counts a left-alone folder's size once the sizer has it, and counts
 	assert.deepEqual(status.unsized(), ["/x/c", "/x/n"]);
 	const [row] = status.rows();
 	assert.equal(row.bytes.kept, 1050);
-	assert.equal(row.sized.kept, 2);
+	assert.equal(row.sized.kept, 3);
 	assert.equal(row.counts.kept, 4);
 	assert.equal(row.sized.never, 0);
 	status.rows(); // asking twice changes nothing
@@ -33,7 +33,7 @@ test("a size the walk listed beats the kept one, and an ancestor listed later st
 	feed(status, ["/x/a/in"]);
 	status.seen({ path: "/x/a", rule: "r", id: "s" }, { ...kept, bytes: 700, agent: "a", session: "s" });
 	assert.equal(status.rows()[0].bytes.kept, 700);
-	assert.equal(status.rows()[0].sized.kept, 1);
+	assert.equal(status.rows()[0].sized.kept, 2);
 });
 
 test("sizePass sizes the unsized over passes until all have one, and keeps them across a restart", async () => {

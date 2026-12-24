@@ -14,7 +14,7 @@
  *
  * `bytes` sums the sizes of the folders of each state, and `sized` counts the folders that had one. A folder left alone
  * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
- * is counted once, in the outer one, so `sized` is every outer folder once the job has caught up.
+ * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "bytes", "sized", "clearable": [paths],
  * "backstop", "never", "kept" }] }`
@@ -24,7 +24,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
-const STATES = ["clearable", "backstop", "never", "kept"];
+export const STATES = ["clearable", "backstop", "never", "kept"];
 
 /** The most folders one state of one row lists; its count holds them all. */
 export const STATUS_LIST_MAX = 20;
@@ -85,8 +85,9 @@ export function statusRows({ sizes = new Map() } = {}) {
 		unsized: () => outer().filter((e) => sizeOf(e) === undefined).map((e) => e.path),
 		rows() {
 			const add = new Map([...byKey.values()].map((row) => [row, { bytes: { ...row.bytes }, sized: { ...row.sized } }]));
-			for (const e of outer()) {
-				const n = sizeOf(e);
+			const tops = new Set(outer());
+			for (const e of left.values()) {
+				const n = tops.has(e) ? sizeOf(e) : 0; // a nested folder is inside its outer one's size: sized, with no bytes of its own
 				if (n === undefined) continue;
 				const a = add.get(e.row);
 				a.bytes[e.state] += n;
