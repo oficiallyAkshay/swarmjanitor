@@ -210,6 +210,11 @@ that the finished item is removed or ended and the one to keep stays; a rule wit
 { "orphan-headless-browser": { "on": false, "marks": { "graceMinutes": 10 } } }
 ```
 
+`listed-run-folders` clears the old run folders a tool leaves in a folder you name. It finds nothing until you list the
+parent folders, each at least two levels below your home folder:
+`{ "listed-run-folders": { "marks": { "roots": "/Users/you/tool/runs:/Users/you/other/runs", "idleDays": 14 } } }`.
+Each folder right inside a root is judged like a temp entry: old, unused, named by no process, no unpushed git work.
+
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
@@ -315,7 +320,8 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
   number of the judge's question that kept it. It asks the same rules, judge and settings the loops ask.
 - **`swarmjanitor preview`** lists every act one run of both loops would make (act, item, rule, why) and does nothing.
 - **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
-  "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went; a process's memory
+  "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went (cloned files on a Mac count in full, so the disk can get back
+  less; `test/clone-free-space.test.mjs` measures it); a process's memory
   is its resident size (`src/act.mjs` `logAct`).
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
