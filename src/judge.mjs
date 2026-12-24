@@ -113,7 +113,7 @@ function plainDir(it) {
 
 // ── unsaved work ────────────────────────────────────────────────────────────
 
-export const DIRTY_REASON = "uncommitted or untracked files";
+const DIRTY_REASON = "uncommitted or untracked files";
 const IGNORED_REASON = "ignored files outside caches";
 // Ignored paths a merged repo copy may still hold: dependencies, coverage and
 // the code graph, which a fresh checkout rebuilds. Generic names (build, dist,
@@ -235,7 +235,7 @@ function changedAtTop(path, since) {
  * The time (ms) of the first change after `since` found in `path` or anything inside it but `skip`, Infinity when it
  * could not be read, or null when nothing changed after `since`. No link is followed.
  */
-export function changeAfter(path, since, skip) {
+function changeAfter(path, since, skip) {
 	const key = skip ? `${path}\0${skip}` : path;
 	const held = stillYoung(key, since);
 	if (held !== null) return held;
@@ -278,7 +278,7 @@ async function worktreeChange(path, since, execImpl, skip) {
 }
 
 /** True when the worktree at `path` had no change after `since` (worktreeChange). */
-export const idleLongEnough = async (path, since, execImpl, skip) => (await worktreeChange(path, since, execImpl, skip)) === null;
+const idleLongEnough = async (path, since, execImpl, skip) => (await worktreeChange(path, since, execImpl, skip)) === null;
 
 /**
  * Notes when a keep for a change at `at` (ms) can lift at the soonest: once that change is the idle days old. Only a
@@ -316,7 +316,7 @@ function noOlderChrome({ path, look }) {
 
 // ── replaceable: caches ─────────────────────────────────────────────────────
 
-export const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
 
 // A developer cache downloads or builds again; it is worth removing only under the low mark.
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
@@ -584,7 +584,7 @@ const OTHER_USERS_FILE = "holds a file of another user";
 // Names apps use for their own entries: never an unlisted leftover.
 const APP_NAME_STARTS = [".", "com.", "org.", "net.", "io.", "notion.", "group.", "claude"];
 const APP_NAMES = new Set(["homed", "temporaryitems"]);
-export const isAppName = (name) => {
+const isAppName = (name) => {
 	const n = name.toLowerCase();
 	return APP_NAMES.has(n) || APP_NAME_STARTS.some((s) => n.startsWith(s));
 };
@@ -650,8 +650,8 @@ export function inspect(path, cutoff, uid, flags) {
 	const checkouts = [];
 	const bares = [];
 	const stack = [[path, top, false]];
-	// A file with several names takes its space once.
-	const linked = new Set();
+	// A file with several names takes its space once, and frees it only when every name is inside the entry.
+	const linked = new Map();
 	let bytes = 0;
 	while (stack.length) {
 		const [at, st, inGit] = stack.pop();
@@ -663,8 +663,13 @@ export function inspect(path, cutoff, uid, flags) {
 		if (st.dev !== top.dev) return { keep: "holds another volume" };
 		// An installer's root-owned file: neither read nor removed.
 		if (process.getuid && st.uid !== uid) return { keep: OTHER_USERS_FILE };
-		if (st.nlink < 2 || st.isDirectory() || !linked.has(st.ino)) bytes += st.blocks === undefined ? st.size : st.blocks * 512;
-		if (st.nlink > 1) linked.add(st.ino);
+		const size = st.blocks === undefined ? st.size : st.blocks * 512;
+		if (st.nlink < 2 || st.isDirectory()) bytes += size;
+		else {
+			const l = linked.get(st.ino) ?? { size, names: 0, nlink: st.nlink };
+			l.names += 1;
+			linked.set(st.ino, l);
+		}
 		if (!st.isDirectory()) continue;
 		const names = readdirSync(at);
 		const lower = new Set(names.map((n) => n.toLowerCase()));
@@ -676,13 +681,14 @@ export function inspect(path, cutoff, uid, flags) {
 			stack.push([child, lstatSync(child), inGit || isGit]);
 		}
 	}
+	for (const l of linked.values()) if (l.names >= l.nlink) bytes += l.size;
 	// One look at the whole tree, only for an entry that may go: a flag that forbids rm keeps it.
 	if (flags !== false && (flags?.get(path) ?? systemProtected(path))) return { keep: SYSTEM_PROTECTS };
 	return { isDir: top.isDirectory(), checkouts, bares, bytes };
 }
 
 /** The walk of an entry that may go: a session that is over (`age.over`) lets it go at once; anything else must be unchanged since `age.backstop`. */
-export const inspectEntry = (path, { over, backstop }, uid, flags) => inspect(path, over ? Number.POSITIVE_INFINITY : backstop, uid, flags);
+const inspectEntry = (path, { over, backstop }, uid, flags) => inspect(path, over ? Number.POSITIVE_INFINITY : backstop, uid, flags);
 
 /**
  * What the owner readers say of a temp entry, and so how it is walked:

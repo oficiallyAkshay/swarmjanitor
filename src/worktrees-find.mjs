@@ -50,7 +50,7 @@ function statPrint(path) {
  * judges). Nor is whether a worktree's own folder is still there (git calls it prunable once it is gone): that would
  * be one read of every worktree on every walk, and a folder that is gone is kept by the judge's first look at it.
  */
-export function gitStamp(realRepo) {
+function gitStamp(realRepo) {
 	const dotGit = join(realRepo, ".git");
 	try {
 		if (!lstatSync(dotGit).isDirectory()) return null;
@@ -112,7 +112,7 @@ export async function repoAnswers(realRepo, execImpl, memo = null, now = Date.no
 }
 
 /** The `repoRoots` mark as a list: "" means the known repositories' parent folders (null), "none" means no search. */
-export function rootsOf(mark) {
+function rootsOf(mark) {
 	if (typeof mark !== "string" || !mark.trim()) return null;
 	return mark.trim() === "none" ? [] : mark.split(":").filter((p) => isAbsolute(p));
 }
@@ -281,7 +281,7 @@ async function remoteTopNames(repo, execImpl) {
  * The known repository a folder with no `.git` is a copy of, or null: the first whose remote default branch has
  * every one of its top-level names in the folder. A copy with changed files is still found, and judged.
  */
-export async function copyOf(dir, repos, execImpl) {
+async function copyOf(dir, repos, execImpl) {
 	let names;
 	try {
 		names = new Set(readdirSync(dir));

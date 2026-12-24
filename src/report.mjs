@@ -37,7 +37,7 @@ export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, dayWaitMs: 60_000, diskEv
 /** The report's saved state, in the settings folder. */
 export const reportFile = (dir) => join(dir, "report.json");
 /** The folders no rule matched on the last whole slow pass, in the settings folder. */
-export const holdersFile = (dir) => join(dir, "report-holders.json");
+const holdersFile = (dir) => join(dir, "report-holders.json");
 
 const readJson = (file) => {
 	try {

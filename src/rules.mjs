@@ -44,11 +44,11 @@ import { pidMap } from "./proc.mjs";
 import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
 export const RULES_DIR = fileURLToPath(new URL("./rules/", import.meta.url));
-export const SUBJECTS = ["folder", "process"];
-export const OWNERS = ["session", "parent", "none"];
+const SUBJECTS = ["folder", "process"];
+const OWNERS = ["session", "parent", "none"];
 export const ACTS = ["remove", "end", "pause", "lower", "resume", "name"];
 /** The key of the user's file that holds the apps the user adds to the protected list. */
-export const PROTECTED_KEY = "protected";
+const PROTECTED_KEY = "protected";
 /** The user's file of switches and marks, in the settings folder. */
 export const rulesFile = (dir) => join(dir, "rules.json");
 
@@ -56,7 +56,7 @@ const isMark = (v) => (typeof v === "number" && Number.isFinite(v)) || typeof v 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** Why `rule` from `file` breaks the contract, or null. `taken` holds names already in use. */
-export function ruleFault(rule, file, taken = new Set()) {
+function ruleFault(rule, file, taken = new Set()) {
 	if (!isObject(rule)) return "exports no rule as default";
 	const name = basename(file, ".mjs");
 	if (rule.name !== name) return `its name is not ${name}`;
@@ -113,7 +113,7 @@ export async function loadRules(dir = RULES_DIR, taken = []) {
  * the user's file that fits no rule, mark or type is named in `refused` and left out. `protected` is the shipped
  * protected list with the user's apps added.
  */
-export function applySettings(rules, user = {}) {
+function applySettings(rules, user = {}) {
 	const added = userProtected(user[PROTECTED_KEY]);
 	const refused = added.refused.map((why) => ({ file: "rules.json", why }));
 	const byName = new Map(rules.map((r) => [r.name, r]));
@@ -364,7 +364,7 @@ async function settled(memo, kind, p, byPid, seen) {
 }
 
 /** How many processes no rule matched a pass names, largest first. */
-export const UNMATCHED_NAMED = 5;
+const UNMATCHED_NAMED = 5;
 
 /**
  * The largest processes no rule of `pass` (processPass's result) matched, each by a safe name and its memory in MB.

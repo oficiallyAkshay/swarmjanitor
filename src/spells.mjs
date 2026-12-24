@@ -42,7 +42,7 @@ export function appQuit(proc, home = homedir()) {
 }
 
 /** Why a spell that freed nothing found no act that could: from what its passes saw. */
-export function whyNone(t) {
+function whyNone(t) {
 	if (t.passes === 0) return "no process list was read in the spell";
 	const why = [];
 	if (t.candidates === 0 && t.folderCandidates === 0) why.push(`no rule matched any of the ${t.processes} processes or a rebuildable folder`);
