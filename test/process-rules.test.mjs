@@ -254,3 +254,35 @@ test("tcpOf: a port it listens on and a live connection are told apart; no socke
 	assert.deepEqual(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("exit 1"), { code: 1 }), "") }), { listening: 0, connected: 0 });
 	assert.equal(await tcpOf(7, { execImpl: lsof(Object.assign(new Error("no lsof"), { code: "ENOENT" }), "") }), null);
 });
+
+test("no-rule-process: an unchanged process keeps its verdict between passes, and a changed one is judged again", async () => {
+	const registry = createRegistry({ taken: JUDGE_KINDS });
+	await registry.load();
+	useRules(() => registry.current());
+	try {
+		const list = Array.from({ length: 400 }, (_, i) => proc(1000 + i, i % 3 ? 1 : 1000, `/usr/libexec/daemon-${i % 9} --arg ${i}`));
+		const verdicts = async (processes, view = registry.current()) => {
+			const by = new Map();
+			await processPass(view, { processes, ctx: { tempRoots: ["/tmp"] }, onSeen: (p, v, kind) => kind === "no-rule-process" && by.set(p.pid, v) });
+			return by;
+		};
+		const first = await verdicts(list);
+		const second = await verdicts(list);
+		// Same verdicts as a pass that remembers nothing (a fresh view), and the same objects: nothing was judged again.
+		const fresh = createRegistry({ taken: JUDGE_KINDS });
+		await fresh.load();
+		const plain = await verdicts(list, fresh.current());
+		for (const [pid, v] of first) {
+			assert.deepEqual(plain.get(pid), v, `pid ${pid}`);
+			assert.equal(second.get(pid), v, `pid ${pid} judged again`);
+		}
+		// Its parent leaves the list: the process is judged again, and its verdict is the one a fresh pass gives.
+		const orphaned = list.filter((p) => p.pid !== 1000);
+		const third = await verdicts(orphaned);
+		const child = list.find((p) => p.ppid === 1000).pid;
+		assert.notEqual(third.get(child), first.get(child));
+		assert.deepEqual(third.get(child), (await verdicts(orphaned, fresh.current())).get(child));
+	} finally {
+		useRules(null);
+	}
+});

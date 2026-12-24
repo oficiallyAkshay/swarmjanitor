@@ -38,6 +38,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
 import { commandName } from "./names.mjs";
 import { under } from "./probes.mjs";
+import { pidMap } from "./proc.mjs";
 import { DEFAULT_PROTECTED, userProtected } from "./protected.mjs";
 
 export const RULES_DIR = fileURLToPath(new URL("./rules/", import.meta.url));
@@ -286,10 +287,12 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 	if (!Array.isArray(processes)) return out;
 	const seen = { ...ctx.look, ...look, procs: processes };
 	const found = new Set();
+	const byPid = pidMap(processes);
+	const memo = verdictMemo(view, seen);
 	const decide = async (kind, list) => {
 		const goes = [];
 		for (const p of list) {
-			const v = await judge(kind, { ...p, look: seen, now: Date.now() });
+			const v = kind === "no-rule-process" ? await settled(memo, kind, p, byPid, seen) : await judge(kind, { ...p, look: seen, now: Date.now() });
 			onSeen(p, v, kind);
 			if (v.keep === undefined) goes.push({ ...p, rule: kind, act: v.act, waste: v.waste, ...(v.pause ? { pause: v.pause } : { remove: v.remove }) });
 		}
@@ -309,7 +312,45 @@ export async function processPass(view, { processes, ctx = {}, look = {}, log = 
 	}
 	const uid = ctx.uid ?? process.getuid?.();
 	out["no-rule-process"] = await decide("no-rule-process", processes.filter((p) => !found.has(p.pid) && p.uid === uid));
+	memo.sweep(processes);
 	return out;
+}
+
+/**
+ * The verdicts of the processes no rule matches, kept from one fast pass to the next: nearly every process of the list is
+ * one of these, and each pass judged all of them again, though the verdict is a function of the process (its id, start,
+ * parent, user and command), whether its parent is in the list, the rules' view and the protected list. A changed view
+ * (a rule switched, a mark moved) starts the memo empty. A verdict that carries an error is never kept.
+ */
+const memos = new WeakMap();
+function verdictMemo(view, seen) {
+	let m = view && typeof view === "object" ? memos.get(view) : null;
+	if (!m) {
+		m = new Map();
+		if (view && typeof view === "object") memos.set(view, m);
+	}
+	return {
+		get: (key, sig) => {
+			const hit = m.get(key);
+			return hit && hit.sig === sig && hit.protectedList === seen.protected ? hit.v : null;
+		},
+		set: (key, sig, v) => m.set(key, { sig, v, protectedList: seen.protected }),
+		// What is no longer in the list is let go, so the memo holds one pass's processes at most.
+		sweep: (processes) => {
+			const live = new Set(processes.map((p) => `${p.pid}@${p.startKey ?? p.started}`));
+			for (const k of m.keys()) if (!live.has(k)) m.delete(k);
+		},
+	};
+}
+
+async function settled(memo, kind, p, byPid, seen) {
+	const key = `${p.pid}@${p.startKey ?? p.started}`;
+	const sig = `${p.ppid}|${byPid.has(p.ppid) ? 1 : 0}|${p.uid}|${p.command}|${seen.cpuHot ? 1 : 0}${seen.memHot ? 1 : 0}${seen.memLong ? 1 : 0}`;
+	const hit = memo.get(key, sig);
+	if (hit) return hit;
+	const v = await judge(kind, { ...p, look: seen, now: Date.now() });
+	if (!v.error) memo.set(key, sig, v);
+	return v;
 }
 
 /** How many processes no rule matched a pass names, largest first. */
