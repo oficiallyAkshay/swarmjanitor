@@ -48,8 +48,8 @@ test("engine-memory: memory pressure at warn or critical starts the fast loop at
 	const r = rig();
 	assert.deepEqual(await r.run(1), ["fast:every-30s"]);
 	assert.deepEqual(await r.run(1, { ...cool, pressure: "warn" }), ["fast:memory"]);
-	// Still hot: no new crossing, only the 30-second list.
-	assert.deepEqual(await r.run(30), ["fast:every-30s"]);
+	// Still hot: no new crossing, but the list is read every 5 seconds, not every 30.
+	assert.deepEqual(await r.run(30), ["fast:memory-hot", "fast:memory-hot", "fast:memory-hot", "fast:memory-hot", "fast:memory-hot", "fast:memory-hot"]);
 	await r.run(1, cool);
 	assert.deepEqual(await r.run(1, { ...cool, pressure: "critical" }), ["fast:memory"]);
 });

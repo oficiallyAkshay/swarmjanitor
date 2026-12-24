@@ -341,6 +341,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const memSpells = memorySpells({ dir, log });
 	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
 	let memLeft = false;
+	// The running walk of a memory spell (folders that can be rebuilt), or null.
+	let memWalk = null;
 	// The real acts, one at a time, each read against a fresh process list. A test passes `act` to carry out the acts
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
@@ -403,9 +405,25 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// its end mark the alert says so (report.mjs).
 			memLeft = look.memLong && relieved.acted === 0 && relieved.left.length === 0;
 			if (memLeft) relieved.named.push(...biggestHeld(seen));
+			// What this pass of the spell tried, for the spell's line: its candidates, acts and the reasons it kept holders.
+			const candidates = Object.values(would).reduce((n, r) => n + r.candidates, 0);
+			memSpells.tried({ processes: processes?.length ?? 0, candidates, acted: relieved.acted, named: relieved.named.length, kept: seen.kept.map((h) => h.why).filter(Boolean) });
+			// A memory spell also clears the rebuildable folders at once, largest first, beside the next process list.
+			// (A slow walk held for the hot memory only waits: the two never act at once, since this one is short and ends by its time.)
+			if (look.memSpell && !memWalk && !stopped && !canary.halted()) {
+				memWalk = walk({ budgetMs: marks.memWalkMs ?? MARKS.memWalkMs, endMs: marks.memWalkMs ?? MARKS.memWalkMs, memory: true })
+					.then((out) => memSpells.tried({ folders: out.relief?.acted ?? 0, folderCandidates: out.candidates ?? 0, folderRest: out.rest ?? null }))
+					.catch((e) => log({ relief: "memory-walk", error: String(e?.message ?? e), class: errorClass("relief", e) }))
+					.finally(() => {
+						memWalk = null;
+						packHeap?.();
+					});
+			}
 			return { processes: processes?.length ?? null, rules: would, unmatched: unmatched(processes, rules), relief: relieved };
 		},
 		onSlow: async ({ reason } = {}) => {
+			// A memory spell's walk ends first: two walks never share the cache.
+			if (memWalk) await memWalk;
 			// A session end's walk reads only the folders of sessions (the rules whose owner is a session) and the cached
 			// verdicts it has, never the whole list of tens of thousands: the 15-minute walk reads that. It hands over to no
 			// clearing; what it leaves is the next walk's. Under low space it is a whole walk.
@@ -462,15 +480,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// pass did (its line, with why in `rest`), the limits are lifted, and the walk goes on as the clearing. What it gives
 	// at its end is then what the clearing did: the counts, removals and stages since the hand-over.
 	// `scope`: the walk asks only the rules whose owner is a session, and keeps every other cached verdict.
-	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false } = {}) {
+	// `memory`: the walk of a memory spell: only the rebuildable-folder rules (rebuildable: true) are asked, space counts
+	// as low for them, and memory being hot does not end it (its time does).
+	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false, memory = false } = {}) {
 		const began = performance.now();
 		// What the pass had done when it handed over to the clearing (null: no hand-over).
 		let handed = null;
 		const limited = () => endMs !== Number.POSITIVE_INFINITY && handed === null;
-		const over = () => limited() && (engine.state.memHot ? "memory hot" : performance.now() - began >= endMs && "time");
+		const over = () => limited() && (engine.state.memHot && !memory ? "memory hot" : performance.now() - began >= endMs && "time");
 		// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
 		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
-		const judging = canary.planted().length > 0;
+		const judging = !memory && canary.planted().length > 0;
 		// Where the walk's time goes, in ms, for its log line (`stages`): a slow walk names its slow stage.
 		const stages = { look: 0, roots: 0, save: 0, relief: 0, canary: 0, status: 0 };
 		const timed = async (stage, work) => {
@@ -530,7 +550,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			}
 		}
 		// Low space is read once for the walk: it shortens the backstop, so the walk asks again the keeps it can lift.
-		const seen = { ...looked, lowSpace: diskMark.pressed() };
+		const seen = { ...looked, lowSpace: memory || diskMark.pressed() };
 		// A canary walk judges the canaries alone, against a cache of its own: after each restart on new code, a full walk for
 		// them cost 6 to 11 minutes at 30 to 60 percent of a core. The real folders wait for the next real walk, whose verdicts
 		// stay cached. An engine with no walk on record (a first start) has no next real walk soon: its canary walk is a
@@ -542,7 +562,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The git answers the finders read are kept in the cache with the files git reads them from (src/worktrees-find.mjs);
 		// the walk's process list tells a finder which processes to ask (src/rules/uv-cache-entries.mjs).
 		const realFinders = async () =>
-			folderFinders(registry.current(), { ctx: { backstopRoots: scope ? [] : await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : null });
+			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
@@ -552,7 +572,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// folders holds none of them and one of 43,000 idle folders holds 1,000.
 		const verdicts = new Map();
 		const prints = new Map();
-		const onSeen = (item, v) => {
+		const onSeen = (item, v) => {  
 			if (!v.keep) {
 				verdicts.set(item, v);
 				// The folder as it was judged: it is removed only while it is still this folder.
@@ -600,7 +620,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			verdicts.clear();
 			prints.clear();
 			// A removal that meets the pass's time hands over too, and the removals go on.
-			const done = await timed("relief", () => relief.run(items, { pressed: diskMark.pressed, spent: () => spent() && !goesOn() }));
+			const done = await timed("relief", () => relief.run(items, { pressed: memory ? () => true : diskMark.pressed, spent: () => spent() && !goesOn() }));
 			waiting += done.waiting ?? 0;
 			relieved.acted += done.acted ?? 0;
 			relieved.named.push(...(done.named ?? []));
@@ -610,7 +630,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// The walk's time for asking and removing is up, or the pass is over.
 		const spent = () => limited() && (performance.now() - began >= budgetMs || Boolean(over()));
 		const lookRules = [rulesPrint(registry.current()), bootMinute()];
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope });
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope || memory });
 		// What this walk left for the clearing: candidates it did not ask, and waste it did not remove.
 		const left = (walked.left ?? 0) + waiting;
 		// After a hand-over the line is the clearing's: what the walk did since, the pass's part taken off.
@@ -630,6 +650,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (lost) return { ...counts, paused: "canary lost", relief: cleared(), stages: staged() };
 		// A canary walk saw no real folder: the status file and the report keep the last real walk's.
 		if (alone) return { ...counts, ...(cut && { stopped: true }), stages: staged() };
+		// A memory spell's walk saw some of the folders: it moves no clock and writes no status.
+		if (memory) return { ...counts, ...(cut && { stopped: true }), relief: cleared(), stages: staged() };
 		cache.data.walkedAt = engine.state.lastSlowAt;
 		// A pass that ended before its last rule is followed at once by the clearing, which saves.
 		if (!walked.rest) await save();
