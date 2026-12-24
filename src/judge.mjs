@@ -1205,7 +1205,27 @@ function ruleChecks(kind) {
 
 // ── which checks each kind needs ────────────────────────────────────────────
 
+/** A service (an Apple launchd job) or a system process the guards would end, pause or restart: it must be named. */
+function serviceKnown(it) {
+	return typeof it.label === "string" && it.label ? null : "the service cannot be read";
+}
+
+/** A service on the protected list (src/protected.mjs) is never ended, paused or restarted; a list that cannot be read keeps. */
+function serviceNotProtected(it) {
+	const list = it.look?.protected;
+	if (!Array.isArray(list)) return "the protected list cannot be read";
+	const hit = protectedBy({ pid: it.pid, command: it.command ?? it.label }, [], list);
+	return hit ? `it is protected (${hit})` : null;
+}
+
+/**
+ * Asks the judge whether a service or a system process (`{ label, pid?, command? }`) may be ended, paused or
+ * restarted by a guard. Gives `{ keep }` or `{ remove: true }`; the guard acts only on the second.
+ */
+export const judgeService = (item, look = {}) => judge("service", { ...item, look: { protected: ruleView()?.protected ?? DEFAULT_PROTECTED, ...look } });
+
 const KINDS = {
+	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
 	devCache: [spaceIsLow, plainDir, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths)],

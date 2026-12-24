@@ -23,6 +23,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { judgeService } from "./judge.mjs";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { errorClass } from "./metrics.mjs";
@@ -167,7 +168,13 @@ const signal = (pid, sig) => {
 };
 
 /** The parts the switch reaches; each one injected in tests. */
-const defaults = (o) => ({ uid: process.getuid?.(), run: exec, kill: signal, app: findApp(), ...o });
+const defaults = (o) => ({ uid: process.getuid?.(), run: exec, kill: signal, app: findApp(), judge: judgeService, ...o });
+
+/** True when the one judge lets the guard end or pause this service (a keep, or a judge that failed, stops it). */
+const allowed = async (d, s, pid) => {
+	const v = await d.judge({ label: s.label, pid }).catch(() => ({ keep: "the judge could not answer" }));
+	return Boolean(v?.remove) && !v.keep;
+};
 
 async function helper(dirn, labels, d) {
 	if (!labels.length) return null;
@@ -189,6 +196,8 @@ export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.bu
 	for (const s of list.filter((x) => !x.system)) {
 		const pid = pids.get(s.label);
 		if (s.how === "off") {
+			// The judge is asked before the service is turned off, and again before it is ended or paused.
+			if (!(await allowed(d, s, pid))) continue;
 			const r = await d.run([LAUNCHCTL, "disable", `gui/${d.uid}/${s.label}`]);
 			// macOS refused to keep it off: it is paused instead.
 			if (r.code !== 0) {
@@ -197,7 +206,7 @@ export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.bu
 			}
 			rec.off.push({ label: s.label, ran: Boolean(pid) });
 			writeRecord(dir, rec);
-			if (pid) d.kill(pid, "SIGKILL");
+			if (pid && (await allowed(d, s, pid))) d.kill(pid, "SIGKILL");
 		} else if (busy.has(pid)) await hold(dir, rec, s, pid, d);
 	}
 	rec.helper = await helper("off", rec.system, d);
@@ -209,6 +218,7 @@ export async function switchOff(dir, list, deps = {}, busyPct = SERVICE_MARKS.bu
 async function hold(dir, rec, s, pid, d) {
 	const into = s.how === "slow" ? rec.slowed : rec.paused;
 	if (into.some((x) => x.label === s.label && x.pid === pid)) return;
+	if (!(await allowed(d, s, pid))) return;
 	into.push({ label: s.label, pid });
 	writeRecord(dir, rec);
 	if (s.how === "slow") await d.run([TASKPOLICY, "-b", "-p", String(pid)]);

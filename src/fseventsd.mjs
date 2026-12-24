@@ -7,6 +7,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { judgeService } from "./judge.mjs";
 import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
 /** `<app program> --fseventsd-restart`: the app asks its helper to restart fseventsd; with the helper off it exits HELPER_OFF. */
@@ -25,7 +26,7 @@ const CLIENT_LINE = /failed to send|SLOWDOWN|too many clients/i;
  * sample(mb) takes the guard's one `top` reading a minute (memreader.mjs), so `top` never runs twice for it.
  * readMb() reads it once more, a minute after a restart. state() is what the guard reads back.
  */
-export function createFseventsd(cfg, { sys, log, readMb, restartCommand: command = () => null, now = () => Date.now(), later = (fn, ms) => setTimeout(fn, ms).unref() }) {
+export function createFseventsd(cfg, { sys, log, readMb, judge = judgeService, restartCommand: command = () => null, now = () => Date.now(), later = (fn, ms) => setTimeout(fn, ms).unref() }) {
 	const dir = dirname(cfg.logPath);
 	const statePath = join(dir, "fseventsd.json"); // the last restart, so an engine restart cannot shorten the gap
 	const rawLog = join(dir, "fseventsd-log.txt");
@@ -61,7 +62,24 @@ export function createFseventsd(cfg, { sys, log, readMb, restartCommand: command
 		});
 	}
 
+	/** The one judge decides first: a keep, or a judge that cannot answer, stops the restart. It may answer at once or later. */
 	function restart(before) {
+		if (cfg.dryRun) return restartNow(before);
+		const go = (v) => {
+			if (v?.remove && !v.keep) return restartNow(before);
+			log({ action: "fseventsd-restart", result: `kept: ${v?.keep ?? "the judge could not answer"}`, beforeMb: before, limitMb: cfg.fseventsdRestartMb });
+		};
+		let said;
+		try {
+			said = judge({ label: "fseventsd", command: "/usr/libexec/fseventsd" });
+		} catch {
+			return go(null);
+		}
+		if (typeof said?.then === "function") said.then(go, () => go(null));
+		else go(said);
+	}
+
+	function restartNow(before) {
 		if (cfg.dryRun) return log({ action: "fseventsd-restart", result: "dry-run", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
 		writeFileSync(statePath, `${JSON.stringify({ lastRestartAt })}\n`);
 		const noHelper = () => {
