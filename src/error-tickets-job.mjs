@@ -82,7 +82,7 @@ export function lastPass(file) {
 		try {
 			const o = JSON.parse(lines[i]);
 			const at = Date.parse(o?.at);
-			if (Number.isFinite(at)) return { at, ok: o.error === undefined && !o.failed };
+			if (Number.isFinite(at)) return { at, ok: o.error === undefined && !o.failed, why: String(o.error ?? o.reason ?? "").replace(/\s+/g, " ").slice(0, 200) };
 		} catch {
 			// a line the shell wrote, not a pass
 		}
@@ -111,7 +111,7 @@ export function createErrorTicketsWatch({ dir, root, log, launchctl, uid, now = 
 			const pass = lastPass(logFileOf(dir));
 			if (pass && !pass.ok && pass.at > reported) {
 				reported = pass.at;
-				log({ errorTickets: "pass failed", error: "an error-ticket pass failed; its line is in error-tickets.log", class: "error-tickets:PassFailed" });
+				log({ errorTickets: "pass failed", error: `an error-ticket pass failed${pass.why ? `: ${pass.why}` : ""}; its line is in error-tickets.log`, class: "error-tickets:PassFailed" });
 			}
 			if (now() - Math.max(pass?.at ?? 0, since) <= STALE_MS) {
 				kicked = false;
