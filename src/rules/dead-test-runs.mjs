@@ -72,8 +72,8 @@ export default {
 		const runs = testRuns(ctx.processes);
 		if (runs.length === 0) return [];
 		const read = readersOf(ctx);
-		const jobs = await read.launchdPids();
-		const owners = await read.owners(ctx.processes);
+		// Both programs run only when a test run exists to judge, each bounded by its timeout (src/virama.mjs).
+		const [jobs, owners] = await Promise.all([read.launchdPids(), read.owners(ctx.processes)]);
 		// An unreadable state is no proof.
 		if (!jobs || !owners) return [];
 		const lists = listsOf(marks);
