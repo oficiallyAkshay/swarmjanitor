@@ -126,6 +126,7 @@ export async function pass({ posthogKey, linearKey, parent, fetchImpl = fetch, n
 	const fresh = classes.filter(({ cls }) => !ticketed.has(cls));
 	const filed = [];
 	let failed = 0;
+	let reason;
 	if (fresh.length && !dryRun) {
 		const p = await parentOf(linear, parent);
 		for (const { cls } of fresh) {
@@ -136,13 +137,14 @@ export async function pass({ posthogKey, linearKey, parent, fetchImpl = fetch, n
 				if (!data.issueCreate.success) throw new Error("not created");
 				filed.push(data.issueCreate.issue.identifier);
 				ticketed.add(cls);
-			} catch {
+			} catch (e) {
 				failed++;
+				reason ??= String(e?.message ?? e);
 			}
 		}
 	}
 	const unticketedOverHour = classes.filter(({ cls, first }) => !ticketed.has(cls) && now() - first > HOUR_MS).length;
-	return { classes: classes.length, ticketed: classes.length - fresh.length, filed, failed, unticketedOverHour };
+	return { classes: classes.length, ticketed: classes.length - fresh.length, filed, failed, ...(reason ? { reason } : {}), unticketedOverHour };
 }
 
 // ── the command line ─────────────────────────────────────────────────────────
