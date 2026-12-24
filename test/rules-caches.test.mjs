@@ -241,7 +241,7 @@ function fill() {
 		assert.ok(d.startsWith(process.env.HOME), `${d} is outside the test home`);
 		rmSync(d, { recursive: true, force: true });
 		mkdirSync(join(d, "sub"), { recursive: true });
-		writeFileSync(join(d, "sub", "f"), "x".repeat(4096));
+		writeFileSync(join(d, "sub", "f"), "x".repeat(1_500_000));
 	}
 }
 
@@ -273,6 +273,14 @@ test("dev-caches: under the low mark unused caches go, and nothing beside them",
 		dirs,
 	);
 	assert.deepEqual(found.filter((c) => c.goModCache), [{ path: goMod, goModCache: true, goBin: GO }]);
+});
+
+test("dev-caches: a cache under 1 MB is kept", async () => {
+	fill();
+	writeFileSync(join(npm, "sub", "f"), "x".repeat(4096));
+	const v = await sweep(devCaches, devCtx, quietLook());
+	assert.equal(v.get(npm).keep, "it is under 1 MB, too small to free anything");
+	assert.equal(v.get(npx).act, "remove");
 });
 
 test("dev-caches: space not low keeps every cache", async () => {

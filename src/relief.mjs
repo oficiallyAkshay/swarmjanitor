@@ -8,9 +8,8 @@
  *      crash resumes what the last engine left paused or slowed.
  *
  * Anything that comes back within 10 minutes of being ended (a process with the same command started after the end,
- * a removed folder that has grown back to half its size, and at least 1 MB) is respawning: for a day after it is only
- * named, kept in `respawning.json`. A folder that is there again but small (a cache a tool makes again, empty, on its
- * next run) did not come back: it goes again under pressure. An act the system refused for want of permission (EACCES,
+ * a removed folder that is there again), by any rule, is respawning: for a day after it is only named, kept in
+ * `respawning.json`. A folder too small to be worth removing is skipped by its own rule (dev-caches, under 1 MB). An act the system refused for want of permission (EACCES,
  * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
 
@@ -36,6 +35,15 @@ export function holdsBytes(path, want) {
 		// gone, or unreadable inside: what was counted stands
 	}
 	return bytes >= want;
+}
+
+/** True when a folder is at `path` again. */
+function isFolderNow(path) {
+	try {
+		return lstatSync(path).isDirectory();
+	} catch {
+		return false;
+	}
 }
 
 /** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
@@ -192,7 +200,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			const t = now();
 			for (const [key, e] of ended) {
 				if (t - e.at > marks.respawnMs) ended.delete(key);
-				else if (e.folder ? holdsBytes(key, Math.max(e.bytes / 2, marks.backMinBytes)) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
+				else if (e.folder ? isFolderNow(key) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
 			}
 		},
 

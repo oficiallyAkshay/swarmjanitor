@@ -129,7 +129,7 @@ test("a removed folder that grows back to half its size within 10 minutes is nam
 	assert.deepEqual(done, [path, path]);
 });
 
-test("relief-respawn-small: a cache made again small after its removal did not come back, and goes again", async () => {
+test("relief-respawn-small: a folder made again small within 10 minutes of its removal came back, and is named for a day", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "relief-small-"));
 	const path = join(dir, "_cacache");
 	const { c, done, relief, run } = rig({ dir });
@@ -139,10 +139,11 @@ test("relief-respawn-small: a cache made again small after its removal did not c
 	writeFileSync(join(path, "index"), "x".repeat(4096));
 	c.add(30_000);
 	relief.observe({ processes: [] });
-	c.add(RELIEF.respawnMs);
-	relief.observe({ processes: [] });
 	const r = await run([folder(path, 800)]);
-	assert.deepEqual(r.named, []);
+	assert.deepEqual(r.named, [path]);
+	assert.deepEqual(done, [path]);
+	c.add(RELIEF.respawnHoldMs);
+	await run([folder(path, 800)]);
 	assert.deepEqual(done, [path, path]);
 
 	// A list an older engine wrote, bare names only, marked such caches for good: it is dropped.
