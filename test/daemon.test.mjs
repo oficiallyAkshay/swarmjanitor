@@ -17,6 +17,7 @@ import { statusFile } from "../src/status.mjs";
 import { historyFile, readHistory } from "../src/history.mjs";
 import { OVER_CODE, endedSessions, engineLook, heldRoots, holdsLock, noteSessionEnd, runDaemon, takeLock, verdictFile } from "../src/daemon.mjs";
 import { openCache } from "../src/cache.mjs";
+import { get } from "./_lib/openapi.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 
@@ -912,4 +913,49 @@ export default {
 	assert.ok(stamped.every(([, ms]) => ms < 7000), "all of it during the spell");
 	assert.ok(spell.freedMb >= 195, String(spell.freedMb));
 	assert.ok(spell.tried.passes >= 2 && spell.tried.candidates >= 1 && spell.tried.folderCandidates >= 2, JSON.stringify(spell.tried));
+});
+
+test("run-now: a run started through the API is one normal pass: two starts at once make one, it removes the finished session's folder and leaves the one a process uses", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "run-now-"));
+	const rulesDir = join(dir, "rules");
+	mkdirSync(rulesDir);
+	writeFileSync(join(rulesDir, "session-scratch.mjs"), `export { default } from ${JSON.stringify(new URL("../src/rules/session-scratch.mjs", import.meta.url).href)};\n`);
+	// Two finished headless sessions' scratch folders; a process works in one of them.
+	const scratch = join(process.env.CLAUDE_CODE_TMPDIR, `claude-${process.getuid()}`, "-w-demo-repo");
+	const idle = "1a1a1a1a-4b5a-4968-8778-a1b2c3d4e5f6";
+	const used = "2b2b2b2b-4b5a-4968-8778-a1b2c3d4e5f6";
+	for (const id of [idle, used]) {
+		mkdirSync(join(scratch, id), { recursive: true });
+		writeFileSync(join(scratch, id, "notes.txt"), "x".repeat(4096));
+	}
+	const sessions = join(process.env.HOME, ".claude", "sessions");
+	mkdirSync(sessions, { recursive: true });
+	[idle, used].forEach((id, i) => writeFileSync(join(sessions, `${5000 + i}.json`), JSON.stringify({ pid: 2 ** 22 + 7 + i, sessionId: id, cwd: "/w/demo-repo", entrypoint: "sdk-cli" })));
+	const idleReal = realpathSync(join(scratch, idle));
+	const worker = spawn("sleep", ["120"], { cwd: join(scratch, used), stdio: "ignore" });
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const saved = process.env.SWARMJANITOR_PROBE;
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	const lines = [];
+	// No walk at start (no disk is under a 0 percent mark) and none for 15 minutes: only the API's start makes a pass.
+	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
+	try {
+		await waitFor(() => existsSync(join(dir, "api.sock")));
+		const starts = await Promise.all([get(join(dir, "api.sock"), "/v1/run", "POST"), get(join(dir, "api.sock"), "/v1/run", "POST")]);
+		assert.deepEqual(starts.map((r) => [r.status, r.body.result]).sort(), [[202, "started"], [409, "running"]]);
+		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "run-now"));
+		await waitFor(() => lines.some((o) => o.act?.act === "remove" && o.act.done));
+		const removed = lines.filter((o) => o.act?.act === "remove" && o.act.done);
+		assert.equal(removed.length, 1, JSON.stringify(removed));
+		assert.equal(removed[0].act.target, idleReal);
+		assert.equal(existsSync(join(scratch, idle)), false);
+		assert.equal(existsSync(join(scratch, used)), true, "a folder a process works in is not removed");
+		assert.equal(lines.filter((o) => o.loop === "slow" && o.reason === "run-now").length, 1, "two starts at once make one pass");
+	} finally {
+		worker.kill();
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
 });

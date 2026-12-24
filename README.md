@@ -397,7 +397,7 @@ CI runs both on macOS, Swift first.
 ## The API for the dashboard
 
 The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
-1.1.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+1.2.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads only (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
 or by maker) and `/v1/totals` (the help so far today). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
