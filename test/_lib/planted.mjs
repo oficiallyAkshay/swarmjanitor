@@ -126,7 +126,7 @@ export async function checkRule(rule, { dir, pairs = PLANTED } = {}) {
 		let goes;
 		const prints = new Map();
 		if (rule.subject === "process") {
-			goes = (await processPass(registry.current(), { processes: await processList(), ctx }))[rule.name]?.goes ?? [];
+			goes = (await processPass(registry.current(), { processes: await processList(), ctx, look: { launchdJobs: async () => new Set() } }))[rule.name]?.goes ?? [];
 		} else {
 			const look = pair.look ? await pair.look(root) : { cwds: await liveCwds(), openPaths: [], procs: await processList() };
 			const finders = folderFinders(registry.current(), { ctx, look: () => look });
