@@ -4,8 +4,8 @@ import SwarmJanitorCore
 
 // "Swarm Janitor - Exclude code folders from Spotlight": the launch daemon inside the Swarm Janitor app. launchd starts it as root
 // when the Swarm Janitor app calls its Mach service; it takes calls only from the Swarm Janitor app signed by the same team.
-// It can add folders under the caller's home folder to Spotlight's exclusions, read that list, and remove the
-// folders it added. It runs no other command than restarting Spotlight's server after a change.
+// It can restart fseventsd (killall fseventsd), add folders under the caller's home folder to Spotlight's exclusions, read that list, and remove the
+// folders it added. It runs no other command than restarting Spotlight's server after a change and restarting fseventsd.
 
 let log = Logger(subsystem: Spotlight.label, category: "helper")
 
@@ -93,6 +93,20 @@ final class Helper: NSObject, SpotlightHelping {
             reply(try Spotlight.exclusions(try read()).filter { $0.hasPrefix(home + "/") }, nil)
         } catch {
             reply([], why(error))
+        }
+    }
+
+    func restartFseventsd(reply: @escaping (String?) -> Void) {
+        let restart = Process()
+        restart.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        restart.arguments = ["fseventsd"]
+        do {
+            try restart.run()
+            restart.waitUntilExit()
+            log.notice("restarted fseventsd")
+            reply(restart.terminationStatus == 0 ? nil : "killall exited \(restart.terminationStatus)")
+        } catch {
+            reply(why(error))
         }
     }
 
