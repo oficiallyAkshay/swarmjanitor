@@ -9,6 +9,7 @@ import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, listed, notPlainFolder, realListed, visited } from "../rebuildables.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const HASH = /^[0-9a-f]{8,}$/i;
 
@@ -21,15 +22,7 @@ const hasNodeModules = (dir) => {
 };
 
 export default {
-	name: "module-caches",
-	about: "a hash-named cache folder in a listed module cache folder that no repository links to, no lockfile hash names and nothing uses",
-	subject: "folder",
-	owner: "none",
-	rebuildable: false,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: { moduleCacheDirs: "" },
+	...ruleFacts("module-caches"),
 	async find(ctx, { moduleCacheDirs }) {
 		const dirs = realListed(listed(moduleCacheDirs));
 		if (!dirs.length) return [];

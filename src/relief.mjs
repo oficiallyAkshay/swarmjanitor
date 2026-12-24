@@ -15,9 +15,10 @@
 
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 
-export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, backMinBytes: 1024 * 1024 };
+export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, changedMs: 60 * 60_000, backMinBytes: 1024 * 1024 };
 
 /** True when the folder at `path` holds at least `want` bytes; it stops counting once it has them. No link is followed. */
 export function holdsBytes(path, want) {
@@ -69,7 +70,7 @@ export function coolMark({ now = Date.now, holdMs = RELIEF.coolHoldMs } = {}) {
 
 const isFolder = (item) => typeof item.path === "string";
 const keyOf = (item) => (isFolder(item) ? item.path : item.command);
-const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : (item.rssKb ?? 0) * 1024);
+const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : realMb(item) * 1024 * 1024);
 const isWaste = (item) => (isFolder(item) ? item.verdict?.waste : item.waste) !== false;
 const actOf = (item) => (isFolder(item) ? (item.verdict?.act ?? "remove") : item.act);
 const bySize = (a, b) => sizeOf(b) - sizeOf(a);
@@ -120,6 +121,15 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 	};
 	/** key -> when the system refused its act for want of permission. */
 	const denied = new Map((files ? readList(files.denied) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])));
+	/** key -> when its removal found it changed since it was judged: not tried again for an hour. */
+	const changing = new Map();
+	const isChanging = (key) => {
+		const at = changing.get(key);
+		if (at === undefined) return false;
+		if (now() - at < marks.changedMs) return true;
+		changing.delete(key);
+		return false;
+	};
 	const isDenied = (key) => {
 		const at = denied.get(key);
 		if (at === undefined) return false;
@@ -174,6 +184,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		return false;
 	};
 	const took = (item, r) => {
+		if (r.changed) changing.set(keyOf(item), now());
 		// A slow at sight (`stays`) lasts until the process exits: it is not kept for the resume.
 		if (r.paused || (r.slowed && !item.stays)) {
 			const how = r.paused ? "pause" : "slow";
@@ -220,6 +231,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 					log({ relief: "ended-again", name: keyOf(item), fault: "the same command came back after it was ended, and is not ended again today" });
 					named.push(keyOf(item));
 				} else if (isRespawning(keyOf(item)) || isDenied(keyOf(item))) named.push(keyOf(item));
+				else if (isChanging(keyOf(item))) continue;
 				else (isWaste(item) || actOf(item) === "pause" ? waste : rebuildable).push(item);
 			}
 			let acted = 0;

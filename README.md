@@ -179,7 +179,7 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
   process is paused, and keeps its things.
 - **Headless sessions:** Claude's per-process session files (`claude -p` jobs).
 - **Board runs:** the setting `boards` in `~/.swarmjanitor/settings.json`, a list of
-  `{ "db": <the board's records file>, "worktrees": <its run worktrees> }` (absolute paths). The engine reads it again
+  `{ "db": <the board's records file>, "worktrees": <its run worktrees>, "work": <optional, its folder per ticket> }` (absolute paths). The engine reads it again
   whenever it changes and gives it to the process rules on each fast-loop pass; an entry that is not two absolute
   paths is refused and named in the log.
   A running or waiting run keeps its worktree; a done, failed or cancelled run is over.
@@ -221,6 +221,11 @@ records (the `boards` setting). A run that is done, failed or cancelled lets its
 git work in it is saved only there; a running or waiting run keeps its folder, and so does a folder no run names. It
 looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
 it finds nothing.
+
+`closed-ticket-folders` clears the folders a board keeps per ticket (the `work` of a `boards` entry, folders named by
+ticket id such as `oss4507` or `oss-4507-job`). A folder whose ticket is closed (stage `done` in the board's `tickets`
+table) goes once nothing uses it and no git work in it is saved only there. A folder of an open ticket stays, and so
+does one whose ticket the board does not know; the report names it. With no `work` folder set it finds nothing.
 
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
@@ -272,7 +277,7 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
 - **Never reached, in code:** the Downloads folder, the Trash, browser profiles, app data (`~/Library/Application
   Support`, `Containers`, `Group Containers`) and Claude's session history. A folder inside one, or holding one, is
   kept, and no setting changes this.
-- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`src/protected.json`)
+- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`protected` in `src/facts.json`)
   holds the owner's apps (a program in an Applications folder, not started headless), open Claude sessions and the
   Outcome Factory engine, each session and the engine with every process under it. In a memory spell only, a rule
   marked `inSessions` (idle tool servers) reaches under a session, as a rebuildable thing; the session, the engine
