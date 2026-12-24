@@ -1,0 +1,13 @@
+[package]
+name = "janitor-trials"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Trial programs that measure the Rust watcher design before it is built"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
