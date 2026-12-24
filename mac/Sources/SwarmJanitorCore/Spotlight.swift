@@ -137,6 +137,8 @@ public enum Spotlight {
     func list(reply: @escaping ([String], String?) -> Void)
     /// Removes the folders this helper added for the caller, and its record. Replies with the folders removed.
     func undo(reply: @escaping ([String], String?) -> Void)
+    /// Restarts fseventsd (`killall fseventsd`; launchd starts it again). Replies with why it could not, or nil.
+    func restartFseventsd(reply: @escaping (String?) -> Void)
 }
 
 /// What the Spotlight part of the app shows, worked out from what it knows.

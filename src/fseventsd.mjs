@@ -1,11 +1,20 @@
 // macOS's file-event service (fseventsd) can grow to gigabytes, mostly as compressed memory. The guard reads what it
-// holds, saves the log lines that name the program making it grow, then restarts it with its one root command.
-// launchd starts it again (KeepAlive in com.apple.fseventsd.plist). The only command Swarm Janitor runs as root. Copied from Virama (MIT).
+// holds, saves the log lines that name the program making it grow, then restarts it through the Swarm Janitor Mac
+// app's named, removable helper (mac/Sources/SpotlightHelper), the same one that keeps code folders out of Spotlight.
+// launchd starts fseventsd again (KeepAlive in com.apple.fseventsd.plist). Swarm Janitor runs no command as root itself
+// and sets up no sudo rule. Copied from Virama (MIT).
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { appProgram, findApp, HELPER_OFF } from "./spotlight.mjs";
 
-export const RESTART = Object.freeze(["sudo", "-n", "/usr/bin/killall", "fseventsd"]); // -n: a missing rule fails at once
+/** `<app program> --fseventsd-restart`: the app asks its helper to restart fseventsd; with the helper off it exits HELPER_OFF. */
+export const RESTART_FLAG = "--fseventsd-restart";
+/** The restart command, or null where the Mac app is not installed. */
+export const restartCommand = (home) => {
+	const app = findApp({ home });
+	return app ? Object.freeze([appProgram(app), RESTART_FLAG]) : null;
+};
 export const LOG_SHOW = Object.freeze(["log", "show", "--last", "1h", "--style", "compact", "--predicate", 'process == "fseventsd"']);
 const CLIENT_LINE = /failed to send|SLOWDOWN|too many clients/i;
 
@@ -13,7 +22,7 @@ const CLIENT_LINE = /failed to send|SLOWDOWN|too many clients/i;
  * sample(mb) takes the guard's one `top` reading a minute (memreader.mjs), so `top` never runs twice for it.
  * readMb() reads it once more, a minute after a restart. state() is what the guard reads back.
  */
-export function createFseventsd(cfg, { sys, log, readMb, now = () => Date.now(), later = (fn, ms) => setTimeout(fn, ms).unref() }) {
+export function createFseventsd(cfg, { sys, log, readMb, restartCommand: command = () => null, now = () => Date.now(), later = (fn, ms) => setTimeout(fn, ms).unref() }) {
 	const dir = dirname(cfg.logPath);
 	const statePath = join(dir, "fseventsd.json"); // the last restart, so an engine restart cannot shorten the gap
 	const rawLog = join(dir, "fseventsd-log.txt");
@@ -22,6 +31,7 @@ export function createFseventsd(cfg, { sys, log, readMb, now = () => Date.now(),
 	let mb = null;
 	let saved = false; // the log lines of this crossing are saved
 	let lastRestartAt = null;
+	let named = false; // the missing helper is named once for each crossing
 	try {
 		lastRestartAt = JSON.parse(readFileSync(statePath, "utf8")).lastRestartAt ?? null;
 	} catch {}
@@ -51,9 +61,16 @@ export function createFseventsd(cfg, { sys, log, readMb, now = () => Date.now(),
 	function restart(before) {
 		if (cfg.dryRun) return log({ action: "fseventsd-restart", result: "dry-run", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
 		writeFileSync(statePath, `${JSON.stringify({ lastRestartAt })}\n`);
-		const ok = sys.run(RESTART, {
+		const noHelper = () => {
+			if (!named) log({ action: "fseventsd-restart", result: "no helper: install the Swarm Janitor Mac app and turn its helper on", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
+			named = true;
+		};
+		const argv = command();
+		if (!argv) return noHelper();
+		const ok = sys.run(argv, {
 			timeoutMs: 30_000,
 			onExit: (code) => {
+				if (code === HELPER_OFF) return noHelper();
 				// A failure is logged once; the gap holds the next try.
 				if (code !== 0) return log({ action: "fseventsd-restart", result: `failed: ${code}`, beforeMb: before, limitMb: cfg.fseventsdRestartMb });
 				later(async () => {
@@ -69,6 +86,7 @@ export function createFseventsd(cfg, { sys, log, readMb, now = () => Date.now(),
 	function act(v) {
 		const save = v >= cfg.fseventsdLogMb && !saved;
 		if (v < cfg.fseventsdLogMb) saved = false;
+		if (v < cfg.fseventsdRestartMb) named = false;
 		const due = cfg.fseventsdRestart && v >= cfg.fseventsdRestartMb && (lastRestartAt === null || now() - lastRestartAt >= cfg.fseventsdRestartMinGapSec * 1000);
 		if (due) lastRestartAt = now();
 		// The cause is saved first, then the restart runs.

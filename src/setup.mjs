@@ -13,7 +13,7 @@
  * retire  first copies the old logs into old/<tool>/ of the settings folder (the report reads them there), then
  *         unloads and deletes the old jobs, removes Trash Panda's session-start hook, quits and deletes the old Mac
  *         apps and uninstalls the old packages (from npm's global folder and from ~/.local). The old folders and their files stay; so do Virama's root rules in
- *         /etc/sudoers.d (the fseventsd guard uses the same one-command rule).
+ *         /etc/sudoers.d (Swarm Janitor does not use or remove them; its fseventsd restart runs through the Mac app's helper).
  * update  (the update job runs it with --auto, which does nothing while `autoUpdate` is not true) moves a git
  *         checkout to the remote's main, or installs a newer package, and restarts the engine through launchd whenever
  *         the code it started from (engine.json) differs from the installed copy, also when another program pulled it. The
