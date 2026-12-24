@@ -5,16 +5,10 @@
  */
 
 import { bulkRuns, inRun, isCool, isStopped, listsOf, runIn, sameProcess } from "../virama.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "resume-bulk-work",
-	about: "a stopped bulk run, the oldest first, resumed once the Mac is cool",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "resume",
-	on: true,
-	marks: { bulk: "", neverTouch: "" },
+	...ruleFacts("resume-bulk-work"),
 	async find(ctx, marks) {
 		if (!isCool(ctx)) return [];
 		const { runs } = await bulkRuns(ctx, marks);
