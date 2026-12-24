@@ -18,11 +18,11 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { platform } from "./platform/index.mjs";
 
-export const ENDPOINT = "https://us.i.posthog.com/batch/";
+const ENDPOINT = "https://us.i.posthog.com/batch/";
 // PostHog's public, write-only project key: anyone may read it, and it can only add events.
 // Joined from pieces, so no key-shaped literal sits in the tree for a secret scan to match.
 export const KEY = ["phc", "BGLN5bXDwYbwdzkzci7L2tNbyWXtUfwokDRhP6TG5w2Q"].join("_");
-export const DOC_URL = "https://github.com/oficiallyAkshay/swarmjanitor/blob/main/docs/telemetry.md";
+const DOC_URL = "https://github.com/oficiallyAkshay/swarmjanitor/blob/main/docs/telemetry.md";
 export const PRODUCT = "swarmjanitor";
 export const COMMON = Object.freeze({ product: PRODUCT, schema_version: 1, $process_person_profile: false, $geoip_disable: true });
 export const METRIC_MARKS = { usageEveryMs: 60 * 60_000, sendEveryMs: 60_000, sendTimeoutMs: 5000, queueMax: 50 };
@@ -58,7 +58,7 @@ const isExceptionList = (v) =>
 	JSON.stringify(v[0].mechanism) === JSON.stringify({ handled: true, synthetic: true });
 
 /** The hourly counts: every field of `usage_hourly` but its version. */
-export const COUNTS = [
+const COUNTS = [
 	"minutes",
 	"fast_runs",
 	"fast_ms_max",
@@ -117,7 +117,7 @@ export function setMetrics(dir, on) {
 }
 
 /** The random id of this install, made at the first send; null when it cannot be kept. */
-export function installId(dir) {
+function installId(dir) {
 	try {
 		const kept = readFileSync(idPath(dir), "utf8").trim();
 		if (UUID.test(kept)) return kept;

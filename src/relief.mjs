@@ -21,7 +21,7 @@ import { errorClass } from "./metrics.mjs";
 export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, backMinBytes: 1024 * 1024 };
 
 /** True when the folder at `path` holds at least `want` bytes; it stops counting once it has them. No link is followed. */
-export function holdsBytes(path, want) {
+function holdsBytes(path, want) {
 	let bytes = 0;
 	const stack = [path];
 	try {
@@ -41,7 +41,7 @@ export function holdsBytes(path, want) {
 /** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
 const DENIED = new Set(["EACCES", "EPERM"]);
 /** How many folder removals one `actMany` call takes: one rm, and one write of their act lines. */
-export const MANY_AT_ONCE = 100;
+const MANY_AT_ONCE = 100;
 
 /**
  * The cool mark: `update(hot)` with each reading; `pressed()` is true while hot and until the reading has stayed

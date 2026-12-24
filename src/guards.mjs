@@ -42,7 +42,7 @@ export const GUARD_MARKS = {
  * Starts a command without waiting. At timeoutMs the command and every process it started are ended (it leads its
  * own process group). onExit gets the exit code, or "timeout". False when it could not start. Copied from Virama.
  */
-export function runCommand(argv, { timeoutMs = 60_000, outFile, onExit = () => {} } = {}) {
+function runCommand(argv, { timeoutMs = 60_000, outFile, onExit = () => {} } = {}) {
 	let out = "ignore";
 	try {
 		if (outFile) out = openSync(outFile, "w");

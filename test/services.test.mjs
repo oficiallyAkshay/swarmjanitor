@@ -8,7 +8,8 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SERVICE_MARKS, SERVICES, parseCpu, parseList, readRecord, recordFile, restoreAll, serviceList, serviceSettings, servicesGuard } from "../src/services.mjs";
+import { parseJobs } from "../src/launchd.mjs";
+import { SERVICE_MARKS, SERVICES, parseCpu, readRecord, recordFile, restoreAll, serviceList, serviceSettings, servicesGuard } from "../src/services.mjs";
 
 const UID = 501;
 const APP = "/Applications/Swarm Janitor.app";
@@ -227,7 +228,7 @@ test("with no app, the system daemons are only named; macOS refusing a disable p
 });
 
 test("launchctl list: running pids only, by label", () => {
-	assert.deepEqual([...parseList("PID\tStatus\tLabel\n12\t0\tcom.apple.a\n-\t0\tcom.apple.b\n0\t0\tcom.apple.c\n")], [["com.apple.a", 12]]);
+	assert.deepEqual([...parseJobs("PID\tStatus\tLabel\n12\t0\tcom.apple.a\n-\t0\tcom.apple.b\n0\t0\tcom.apple.c\n")], [["com.apple.a", 12]]);
 });
 
 test("the command shows the record, and `services restore` restores all of it now", async () => {
