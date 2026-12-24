@@ -15,6 +15,7 @@
  * halt's text). A canary lost in that run keeps the halt.
  */
 
+import { inPhase } from "./hourly.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,7 +47,7 @@ function saved(path) {
  * `afterRun(goes)` checks, logs, alerts and cleans up after a pass. `stop()` removes what is planted. With `retest` (the
  * engine runs new code) the first tick plants at once, halted or not, and a clean run of that plant lifts the halt.
  */
-export function createCanary({ dir, commit = null, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false }) {
+export function createCanary({ dir, commit = null, now = Date.now, log = () => {}, notify = platform.notify, everyMs = CANARY_EVERY_MS, lastAt = -Infinity, retest = false, phaseMs = 0 }) {
 	const root = join(dir, "canary");
 	let last = lastAt;
 	let held = null;
@@ -91,7 +92,7 @@ export function createCanary({ dir, commit = null, now = Date.now, log = () => {
 		halted: () => isHalted(dir),
 		planted: () => held?.list ?? [],
 		tick() {
-			if (held || (!again && (isHalted(dir) || now() - last < everyMs))) return false;
+			if (held || (!again && (isHalted(dir) || now() - last < everyMs || (Number.isFinite(last) && !inPhase(now(), phaseMs))))) return false;
 			const retesting = again;
 			again = false;
 			last = now();
