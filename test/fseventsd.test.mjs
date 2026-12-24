@@ -51,7 +51,7 @@ function setup(extra = {}) {
 		return text === null ? null : memoryReading(text).fseventsdMb;
 	};
 	state.tops = 0;
-	const deps = { sys, top, readMb, restartCommand: () => (state.noApp ? null : RESTART), log: (l) => state.lines.push(l), now: () => state.t, later: (fn) => state.timers.push(fn) };
+	const deps = { sys, top, readMb, judge: () => ({ remove: true }), restartCommand: () => (state.noApp ? null : RESTART), log: (l) => state.lines.push(l), now: () => state.t, later: (fn) => state.timers.push(fn) };
 	const f = createFseventsd(cfg, deps);
 	// The minute's reading, as the guard hands it over.
 	f.read = () => f.sample(state.mem === null ? null : memoryReading(topOf(state.mem)).fseventsdMb);
