@@ -1,0 +1,1023 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Swarm Janitor engine API",
+    "version": "1.0.0",
+    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` counts folders (status.json keeps counts, not bytes). `maker` in the history is the rule that found the item."
+  },
+  "paths": {
+    "/v1/state": {
+      "get": {
+        "operationId": "getState",
+        "summary": "The state now: hot or cool, disk, memory and the engine's own load.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/State"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.0.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-1",
+                  "engine": {
+                    "version": "0.0.0",
+                    "commit": "0123456789abcdef0123456789abcdef01234567",
+                    "startedAt": "2026-12-24T08:00:00.000Z",
+                    "rssMb": 41.5,
+                    "cpuPct": 0.4,
+                    "hourPct": 0.3
+                  },
+                  "verdict": "cool",
+                  "disk": {
+                    "freeBytes": 120000000000,
+                    "freePct": 31.2,
+                    "low": false
+                  },
+                  "memory": {
+                    "pressure": "normal"
+                  },
+                  "cpu": {
+                    "pct": 12
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/space": {
+      "get": {
+        "operationId": "getSpace",
+        "summary": "Folders by agent, session or kind, each with its count in the four states.",
+        "parameters": [
+          {
+            "name": "by",
+            "in": "query",
+            "required": false,
+            "description": "What to group by.",
+            "schema": {
+              "enum": [
+                "agent",
+                "session",
+                "kind"
+              ],
+              "default": "agent"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the last page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Space"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.0.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-2",
+                  "by": "agent",
+                  "walkedAt": "2026-12-24T09:50:00.000Z",
+                  "items": [
+                    {
+                      "key": "desktop",
+                      "counts": {
+                        "clearable": 12,
+                        "backstop": 3,
+                        "never": 1,
+                        "kept": 7
+                      }
+                    },
+                    {
+                      "key": "unknown",
+                      "counts": {
+                        "clearable": 0,
+                        "backstop": 5,
+                        "never": 0,
+                        "kept": 2
+                      }
+                    }
+                  ],
+                  "next": null,
+                  "total": 2
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/items": {
+      "get": {
+        "operationId": "getItems",
+        "summary": "The folders of one group, each with the reason it is there.",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "description": "clearable goes now; backstop goes later; never is protected; kept is kept for now.",
+            "schema": {
+              "enum": [
+                "clearable",
+                "backstop",
+                "never",
+                "kept"
+              ],
+              "default": "clearable"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the last page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Items"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.0.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-3",
+                  "group": "clearable",
+                  "omitted": 0,
+                  "walkedAt": "2026-12-24T09:50:00.000Z",
+                  "items": [
+                    {
+                      "path": "/tmp/example-build-1",
+                      "agent": "desktop",
+                      "session": "s-1",
+                      "kind": "session-scratch",
+                      "reason": "the judge lets it go now"
+                    }
+                  ],
+                  "next": null,
+                  "total": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/history": {
+      "get": {
+        "operationId": "getHistory",
+        "summary": "What the rules found and let go, by hour or by maker.",
+        "parameters": [
+          {
+            "name": "by",
+            "in": "query",
+            "required": false,
+            "description": "Group by hour or by the rule that made the find.",
+            "schema": {
+              "enum": [
+                "hour",
+                "maker"
+              ],
+              "default": "hour"
+            }
+          },
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "description": "How many hours back.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 720,
+              "default": 24
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the last page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/History"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.0.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-4",
+                  "by": "hour",
+                  "hours": 24,
+                  "items": [
+                    {
+                      "hour": "2026-12-24T09:00:00.000Z",
+                      "candidates": 40,
+                      "goes": 6
+                    }
+                  ],
+                  "next": null,
+                  "total": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/totals": {
+      "get": {
+        "operationId": "getTotals",
+        "summary": "The help so far today: acts and space freed, by rule and in all.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Totals"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.0.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-5",
+                  "since": "2026-12-24T00:00:00.000Z",
+                  "acts": [
+                    {
+                      "rule": "session-scratch",
+                      "count": 4,
+                      "freedBytes": 52428800,
+                      "freedMb": 0
+                    }
+                  ],
+                  "total": {
+                    "count": 4,
+                    "freedBytes": 52428800,
+                    "freedMb": 0
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Unchanged": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              false
+            ]
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "State": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "engine",
+          "verdict",
+          "disk",
+          "memory",
+          "cpu"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "object",
+            "required": [
+              "version",
+              "commit",
+              "startedAt",
+              "rssMb",
+              "cpuPct",
+              "hourPct"
+            ],
+            "properties": {
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "startedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rssMb": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "cpuPct": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "hourPct": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          },
+          "verdict": {
+            "enum": [
+              "hot",
+              "cool"
+            ]
+          },
+          "disk": {
+            "type": "object",
+            "required": [
+              "freeBytes",
+              "freePct",
+              "low"
+            ],
+            "properties": {
+              "freeBytes": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "freePct": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "low": {
+                "type": "boolean"
+              }
+            }
+          },
+          "memory": {
+            "type": "object",
+            "required": [
+              "pressure"
+            ],
+            "properties": {
+              "pressure": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "cpu": {
+            "type": "object",
+            "required": [
+              "pct"
+            ],
+            "properties": {
+              "pct": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "Counts": {
+        "type": "object",
+        "required": [
+          "clearable",
+          "backstop",
+          "never",
+          "kept"
+        ],
+        "properties": {
+          "clearable": {
+            "type": "integer"
+          },
+          "backstop": {
+            "type": "integer"
+          },
+          "never": {
+            "type": "integer"
+          },
+          "kept": {
+            "type": "integer"
+          }
+        }
+      },
+      "Space": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "by",
+          "walkedAt",
+          "items",
+          "next",
+          "total"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "enum": [
+              "agent",
+              "session",
+              "kind"
+            ]
+          },
+          "walkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "counts"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "counts": {
+                  "$ref": "#/components/schemas/Counts"
+                }
+              }
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "Items": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "group",
+          "omitted",
+          "walkedAt",
+          "items",
+          "next",
+          "total"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "clearable",
+              "backstop",
+              "never",
+              "kept"
+            ]
+          },
+          "omitted": {
+            "type": "integer"
+          },
+          "walkedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "agent",
+                "session",
+                "kind",
+                "reason"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "session": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "History": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "by",
+          "hours",
+          "items",
+          "next",
+          "total"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "enum": [
+              "hour",
+              "maker"
+            ]
+          },
+          "hours": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "candidates",
+                "goes"
+              ],
+              "properties": {
+                "hour": {
+                  "type": "string"
+                },
+                "maker": {
+                  "type": "string"
+                },
+                "candidates": {
+                  "type": "integer"
+                },
+                "goes": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "Totals": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "since",
+          "acts",
+          "total"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "rule",
+                "count",
+                "freedBytes",
+                "freedMb"
+              ],
+              "properties": {
+                "rule": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "number"
+                },
+                "freedBytes": {
+                  "type": "number"
+                },
+                "freedMb": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "total": {
+            "type": "object",
+            "required": [
+              "count",
+              "freedBytes",
+              "freedMb"
+            ],
+            "properties": {
+              "count": {
+                "type": "number"
+              },
+              "freedBytes": {
+                "type": "number"
+              },
+              "freedMb": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
