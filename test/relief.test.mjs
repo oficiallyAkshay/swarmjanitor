@@ -97,14 +97,17 @@ test("a respawning process is named only: back within 10 minutes of being ended,
 	assert.deepEqual(done, [10]);
 	assert.deepEqual(r.named, ["/opt/tool/server --port 9"]);
 
-	// A copy that ran beside it before the end is not a comeback; one back after 10 minutes is not either.
+	// The same command is not ended a second time in the day, whenever it came back, and its memory is not counted again.
 	const other = rig();
 	await other.run([proc(20, "/opt/a", 1), proc(30, "/opt/b", 1)]);
 	other.relief.observe({ processes: [proc(21, "/opt/a", 1, { started: 0 })] });
 	other.c.add(RELIEF.respawnMs + 1000);
 	other.relief.observe({ processes: [proc(31, "/opt/b", 1, { started: other.c.now() })] });
 	await other.run([proc(21, "/opt/a", 1), proc(31, "/opt/b", 1)]);
-	assert.deepEqual(other.done, [20, 30, 21, 31]);
+	assert.deepEqual(other.done, [20, 30]);
+	other.c.add(RELIEF.respawnHoldMs);
+	await other.run([proc(22, "/opt/a", 1)]);
+	assert.deepEqual(other.done, [20, 30, 22]);
 });
 
 test("a removed folder that grows back to half its size within 10 minutes is named only, for a day", async () => {
@@ -232,4 +235,16 @@ test("relief-spent: once the caller's time is up no further act starts, and the 
 	assert.deepEqual(out, { acted: 2, named: [], left: ["/t/cache"], waiting: 1 });
 	// With time, the same run acts on all of it, and counts nothing as waiting.
 	assert.deepEqual(await r.relief.run(goes, { pressed: () => true }), { acted: 4, named: [], left: [] });
+});
+
+test("a command that comes back after it was ended is not ended again that day and frees nothing more", async () => {
+	const { c, done, run } = rig();
+	await run([proc(40, "/opt/tool/server --port 4", 100)]);
+	assert.deepEqual(done, [40]);
+	// It is back long after the 10 minutes, as launchd would start it again.
+	c.add(RELIEF.respawnMs * 3);
+	const r = await run([proc(41, "/opt/tool/server --port 4", 100)]);
+	assert.deepEqual(done, [40]);
+	assert.deepEqual(r.named, ["/opt/tool/server --port 4"]);
+	assert.equal(r.acted, 0);
 });

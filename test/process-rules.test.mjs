@@ -26,11 +26,12 @@ const proc = (pid, ppid, command, more = {}) => ({ pid, ppid, uid: process.getui
 
 /** One pass of every shipped rule over `processes`: `{ rules, unmatched }`, as the fast loop logs them. */
 async function pass(processes, ctx = {}) {
+	ctx = { launchdJobs: async () => new Set(), ...ctx };
 	const registry = createRegistry({ taken: JUDGE_KINDS });
 	await registry.load();
 	useRules(() => registry.current());
 	try {
-		const rules = await processPass(registry.current(), { processes, ctx: { tempRoots: ["/tmp"], scratchRoot: "/private/tmp/claude-501", ...ctx } });
+		const rules = await processPass(registry.current(), { processes, look: { launchdJobs: ctx.launchdJobs }, ctx: { tempRoots: ["/tmp"], scratchRoot: "/private/tmp/claude-501", ...ctx } });
 		return { rules, unmatched: unmatched(processes, rules) };
 	} finally {
 		useRules(null);
@@ -284,5 +285,19 @@ test("no-rule-process: an unchanged process keeps its verdict between passes, an
 		assert.deepEqual(third.get(child), (await verdicts(orphaned, fresh.current())).get(child));
 	} finally {
 		useRules(null);
+	}
+});
+
+test("running-jobs-stay: a launchd job from a package runner folder is kept by every rule; a real leftover with parent 1 still goes", async () => {
+	const job = "node /Users/foo/.npm/_npx/9f9f/node_modules/.bin/files-server";
+	const list = () => [proc(900, 1, job), proc(901, 900, "node /Users/foo/.npm/_npx/9f9f/node_modules/.bin/helper"), proc(902, 1, "npx -y @acme/other-server")];
+	// launchd runs 900: it and its child are kept, the other leftover goes.
+	const r = await pass(list(), { launchdJobs: async () => new Set([900]) });
+	assert.deepEqual(goes(r, "unconnected-tool-server"), [[902, "end"]]);
+	for (const rule of Object.values(r.rules)) assert.ok(!rule.goes.some((g) => g.pid === 900 || g.pid === 901), "no rule takes the job");
+	// launchd cannot be asked: everything is kept.
+	for (const ask of [async () => null, async () => { throw new Error("no launchctl"); }, undefined]) {
+		const none = await pass(list(), { launchdJobs: ask });
+		for (const rule of Object.values(none.rules)) assert.deepEqual(rule.goes, []);
 	}
 });

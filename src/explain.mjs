@@ -13,6 +13,8 @@ import { resolve } from "node:path";
 import { label } from "./names.mjs";
 import { neverReached } from "./protected.mjs";
 import { folderFinders, processPass } from "./rules.mjs";
+import { readJobPids } from "./launchd.mjs";
+import { platform } from "./platform/index.mjs";
 import { slowPass } from "./slow.mjs";
 import { stateOf } from "./status.mjs";
 
@@ -60,6 +62,7 @@ export async function explainFolder(path, { view, ctx = {}, look = () => ({}), o
 
 /** Explains the process `pid` in `processes` (one process list), judged as the fast loop judges it with `look`. */
 export async function explainProcess(pid, { view, processes, ctx = {}, look = {}, log = () => {} }) {
+	look = { launchdJobs: () => readJobPids(platform.launchctlList), ...look };
 	const target = String(pid);
 	const proc = Array.isArray(processes) ? processes.find((p) => p.pid === pid) : null;
 	if (!proc) return { subject: "process", target, rule: null, owner: null, verdict: "not a candidate", why: processes ? "no such process" : "the process list could not be read" };
@@ -81,7 +84,7 @@ export async function preview(view, { processes, ctx = {}, look = () => ({}), pr
 	await processPass(view, {
 		processes,
 		ctx,
-		look: processLook,
+		look: { launchdJobs: () => readJobPids(platform.launchctlList), ...processLook },
 		log,
 		onSeen: (p, v, kind) => {
 			if (v.keep !== undefined || v.act === "name") return;
@@ -114,7 +117,6 @@ export async function engineView(dir, { now = Date.now() } = {}) {
 		processes = readProcesses();
 	} catch {}
 	const { MARKS } = await import("./engine.mjs");
-	const { platform } = await import("./platform/index.mjs");
 	// Low space as the engine's slow loop reads it: it shortens the backstop.
 	const free = platform.diskSpace().freePct;
 	const seen = { ...(await engineLook({ processes: async () => processes, dir })), lowSpace: free != null && free < MARKS.diskLowPct };

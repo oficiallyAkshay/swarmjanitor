@@ -81,6 +81,7 @@ import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
+import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
@@ -89,6 +90,7 @@ import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
 import { keepProbe, probePath } from "./probe.mjs";
 import { isAlive, readProcesses } from "./proc.mjs";
+import { readJobPids } from "./launchd.mjs";
 import { coolMark, createRelief } from "./relief.mjs";
 import { RULES_DIR, createRegistry, folderFinders, processPass, rulesFile, unmatched } from "./rules.mjs";
 import { cpuSpells, listenerPids, serves } from "./heat.mjs";
@@ -384,11 +386,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// The bulk-work rules act only while the Mac is hot, or only once it is cool again: their finds read the heat.
 			memSpells.sawProcesses(processes);
 			// memSpell: a memory spell is open (the kernel's pressure, not CPU heat); memLong: it passed its pause mark.
-			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs) };
+			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), launchdJobs: () => readJobPids(platform.launchctlList) };
 			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
 			report.sawFast(seen);
 			// Only the rules that found something are in the line: the rest are counts of zero.
 			const would = Object.fromEntries(Object.entries(rules).filter(([, r]) => r.candidates > 0).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
+			if (Object.keys(would).length) appendHistory(dir, { loop: "fast", rules: would });
 			relief.observe({ processes });
 			// The listeners are read in the background while CPU is hot, and once at start to undo what an earlier run left on
 			// one: a slow read never holds this pass, and no process is picked as bulk work before the first read ends.
@@ -530,6 +533,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		// anything is removed.
 		const relieved = { acted: 0, named: [], left: [] };
 		const byRule = {};
+		// Each rule's candidates over the whole walk, for the history line.
+		const asked = {};
 		let gone = 0;
 		// The pass hands over to the clearing, once: true when the walk goes on. `sofar`: the walk's counts and its own
 		// stages (slowPass's `carry`); none before its first candidate.
@@ -605,6 +610,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			status.seen(item, v);
 			if (item.rule && epoch === mine) Object.assign(at, { rule: item.rule, ruleAt: Date.now() });
 			if (!item.rule) return;
+			asked[item.rule] = (asked[item.rule] ?? 0) + 1;
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
 			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
 		};
@@ -687,6 +693,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			report.sawSlow(held);
 			await timed("status", () => writeStatus(dir, status.rows()));
 		}
+		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
+		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };
 	}
 	const hour = selfMeter(() => (probe ? probe.cpuMs() : ownCpuMs()));

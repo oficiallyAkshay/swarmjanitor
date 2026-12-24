@@ -22,7 +22,7 @@ export function viewOf(rule, marks = {}, on = true) {
 
 /** One pass of `rule` over `processes`: the candidates its find gave, and the pids that go, sorted. */
 export async function pass(rule, processes, { ctx = {}, marks = {}, on = true } = {}) {
-	const r = (await processPass(viewOf(rule, marks, on), { processes, ctx, look: ctx }))[rule.name];
+	const r = (await processPass(viewOf(rule, marks, on), { processes, ctx, look: { launchdJobs: async () => new Set(), ...ctx } }))[rule.name];
 	return { candidates: r?.candidates ?? 0, goes: (r?.goes ?? []).map((g) => g.pid).sort((a, b) => a - b), items: r?.goes ?? [] };
 }
 
