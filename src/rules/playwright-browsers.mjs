@@ -10,17 +10,10 @@ import { join } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
 import { fromLook, notPlainFolder, visited } from "../rebuildables.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "playwright-browsers",
-	about: "a browser build in the Playwright browsers folder that no installed playwright names and nothing has open",
-	subject: "folder",
-	owner: "none",
-	rebuildable: false,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: {},
+	...ruleFacts("playwright-browsers"),
 	async find(ctx) {
 		const root = ctx.playwrightRoot === undefined ? platform.playwrightRoot : ctx.playwrightRoot;
 		if (!root || !existsSync(root)) return [];

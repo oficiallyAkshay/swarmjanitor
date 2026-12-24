@@ -6,6 +6,7 @@
  */
 
 import { isScriptHost, programOf, roots } from "../shapes.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 // A runner that fetches a package and runs it, and the caches those runners run packages from.
 const RUNNER = /^(?:npx|uvx|bunx|pnpx)$/;
@@ -21,14 +22,7 @@ export function toolServerShaped(command) {
 }
 
 export default {
-	name: "unconnected-tool-server",
-	about: "a tool server a package runner started, whose client process is gone so no client can connect to it",
-	subject: "process",
-	owner: "parent",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { graceMinutes: 2 },
+	...ruleFacts("unconnected-tool-server"),
 	find({ processes }) {
 		return roots(processes.filter((p) => toolServerShaped(p.command)));
 	},

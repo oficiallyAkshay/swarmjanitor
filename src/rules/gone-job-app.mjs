@@ -11,6 +11,7 @@ import { splitExe } from "../names.mjs";
 import { isScriptHost, roots } from "../shapes.mjs";
 import { pathKeys } from "../probes.mjs";
 import { isInside } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 /** The file a process runs from: its program, or the script a script host runs. Null when it is not a path. */
 export function runsFrom(command) {
@@ -21,7 +22,7 @@ export function runsFrom(command) {
 }
 
 /** True when `file` sits inside the run worktrees of one of `boards`. */
-export function inJobFolder(file, boards = []) {
+function inJobFolder(file, boards = []) {
 	if (!file) return false;
 	const keys = pathKeys(file);
 	return boards.some(({ worktrees }) => pathKeys(worktrees).some((root) => keys.some((k) => k !== root && isInside(k, root))));
@@ -40,14 +41,7 @@ function runIsOver({ ranFrom, boards }) {
 }
 
 export default {
-	name: "gone-job-app",
-	about: "a process running from a board job's folder whose board run is over",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { graceMinutes: 2 },
+	...ruleFacts("gone-job-app"),
 	find({ processes, boards = [] }) {
 		if (!boards.length) return [];
 		const found = processes.map((p) => ({ ...p, ranFrom: runsFrom(p.command), boards })).filter((p) => inJobFolder(p.ranFrom, boards));

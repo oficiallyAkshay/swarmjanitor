@@ -11,6 +11,11 @@
  *   not mine  outside every board's worktrees, or no run has that name (a run
  *             whose record vanished is no one's, never over)
  *
+ * A board may also name `work`, a folder of one folder per ticket (named by the ticket's id, in any case, with or
+ * without the dash, and any suffix). The `tickets` table (id, stage) says whether that ticket is closed (stage
+ * `done`): a closed ticket's folder is over, an open one's is not, and a folder whose ticket is not in the table is
+ * kept and named. A board with no `tickets` table keeps every such folder.
+ *
  * The file is opened read only, once per look. A board whose file cannot be
  * read throws, which keeps every item.
  */
@@ -36,7 +41,27 @@ function readRuns(db) {
 	}
 }
 
+/** The ticket id a work folder's name starts with, spelled as the board does ("oss4507-job" is "OSS-4507"), or null. */
+export const ticketOfFolder = (name) => {
+	const m = /^([a-z]{2,5})-?(\d+)(?![a-z\d])/i.exec(name);
+	return m ? `${m[1]}-${m[2]}`.toUpperCase() : null;
+};
+
+function readTickets(db) {
+	const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+	const d = new DatabaseSync(db, { readOnly: true });
+	try {
+		return new Map(d.prepare("SELECT id, stage FROM tickets").all().map((t) => [String(t.id).toUpperCase(), t.stage]));
+	} catch {
+		// No tickets table: no ticket can be called closed.
+		return new Map();
+	} finally {
+		d.close();
+	}
+}
+
 export function boardOwner({ boards = [] }) {
+	const works = boards.filter((b) => b.work).map(({ db, work }) => ({ roots: pathKeys(work), tickets: readTickets(db) }));
 	const read = boards.map(({ db, worktrees }) => ({
 		roots: pathKeys(worktrees),
 		// Keyed as path keys are spelled (lower case on a Mac).
@@ -44,6 +69,16 @@ export function boardOwner({ boards = [] }) {
 	}));
 	return (item) => {
 		for (const key of pathKeys(item.path)) {
+			for (const { roots, tickets } of works) {
+				const root = roots.find((r) => isInside(key, r));
+				if (!root) continue;
+				const name = key.slice(root.length + 1).split("/")[0];
+				const id = ticketOfFolder(name);
+				const stage = id && tickets.get(id);
+				if (stage === "done") return "yes";
+				if (stage) return ["no", `its ticket ${id} is open`];
+				return ["no", `no known ticket for the folder ${name}`];
+			}
 			for (const { roots, over } of read) {
 				const root = roots.find((r) => isInside(key, r));
 				if (!root) continue;
