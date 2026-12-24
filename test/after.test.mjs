@@ -140,3 +140,21 @@ test("after-cli: `swarmjanitor report --since` prints this Mac's numbers, then t
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// A process that came back after it was ended freed nothing: its memory is not in the total (relief names it in a
+// `respawning` line within ten minutes of the end, by its full command).
+test("after-numbers: an ended process that came back is left out of the memory freed", () => {
+	const end = (when, pid, name, mb) => act(when, { act: "end", subject: "process", target: `${pid} (${name})`, rule: "gone-session-leftover", done: true, freedMb: mb });
+	const lines = [
+		line("20T23:00:00.000", { start: 100, probe: 101, node: [] }),
+		end("23T00:00:01.000", 11, "zsh", 100),
+		end("23T00:00:02.000", 12, "node worker.mjs", 200),
+		end("23T00:00:03.000", 13, "node other.mjs", 400),
+		line("23T00:05:00.000", { relief: "respawning", name: "/usr/local/bin/node /srv/worker.mjs --serve" }),
+		// came back, but more than ten minutes after the end: that end still counts
+		line("23T00:30:00.000", { relief: "respawning", name: "/usr/local/bin/node /srv/other.mjs" }),
+	];
+	const n = afterNumbers(lines, WINDOW);
+	assert.equal(n.freedMb, 500);
+	assert.equal(n.ended, 3);
+});

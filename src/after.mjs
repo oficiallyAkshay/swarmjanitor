@@ -12,6 +12,7 @@
 //   canaries  canary lines: canaries planted and lost.
 
 import { join } from "node:path";
+import { label } from "./names.mjs";
 import { WINDOW_DAYS, duration, formatBefore, readLog } from "./before.mjs";
 
 const DAY_MS = 86_400_000;
@@ -19,6 +20,8 @@ const GIB = 1024 ** 3;
 const MB = 1048576;
 // A log whose first line is this much after the window start covers only part of the window.
 const SLACK_MS = 3_600_000;
+// Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
+const BACK_MS = 10 * 60_000;
 
 /** The engine's log lines, oldest first. */
 export const readEngineLog = (dir) => readLog(join(dir, "engine.log"));
@@ -64,6 +67,13 @@ export function afterNumbers(lines, { from, to }) {
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
+	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
+	const ends = inside.filter((l) => l.act?.done && l.act.act === "end").map((l) => ({ act: l.act, t: timeOf(l) }));
+	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
+	const cameBack = (e) => {
+		const name = String(e.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+		return backs.some((b) => b.name === name && b.t >= e.t && b.t - e.t <= BACK_MS);
+	};
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -82,7 +92,7 @@ export function afterNumbers(lines, { from, to }) {
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
 		freedBytes: removes.reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		freedMb: acts.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
+		freedMb: ends.filter((e) => !cameBack(e)).reduce((n, e) => n + (Number.isFinite(e.act.freedMb) ? e.act.freedMb : 0), 0),
 		ended: acts.filter((a) => a.act === "end").length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
