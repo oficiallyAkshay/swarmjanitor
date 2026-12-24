@@ -4,12 +4,12 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appendHistory, formatStats, historyFile, historyStats, readHistory } from "../src/history.mjs";
+import { appendHistory, formatStats, historyFile, historyStats, readHistory, rotateLog } from "../src/history.mjs";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-12-21T12:00:00Z");
@@ -61,4 +61,24 @@ test("history-stats-command: swarmjanitor stats prints the last days from the se
 	const bad = spawnSync(process.execPath, [bin, "stats", "--days", "none"], { encoding: "utf8", timeout: 30_000 });
 	assert.equal(bad.status, 64);
 	assert.match(bad.stderr, /--days needs a number of days/);
+});
+
+test("engine-log-rotation: a log past its mark is copied to .1 and emptied in place, so two files at most are kept", () => {
+	const dir = mkdtempSync(join(tmpdir(), "history-"));
+	const file = join(dir, "engine.log");
+	writeFileSync(file, "a".repeat(100));
+	assert.equal(rotateLog(file, { maxBytes: 1000 }), false, "under its mark nothing moves");
+	assert.equal(existsSync(`${file}.1`), false);
+	const fd = openSync(file, "a");
+	assert.equal(rotateLog(file, { maxBytes: 50 }), true);
+	assert.equal(readFileSync(`${file}.1`, "utf8"), "a".repeat(100));
+	assert.equal(readFileSync(file, "utf8"), "", "emptied in place");
+	// A writer that holds the file open (launchd) goes on writing at its start.
+	writeSync(fd, "next\n");
+	closeSync(fd);
+	assert.equal(readFileSync(file, "utf8"), "next\n");
+	writeFileSync(file, "b".repeat(100));
+	rotateLog(file, { maxBytes: 50 });
+	assert.equal(readFileSync(`${file}.1`, "utf8"), "b".repeat(100), "the older copy is replaced");
+	assert.equal(rotateLog(join(dir, "missing.log")), false, "no log is no error");
 });

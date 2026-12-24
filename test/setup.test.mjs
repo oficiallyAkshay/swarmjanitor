@@ -1,5 +1,5 @@
 // `swarmjanitor setup`, `retire` and `update` against a made-up home folder: every file and job they write or remove,
-// and a second run that changes nothing. launchctl, npm, git and the app quitter are fakes; nothing reaches the Mac.
+// and a second run that changes nothing. launchctl, npm (retire only), git and the app quitter are fakes; nothing reaches the Mac.
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
@@ -310,11 +310,10 @@ test("update-auto: does nothing while auto-update is off; pulls a checkout and r
 	calls.length = 0;
 	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
 	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD"]);
-	// Not a checkout: the package is installed again; a failure is named.
-	const npm = () => {
-		throw new Error("no network");
-	};
-	assert.deepEqual(update({ dir, root: newHome(), npm, launchctl, uid: 501 }), { changes: [], problems: ["update failed: no network"] });
+	// Not a checkout (the package is private, so nothing is installed from npm): no copy to read is named.
+	const r = update({ dir, root: newHome(), launchctl, uid: 501 });
+	assert.deepEqual(r.changes, []);
+	assert.match(r.problems[0], /^update failed: /);
 });
 
 /** An installed copy with the Swift package; the fake swift writes the probe unless told to fail. */
@@ -441,21 +440,6 @@ test("update-waits-for-walk: a checkout's engine that walks is left to restart i
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - WALK_HOLD_MS });
 	update({ dir, root, auto: true, git, launchctl, uid: 501, now });
 	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
-});
-
-test("update-package-current: an installed package already at the latest version installs nothing and restarts nothing", () => {
-	const dir = newHome();
-	write(join(dir, "settings.json"), { autoUpdate: true });
-	const root = newHome();
-	write(join(root, "package.json"), { name: "swarmjanitor", version: "1.2.3" });
-	const calls = [];
-	const npm = (args) => {
-		calls.push(args.join(" "));
-		return args[0] === "view" ? "1.2.3\n" : "";
-	};
-	runningOn(dir, "1.2.3");
-	assert.deepEqual(update({ dir, root, auto: true, npm, launchctl: () => assert.fail("no restart"), uid: 501 }), { changes: [], problems: [] });
-	assert.deepEqual(calls, ["view swarmjanitor@latest version"]);
 });
 
 test("update-job: the update job runs update --auto, every 5 minutes, not at load, logged to update.log", () => {

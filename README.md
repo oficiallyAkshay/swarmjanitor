@@ -22,7 +22,7 @@ It runs on macOS only: on any other system every command prints `not supported` 
   `Trash Panda.app`, uninstalls the packages `virama` and `@oficiallyakshay/trash-panda` (from npm's global folder and from `~/.local`) and deletes
   `~/.local/bin/virama`. The old folders `~/.virama` and `~/.trash-panda` stay, and so do Virama's rules in
   `/etc/sudoers.d` (the fseventsd guard uses the same one-command rule).
-- **`swarmjanitor update`** moves the installed git checkout to the remote's main, or installs a newer package. It
+- **`swarmjanitor update`** moves the installed git checkout to the remote's main. It
   restarts the engine through launchd, after building the probe again, whenever the code the engine started from
   (`engine.json` beside its lock) differs from the installed copy, however the copy got there: this run, or another
   program's `git pull`. While a git checkout's engine walks (`walkSince` in `engine.json`, under 15 minutes old) it
