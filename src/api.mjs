@@ -17,7 +17,7 @@ import { readHistory } from "./history.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
-export const API_VERSION = "1.0.0";
+export const API_VERSION = "1.1.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const HOUR_MS = 3_600_000;
@@ -116,8 +116,13 @@ export function createApi({ dir, state, now = Date.now }) {
 			const groups = new Map();
 			for (const row of status?.rows ?? []) {
 				const key = row[by] ?? "unknown";
-				const g = groups.get(key) ?? { key, counts: Object.fromEntries(STATES.map((st) => [st, 0])) };
-				for (const st of STATES) g.counts[st] += row.counts?.[st] ?? 0;
+				const zero = () => Object.fromEntries(STATES.map((st) => [st, 0]));
+				const g = groups.get(key) ?? { key, counts: zero(), bytes: zero(), sized: zero() };
+				for (const st of STATES) {
+					g.counts[st] += row.counts?.[st] ?? 0;
+					g.bytes[st] += num(row.bytes?.[st]) ?? 0;
+					g.sized[st] += num(row.sized?.[st]) ?? 0;
+				}
 				groups.set(key, g);
 			}
 			const list = [...groups.values()].sort((a, b) => (a.key < b.key ? -1 : 1));

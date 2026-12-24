@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Swarm Janitor engine API",
-    "version": "1.0.0",
-    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` counts folders (status.json keeps counts, not bytes). `maker` in the history is the rule that found the item."
+    "version": "1.1.0",
+    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a size is only what the engine's walk already measured, so `sized` may be under `counts`. `maker` in the history is the rule that found the item."
   },
   "paths": {
     "/v1/state": {
@@ -37,7 +37,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.0.0",
+                  "apiVersion": "1.1.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-1",
@@ -150,7 +150,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.0.0",
+                  "apiVersion": "1.1.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-2",
@@ -164,6 +164,18 @@
                         "backstop": 3,
                         "never": 1,
                         "kept": 7
+                      },
+                      "bytes": {
+                        "clearable": 4200000000,
+                        "backstop": 310000000,
+                        "never": 0,
+                        "kept": 0
+                      },
+                      "sized": {
+                        "clearable": 12,
+                        "backstop": 3,
+                        "never": 0,
+                        "kept": 0
                       }
                     },
                     {
@@ -173,6 +185,18 @@
                         "backstop": 5,
                         "never": 0,
                         "kept": 2
+                      },
+                      "bytes": {
+                        "clearable": 0,
+                        "backstop": 90000000,
+                        "never": 0,
+                        "kept": 0
+                      },
+                      "sized": {
+                        "clearable": 0,
+                        "backstop": 5,
+                        "never": 0,
+                        "kept": 0
                       }
                     }
                   ],
@@ -268,7 +292,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.0.0",
+                  "apiVersion": "1.1.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-3",
@@ -386,7 +410,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.0.0",
+                  "apiVersion": "1.1.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-4",
@@ -455,7 +479,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.0.0",
+                  "apiVersion": "1.1.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-5",
@@ -751,13 +775,21 @@
               "type": "object",
               "required": [
                 "key",
-                "counts"
+                "counts",
+                "bytes",
+                "sized"
               ],
               "properties": {
                 "key": {
                   "type": "string"
                 },
                 "counts": {
+                  "$ref": "#/components/schemas/Counts"
+                },
+                "bytes": {
+                  "$ref": "#/components/schemas/Counts"
+                },
+                "sized": {
                   "$ref": "#/components/schemas/Counts"
                 }
               }

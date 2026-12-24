@@ -27,7 +27,7 @@ const live = () => ({ version: "1.2.3", commit: "abc", startedAt: "2026-12-24T08
 /** A settings folder with the files the engine keeps: a status, a report and a history. */
 function planted() {
 	const dir = folder();
-	const row = (agent, session, kind, n) => ({ agent, session, kind, counts: { clearable: n, backstop: 1, never: 0, kept: 2 }, clearable: Array.from({ length: Math.min(n, 20) }, (_, i) => `/p/${kind}/${i}`), backstop: ["/p/b"], never: [], kept: ["/p/k1", "/p/k2"] });
+	const row = (agent, session, kind, n) => ({ agent, session, kind, counts: { clearable: n, backstop: 1, never: 0, kept: 2 }, bytes: { clearable: n * 1000, backstop: 5, never: 0, kept: 0 }, sized: { clearable: n, backstop: 1, never: 0, kept: 0 }, clearable: Array.from({ length: Math.min(n, 20) }, (_, i) => `/p/${kind}/${i}`), backstop: ["/p/b"], never: [], kept: ["/p/k1", "/p/k2"] });
 	writeStatus(dir, [row("desktop", "s-1", "session-scratch", 3), row("desktop", "s-2", "worktrees", 25), row(null, null, "temp", 1)]);
 	const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 + 60_000).toISOString();
 	writeFileSync(join(dir, "history.jsonl"), `${JSON.stringify({ at: hour, loop: "slow", rules: { worktrees: { candidates: 5, goes: 2 }, temp: { candidates: 3, goes: 0 } } })}\n`);
@@ -45,6 +45,9 @@ test("api: the Node engine's answers keep the contract on a real socket, and the
 		const space = (await get(api.file, "/v1/space?by=kind")).body;
 		assert.deepEqual(space.items.map((r) => r.key), ["session-scratch", "temp", "worktrees"]);
 		assert.equal(space.items[2].counts.clearable, 25);
+		// Space in bytes: the sizes the walk measured, with how many folders had one.
+		assert.equal(space.items[2].bytes.clearable, 25000);
+		assert.equal(space.items[2].sized.clearable, 25);
 		// The three groups with the reason of each item, paged: the 20 listed of 25 leave 5 omitted.
 		const first = (await get(api.file, "/v1/items?group=clearable&limit=10")).body;
 		assert.equal(first.items.length, 10);
