@@ -1,0 +1,724 @@
+[
+	{
+		"id": "lower-bulk-work: while hot, a bulk run with no never-touch process is lowered, one that holds a model run is kept",
+		"rule": "lower-bulk-work",
+		"marks": {
+			"bulk": "[\"^node --test\", \"^bun plugin test \\\\.$\"]",
+			"neverTouch": "[\"claude -p\", \"stream-json\"]"
+		},
+		"heat": {
+			"cpuHot": true,
+			"memHot": false
+		},
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 200,
+				"ppid": 100,
+				"command": "/bin/zsh -c node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 201,
+				"ppid": 200,
+				"command": "node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 202,
+				"ppid": 201,
+				"command": "node /repo/test/a.test.mjs",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 300,
+				"ppid": 100,
+				"command": "/bin/zsh -c bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 301,
+				"ppid": 300,
+				"command": "bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 302,
+				"ppid": 301,
+				"command": "bun plugin test --file a",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 303,
+				"ppid": 301,
+				"command": "bun plugin test --file b",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 400,
+				"ppid": 100,
+				"command": "node --test --coverage",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 401,
+				"ppid": 400,
+				"command": "/usr/bin/git -C /repo status",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 500,
+				"ppid": 100,
+				"command": "node --test smoke",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "claude -p summarise",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 600,
+				"ppid": 100,
+				"command": "node --test watched",
+				"ageMinutes": 20,
+				"state": "S+"
+			}
+		],
+		"expect": [
+			{
+				"pid": 201,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 202,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 301,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 302,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 303,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 400,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 401,
+				"verdict": "go",
+				"act": "lower"
+			},
+			{
+				"pid": 600,
+				"verdict": "go",
+				"act": "lower"
+			}
+		],
+		"left": [
+			100,
+			200,
+			300,
+			500,
+			501
+		]
+	},
+	{
+		"id": "lower-bulk-work: nothing is lowered while the Mac is cool",
+		"rule": "lower-bulk-work",
+		"marks": {
+			"bulk": "[\"^node --test\", \"^bun plugin test \\\\.$\"]",
+			"neverTouch": "[\"claude -p\", \"stream-json\"]"
+		},
+		"heat": {
+			"cpuHot": false,
+			"memHot": false
+		},
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 200,
+				"ppid": 100,
+				"command": "/bin/zsh -c node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 201,
+				"ppid": 200,
+				"command": "node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 202,
+				"ppid": 201,
+				"command": "node /repo/test/a.test.mjs",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 300,
+				"ppid": 100,
+				"command": "/bin/zsh -c bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 301,
+				"ppid": 300,
+				"command": "bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 302,
+				"ppid": 301,
+				"command": "bun plugin test --file a",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 303,
+				"ppid": 301,
+				"command": "bun plugin test --file b",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 400,
+				"ppid": 100,
+				"command": "node --test --coverage",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 401,
+				"ppid": 400,
+				"command": "/usr/bin/git -C /repo status",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 500,
+				"ppid": 100,
+				"command": "node --test smoke",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "claude -p summarise",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 600,
+				"ppid": 100,
+				"command": "node --test watched",
+				"ageMinutes": 20,
+				"state": "S+"
+			}
+		],
+		"expect": [],
+		"left": [
+			100,
+			200,
+			201,
+			202,
+			300,
+			301,
+			302,
+			303,
+			400,
+			401,
+			500,
+			501,
+			600
+		]
+	},
+	{
+		"id": "pause-bulk-work: while hot, the newest pausable run is paused whole; a git run, a model run and a watched run are kept",
+		"rule": "pause-bulk-work",
+		"marks": {
+			"bulk": "[\"^node --test\", \"^bun plugin test \\\\.$\"]",
+			"neverTouch": "[\"claude -p\", \"stream-json\"]"
+		},
+		"heat": {
+			"cpuHot": true,
+			"memHot": false
+		},
+		"foreground": [
+			600
+		],
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 200,
+				"ppid": 100,
+				"command": "/bin/zsh -c node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 201,
+				"ppid": 200,
+				"command": "node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 202,
+				"ppid": 201,
+				"command": "node /repo/test/a.test.mjs",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 300,
+				"ppid": 100,
+				"command": "/bin/zsh -c bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 301,
+				"ppid": 300,
+				"command": "bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 302,
+				"ppid": 301,
+				"command": "bun plugin test --file a",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 303,
+				"ppid": 301,
+				"command": "bun plugin test --file b",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 400,
+				"ppid": 100,
+				"command": "node --test --coverage",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 401,
+				"ppid": 400,
+				"command": "/usr/bin/git -C /repo status",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 500,
+				"ppid": 100,
+				"command": "node --test smoke",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "claude -p summarise",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 600,
+				"ppid": 100,
+				"command": "node --test watched",
+				"ageMinutes": 20,
+				"state": "S+"
+			}
+		],
+		"expect": [
+			{
+				"pid": 301,
+				"verdict": "go",
+				"act": "pause"
+			},
+			{
+				"pid": 302,
+				"verdict": "go",
+				"act": "pause"
+			},
+			{
+				"pid": 303,
+				"verdict": "go",
+				"act": "pause"
+			}
+		],
+		"left": [
+			100,
+			200,
+			201,
+			202,
+			300,
+			400,
+			401,
+			500,
+			501,
+			600
+		]
+	},
+	{
+		"id": "pause-bulk-work: nothing is paused while the Mac is cool",
+		"rule": "pause-bulk-work",
+		"marks": {
+			"bulk": "[\"^node --test\", \"^bun plugin test \\\\.$\"]",
+			"neverTouch": "[\"claude -p\", \"stream-json\"]"
+		},
+		"heat": {
+			"cpuHot": false,
+			"memHot": false
+		},
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 200,
+				"ppid": 100,
+				"command": "/bin/zsh -c node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 201,
+				"ppid": 200,
+				"command": "node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 202,
+				"ppid": 201,
+				"command": "node /repo/test/a.test.mjs",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 300,
+				"ppid": 100,
+				"command": "/bin/zsh -c bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 301,
+				"ppid": 300,
+				"command": "bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 302,
+				"ppid": 301,
+				"command": "bun plugin test --file a",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 303,
+				"ppid": 301,
+				"command": "bun plugin test --file b",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 400,
+				"ppid": 100,
+				"command": "node --test --coverage",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 401,
+				"ppid": 400,
+				"command": "/usr/bin/git -C /repo status",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 500,
+				"ppid": 100,
+				"command": "node --test smoke",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "claude -p summarise",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 600,
+				"ppid": 100,
+				"command": "node --test watched",
+				"ageMinutes": 20,
+				"state": "S+"
+			}
+		],
+		"expect": [],
+		"left": [
+			100,
+			200,
+			201,
+			202,
+			300,
+			301,
+			302,
+			303,
+			400,
+			401,
+			500,
+			501,
+			600
+		]
+	},
+	{
+		"id": "resume-bulk-work: once cool, the oldest stopped run is resumed",
+		"rule": "resume-bulk-work",
+		"marks": {
+			"bulk": "[\"^node --test\", \"^bun plugin test \\\\.$\"]",
+			"neverTouch": "[\"claude -p\", \"stream-json\"]"
+		},
+		"heat": {
+			"cpuHot": false,
+			"memHot": false
+		},
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 200,
+				"ppid": 100,
+				"command": "/bin/zsh -c node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 201,
+				"ppid": 200,
+				"command": "node --test test/",
+				"ageMinutes": 30,
+				"state": "T"
+			},
+			{
+				"pid": 202,
+				"ppid": 201,
+				"command": "node /repo/test/a.test.mjs",
+				"ageMinutes": 30,
+				"state": "T"
+			},
+			{
+				"pid": 300,
+				"ppid": 100,
+				"command": "/bin/zsh -c bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 301,
+				"ppid": 300,
+				"command": "bun plugin test .",
+				"ageMinutes": 20,
+				"state": "T"
+			},
+			{
+				"pid": 302,
+				"ppid": 301,
+				"command": "bun plugin test --file a",
+				"ageMinutes": 20,
+				"state": "T"
+			},
+			{
+				"pid": 303,
+				"ppid": 301,
+				"command": "bun plugin test --file b",
+				"ageMinutes": 20,
+				"state": "T"
+			},
+			{
+				"pid": 400,
+				"ppid": 100,
+				"command": "node --test --coverage",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 401,
+				"ppid": 400,
+				"command": "/usr/bin/git -C /repo status",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 500,
+				"ppid": 100,
+				"command": "node --test smoke",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "claude -p summarise",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 600,
+				"ppid": 100,
+				"command": "node --test watched",
+				"ageMinutes": 20,
+				"state": "S+"
+			}
+		],
+		"expect": [
+			{
+				"pid": 201,
+				"verdict": "go",
+				"act": "resume"
+			},
+			{
+				"pid": 202,
+				"verdict": "go",
+				"act": "resume"
+			}
+		],
+		"left": [
+			100,
+			200,
+			300,
+			301,
+			302,
+			303,
+			400,
+			401,
+			500,
+			501,
+			600
+		]
+	},
+	{
+		"id": "resume-bulk-work: while hot, a stopped run stays stopped",
+		"rule": "resume-bulk-work",
+		"marks": {
+			"bulk": "[\"^node --test\", \"^bun plugin test \\\\.$\"]",
+			"neverTouch": "[\"claude -p\", \"stream-json\"]"
+		},
+		"heat": {
+			"cpuHot": true,
+			"memHot": false
+		},
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 200,
+				"ppid": 100,
+				"command": "/bin/zsh -c node --test test/",
+				"ageMinutes": 30
+			},
+			{
+				"pid": 201,
+				"ppid": 200,
+				"command": "node --test test/",
+				"ageMinutes": 30,
+				"state": "T"
+			},
+			{
+				"pid": 202,
+				"ppid": 201,
+				"command": "node /repo/test/a.test.mjs",
+				"ageMinutes": 30,
+				"state": "T"
+			},
+			{
+				"pid": 300,
+				"ppid": 100,
+				"command": "/bin/zsh -c bun plugin test .",
+				"ageMinutes": 20
+			},
+			{
+				"pid": 301,
+				"ppid": 300,
+				"command": "bun plugin test .",
+				"ageMinutes": 20,
+				"state": "T"
+			},
+			{
+				"pid": 302,
+				"ppid": 301,
+				"command": "bun plugin test --file a",
+				"ageMinutes": 20,
+				"state": "T"
+			},
+			{
+				"pid": 303,
+				"ppid": 301,
+				"command": "bun plugin test --file b",
+				"ageMinutes": 20,
+				"state": "T"
+			},
+			{
+				"pid": 400,
+				"ppid": 100,
+				"command": "node --test --coverage",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 401,
+				"ppid": 400,
+				"command": "/usr/bin/git -C /repo status",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 500,
+				"ppid": 100,
+				"command": "node --test smoke",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "claude -p summarise",
+				"ageMinutes": 25
+			},
+			{
+				"pid": 600,
+				"ppid": 100,
+				"command": "node --test watched",
+				"ageMinutes": 20,
+				"state": "S+"
+			}
+		],
+		"expect": [],
+		"left": [
+			100,
+			200,
+			201,
+			202,
+			300,
+			301,
+			302,
+			303,
+			400,
+			401,
+			500,
+			501,
+			600
+		]
+	}
+]

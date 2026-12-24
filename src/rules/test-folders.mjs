@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { isAlive } from "../proc.mjs";
 import { fromLook, listed, notPlainFolder, realListed } from "../rebuildables.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 // The judge's check reads `pid`; the candidate keeps it as `testPid` so it is not taken for a process.
 const asPid = (it) => {
@@ -16,15 +17,7 @@ const asPid = (it) => {
 };
 
 export default {
-	name: "test-folders",
-	about: "a <pid>-<name> folder in a listed test folder whose process is gone and that no file is open in",
-	subject: "folder",
-	owner: "none",
-	rebuildable: false,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: { testDirs: "" },
+	...ruleFacts("test-folders"),
 	find(ctx, { testDirs }) {
 		const alive = ctx.alive ?? isAlive;
 		const out = [];
