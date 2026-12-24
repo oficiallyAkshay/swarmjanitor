@@ -23,7 +23,7 @@ for (const c of cases) {
 }
 
 /** Rules whose cases are not recorded yet: each is named so the gap is seen. A rule leaves this list when it has its cases, and the test below fails until it does. */
-export const NOT_YET = ['chrome-copies', 'claude-vm-images', 'dead-test-runs', 'dev-caches', 'gone-job-app', 'idle-dev-server', 'idle-node-modules', 'idle-simulator', 'idle-tool-servers', 'listed-run-folders', 'module-caches', 'plain-copies', 'playwright-browsers', 'private-tmp-folders', 'quiet-headless-job', 'rebuildable-folders', 'session-scratch', 'temp-entries', 'test-folders', 'uv-cache-entries', 'worktrees'];
+export const NOT_YET = ['chrome-copies', 'claude-vm-images', 'dev-caches', 'idle-node-modules', 'listed-run-folders', 'module-caches', 'plain-copies', 'playwright-browsers', 'private-tmp-folders', 'rebuildable-folders', 'session-scratch', 'temp-entries', 'test-folders', 'uv-cache-entries', 'worktrees'];
 
 export const goesAndKept = (rule, list = cases) => {
 	const own = list.filter((c) => c.rule === rule);
