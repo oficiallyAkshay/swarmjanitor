@@ -42,6 +42,27 @@ const median = (xs) => {
 	return s.length % 2 ? s[(s.length - 1) / 2] : Math.round(((s[s.length / 2 - 1] + s[s.length / 2]) / 2) * 10) / 10;
 };
 
+const DAY = 86_400_000;
+
+/**
+ * The act lines (`{ at, act }`, done ones, the whole log) whose thing came back within a day: a folder made again at
+ * the same path and removed again, or a process of the same rule and name ended again. Such an act won nothing, so its
+ * amount is taken out of the total; only the last act of a chain counts, and only if nothing comes back after it.
+ */
+export function cameBack(lines) {
+	const keyOf = (a) => (a.subject === "process" ? `process:${a.rule}:${String(a.target).replace(/^\d+\s*/, "")}` : `folder:${a.target}`);
+	const acts = lines.filter((l) => l.act?.done && (l.act.act === "remove" || l.act.act === "end") && Number.isFinite(timeOf(l))).map((l) => ({ line: l, t: timeOf(l), key: keyOf(l.act) }));
+	acts.sort((a, b) => a.t - b.t);
+	const next = new Map();
+	const back = new Set();
+	for (let i = acts.length - 1; i >= 0; i--) {
+		const later = next.get(acts[i].key);
+		if (later !== undefined && later - acts[i].t <= DAY) back.add(acts[i].line);
+		next.set(acts[i].key, acts[i].t);
+	}
+	return back;
+}
+
 /**
  * The after numbers for the window [from, to) in ms. Every number is null when the log does not reach into the
  * window; the lowest free disk is null also when no disk line is in it (an engine from before disk lines).
@@ -63,17 +84,19 @@ export function afterNumbers(lines, { from, to }) {
 	});
 
 	const free = inside.map((l) => l.disk?.lowestBytes).filter(Number.isFinite);
+	const back = cameBack(lines);
 	const acts = inside.map((l) => l.act).filter((a) => a?.done);
+	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
+	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
+	const respawned = (l) => {
+		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+		const t = timeOf(l);
+		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
+	};
+	const won = inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l))).map((l) => l.act);
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
-	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
-	const ends = inside.filter((l) => l.act?.done && l.act.act === "end").map((l) => ({ act: l.act, t: timeOf(l) }));
-	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
-	const cameBack = (e) => {
-		const name = String(e.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
-		return backs.some((b) => b.name === name && b.t >= e.t && b.t - e.t <= BACK_MS);
-	};
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -91,8 +114,8 @@ export function afterNumbers(lines, { from, to }) {
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
-		freedBytes: removes.reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		freedMb: ends.filter((e) => !cameBack(e)).reduce((n, e) => n + (Number.isFinite(e.act.freedMb) ? e.act.freedMb : 0), 0),
+		freedBytes: won.filter((a) => a.act === "remove").reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
+		freedMb: won.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
 		ended: acts.filter((a) => a.act === "end").length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
