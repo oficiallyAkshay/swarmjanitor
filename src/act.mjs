@@ -96,13 +96,27 @@ export async function removeFolder(item, judged, { remove = platform.removeTree,
 	return ready.result;
 }
 
+/** True while something is at `path` (a link counts, and is not followed). */
+function existsNow(path) {
+	try {
+		lstatSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * removeFolder's checks without the delete: `{ go: true, before, result }` when the folder may go now (`before` its
  * print, `result` what removeFolder gives once it went), else `{ go: false, result }` with why it stays.
  */
 async function mayRemove(item, judged, { size = null } = {}) {
 	const before = folderPrint(item.path);
-	if (judged == null || before !== judged) return { go: false, result: { removed: false, why: "it changed since it was judged, or is gone" } };
+	if (before !== judged || judged == null) {
+		// Gone is not a failed removal: nothing is left to remove. A folder that is there but changed is held back by relief.
+		if (!existsNow(item.path)) return { go: false, result: { removed: false, gone: true, why: "it is already gone" } };
+		return { go: false, result: { removed: false, changed: true, why: "it changed since it was judged, or is gone" } };
+	}
 	let keep;
 	let bytes;
 	try {
@@ -134,7 +148,7 @@ async function removeFolders(entries, { remove = platform.removeTree, removeMany
 	ready.forEach((r, i) => {
 		if (!r.go) return;
 		if (folderPrint(entries[i].item.path) === r.before) going.push(entries[i].item.path);
-		else ready[i] = { go: false, result: { removed: false, why: "it changed while it was checked" } };
+		else ready[i] = { go: false, result: { removed: false, ...(existsNow(entries[i].item.path) ? { changed: true } : { gone: true }), why: "it changed while it was checked" } };
 	});
 	const left = new Set(going.length ? await removeMany(going) : []);
 	const out = [];
@@ -257,7 +271,7 @@ const readFree = (freeBytes) => {
 };
 
 /** The act line of the removal `entry` (logAct's), from removeFolder's result `r`. */
-const folderRecord = ({ act, item, rule, why }, r) => ({ act, subject: "folder", target: item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : { refused: r.why }) });
+const folderRecord = ({ act, item, rule, why }, r) => ({ act, subject: "folder", target: item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : r.gone ? { gone: true } : { refused: r.why, ...(r.changed ? { changed: true } : {}) }) });
 
 /** What relief reads from each act's record (src/relief.mjs). */
 const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed", lower: "lowered", resume: "resumed" };
@@ -277,7 +291,7 @@ export function realAct({ report, ...deps }) {
 		return item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why } : { act: item.act, proc: item, rule, why };
 	};
 	// A removal gives the bytes it freed: relief tells a folder that grew back from one made again empty.
-	const resultOf = (act, record) => (record.done ? { [RESULT[act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : {});
+	const resultOf = (act, record) => (record.done ? { [RESULT[act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : record.changed ? { changed: true } : {});
 	const one = (item) => {
 		if (item.act === "name") return Promise.resolve({});
 		const entry = entryOf(item);

@@ -301,7 +301,7 @@ test("act-many: many folder removals are one act: one delete for all, one write 
 	const touches = { path: d, rule: "old", item: { path: d, check: async () => (writeFileSync(join(c, "new"), ""), {}) }, judged: folderPrint(d) };
 	const failing = realAct({ report, removeMany: async (paths) => paths, remove: async () => { throw new Error("rm failed"); }, size: async () => 1 });
 	const [kept, broke] = await failing.many([changes, touches]);
-	assert.deepEqual(kept, {});
+	assert.deepEqual(kept, { changed: true });
 	assert.equal(broke.error.message, "rm failed");
 	assert.equal(writes.at(-1)[0].refused, "it changed while it was checked");
 });
@@ -403,6 +403,25 @@ test("act-check-throws: a fresh check that throws keeps the folder with a plain 
 	assert.equal(r.removed, false);
 	assert.match(r.why, /^kept: the check could not finish/);
 	assert.doesNotMatch(r.why, /split|undefined/);
+});
+
+test("a folder that is already gone is gone, not a failed removal; one that changed says so", async () => {
+	const root = mkdtempSync(join(tmpdir(), "act-gone-"));
+	const p = join(root, "lock");
+	mkdirSync(p);
+	const judged = folderPrint(p);
+	rmSync(p, { recursive: true });
+	const gone = await removeFolder({ path: p, check: async () => null }, judged);
+	assert.deepEqual(gone, { removed: false, gone: true, why: "it is already gone" });
+	const lines = [];
+	const rec = await logAct({ act: "remove", item: { path: p, check: async () => null }, judged, rule: "temp-entries", why: "w" }, { report: { act: (r) => lines.push(r) } });
+	assert.equal(rec.gone, true);
+	assert.equal("refused" in rec, false);
+	mkdirSync(p);
+	writeFileSync(join(p, "f"), "x");
+	const changed = await removeFolder({ path: p, check: async () => null }, judged);
+	assert.equal(changed.changed, true);
+	rmSync(root, { recursive: true });
 });
 
 test("clone-folder: a folder of cloned files counts the rise in free disk, never more than its listed size", async () => {

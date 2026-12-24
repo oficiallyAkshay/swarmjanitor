@@ -14,6 +14,7 @@ const HERE = new URL("./", import.meta.url);
 const OWN_TEST = {
 	"chrome-copies": "rules-caches.test.mjs",
 	"claude-vm-images": "rules-caches.test.mjs",
+	"closed-ticket-folders": "rules-closed-ticket-folders.test.mjs",
 	"dead-test-runs": "rules-dead-test-runs.test.mjs",
 	"dev-caches": "rules-caches.test.mjs",
 	"gone-job-app": "process-rules.test.mjs",
