@@ -36,9 +36,9 @@ import { platform } from "./platform/index.mjs";
 export const REPORT_MARKS = { dayMs: 24 * 60 * 60_000, dayWaitMs: 60_000, diskEveryMs: 60_000, staysMs: 10 * 60_000, alertEveryMs: 60 * 60_000, holders: 5, heldMax: 1000 };
 
 /** The report's saved state, in the settings folder. */
-export const reportFile = (dir) => join(dir, "report.json");
+const reportFile = (dir) => join(dir, "report.json");
 /** The folders no rule matched on the last whole slow pass, in the settings folder. */
-export const holdersFile = (dir) => join(dir, "report-holders.json");
+const holdersFile = (dir) => join(dir, "report-holders.json");
 
 const readJson = (file) => {
 	try {

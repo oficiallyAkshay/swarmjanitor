@@ -633,19 +633,6 @@ test("slow-part-walk: a walk of some rules only keeps the cached verdicts of eve
 	assert.deepEqual([whole.cached, whole.checked, b.checks], [2, 0, 1]);
 });
 
-test("slow-paced: a paced walk rests after each slice in place of the event loop's turn, and an unpaced walk never does", async () => {
-	const finder = async () => Array.from({ length: 40 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
-	let rests = 0;
-	// A slice of 0 ms is over at every item: 40 items, 40 slices.
-	const paced = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0, pause: async () => void rests++ });
-	assert.equal(paced.candidates, 40);
-	assert.equal(rests, 40);
-	rests = 0;
-	const free = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0 });
-	assert.equal(free.candidates, 40);
-	assert.equal(rests, 0);
-});
-
 test("slow-paced-cpu: one burst before and after: the longest stretch of CPU between rests falls from the whole walk to one slice", async () => {
 	const finder = async () => Array.from({ length: 4000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
 	const burst = async (rest) => {

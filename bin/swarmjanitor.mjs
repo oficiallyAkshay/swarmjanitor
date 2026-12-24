@@ -11,7 +11,8 @@
 // nothing (src/explain.mjs). `services` shows what the services guard has switched off; `services restore` restores
 // all of it now (src/services.mjs). `setup` moves the old tools' settings in and installs the jobs, the session hook
 // and auto-update; `retire` removes Virama and Trash Panda, keeping their logs; `update [--auto]` updates the
-// installed copy (src/setup.mjs).
+// installed copy (src/setup.mjs). `api-standin [<socket>]` serves the examples of the engine API contract (docs/api/openapi.json)
+// on a socket, with no engine (src/api-standin.mjs).
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -109,6 +110,14 @@ if (no) {
 		process.stderr.write("swarmjanitor: services takes restore or nothing\n");
 		process.exitCode = 64;
 	}
+} else if (command === "api-standin") {
+	const { createStandin } = await import("../src/api-standin.mjs");
+	const { apiSocket } = await import("../src/api.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const standin = createStandin({ file: args[0] ?? apiSocket(platform.settingsDir()) });
+	await standin.listen();
+	process.stdout.write("serving the examples of docs/api/openapi.json\n");
+	for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => standin.close().then(() => process.exit(0)));
 } else if (command === "setup" || command === "retire" || command === "update") {
 	const { refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
