@@ -711,7 +711,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The peak since the last hour line, kept beside the lock so a restart cannot hide it.
 	const peakFile = join(dir, "self-peak.json");
 	const held = { load: () => JSON.parse(readFileSync(peakFile, "utf8")), save: (o) => writeFileSync(peakFile, `${JSON.stringify(o)}\n`) };
-	const self = selfWatch({ marks, log, commit, held, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	const self = selfWatch({ marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
+	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
+	const helperTimer = setInterval(() => probe?.cpuMs(), 10_000);
+	helperTimer.unref();
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {
@@ -760,6 +763,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		log({ stop: why });
 		clearInterval(timer);
 		clearInterval(hourTimer);
+		clearInterval(helperTimer);
 		probe?.stop();
 		done();
 	}
