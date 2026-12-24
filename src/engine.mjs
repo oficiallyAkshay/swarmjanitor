@@ -60,6 +60,10 @@ export const MARKS = {
 	holdEveryMs: 1000,
 	// How long the walk of a memory spell asks and removes rebuildable folders (daemon.mjs).
 	memWalkMs: 5000,
+	// How long a 15-minute walk and a session end's walk rest after each 50 ms slice of work (daemon.mjs). The rest is
+	// not part of the pass's time (passMs, passEndMs): the pass keeps its 3.5 s of work, and the clearing after it, which
+	// has no limit, runs at the same pace. A walk's 3.5 s of CPU then falls under 5 percent of one core in each minute.
+	walkRestMs: 1000,
 };
 
 const MB = 1048576;

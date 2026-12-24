@@ -632,3 +632,35 @@ test("slow-part-walk: a walk of some rules only keeps the cached verdicts of eve
 	const whole = await slowPass({ finders: [async () => [item("/w/a", a)], async () => [item("/w/b", b)]], cache, now });
 	assert.deepEqual([whole.cached, whole.checked, b.checks], [2, 0, 1]);
 });
+
+test("slow-paced: a paced walk rests after each slice in place of the event loop's turn, and an unpaced walk never does", async () => {
+	const finder = async () => Array.from({ length: 40 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
+	let rests = 0;
+	// A slice of 0 ms is over at every item: 40 items, 40 slices.
+	const paced = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0, pause: async () => void rests++ });
+	assert.equal(paced.candidates, 40);
+	assert.equal(rests, 40);
+	rests = 0;
+	const free = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0 });
+	assert.equal(free.candidates, 40);
+	assert.equal(rests, 0);
+});
+
+test("slow-paced-cpu: one burst before and after: the busiest 100 ms window of a walk's CPU falls when it rests after each slice", async () => {
+	const finder = async () => Array.from({ length: 6000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
+	const busiest = async (pause) => {
+		const marks = [];
+		const sampler = setInterval(() => marks.push(process.cpuUsage()), 100);
+		let total = process.cpuUsage();
+		await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 5, pause });
+		clearInterval(sampler);
+		total = process.cpuUsage(total);
+		const windows = marks.slice(1).map((m, i) => (m.user + m.system - marks[i].user - marks[i].system) / 1000);
+		return { peakMs: Math.max(0, ...windows), totalMs: (total.user + total.system) / 1000 };
+	};
+	const before = await busiest(null);
+	const after = await busiest(() => new Promise((r) => setTimeout(r, 40)));
+	console.log(`burst before: peak ${Math.round(before.peakMs)} ms of CPU in 100 ms, ${Math.round(before.totalMs)} ms in all; after: peak ${Math.round(after.peakMs)} ms, ${Math.round(after.totalMs)} ms in all`);
+	// The same work: the rests move it apart, they do not add to it by much.
+	assert.ok(after.peakMs < before.peakMs || before.peakMs < 20);
+});

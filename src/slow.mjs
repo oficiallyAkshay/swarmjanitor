@@ -52,11 +52,11 @@ const SLICE_MS = 50;
  * A function that gives true once SLICE_MS has gone since the last true: the walk then waits for the next event-loop
  * turn. Asked at every item, so it makes no promise when the time is not up.
  */
-function slicer() {
+function slicer(sliceMs = SLICE_MS) {
 	let since = Date.now();
 	return () => {
 		const t = Date.now();
-		if (t - since < SLICE_MS) return false;
+		if (t - since < sliceMs) return false;
 		since = t;
 		return true;
 	};
@@ -253,10 +253,12 @@ export const whileKeep = (verdict) => typeof verdict.keep === "string" && !lookK
  * walk does (true: go on), for an act of its own that meets the limit. It is called at the end of every rule,
  * with what may go only once `handEveryMs` have passed since the last hand-over, at the end of a finder marked `alone`
  * (the canary's: its verdicts are read before anything is removed) and at the end of the walk.
+ * `pause()` (a paced walk) is waited for in place of the event loop's turn each time the walk has run `sliceMs` (50 ms): the
+ * walk then rests after each slice, so its CPU spreads over minutes (src/daemon.mjs gives it a rest of 1 s).
  * `stages` in the result says where the walk's time went, in ms: each rule's finding and judging, the open-file reads
  * (`open`), `onRule` (`act`), and the time given to the event loop and to `hold` (`wait`).
  */
-export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false, carry = null, part = false }) {
+export async function slowPass({ finders, cache, openFiles = openFilePaths, now = Date.now(), onSeen = () => {}, stopped = () => false, look = null, onRule = null, hold = () => {}, batch = GOING_MAX, handEveryMs = HAND_EVERY_MS, lowSpace = false, lowLook = null, spent = () => false, over = () => false, carry = null, part = false, pause = null, sliceMs = SLICE_MS }) {
 	const verdicts = cache.data.verdicts;
 	const keeps = lookKeeps(cache, look, lowSpace, lowLook);
 	// The kept verdicts of this walk's candidates: at the end of a whole walk they are the cache, held by folder. Each
@@ -304,7 +306,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 	const goesOn = () => Boolean(carry?.({ ...counts, stages: rounded({ ...stages, rules: { ...stages.rules, ...(rule !== null && { [rule]: (stages.rules[rule] ?? 0) + ruleMs() }) } }) }));
 	const done = (extra = {}) => ({ ...counts, ...(left ? { left } : {}), ...extra, stages: rounded(stages) });
 	let open;
-	const due = slicer();
+	const due = slicer(sliceMs);
 	// A keep that holds for a while whatever the item does, cached as the number of its look keep and the time it is next asked.
 	// `sooner`: how much sooner low space lifts it (lookKeeps).
 	const heldFor = (item, verdict, until, hold, sooner) => (look === null ? undefined : [keeps.add(item.rule, verdict, sooner), until, ...(hold === undefined ? [] : [hold])]);
@@ -363,7 +365,7 @@ export async function slowPass({ finders, cache, openFiles = openFilePaths, now 
 		rule = name;
 		for (const item of await find()) {
 			const y = performance.now();
-			if (due()) await nextTurn();
+			if (due()) await (pause ? pause() : nextTurn());
 			// Nothing to wait for (memory is cool) is no promise: tens of thousands of items then cost no turn each.
 			const held = hold();
 			if (held) await held;

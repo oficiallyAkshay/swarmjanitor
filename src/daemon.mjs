@@ -75,6 +75,7 @@ import { homedir, tmpdir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
 import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfWatch } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
@@ -432,7 +433,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// verdicts it has, never the whole list of tens of thousands: the 15-minute walk reads that. It hands over to no
 			// clearing; what it leaves is the next walk's. Under low space it is a whole walk.
 			if (reason === "session-end" && !diskMark.pressed()) {
-				const out = await guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, scope: true }));
+				const out = await guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, scope: true, paced: true }));
 				return { scope: "sessions", ...out };
 			}
 			// A pass has passMs for judging and removing, and ends at passEndMs or when memory is hot. A walk that is not
@@ -446,7 +447,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				since = performance.now();
 				handed({ pass: sofar });
 			};
-			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass }), () => since);
+			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" }), () => since);
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
@@ -486,12 +487,21 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// `scope`: the walk asks only the rules whose owner is a session, and keeps every other cached verdict.
 	// `memory`: the walk of a memory spell: only the rebuildable-folder rules (rebuildable: true) are asked, space counts
 	// as low for them, and memory being hot does not end it (its time does).
-	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false, memory = false } = {}) {
+	async function walk({ budgetMs = Number.POSITIVE_INFINITY, endMs = Number.POSITIVE_INFINITY, onPass = null, scope = false, memory = false, paced = false } = {}) {
 		const began = performance.now();
+		// A paced walk rests after each slice of work (`walkRestMs`); the rest is no part of its time, which counts work.
+		let rested = 0;
+		const restMs = marks.walkRestMs ?? MARKS.walkRestMs;
+		const pause = paced && restMs > 0 ? async () => {
+			const t = performance.now();
+			await sleep(restMs, undefined, { ref: false });
+			rested += performance.now() - t;
+		} : null;
+		const worked = () => performance.now() - began - rested;
 		// What the pass had done when it handed over to the clearing (null: no hand-over).
 		let handed = null;
 		const limited = () => endMs !== Number.POSITIVE_INFINITY && handed === null;
-		const over = () => limited() && (engine.state.memHot && !memory ? "memory hot" : performance.now() - began >= endMs && "time");
+		const over = () => limited() && (engine.state.memHot && !memory ? "memory hot" : worked() >= endMs && "time");
 		// Only a canary planted before this walk began is judged by it: one planted during the walk waits for the next
 		// walk (the engine's canary run), so its open file is never missed by an open-file list read before it was open.
 		const judging = !memory && canary.planted().length > 0;
@@ -632,9 +642,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			return true;
 		};
 		// The walk's time for asking and removing is up, or the pass is over.
-		const spent = () => limited() && (performance.now() - began >= budgetMs || Boolean(over()));
+		const spent = () => limited() && (worked() >= budgetMs || Boolean(over()));
 		const lookRules = [rulesPrint(registry.current()), bootMinute()];
-		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope || memory });
+		const { goes: _, stopped: cut, stages: walk, ...walked } = await slowPass({ finders, cache: alone ? { data: { verdicts: {} } } : cache, onSeen, onRule, hold: holdForMemory, stopped: () => stopped, look: lookPrint(seen, lookRules), lowSpace: seen.lowSpace, lowLook: lookPrint(seen, lookRules, true), spent, over, carry, part: scope || memory, pause });
 		// What this walk left for the clearing: candidates it did not ask, and waste it did not remove.
 		const left = (walked.left ?? 0) + waiting;
 		// After a hand-over the line is the clearing's: what the walk did since, the pass's part taken off.
