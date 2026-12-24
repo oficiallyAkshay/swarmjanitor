@@ -14,7 +14,7 @@ import { platform } from "../platform/index.mjs";
 const mtime = (p) => statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
 /** The headless sessions in `dir` by their process id: `{ id, cwd }`. A file that cannot be read is skipped. */
-export function headlessJobs(dir) {
+function headlessJobs(dir) {
 	const out = new Map();
 	const names = listDir(dir).filter((n) => n.endsWith(".json"));
 	for (const name of names) {

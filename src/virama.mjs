@@ -9,6 +9,7 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
+import { readJobPids } from "./launchd.mjs";
 import { label, splitExe } from "./names.mjs";
 import { childMap, isAlive, matches, subtree } from "./proc.mjs";
 
@@ -224,8 +225,7 @@ export async function readOwners(procs, run = runText) {
 /** The pids launchd runs as jobs; null when unknown (then nothing counts as adopted). */
 export async function readLaunchdPids(run = runText) {
 	try {
-		const out = await run(LAUNCHCTL, ["list"]);
-		return new Set(out.split("\n").map((l) => Number(l.split(/\s+/)[0])).filter((n) => n > 0));
+		return await readJobPids(() => run(LAUNCHCTL, ["list"]));
 	} catch {
 		return null;
 	}

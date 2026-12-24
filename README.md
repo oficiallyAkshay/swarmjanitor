@@ -179,7 +179,7 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
   process is paused, and keeps its things.
 - **Headless sessions:** Claude's per-process session files (`claude -p` jobs).
 - **Board runs:** the setting `boards` in `~/.swarmjanitor/settings.json`, a list of
-  `{ "db": <the board's records file>, "worktrees": <its run worktrees> }` (absolute paths). The engine reads it again
+  `{ "db": <the board's records file>, "worktrees": <its run worktrees>, "work": <optional, its folder per ticket> }` (absolute paths). The engine reads it again
   whenever it changes and gives it to the process rules on each fast-loop pass; an entry that is not two absolute
   paths is refused and named in the log.
   A running or waiting run keeps its worktree; a done, failed or cancelled run is over.
@@ -221,6 +221,11 @@ records (the `boards` setting). A run that is done, failed or cancelled lets its
 git work in it is saved only there; a running or waiting run keeps its folder, and so does a folder no run names. It
 looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
 it finds nothing.
+
+`closed-ticket-folders` clears the folders a board keeps per ticket (the `work` of a `boards` entry, folders named by
+ticket id such as `oss4507` or `oss-4507-job`). A folder whose ticket is closed (stage `done` in the board's `tickets`
+table) goes once nothing uses it and no git work in it is saved only there. A folder of an open ticket stays, and so
+does one whose ticket the board does not know; the report names it. With no `work` folder set it finds nothing.
 
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.

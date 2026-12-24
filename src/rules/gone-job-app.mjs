@@ -21,7 +21,7 @@ export function runsFrom(command) {
 }
 
 /** True when `file` sits inside the run worktrees of one of `boards`. */
-export function inJobFolder(file, boards = []) {
+function inJobFolder(file, boards = []) {
 	if (!file) return false;
 	const keys = pathKeys(file);
 	return boards.some(({ worktrees }) => pathKeys(worktrees).some((root) => keys.some((k) => k !== root && isInside(k, root))));
