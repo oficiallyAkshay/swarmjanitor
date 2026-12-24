@@ -118,3 +118,21 @@ test("bulk work: the shared judge names agent sessions, apps, the Outcome Factor
 	assert.equal(neverEndAny([{ command: "node --test" }, { command: "/Applications/Xcode.app/Contents/MacOS/Xcode" }], lists), "an app");
 	assert.equal(neverEndAny([{ command: "node --test" }], lists), null);
 });
+
+test("one-judge-decides: bulk work never takes the engine, its probe or a listener, and acts on nothing until the listeners are read", async () => {
+	const rows = [
+		[100, 1, "S", T1, "/Applications/Claude.app/Contents/MacOS/claude --output-format stream-json"],
+		[200, 100, "S", T1, "node --test test/"],
+		[201, 200, "S", T1, "node /repo/test/a.test.mjs"],
+		[202, 200, "S", T1, "node /repo/test/b.test.mjs"],
+	];
+	const heat = { ...HOT, skipPids: [], listening: new Set() };
+	assert.deepEqual((await run(lower, rows, { heat })).goes, [200, 201, 202]);
+	assert.deepEqual((await run(lower, rows, { heat: { ...heat, skipPids: [201] } })).goes, [200, 202], "the engine's probe is skipped");
+	assert.deepEqual((await run(lower, rows, { heat: { ...heat, listening: new Set([202]) } })).goes, [200, 201], "a listener is skipped");
+	assert.deepEqual((await run(lower, rows, { heat: { ...heat, listening: null } })).goes, [], "listeners unread: nothing");
+	assert.deepEqual((await run(pause, rows, { heat })).goes, [200, 201, 202]);
+	assert.deepEqual((await run(pause, rows, { heat: { ...heat, listening: new Set([202]) } })).goes, [], "a run that holds a listener is never paused");
+	assert.deepEqual((await run(pause, rows, { heat: { ...heat, skipPids: [200] } })).goes, [], "a run that holds the engine's own process is never paused");
+	assert.deepEqual((await run(pause, rows, { heat: { ...heat, listening: null } })).goes, [], "listeners unread: nothing");
+});

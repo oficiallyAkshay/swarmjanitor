@@ -269,6 +269,16 @@ export const readersOf = (ctx) => ({
 
 /** The Mac is hot on memory, or on memory or CPU. The engine hands both in `ctx`; a missing one is not hot. */
 export const memoryHot = (ctx) => ctx.memHot === true;
+/**
+ * What bulk work may never touch, as a test on one process: the engine and its probe (`ctx.skipPids`), and a program
+ * that serves others (it listens on a port or a local socket: its pid is in `ctx.listening`, from heat.mjs listenerPids).
+ * `ctx.listening` null means the listeners are not read yet: the rules act on nothing until they are.
+ */
+export function untouchable(ctx) {
+	const skip = new Set(ctx.skipPids ?? []);
+	return (p) => skip.has(p.pid) || Boolean(ctx.listening?.has(p.pid));
+}
+export const listenersUnread = (ctx) => ctx.listening === null;
 export const anyHot = (ctx) => ctx.memHot === true || ctx.cpuHot === true;
 export const isCool = (ctx) => ctx.memHot === false && ctx.cpuHot === false;
 
