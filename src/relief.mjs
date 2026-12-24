@@ -16,6 +16,7 @@
 
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 
 export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, changedMs: 60 * 60_000, backMinBytes: 1024 * 1024 };
@@ -61,7 +62,7 @@ export function coolMark({ now = Date.now, holdMs = RELIEF.coolHoldMs } = {}) {
 
 const isFolder = (item) => typeof item.path === "string";
 const keyOf = (item) => (isFolder(item) ? item.path : item.command);
-const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : (item.rssKb ?? 0) * 1024);
+const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : realMb(item) * 1024 * 1024);
 const isWaste = (item) => (isFolder(item) ? item.verdict?.waste : item.waste) !== false;
 const actOf = (item) => (isFolder(item) ? (item.verdict?.act ?? "remove") : item.act);
 const bySize = (a, b) => sizeOf(b) - sizeOf(a);
