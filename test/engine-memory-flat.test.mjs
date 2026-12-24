@@ -52,7 +52,7 @@ test("engine-memory-flat: the engine's memory between walks does not grow over 6
 	let histories = 0;
 	for (; histories < HISTORY; histories++) plantHistory(root, histories);
 	// A whole walk comes 5 seconds after the last one ended: the 3 self lines the test waits for take about 3.
-	const marks = { selfEveryMs: 1000, procsEveryMs: 1000, slowEveryMs: 5000 };
+	const marks = { selfEveryMs: 1000, procsEveryMs: 1000, slowEveryMs: 5000, walkRestMs: 0 };
 	const child = spawn(process.execPath, [...ENGINE_NODE_FLAGS, CHILD, dir, root], { env: { ...process.env, SWARMJANITOR_PROBE: join(dir, "none"), ENGINE_CHILD_MARKS: JSON.stringify(marks) }, stdio: ["ignore", "pipe", "inherit"] });
 	const exited = new Promise((r) => child.on("exit", (code) => r(code)));
 	const walks = [];
@@ -76,7 +76,8 @@ test("engine-memory-flat: the engine's memory between walks does not grow over 6
 				break;
 			}
 			if (o.loop === "fast") fast++;
-			if (o.loop === "slow") {
+			// The canary self-test also walks, over its own 2 planted candidates: only the walks of the whole tree count.
+			if (o.loop === "slow" && o.candidates >= FOLDERS) {
 				walks.push(o);
 				settle = SETTLE_LINES;
 			}
