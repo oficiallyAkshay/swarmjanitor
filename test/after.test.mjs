@@ -36,7 +36,7 @@ const ENGINE = [
 	act("23T00:00:03.000", { act: "remove", rule: "worktrees", done: true, freedBytes: GIB }),
 	act("23T00:00:04.000", { act: "remove", rule: "worktrees", done: false, refused: "it changed" }),
 	act("23T00:00:05.000", { act: "end", subject: "process", target: "4101 (sample-runner)", rule: "dead-test-runs", done: true, freedMb: 512 }),
-	act("23T00:00:06.000", { act: "end", subject: "process", target: "4102 (sample-runner)", rule: "dead-test-runs", done: true, freedMb: 512 }),
+	act("23T00:00:06.000", { act: "end", subject: "process", target: "4102 (other-runner)", rule: "dead-test-runs", done: true, freedMb: 512 }),
 	act("23T00:00:07.000", { act: "pause", subject: "process", rule: "bulk-work", done: true }),
 	act("23T00:00:08.000", { act: "slow", subject: "process", rule: "bulk-work", done: true }),
 	line("24T00:00:00.000", { alert: { state: "free disk stays low", holders: [] } }),
