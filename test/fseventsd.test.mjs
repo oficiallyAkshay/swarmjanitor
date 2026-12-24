@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createFseventsd, LOG_SHOW, RESTART_FLAG, restartCommand } from "../src/fseventsd.mjs";
+import { createFseventsd, LEGACY_RESTART, LOG_SHOW, RESTART_FLAG, restartCommand } from "../src/fseventsd.mjs";
 import { createGuards, GUARD_MARKS } from "../src/guards.mjs";
 import { memoryReading } from "../src/memreader.mjs";
 
@@ -34,13 +34,13 @@ const RESTART = Object.freeze(["/Applications/Swarm Janitor.app/Contents/MacOS/S
 
 function setup(extra = {}) {
 	const { dir, cfg } = config(extra);
-	const state = { mem: "600M", restartCode: 0, t: 1_000_000, timers: [], runs: [], lines: [] };
+	const state = { mem: "600M", restartCode: 0, legacyCode: 1, t: 1_000_000, timers: [], runs: [], lines: [] };
 	const sys = {
 		run(argv, opts = {}) {
 			state.runs.push(argv);
 			if (argv === LOG_SHOW) writeFileSync(opts.outFile, LOG_LINES);
 			if (state.startFails && argv === RESTART) return false;
-			opts.onExit?.(argv === RESTART ? state.restartCode : 0);
+			opts.onExit?.(argv === RESTART ? state.restartCode : argv === LEGACY_RESTART ? state.legacyCode : 0);
 			return true;
 		},
 	};
@@ -59,6 +59,7 @@ function setup(extra = {}) {
 }
 
 const restarts = (s) => s.runs.filter((a) => a === RESTART).length;
+const legacies = (s) => s.runs.filter((a) => a === LEGACY_RESTART).length;
 
 test("top's MEM column, compressed memory included, reads as MB", () => {
 	const mb = (text) => memoryReading(text).fseventsdMb;
@@ -149,7 +150,7 @@ test("a dry run and fseventsdRestart: false restart nothing", () => {
 	}
 });
 
-test("the engine runs no sudo command, and nothing asks for a password", () => {
+test("the only sudo command is the old one-command restart, tried without a password, and no rule is written", () => {
 	// Every command the code runs with sudo, read from the source.
 	const root = new URL("..", import.meta.url).pathname;
 	const files = [...readdirSync(join(root, "src"), { recursive: true }).map((f) => join("src", f)), ...readdirSync(join(root, "bin")).map((f) => join("bin", f))].filter((f) => f.endsWith(".mjs"));
@@ -161,7 +162,8 @@ test("the engine runs no sudo command, and nothing asks for a password", () => {
 			if (/with administrator privileges/.test(line)) admin.push(f);
 		});
 	}
-	assert.deepEqual(found, [], "no sudo rule is used or set up");
+	assert.deepEqual([...new Set(found)], ["src/fseventsd.mjs"], "sudo appears only in the old restart command");
+	assert.deepEqual(LEGACY_RESTART, ["sudo", "-n", "/usr/bin/killall", "fseventsd"]);
 	// Nothing asks for administrator rights through a script: the Spotlight helper is the Mac app's signed launch daemon.
 	assert.deepEqual(admin, []);
 	assert.deepEqual(RESTART, ["/Applications/Swarm Janitor.app/Contents/MacOS/Swarm Janitor", "--fseventsd-restart"]);
@@ -237,7 +239,26 @@ test("deletes pause while fseventsd is over 200 MB, and go on once it is back un
 	assert.equal(g.deletesPaused(), false);
 });
 
-test("the restart goes through the Mac app's helper; with no app or the helper off it is named once, not run as sudo", () => {
+test("with no app, or the helper off, and the old rule present, the guard restarts fseventsd with the old command", async () => {
+	const none = setup();
+	none.state.noApp = true;
+	none.state.legacyCode = 0;
+	none.f.read();
+	assert.equal(restarts(none.state), 0);
+	assert.equal(legacies(none.state), 1);
+	none.state.mem = "12M";
+	await none.state.timers.shift()();
+	assert.deepEqual(none.state.lines.filter((l) => l.action === "fseventsd-restart").map((l) => [l.result, l.afterMb]), [["restarted", 12]]);
+	const off = setup();
+	off.state.restartCode = 69;
+	off.state.legacyCode = 0;
+	off.f.read();
+	assert.equal(restarts(off.state), 1, "the helper is asked first");
+	assert.equal(legacies(off.state), 1, "then the old command, once");
+	assert.equal(off.state.timers.length, 1);
+});
+
+test("with neither the helper nor the old rule, the fault is named once and the old command is not retried inside the gap", () => {
 	assert.equal(restartCommand("/nowhere"), null);
 	const none = setup();
 	none.state.noApp = true;
@@ -245,11 +266,27 @@ test("the restart goes through the Mac app's helper; with no app or the helper o
 	none.state.t += 3600_000;
 	none.f.read();
 	assert.equal(restarts(none.state), 0);
+	assert.equal(legacies(none.state), 2, "once for each restart try, the gap between them");
 	assert.deepEqual(none.state.lines.filter((l) => l.action === "fseventsd-restart").map((l) => l.result.slice(0, 9)), ["no helper"], "named once while the crossing lasts");
 	const off = setup();
 	off.state.restartCode = 69;
 	off.f.read();
+	off.state.t += 60_000;
+	off.f.read();
+	assert.equal(legacies(off.state), 1, "the gap holds the next try");
 	assert.match(off.state.lines.find((l) => l.action === "fseventsd-restart").result, /^no helper/);
+});
+
+test("with the helper on, only the helper is used", async () => {
+	const on = setup();
+	on.f.read();
+	assert.equal(restarts(on.state), 1);
+	assert.equal(legacies(on.state), 0);
+	const failing = setup();
+	failing.state.restartCode = 1;
+	failing.f.read();
+	assert.equal(legacies(failing.state), 0, "a helper that fails is not followed by sudo");
+	assert.equal(failing.state.lines.find((l) => l.action === "fseventsd-restart").result, "failed: 1");
 });
 
 test("deletes never stay paused past the bound when fseventsd stays over its mark", async () => {

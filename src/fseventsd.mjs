@@ -1,8 +1,9 @@
 // macOS's file-event service (fseventsd) can grow to gigabytes, mostly as compressed memory. The guard reads what it
 // holds, saves the log lines that name the program making it grow, then restarts it through the Swarm Janitor Mac
 // app's named, removable helper (mac/Sources/SpotlightHelper), the same one that keeps code folders out of Spotlight.
-// launchd starts fseventsd again (KeepAlive in com.apple.fseventsd.plist). Swarm Janitor runs no command as root itself
-// and sets up no sudo rule. Copied from Virama (MIT).
+// With no app, or with its helper off, it tries the old one-command rule once (`sudo -n`, which never asks for a
+// password), and that works only on a Mac that already holds the rule. launchd starts fseventsd again (KeepAlive in
+// com.apple.fseventsd.plist). Swarm Janitor never writes, changes or asks for a sudo rule. Copied from Virama (MIT).
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,6 +16,8 @@ export const restartCommand = (home) => {
 	const app = findApp({ home });
 	return app ? Object.freeze([appProgram(app), RESTART_FLAG]) : null;
 };
+/** The old one-command rule: it works only where the rule is already there, and fails at once where it is not. */
+export const LEGACY_RESTART = Object.freeze(["sudo", "-n", "/usr/bin/killall", "fseventsd"]);
 export const LOG_SHOW = Object.freeze(["log", "show", "--last", "1h", "--style", "compact", "--predicate", 'process == "fseventsd"']);
 const CLIENT_LINE = /failed to send|SLOWDOWN|too many clients/i;
 
@@ -62,22 +65,29 @@ export function createFseventsd(cfg, { sys, log, readMb, restartCommand: command
 		if (cfg.dryRun) return log({ action: "fseventsd-restart", result: "dry-run", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
 		writeFileSync(statePath, `${JSON.stringify({ lastRestartAt })}\n`);
 		const noHelper = () => {
-			if (!named) log({ action: "fseventsd-restart", result: "no helper: install the Swarm Janitor Mac app and turn its helper on", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
+			if (!named) log({ action: "fseventsd-restart", result: "no helper and no sudo rule: install the Swarm Janitor Mac app and turn its helper on", beforeMb: before, limitMb: cfg.fseventsdRestartMb });
 			named = true;
 		};
+		const restarted = () =>
+			later(async () => {
+				const after = await readMb().catch(() => null);
+				mb = after;
+				log({ action: "fseventsd-restart", result: "restarted", beforeMb: before, afterMb: after, limitMb: cfg.fseventsdRestartMb });
+			}, 60_000);
+		// With no app, or its helper off: the old command, once. Where it fails, the fault is named once for the crossing.
+		const legacy = () => {
+			const ok = sys.run(LEGACY_RESTART, { timeoutMs: 30_000, onExit: (code) => (code === 0 ? restarted() : noHelper()) });
+			if (!ok) noHelper();
+		};
 		const argv = command();
-		if (!argv) return noHelper();
+		if (!argv) return legacy();
 		const ok = sys.run(argv, {
 			timeoutMs: 30_000,
 			onExit: (code) => {
-				if (code === HELPER_OFF) return noHelper();
+				if (code === HELPER_OFF) return legacy();
 				// A failure is logged once; the gap holds the next try.
 				if (code !== 0) return log({ action: "fseventsd-restart", result: `failed: ${code}`, beforeMb: before, limitMb: cfg.fseventsdRestartMb });
-				later(async () => {
-					const after = await readMb().catch(() => null);
-					mb = after;
-					log({ action: "fseventsd-restart", result: "restarted", beforeMb: before, afterMb: after, limitMb: cfg.fseventsdRestartMb });
-				}, 60_000);
+				restarted();
 			},
 		});
 		if (!ok) log({ action: "fseventsd-restart", result: "failed to start", beforeMb: before });
