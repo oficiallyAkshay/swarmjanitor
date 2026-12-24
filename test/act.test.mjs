@@ -409,7 +409,7 @@ test("act-cpu: an end and a pause line hold freedCpuPct, null when the process h
 	const records = [];
 	const rows = [{ pid: 91, startKey: "1", command: "/usr/bin/hot", cpu: 87.5, rssKb: 1024 }, { pid: 92, startKey: "2", command: "/usr/bin/cold", rssKb: 1024 }];
 	let gone = false;
-	const act = realAct({ report: { act: (r) => records.push(r) }, processes: async () => (gone ? [] : rows), kill: () => { gone = true; }, sleep: async () => {}, priority: async () => {} });
+	const act = realAct({ report: { act: (r) => records.push(r) }, processes: async () => (gone ? [] : rows), kill: () => { gone = true; }, alive: () => true, sleep: async () => {}, priority: async () => {} });
 	await act({ ...rows[0], rule: "leftovers", act: "end" });
 	gone = false;
 	await act({ ...rows[1], rule: "heat", act: "pause" });
