@@ -37,6 +37,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JUDGE_CHECKS, judge } from "./judge.mjs";
 import { askOnce, jobKeep } from "./launchd.mjs";
+import { realMb } from "./memreader.mjs";
 import { commandName } from "./names.mjs";
 import { under } from "./probes.mjs";
 import { pidMap } from "./proc.mjs";
@@ -374,7 +375,7 @@ export function unmatched(processes, pass, { self = process.pid, count = UNMATCH
 	const matched = new Set(Object.entries(pass ?? {}).flatMap(([name, r]) => (name === "no-rule-process" ? [] : (r.pids ?? []))));
 	return processes
 		.filter((p) => !matched.has(p.pid) && p.pid !== self && typeof p.command === "string")
-		.sort((a, b) => (b.rssKb ?? 0) - (a.rssKb ?? 0))
+		.sort((a, b) => realMb(b) - realMb(a))
 		.slice(0, count)
-		.map((p) => ({ pid: p.pid, name: commandName(p.command), mb: Math.round((p.rssKb ?? 0) / 1024) }));
+		.map((p) => ({ pid: p.pid, name: commandName(p.command), mb: Math.round(realMb(p)) }));
 }
