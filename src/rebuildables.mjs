@@ -8,7 +8,8 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { listDir } from "./walk.mjs";
 import { homedir, uptime } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -82,13 +83,7 @@ async function resolveRepo(baseRepo, { home, execImpl, gitMemo }) {
 function findCodeRepos(roots) {
 	const found = [];
 	const walk = (dir, depth) => {
-		let ents;
-		try {
-			ents = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const ent of ents) {
+		for (const ent of listDir(dir, { types: true })) {
 			if (!ent.isDirectory() || ent.name.startsWith(".") || ent.name === "node_modules") continue;
 			const p = join(dir, ent.name);
 			let dotGit = null;
