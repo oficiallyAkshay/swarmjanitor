@@ -124,7 +124,7 @@ async function mayRemove(item, judged, { size = null } = {}) {
  * more just before. One `removeMany` could not delete is deleted alone by `remove`. Gives one result for each, in
  * order: removeFolder's, or `{ error }` when its delete failed.
  */
-export async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null } = {}) {
+async function removeFolders(entries, { remove = platform.removeTree, removeMany = platform.removeTrees, size = null } = {}) {
 	const ready = [];
 	for (const { item, judged } of entries) ready.push(await mayRemove(item, judged, { size }));
 	const going = [];

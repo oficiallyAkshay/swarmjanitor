@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The swarmjanitor command. With no command it prints its version. `run` is the one background engine process
+// The swarmjanitor command. With no command it prints its version; `help` lists every command. `run` is the one background engine process
 // (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
 // once that process has exited; `metrics [on|off]` shows or sets the anonymous metrics (docs/telemetry.md); `resume`
 // lifts the stop a lost canary put on removals. `report --before [--from <date>] [--to <date>]` prints Virama and Trash
@@ -134,9 +134,26 @@ if (no) {
 	const { resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	resume(platform.settingsDir());
+} else if (command === "help") {
+	const lines = [
+		["run", "run the background engine (launchd starts it)"],
+		["session-end --pid <pid>", "tell the engine a session is ending"],
+		["metrics [on|off]", "show or set the anonymous metrics"],
+		["report --before | --since <date>", "print the numbers for a window, from the logs"],
+		["stats [--days <n>]", "print what each rule found in the last days"],
+		["explain <pid or folder>", "print the rule, owner and verdict for one thing"],
+		["preview", "list what a run would do, and do nothing"],
+		["services [restore]", "show or restore what the services guard switched off"],
+		["setup", "move the old tools' settings in and install the jobs"],
+		["retire", "remove the old tools, keeping their logs"],
+		["update [--auto]", "update the installed copy"],
+		["resume", "lift the stop a lost canary put on removals"],
+		["help", "print this list"],
+	];
+	process.stdout.write(`swarmjanitor ${version}\n\n${lines.map(([c, d]) => `  ${c.padEnd(34)} ${d}`).join("\n")}\n`);
 } else if (command === undefined) {
-	process.stdout.write(`swarmjanitor ${version}\n`);
+	process.stdout.write(`swarmjanitor ${version}\nRun "swarmjanitor help" to list the commands.\n`);
 } else {
-	process.stderr.write(`swarmjanitor: unknown command ${command}\n`);
+	process.stderr.write(`swarmjanitor: unknown command ${command}. Run "swarmjanitor help" to list the commands.\n`);
 	process.exitCode = 64;
 }

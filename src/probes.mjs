@@ -30,7 +30,7 @@ export function pathKeys(p) {
 }
 
 // How long a path's resolved form is reused, and the most paths held.
-export const REAL_REUSE_MS = 10_000;
+const REAL_REUSE_MS = 10_000;
 const REAL_MAX = 20_000;
 const reals = new Map();
 let realsSince = 0;
@@ -43,7 +43,7 @@ let realsTimer = null;
  * walk's CPU. A path that did not resolve is asked again each time, so a folder made since is seen at once. The
  * paths are let go when the time is up, so none is held between walks.
  */
-export function realOf(p, now = Date.now()) {
+function realOf(p, now = Date.now()) {
 	if (now - realsSince >= REAL_REUSE_MS || reals.size >= REAL_MAX) {
 		reals.clear();
 		realsSince = now;

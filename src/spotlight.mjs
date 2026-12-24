@@ -115,7 +115,7 @@ export const HELPER_OFF = 69; // EX_UNAVAILABLE
 const EVERY_ITEM = 'kMDItemContentTypeTree == "public.item"';
 
 /** True when Spotlight returns items from this folder, false when none (excluded), null when mdfind fails. No admin rights. */
-export function isIndexed(folder) {
+function isIndexed(folder) {
 	return new Promise((done) => {
 		execFile("/usr/bin/mdfind", ["-onlyin", folder, "-count", EVERY_ITEM], { encoding: "utf8", timeout: 60_000 }, (err, out) => {
 			const n = Number.parseInt(out, 10);
