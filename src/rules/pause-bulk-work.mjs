@@ -6,7 +6,7 @@
  * next newest is taken. The record that a pause happened, so a restart resumes it, belongs to the engine that acts.
  */
 
-import { anyHot, bulkRuns, inRun, isStopped, LOWER_ONLY, listsOf, patterns, runIn, sameProcess } from "../virama.mjs";
+import { anyHot, bulkRuns, listenersUnread, untouchable, inRun, isStopped, LOWER_ONLY, listsOf, patterns, runIn, sameProcess } from "../virama.mjs";
 import { matches } from "../proc.mjs";
 
 export default {
@@ -19,9 +19,11 @@ export default {
 	on: true,
 	marks: { bulk: "", neverTouch: "", lowerOnly: LOWER_ONLY, lowerOnlyUnder: "", pauseForeground: false },
 	async find(ctx, marks) {
-		if (!anyHot(ctx)) return [];
+		if (!anyHot(ctx) || listenersUnread(ctx)) return [];
 		const { runs } = await bulkRuns(ctx, marks);
-		const run = runs.filter((r) => r.pausable && !isStopped(r.procs[0])).sort((a, b) => b.started - a.started)[0];
+		// A run that holds the engine, its probe or a program that serves others is never paused.
+		const never = untouchable(ctx);
+		const run = runs.filter((r) => r.pausable && !isStopped(r.procs[0]) && !r.procs.some(never)).sort((a, b) => b.started - a.started)[0];
 		if (!run) return [];
 		const treePids = run.procs.map((p) => p.pid);
 		return run.procs.map((p) => ({ ...inRun(run, p), treePids }));
