@@ -1,10 +1,11 @@
 /**
  * src/report.mjs — what the engine tells a person, and when.
  *
- *   act line    each act, done or refused: `{ act: { act, subject, target, rule, why, done, freedBytes | freedMb } }`.
+ *   act line    each act, done or refused: `{ act: { act, subject, target, rule, why, maker, done, freedBytes | freedMb } }`;
+ *               `maker` is `{ app, company, type, source, agent, session }`, each `unknown` when nothing shows it (src/makers.mjs).
  *               A folder's space is its listed size just before it went; a process's memory is its resident size.
- *   day line    once a day: `{ day: { from, to, acts, unmatched } }`, the acts summed by rule (count and space or
- *               memory freed), and the largest holders no rule matched (folders by size, processes by memory), so new
+ *   day line    once a day: `{ day: { from, to, acts, unknownShare?, unmatched } }`, the acts summed by rule (count and space or
+ *               memory freed, and `unknownBytes`: the freed space whose app is unknown; `unknownShare` is that share of all of it), and the largest holders no rule matched (folders by size, processes by memory), so new
  *               rules get written.
  *   disk line   once a minute: `{ disk: { lowestBytes } }`, the lowest free disk read in that minute, so
  *               `swarmjanitor report --since` (src/after.mjs) finds the lowest over any window.
@@ -24,6 +25,7 @@
 
 import { closeSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { makerOf, UNKNOWN } from "./makers.mjs";
 import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -90,7 +92,7 @@ const count = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
 const savedActs = (by) => {
 	const acts = {};
 	if (by === null || typeof by !== "object" || Array.isArray(by)) return acts;
-	for (const [rule, sum] of Object.entries(by)) if (count(sum?.count)) acts[rule] = { count: sum.count, freedBytes: count(sum.freedBytes), freedMb: count(sum.freedMb) };
+	for (const [rule, sum] of Object.entries(by)) if (count(sum?.count)) acts[rule] = { count: sum.count, freedBytes: count(sum.freedBytes), freedMb: count(sum.freedMb), ...(Number.isFinite(sum.unknownBytes) ? { unknownBytes: count(sum.unknownBytes) } : {}) };
 	return acts;
 };
 
@@ -113,7 +115,7 @@ export async function sizesOf(paths, { childSizes = platform.childSizes, signal 
 const size = (bytes) => (bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`);
 
 /** One process as a holder: `{ pid, name, rssMb, rule, why }`. */
-export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round((p.rssKb ?? 0) / 1024), rule, why });
+export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round((p.rssKb ?? 0) / 1024), rule, why, maker: makerOf({ subject: "process", command: p.command, rule }) });
 
 /** The `count` biggest processes of one fast pass's holders, kept or matched by no rule, each as "<name> (<pid>) <MB> MB: <why>". */
 export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_MARKS.holders) {
@@ -199,7 +201,11 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		const to = now();
 		const unmatched = { folders: (await biggestFolders(last.slow.unmatched)).map(({ path, bytes }) => ({ path, bytes })), processes: biggestProcs(last.fast.unmatched).map(({ pid, name, rssMb }) => ({ pid, name, rssMb })) };
 		// A stop mid-measure still writes the line (sizes not read are 0): a day that never ends in a line is the fault.
-		log({ day: { from: new Date(dayFrom).toISOString(), to: new Date(to).toISOString(), acts, unmatched } });
+		const sums = Object.values(acts);
+		const freed = sums.reduce((n, a) => n + (a.freedBytes ?? 0), 0);
+		// The share of the day's cleared space whose app nothing showed; left out when no act carried a maker or nothing was freed.
+		const share = freed > 0 && sums.some((a) => a.unknownBytes !== undefined) ? sums.reduce((n, a) => n + (a.unknownBytes ?? 0), 0) / freed : null;
+		log({ day: { from: new Date(dayFrom).toISOString(), to: new Date(to).toISOString(), acts, ...(share === null ? {} : { unknownShare: Math.round(share * 1000) / 1000 }), unmatched } });
 		dayFrom = to;
 		acts = {};
 		stamp("day", dayFrom);
@@ -251,6 +257,8 @@ export function createReport({ log = () => {}, notify = platform.notify, onAlert
 		sum.count++;
 		sum.freedBytes += record.freedBytes ?? 0;
 		sum.freedMb += record.freedMb ?? 0;
+		// The space whose app nothing showed: the day line gives its share (a record with no maker is not counted).
+		if (record.maker) sum.unknownBytes = (sum.unknownBytes ?? 0) + (record.maker.app === UNKNOWN ? (record.freedBytes ?? 0) : 0);
 		unsaved = true;
 	};
 

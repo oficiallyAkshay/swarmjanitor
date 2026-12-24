@@ -85,6 +85,7 @@ import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
+import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -612,7 +613,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!item.rule) return;
 			asked[item.rule] = (asked[item.rule] ?? 0) + 1;
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
-			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
+			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep, maker: makerOf({ subject: "folder", path: item.path, rule: item.rule, agent: v.agent, session: v.session }) });
 		};
 		// Waste the walk's time ran out on before it was removed.
 		let waiting = 0;
