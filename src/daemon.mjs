@@ -122,7 +122,7 @@ const rulesPrint = (view) => [...(view?.rules?.values() ?? [])].filter((a) => a.
 const bootMinute = () => Math.round((Date.now() - uptime() * 1000) / 600_000);
 
 /** How long a walk uses the backstop roots last found before they are looked for again. */
-export const ROOTS_EVERY_MS = 60 * 60_000;
+const ROOTS_EVERY_MS = 60 * 60_000;
 
 /**
  * The backstop roots for a walk, without waiting for `find()`: finding the code folders walks the home folder and
@@ -253,7 +253,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
 }
 
 /** The commit of the checkout at `root` the engine runs, or null when it is no git checkout (a package install). */
-export function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
+function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 	try {
 		return execFileSync("git", ["--no-optional-locks", "-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
 	} catch {

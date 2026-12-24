@@ -15,8 +15,6 @@ import { platform } from "./platform/index.mjs";
 import { protectedBy } from "./protected.mjs";
 
 // busyForMs: how long a process must stay over busyPct, reading after reading, before it is bulk work.
-export const HEAT = { busyPct: 20, busyForMs: 60_000, pauseAfterMs: 120_000 };
-
 /**
  * The pids that listen on a TCP port or a local socket, from two lsof calls: a program that does so serves other
  * programs. An empty set when lsof cannot be read.
