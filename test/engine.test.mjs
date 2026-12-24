@@ -461,6 +461,25 @@ test("self-sampler: the engine's own resident memory, heap and CPU since the las
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
 });
 
+test("self-sampler-short-window: a reading under one second after the start gives no CPU share, a full window gives numbers", () => {
+	let us = 0;
+	let t = 0;
+	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 0 }), cpuUsage: () => ({ user: us, system: 0 }), now: () => t });
+	us = 130_000; // 130 ms of CPU in 10 ms of wall time: 1300 percent if it were counted
+	t = 10;
+	const first = read();
+	assert.equal(first.cpuPct, null);
+	assert.equal(first.avgPct, null);
+	assert.equal(first.hourPct, null);
+	assert.equal(first.rssMb, 80, "the memory stays");
+	us = 730_000;
+	t = 60_000;
+	const full = read();
+	assert.equal(full.cpuPct, 1.2);
+	assert.equal(full.avgPct, 1.22);
+	assert.ok(full.hourPct <= 100);
+});
+
 test("self-average: the self line gives the CPU average since the start and over the last hour", () => {
 	let us = 0;
 	let t = 0;
