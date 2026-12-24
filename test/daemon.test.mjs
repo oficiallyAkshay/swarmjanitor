@@ -875,7 +875,7 @@ export default {
 	const lines = [];
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const quiet = async () => ({ cwds: [], openPaths: [], procs: [] });
-	const running = runDaemon({ dir, rulesDir, look: quiet, log: (o) => (lines.push(o), o.act?.done && stamped.push([o.act, Date.now() - t0])), guards, actDeps: { kill } });
+	const running = runDaemon({ dir, rulesDir, marks: TEST_MARKS, look: quiet, log: (o) => (lines.push(o), o.act?.done && stamped.push([o.act, Date.now() - t0])), guards, actDeps: { kill } });
 	try {
 		await waitFor(() => lines.some((l) => l.memorySpell || l.stop));
 	} finally {
