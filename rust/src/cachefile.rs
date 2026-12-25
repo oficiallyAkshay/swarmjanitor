@@ -86,8 +86,18 @@ impl Cache {
     }
 }
 
+/// The verdicts of the cache file at `file` for the paths in `found` only: a verdict of any other path is dropped as
+/// its line is read, so a cache of 90,000 verdicts never sits in memory whole.
+pub fn read_verdicts_of(file: &Path, found: &HashSet<String>) -> Option<Verdicts> {
+    read_where(file, &|p| found.contains(p)).map(|c| c.verdicts)
+}
+
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_where(file, &|_| true)
+}
+
+fn read_where(file: &Path, want: &dyn Fn(&str) -> bool) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -111,8 +121,11 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
                 return None;
             };
             for (name, v) in names {
-                if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                let path = joined(&dir, &name);
+                if want(&path) {
+                    if let Some(hit) = hit_of(&v) {
+                        out.put(&path, hit);
+                    }
                 }
             }
         }

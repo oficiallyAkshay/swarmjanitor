@@ -196,7 +196,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // `cacheVerdicts` is what the walk held: only the verdicts of found repositories, and none of the fixture's seven.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"));
     assert!(walks[0].contains("\"candidates\":5"));
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
@@ -428,5 +429,25 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
     let pinned =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reading_for_the_found_repositories_holds_only_their_verdicts() {
+    use swarmjanitor::cachefile::read_verdicts_of;
+    let dir = std::env::temp_dir().join(format!("sj-rs-of-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 3_000);
+    let found: std::collections::HashSet<String> = (0..3_000)
+        .step_by(10)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let mut v = read_verdicts_of(&f, &found).unwrap();
+    assert_eq!(v.len(), 600);
+    assert!(matches!(v.get_mut("/w/r10/v10"), Some(Hit::Look(1))));
+    assert!(v.get_mut("/w/r11/v11").is_none());
+    // A missing file is none, as for the whole read.
+    assert!(read_verdicts_of(&dir.join("none.json"), &found).is_none());
     let _ = fs::remove_dir_all(&dir);
 }
