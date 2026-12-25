@@ -32,8 +32,29 @@ const FORBIDDEN: &[&str] = &[
     "exit_group",
 ];
 
+/// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
+/// `cache.json` through a temporary file and a rename, and to drop that temporary file when a rewrite fails; every
+/// other source file is scanned for all of them.
+const WRITING: &[&str] = &[
+    "fs::write",
+    "File::create",
+    "fs::rename",
+    "fs::remove",
+    "remove_file",
+];
+const CACHE_WRITER: &str = "cachefile.rs";
+
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
+}
+
+fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
+    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    FORBIDDEN
+        .iter()
+        .filter(|w| !(writer && WRITING.contains(w)))
+        .find(|w| text.contains(**w))
+        .copied()
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -56,6 +77,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     );
     // The trial programs under src/bin measure and are not the engine.
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    // The owner command reader starts the program a setting names, and ends it only when it hangs.
+    files.retain(|f| !f.ends_with("owners/command.rs"));
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
     assert!(files.len() >= 10, "the scan found too few files: {files:?}");
@@ -64,11 +87,30 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
         // A unit-test module is not shipped; it cleans its own temp folders.
         let shipped = text.split("#[cfg(test)]").next().unwrap();
         assert_eq!(
-            forbidden_in(shipped),
+            forbidden_in_file(&file, shipped),
             None,
             "{} holds a forbidden call",
             file.display()
         );
+    }
+}
+
+#[test]
+fn only_the_owner_command_reader_starts_a_program() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    let starters: Vec<_> = files
+        .iter()
+        .filter(|f| fs::read_to_string(f).unwrap().contains("Command::new"))
+        .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(starters, ["command.rs"]);
+    // It may end only its own child, and holds no removal or write.
+    let text = fs::read_to_string(src.join("owners/command.rs")).unwrap();
+    for w in ["remove_", "fs::write", "SIGKILL", "libc::", "unlink"] {
+        assert!(!text.contains(w), "{w}");
     }
 }
 
@@ -236,4 +278,26 @@ fn a_second_engine_exits_while_the_first_holds_the_lock() {
         .contains("already running"));
     first.wait().unwrap();
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
+    let planted = "fn f() { std::fs::write(\"/x\", b\"\"); }";
+    assert_eq!(
+        forbidden_in_file(Path::new("src/walk.rs"), planted),
+        Some("fs::write")
+    );
+    assert_eq!(
+        forbidden_in_file(Path::new("src/cachefile.rs"), planted),
+        None
+    );
+    let src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    // Every path it opens or renames to is the cache file or its temporary copy.
+    assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
+    assert!(!code.contains("status.json") && !code.contains("hot.json"));
+    // The only removal is of that temporary copy.
+    assert_eq!(code.matches("remove_file").count(), 1);
+    assert!(code.contains("fs::remove_file(&tmp)"));
 }
