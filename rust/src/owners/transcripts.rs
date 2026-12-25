@@ -647,6 +647,15 @@ impl Transcripts {
         self.dirty.clear();
     }
 
+    /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
+    /// of what the look holds and gives the folders opened by this look.
+    pub fn look(&mut self) -> u64 {
+        let before = self.folders_read;
+        self.list(now_ms());
+        self.end_look();
+        self.folders_read - before
+    }
+
     /// Lets go of what a look holds, so the next look walks again (and reads only the folders that changed).
     pub fn end_look(&mut self) {
         self.listed = false;
