@@ -272,6 +272,9 @@ fn count_files(n: &Node) -> u32 {
 
 /// Where one chunk lies in the mapped list, or the bytes of it when it changed after the list was mapped, and how
 /// many transcripts it holds.
+/// `(mtime in ms, size)` of each transcript of a chunk.
+type Stats = Box<[(f64, u64)]>;
+
 struct Chunk {
     at: u32,
     len: u32,
@@ -279,7 +282,7 @@ struct Chunk {
     own: Option<Box<[u8]>>,
     /// `(mtime in ms, size)` of each transcript of the chunk, kept between looks in event mode (never written to the
     /// list): `None` until a look measured one, NaN for a file not measured yet, minus infinity when it is gone.
-    stats: RefCell<Option<Box<[(f64, u64)]>>>,
+    stats: RefCell<Option<Stats>>,
 }
 
 fn chunk_name(data: &[u8]) -> &str {
@@ -317,10 +320,6 @@ impl Drop for Spill {
 }
 
 impl Kept {
-    fn total(&self) -> usize {
-        self.root_files.len() + self.chunks.iter().map(|c| c.files as usize).sum::<usize>()
-    }
-
     fn bytes(&self, i: usize) -> &[u8] {
         let c = &self.chunks[i];
         if let Some(own) = &c.own {
@@ -433,7 +432,7 @@ impl Kept {
     /// Forgets the measured times and sizes of the chunks of folder `p`, or of all when `p` is `None`.
     fn forget_stats(&mut self, p: Option<&str>) {
         for i in 0..self.chunks.len() {
-            if p.map_or(true, |p| self.project_of(i) == p) {
+            if p.is_none_or(|p| self.project_of(i) == p) {
                 *self.chunks[i].stats.borrow_mut() = None;
             }
         }
@@ -444,7 +443,14 @@ impl Kept {
 
     /// `(mtime in ms, size)` of the transcript with ordinal `i` (the chunk `ci` starting at ordinal `start`, or a
     /// root file when `ci` is past the chunks), measured with `stat` only when not kept; `None` when it is gone.
-    fn stat_of(&self, ci: usize, start: usize, i: usize, file: &str, measured: &mut u64) -> Option<(f64, u64)> {
+    fn stat_of(
+        &self,
+        ci: usize,
+        start: usize,
+        i: usize,
+        file: &str,
+        measured: &mut u64,
+    ) -> Option<(f64, u64)> {
         let mut chunk;
         let mut root;
         let slot: &mut [(f64, u64)] = match self.chunks.get(ci) {
