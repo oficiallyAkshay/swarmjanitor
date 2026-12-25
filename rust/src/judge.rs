@@ -95,24 +95,6 @@ pub fn lifts_at(item: &Item, look: &Look) -> Option<i64> {
     run(item, look).lifts_at
 }
 
-/// The verdict for one folder with the owner answered from the session records: `named` says whether a session record
-/// names the folder (`Transcripts::mentioned`). A named folder has a live owner and is kept; one no record names has
-/// no owner known. Git is not asked here, so an unsaved-work check keeps whatever it cannot read.
-pub fn judge_folder(path: &str, named: &mut dyn FnMut(&str) -> bool, look: &Look) -> Verdict {
-    let owner = if named(path) {
-        OwnerAnswer::Mine {
-            who: "a session record names it".to_string(),
-        }
-    } else {
-        OwnerAnswer::NotMine
-    };
-    let f = Folder {
-        path: path.to_string(),
-        ..Folder::default()
-    };
-    judge_with(&Item::Folder(f, owner, GitAnswer::Unknown), look)
-}
-
 fn run(item: &Item, look: &Look) -> Out {
     if !look.read {
         return keep("the look could not be read, so the judge leaves the item alone");
