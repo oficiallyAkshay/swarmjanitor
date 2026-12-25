@@ -213,10 +213,15 @@ export const READ_TIMEOUT_MS = 20_000;
 /** The default runner of the readers: the program's output as text, ended by the timeout (a rejection then). */
 export const runText = async (file, args, opts = {}) => (await execFileP(file, args, { encoding: "utf8", timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", ...opts })).stdout;
 
-/** pid -> { pid, session } of the session that started each process; null when it cannot be read in time. */
-export async function readOwners(procs, run = runText) {
+/**
+ * pid -> { pid, session } of the session that started each process; null when it cannot be read in time. With `pids`
+ * only those processes' environments are read (`ps -p`), else all of the caller's own.
+ */
+export async function readOwners(procs, pids = null, run = runText) {
 	try {
-		return parseOwners(await run(PS, ["-Eaxww", "-o", "pid=,lstart=,command="], { maxBuffer: 64 * 1024 * 1024 }), procs);
+		const which = pids ? (pids.length ? ["-Eww", "-p", pids.join(",")] : null) : ["-Eaxww"];
+		if (!which) return new Map();
+		return parseOwners(await run(PS, [...which, "-o", "pid=,lstart=,command="], { maxBuffer: 64 * 1024 * 1024 }), procs);
 	} catch {
 		return null;
 	}
