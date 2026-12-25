@@ -205,3 +205,20 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 - `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
 - `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
 - Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), `getattrlistbulk`, and a Mac measurement. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+
+## Kernel readers for the process list, session marks and launchd jobs (preview, OSS-5576)
+
+`readings::processes` reads every process of every owner from one `sysctl kern.proc.all` (648 bytes each, offsets in `readings.rs`, checked against this process's own pid, parent and owner). `readings::fill_usage` adds footprint and CPU time (`proc_pid_rusage`, `ri_phys_footprint`) for chosen pids only. `owners::chosen_pids` names the candidates first; `owners::session_marks` (`CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID` from `kern.procargs2`) and `owners::launchd_jobs` (`XPC_SERVICE_NAME`, which launchd sets for a job and for what the job starts) read the environment of those pids only. No program is started. A process of another user cannot be read: it has no mark and the job answer is `Unknown`, which the caller keeps. A pid whose start time changed between the list and the read is dropped, so a reused pid never gets another process's marks.
+
+Difference from the Node reader: Node asks `launchctl list` and walks the parents; this reader reads the label in the process's own environment, so a process below a job reads as a job without a walk. An application launched through launchd also carries a label and reads as a job, which keeps it (the safe answer).
+
+Measured on the dev Mac (Apple silicon, release build, 688 processes, `cargo test --release --locked --test owners_measure -- --ignored --nocapture`):
+
+| Reader | All 686 processes | 10 chosen |
+|---|---|---|
+| Process list | 1.1 ms | |
+| Footprint and CPU time | 4.0 ms | 0.06 ms |
+| Session marks | 43.5 ms | 0.8 ms |
+| Launchd jobs | 28.9 ms | 0.6 ms |
+
+Reading every process costs the "about 20 ms each" the ticket named, or more; reading ten chosen ones costs under 1 ms. Peak RSS of the test program: 2.9 MB. A Linux run builds and tests the parsers only; the readers answer nothing off macOS.
