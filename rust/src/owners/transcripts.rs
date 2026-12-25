@@ -110,6 +110,10 @@ pub struct Transcripts {
     listing: Option<Listing>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
+    /// Fed by file events: after one full look, only the folders the stream named are read again.
+    follow: bool,
+    synced: bool,
+    dirty: HashSet<String>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
 }
@@ -125,13 +129,42 @@ impl Transcripts {
             listing: None,
             short: HashMap::new(),
             mentions: HashMap::new(),
+            follow: false,
+            synced: false,
+            dirty: HashSet::new(),
             folders_read: 0,
         }
     }
 
-    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed). Fed by file
+    /// events, a listing that nothing named stays, and the next look stats no folder and walks none.
     pub fn end_look(&mut self) {
+        if self.follow && self.synced {
+            if let Some(l) = self.listing.as_mut() {
+                l.stats.clear();
+                return;
+            }
+        }
         self.listing = None;
+    }
+
+    /// Turns on the look fed by file events. The first look still checks every folder (events from before it are not
+    /// known); from then on only the folders named through `named` are read again.
+    pub fn follow_events(&mut self) {
+        self.follow = true;
+    }
+
+    /// The folders the event stream named (real paths); `lost` when it dropped events, so the next look checks all.
+    pub fn named(&mut self, dirs: &[String], lost: bool) {
+        if lost {
+            self.synced = false;
+        }
+        if lost || !dirs.is_empty() {
+            self.listing = None;
+        }
+        for d in dirs {
+            self.dirty.insert(d.trim_end_matches('/').to_string());
+        }
     }
 
     fn load_kept(&mut self) {
@@ -297,6 +330,12 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
+        if self.follow && self.synced && known.is_some() {
+            let key = dir.to_string_lossy();
+            if !self.dirty.contains(key.trim_end_matches('/')) {
+                return known;
+            }
+        }
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
             return None;
@@ -389,6 +428,8 @@ impl Transcripts {
         );
         self.keep(changed, now);
         self.listing = Some(l);
+        self.synced = self.follow;
+        self.dirty.clear();
     }
 
     fn listing(&mut self) -> &mut Listing {

@@ -392,3 +392,39 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_look_fed_by_file_events_stats_no_folder_it_was_not_told_about() {
+    let dir = temp("fed");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.follow_events();
+    // The first look checks every folder.
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    t.end_look();
+
+    // A folder changes and no event names it: the look does not stat it, so it does not see the new file.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(
+        hist.join("a/c/s9.jsonl"),
+        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/x/s/9/p\"}\n",
+    )
+    .unwrap();
+    let read = t.folders_read;
+    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    assert_eq!(t.folders_read, read, "a folder nobody named was read");
+    t.end_look();
+
+    // The stream names it: only that folder is read, and the file is found.
+    t.named(&[format!("{h}/a/c")], false);
+    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
+    assert_eq!(t.folders_read, read + 1, "only the named folder is read");
+    t.end_look();
+
+    // Lost events: the next look checks every folder again.
+    t.named(&[], true);
+    let _ = t.short_scratches_of("s1", &[]);
+    assert!(t.folders_read >= read + 1);
+}
