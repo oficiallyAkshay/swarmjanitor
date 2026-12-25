@@ -4,13 +4,13 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts_where, rewrite_keeping_by};
+use crate::cachefile::{read_holding, rewrite_keeping_by};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass_ask, Candidate};
+use crate::slow::{slow_pass_held, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -118,20 +118,34 @@ fn walk_once<W: Write>(
     let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
     found.sort_unstable();
     found.dedup();
-    let (mut verdicts, known) = job
+    let now = now_ms();
+    let holding = job
         .cache_file
         .as_deref()
-        .and_then(|f| read_verdicts_where(f, &mut |p| found.binary_search(&path_hash(p)).is_ok()))
+        .and_then(|f| {
+            read_holding(
+                f,
+                now,
+                &mut |p| found.binary_search(&path_hash(p)).is_ok(),
+                path_hash,
+            )
+        })
         .unwrap_or_default();
-    let now = now_ms();
+    let known = holding.total;
     let candidates = repos.found.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass_ask(candidates, &mut verdicts, now, &mut pacer);
-    // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
-    drop(verdicts);
+    let mut slow = slow_pass_held(
+        candidates,
+        &holding.hashes,
+        holding.seen,
+        path_hash,
+        &mut pacer,
+    );
+    // The holds are not needed again in this walk: freed before the rewrite reads the file a line at a time.
+    drop(holding);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;

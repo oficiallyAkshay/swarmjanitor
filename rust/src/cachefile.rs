@@ -4,7 +4,7 @@
 //! never sees half of it. A line is read at a time, so the file is never one string in memory. A missing, broken or
 //! other-format file is no cache (`None`), as in Node.
 
-use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
+use crate::cache::{reuse_own, HeldKeep, Hit, LookKeep, OwnKeep, Reuse, Verdicts};
 use crate::json::{parse, Json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -88,7 +88,7 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
-    read_cache_with(file, Some(None), None)
+    read_cache_with(file, Some(None), None, None)
 }
 
 /// The verdicts of the paths `keep` accepts, with the number of verdicts the file holds. The others are parsed and
@@ -98,32 +98,77 @@ pub fn read_verdicts_where(
     keep: &mut dyn FnMut(&str) -> bool,
 ) -> Option<(Verdicts, usize)> {
     let mut total = 0;
-    let cache = read_cache_with(file, Some(None), Some((keep, &mut total)))?;
+    let cache = read_cache_with(file, Some(None), Some((keep, &mut total)), None)?;
     Some((cache.verdicts, total))
+}
+
+/// The cached verdicts of the repositories `found` accepts that still hold at `now`, as a sorted list of `hash` of
+/// their paths, and nothing else: each verdict is judged as it is parsed and dropped, so a file of 30,000 verdicts
+/// costs 8 bytes for each, not the 540 a held `Hit` costs. The loop asks no look and reads no print, so a verdict holds
+/// exactly when `reuse_own` says so with no print; a look keep or a held keep never holds here, as in `slow_pass`.
+/// `seen` is the number of verdicts of accepted paths, `total` all verdicts of the file.
+pub fn read_holding(
+    file: &Path,
+    now: i64,
+    found: &mut dyn FnMut(&str) -> bool,
+    hash: fn(&str) -> u64,
+) -> Option<Holding> {
+    let (mut hashes, mut seen) = (Vec::new(), 0);
+    let mut total = 0;
+    let mut each = |path: &str, hit: Hit| {
+        seen += 1;
+        if let Hit::Own(mut own) = hit {
+            if reuse_own(path, &mut own, now, || None) == Reuse::Hold {
+                hashes.push(hash(path));
+            }
+        }
+    };
+    read_cache_with(file, Some(None), Some((found, &mut total)), Some(&mut each))?;
+    hashes.sort_unstable();
+    hashes.dedup();
+    Some(Holding {
+        hashes,
+        seen,
+        total,
+    })
+}
+
+/// What `read_holding` found.
+#[derive(Debug, Default)]
+pub struct Holding {
+    /// Sorted hashes of the paths whose cached verdict holds.
+    pub hashes: Vec<u64>,
+    pub seen: usize,
+    pub total: usize,
 }
 
 /// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
 /// the verdict lines (the bulk of a large file) are never read.
 pub fn read_head(file: &Path) -> Option<Cache> {
-    read_cache_with(file, None, None)
+    read_cache_with(file, None, None, None)
 }
 
 /// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
 /// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
 /// whole.
 pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
-    read_cache_with(file, Some(Some(dirs)), None)
+    read_cache_with(file, Some(Some(dirs)), None, None)
 }
 
 /// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
 /// A test of each path, with the count of verdicts seen.
 type Filter<'a> = (&'a mut dyn FnMut(&str) -> bool, &'a mut usize);
 
+/// A taker of each kept verdict.
+type Each<'a> = &'a mut dyn FnMut(&str, Hit);
+
 /// `filter`: a test of each path and the count of verdicts seen; a verdict it refuses is counted and not kept.
+/// `each`: takes each kept verdict as it is parsed, and none is put in the result.
 fn read_cache_with(
     file: &Path,
     want: Option<Option<&[String]>>,
     mut filter: Option<Filter>,
+    mut each: Option<Each>,
 ) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
@@ -178,7 +223,10 @@ fn read_cache_with(
                             continue;
                         }
                     }
-                    out.put(&path, hit);
+                    match each.as_mut() {
+                        Some(each) => each(&path, hit),
+                        None => out.put(&path, hit),
+                    }
                 }
             }
         }

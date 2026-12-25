@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
 use swarmjanitor::cachefile::{
-    read_cache, read_cache_for, read_head, read_verdicts, read_verdicts_where, rewrite_cache,
-    write_cache,
+    read_cache, read_cache_for, read_head, read_holding, read_verdicts, read_verdicts_where,
+    rewrite_cache, write_cache,
 };
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
-use swarmjanitor::slow::{slow_pass, slow_pass_ask, slow_pass_with, Candidate, Look};
+use swarmjanitor::slow::{
+    slow_pass, slow_pass_ask, slow_pass_held, slow_pass_with, Candidate, Look,
+};
 use swarmjanitor::walk::Pacer;
 
 const NOW: i64 = 1_000_000;
@@ -615,4 +617,57 @@ fn a_pass_that_only_asks_gives_the_same_counts_and_holds_no_verdicts_after() {
     assert_eq!((out.candidates, out.cached, out.checked), (12, 10, 2));
     assert_eq!(out.asked, vec!["/w/r10".to_string(), "/w/r11".to_string()]);
     assert!(make.is_empty());
+}
+
+fn test_hash(p: &str) -> u64 {
+    p.bytes().fold(1469598103934665603u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(1099511628211)
+    })
+}
+
+#[test]
+fn a_cache_read_for_holds_keeps_only_a_hash_for_each_hold_and_the_pass_counts_as_before() {
+    let dir = std::env::temp_dir().join(format!("sj-holding-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    let mut make = Verdicts::default();
+    for i in 0..10 {
+        // r0 to r7 hold; r8 is past its time and r9 is a passing keep, so both are asked.
+        let (until, question) = match i {
+            8 => (NOW - 1, 5),
+            9 => (NOW + 1, 2),
+            _ => (NOW + 1, 5),
+        };
+        make.put(
+            &format!("/w/r{i}"),
+            Hit::Own(OwnKeep {
+                keep: "clean".into(),
+                question,
+                print: "p".into(),
+                until,
+                ..Default::default()
+            }),
+        );
+    }
+    make.put("/w/gone", Hit::Look(1));
+    write_cache(
+        &file,
+        &swarmjanitor::cachefile::Cache {
+            head: vec![],
+            verdicts: make,
+        },
+    )
+    .unwrap();
+    let found: Vec<String> = (0..12).map(|i| format!("/w/r{i}")).collect();
+    let held = read_holding(&file, NOW, &mut |p| found.iter().any(|f| f == p), test_hash).unwrap();
+    assert_eq!((held.seen, held.total, held.hashes.len()), (10, 11, 8));
+    assert!(held.hashes.windows(2).all(|w| w[0] < w[1]));
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut pacer = quiet(&mut hot, &mut rest);
+    let cands = found.iter().map(|p| cand(p, None));
+    let out = slow_pass_held(cands, &held.hashes, held.seen, test_hash, &mut pacer);
+    assert_eq!((out.candidates, out.cached, out.checked), (12, 8, 4));
+    assert_eq!(out.differs, 2);
+    assert_eq!(out.asked, ["/w/r8", "/w/r9", "/w/r10", "/w/r11"]);
+    let _ = fs::remove_dir_all(&dir);
 }

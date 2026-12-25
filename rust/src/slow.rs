@@ -71,6 +71,31 @@ pub fn slow_pass_ask<'a>(
     pass(candidates, verdicts, now, pacer, None, false)
 }
 
+/// As `slow_pass_ask`, for verdicts already judged as they were read (`cachefile::read_holding`): a candidate whose
+/// `hash` is in the sorted `held` is cached, any other is asked. `seen` is the number of candidates the cache held a
+/// verdict for, so the ones asked that had one are `differs`. Nothing is held per verdict, only 8 bytes per hold.
+pub fn slow_pass_held<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    held: &[u64],
+    seen: usize,
+    hash: fn(&str) -> u64,
+    pacer: &mut Pacer,
+) -> SlowPass {
+    let mut out = SlowPass::default();
+    for c in candidates {
+        pacer.before_folder();
+        out.candidates += 1;
+        if held.binary_search(&hash(&c.path)).is_ok() {
+            out.cached += 1;
+        } else {
+            out.checked += 1;
+            out.asked.push(c.path);
+        }
+    }
+    out.differs = seen.saturating_sub(out.cached);
+    out
+}
+
 fn pass<'a>(
     candidates: impl IntoIterator<Item = Candidate<'a>>,
     verdicts: &mut Verdicts,
