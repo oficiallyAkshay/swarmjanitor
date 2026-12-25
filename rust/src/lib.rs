@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 pub mod consts;
+pub mod json;
 pub mod judge;
 pub mod lock;
 pub mod log;

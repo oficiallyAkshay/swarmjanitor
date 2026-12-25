@@ -1,0 +1,293 @@
+//! The owner readers answer what the Node engine answers for the shared cases (`test/cases/owners.json`), and a second
+//! look over an unchanged transcript history reads no transcript folder again.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use swarmjanitor::json::{parse, Json};
+use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
+use swarmjanitor::owners::command::{ask_command, command_answer};
+use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
+use swarmjanitor::owners::headless::HeadlessOwner;
+use swarmjanitor::owners::process::ProcessOwner;
+use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::owners::{Answer, Item, OwnerError};
+use swarmjanitor::types::Process;
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sj-owners-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn text(j: &Json, root: &str) -> String {
+    match j {
+        Json::Null => "null".into(),
+        Json::Bool(b) => b.to_string(),
+        Json::Num(n) => n.to_string(),
+        Json::Str(s) => format!("{:?}", s.replace("$ROOT", root)),
+        Json::Arr(a) => format!(
+            "[{}]",
+            a.iter()
+                .map(|v| text(v, root))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Json::Obj(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, v)| format!("{k:?}:{}", text(v, root)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+fn plant(root: &Path, c: &Json) {
+    let r = root.to_str().unwrap();
+    for d in c.get("dirs").map(|d| list(d)).unwrap_or_default() {
+        fs::create_dir_all(root.join(d.as_str().unwrap())).unwrap();
+    }
+    let Some(Json::Obj(files)) = c.get("files") else {
+        return;
+    };
+    for (rel, body) in files {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let out = match body {
+            Json::Str(s) => s.replace("$ROOT", r),
+            other => text(other, r),
+        };
+        fs::write(path, out).unwrap();
+    }
+}
+
+fn list(j: &Json) -> Vec<&Json> {
+    match j {
+        Json::Arr(a) => a.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn pairs(j: Option<&Json>) -> Vec<(String, String)> {
+    match j {
+        Some(Json::Obj(o)) => o
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn item(j: &Json, root: &str) -> Item {
+    Item {
+        path: j
+            .get("path")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .replace("$ROOT", root),
+        id: j.get("id").and_then(Json::as_str).map(str::to_string),
+        short_scratch: None,
+        pid: j.get("pid").and_then(Json::as_int).map(|n| n as i32),
+        session_pid: j.get("sessionPid").and_then(Json::as_int).map(|n| n as i32),
+    }
+}
+
+#[test]
+fn every_owner_case_gives_the_answer_node_gives() {
+    let cases = parse(
+        &fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test/cases/owners.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut readers: Vec<&str> = Vec::new();
+    for (n, c) in list(&cases).into_iter().enumerate() {
+        let reader = c.get("reader").and_then(Json::as_str).unwrap();
+        readers.push(reader);
+        let dir = temp(&format!("case{n}"));
+        let root = dir.to_str().unwrap();
+        plant(&dir, c);
+        let history = Rc::new(RefCell::new(Transcripts::new(
+            &format!("{root}/history"),
+            None,
+        )));
+        let id = c.get("id").and_then(Json::as_str).unwrap();
+        let mut ask: Box<dyn FnMut(&Item) -> Answer> = match reader {
+            "process" => {
+                let procs: Vec<Process> = list(c.get("procs").unwrap())
+                    .iter()
+                    .map(|p| Process {
+                        pid: p.get("pid").and_then(Json::as_int).unwrap() as i32,
+                        ppid: p.get("ppid").and_then(Json::as_int).unwrap() as i32,
+                        ..Process::default()
+                    })
+                    .collect();
+                let o = ProcessOwner::new(&procs);
+                Box::new(move |i| o.ask(i))
+            }
+            "board" => {
+                let tickets = pairs(c.get("tickets"));
+                let board = Board {
+                    worktrees: format!("{root}/worktrees"),
+                    work: (!tickets.is_empty()).then(|| format!("{root}/work")),
+                    runs: pairs(c.get("runs")),
+                    tickets,
+                };
+                let o = BoardOwner::new(&[board]);
+                Box::new(move |i| o.ask(i))
+            }
+            "desktop" => {
+                let mut cache = DesktopCache::default();
+                let mut o = DesktopOwner::new(
+                    &format!("{root}/sessions"),
+                    Some(&format!("{root}/registry.json")),
+                    &mut cache,
+                    history,
+                )
+                .unwrap();
+                Box::new(move |i| o.ask(i))
+            }
+            "headless" => {
+                let alive: Vec<i64> = list(c.get("alive").unwrap())
+                    .iter()
+                    .map(|v| v.as_int().unwrap())
+                    .collect();
+                let mut o = HeadlessOwner::new(
+                    &format!("{root}/sessions"),
+                    &mut HashMap::new(),
+                    &|pid| alive.contains(&(pid as i64)),
+                    history,
+                )
+                .unwrap();
+                Box::new(move |i| o.ask(i))
+            }
+            other => panic!("no reader {other}"),
+        };
+        for e in list(c.get("items").unwrap()) {
+            let it = item(e.get("item").unwrap(), root);
+            let got = ask(&it);
+            assert_eq!(
+                got.word(),
+                e.get("answer").and_then(Json::as_str).unwrap(),
+                "{id}: {it:?}"
+            );
+            if let Some(why) = e.get("why").and_then(Json::as_str) {
+                assert_eq!(got.why(), Some(why), "{id}: {it:?}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    readers.sort();
+    readers.dedup();
+    assert_eq!(readers, ["board", "desktop", "headless", "process"]);
+}
+
+#[test]
+fn a_ticket_is_read_from_its_folder_name_as_the_board_spells_it() {
+    assert_eq!(ticket_of_folder("oss4507-job").as_deref(), Some("OSS-4507"));
+    assert_eq!(ticket_of_folder("abc-1-job").as_deref(), Some("ABC-1"));
+    assert_eq!(ticket_of_folder("abc9").as_deref(), Some("ABC-9"));
+    assert_eq!(ticket_of_folder("notes"), None);
+    assert_eq!(ticket_of_folder("abc12x"), None);
+    assert_eq!(ticket_of_folder("a1"), None);
+}
+
+#[test]
+fn an_owner_command_answers_only_with_one_of_three_words() {
+    assert_eq!(command_answer("yes\n"), Ok(Answer::yes()));
+    assert_eq!(
+        command_answer(" no "),
+        Ok(Answer::no("an owner command says its session is not over"))
+    );
+    assert_eq!(command_answer("not mine"), Ok(Answer::NotMine));
+    assert_eq!(
+        command_answer("maybe"),
+        Err(OwnerError::new("an owner command gave no answer"))
+    );
+    assert_eq!(
+        ask_command(&|_, _| Err("failed".into()), "/x", None),
+        Err(OwnerError::new("failed"))
+    );
+    assert_eq!(
+        ask_command(
+            &|p, id| Ok(if p == "/x" && id == "s" { "yes" } else { "no" }.to_string()),
+            "/x",
+            Some("s")
+        ),
+        Ok(Answer::yes())
+    );
+}
+
+fn history(root: &Path) {
+    for (folder, name) in [("a/b", "s1"), ("a/c", "s2"), ("d", "s3"), ("e/f/g", "s4")] {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let line = format!("{{\"sessionId\":\"{name}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/{}/scratchpad\"}}\n", name.trim_start_matches('s'));
+        fs::write(dir.join(format!("{name}.jsonl")), line).unwrap();
+    }
+}
+
+#[test]
+fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
+    let dir = temp("second");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, Some(store));
+    let (own, all) = t.short_scratches_of("s2", &[]);
+    assert_eq!((own.as_deref(), all), (Some("2"), vec!["2".to_string()]));
+    let first = t.folders_read;
+    assert!(first >= 8, "the first look reads every folder: {first}");
+
+    // The same engine, a second look: its folders still hold their change print.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!(t.folders_read, first, "a second look read a folder again");
+
+    // A new engine loads the list kept on disk and reads no folder either.
+    let mut fresh = Transcripts::new(h, Some(store));
+    assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
+    assert_eq!(
+        fresh.folders_read, 0,
+        "a new engine read a folder the list holds"
+    );
+
+    // One folder changes: only it is read again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    fresh.end_look();
+    let _ = fresh.short_scratches_of("s9", &[]);
+    assert_eq!(fresh.folders_read, 1, "only the changed folder is read");
+}
+
+#[test]
+fn a_list_cut_short_or_for_another_folder_is_not_used() {
+    let dir = temp("cut");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let mut t = Transcripts::new(h, Some(store.to_str().unwrap()));
+    let _ = t.short_scratches_of("s1", &[]);
+    let kept = fs::read_to_string(&store).unwrap();
+    assert!(kept.ends_with("end\n"));
+    fs::write(&store, kept.trim_end_matches("end\n")).unwrap();
+    let mut cut = Transcripts::new(h, Some(store.to_str().unwrap()));
+    let _ = cut.short_scratches_of("s1", &[]);
+    assert!(cut.folders_read >= 8, "a list with no last line was used");
+    let mut other = Transcripts::new(&format!("{h}/a"), Some(store.to_str().unwrap()));
+    let _ = other.short_scratches_of("s1", &[]);
+    assert!(
+        other.folders_read >= 3,
+        "a list kept for another folder was used"
+    );
+}

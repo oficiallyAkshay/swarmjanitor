@@ -149,3 +149,12 @@ The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two tria
 Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
 
 Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
+
+### Owners (port of `src/owners/`, preview)
+
+`rust/src/owners/` holds the six readers (`process`, `board`, `command`, `desktop`, `headless`, `transcripts`) and `rust/src/json.rs`, a small JSON reader (no `serde`). Each reader answers `yes` (its session is over), `no` with why, or `not mine`, as the Node reader does. `test/cases/owners.json` holds the shared owner cases: the Node engine (`test/owners-cases.test.mjs`) and the Rust engine (`rust/tests/owners.rs`) both read it and must give the same answer and the same why.
+
+- The preview never starts a program, so an owner command is run by the caller, who hands in what it printed (`command_answer`).
+- The crate has no SQLite, so the caller hands a board's `runs` and `tickets` rows to `BoardOwner`. Reading the board's SQLite file is not ported yet.
+- The transcript history has about 20,000 folders. The list of folders is kept on disk (`Transcripts::new(history, Some(list file))`, one text line for each folder, a last line `end`; a list without it, or kept for another history folder, is not used). A folder whose time and inode have not changed is not opened again: `folders_read` counts the folders opened, and `rust/tests/owners.rs` shows a second look, and a new engine, opens none. This is the only file the crate writes besides its lock; it is its own cache.
+- Memory and CPU of these readers are **not measured** yet: no budget row exists for them, and the Linux build only proves the answers. Measure on the Mac before the engine wires them.
