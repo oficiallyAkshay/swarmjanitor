@@ -18,7 +18,7 @@
  * remove.
  */
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -934,6 +934,47 @@ const noNestedOrLinkOut = ({ path }) => nestedRepoOrLinkOut(path);
 export const UNMATCHED_COPY = "its files match no commit on the remote";
 
 /**
+ * The first commit on a remote branch whose tree is `tree`, or null: the history is read as git prints it, a chunk at a
+ * time, and the read ends at the match, so a repository of a million commits is never held as one text or one list of lines.
+ */
+export function commitOfTree(repoPath, tree, { cmd = "git", timeoutMs = 60_000 } = {}) {
+	const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+	for (const name of GIT_POINTERS) delete env[name];
+	return new Promise((done, fail) => {
+		const child = spawn(cmd, [...GIT_SAFE, "-C", repoPath, "log", "--remotes", "--format=%T %H"], { env, stdio: ["ignore", "pipe", "ignore"] });
+		const want = `${tree} `;
+		let rest = "";
+		let found = null;
+		let over = false;
+		const timer = setTimeout(() => {
+			over = true;
+			child.kill();
+		}, timeoutMs);
+		const take = (line) => {
+			if (found === null && line.startsWith(want)) found = line.slice(want.length).trim();
+		};
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (chunk) => {
+			const parts = (rest + chunk).split("\n");
+			rest = parts.pop();
+			for (const line of parts) take(line);
+			if (found !== null) child.kill();
+		});
+		child.on("error", (e) => {
+			clearTimeout(timer);
+			fail(e);
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			take(rest);
+			if (found !== null) return done(found);
+			// A history git could not print whole proves nothing about a missing match.
+			return code === 0 && !over ? done(null) : fail(new Error(over ? "git log timed out" : `git log exited ${code}`));
+		});
+	});
+}
+
+/**
  * The copy's files, all of them, are the tree of one commit the known
  * repository has from its remote, and that remote still exists and holds it.
  */
@@ -943,8 +984,7 @@ async function matchesPushedCommit(it) {
 	const algo = (await git(["-C", repo.realRepo, "rev-parse", "--show-object-format"], run).catch(() => "sha1")) || "sha1";
 	const tree = folderTreeId(path, algo);
 	if (!tree) return "an empty folder";
-	const lines = (await git(["-C", repo.realRepo, "log", "--remotes", "--format=%T %H"], run)).split("\n");
-	const commit = lines.find((l) => l.startsWith(`${tree} `))?.slice(tree.length + 1);
+	const commit = await commitOfTree(repo.realRepo, tree);
 	if (!commit) return UNMATCHED_COPY;
 	if ((await commitsMissingFromRemote(repo.realRepo, run, { revs: [commit], anyOnly: true })) !== 0) return "the commit it matches is on no remote that still exists, or git could not say";
 	it.found.commit = commit;
