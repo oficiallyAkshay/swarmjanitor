@@ -83,9 +83,8 @@ impl Packed {
 }
 
 impl Node {
-    fn new(ms: u64, ino: u64, subs: Vec<String>, kids: Vec<Option<Node>>, files: Box<str>) -> Node {
-        let below = (!subs.is_empty()).then(|| {
-            let subs = Packed::from(&subs);
+    fn new(ms: u64, ino: u64, subs: Packed, kids: Vec<Option<Node>>, files: Box<str>) -> Node {
+        let below = (subs.len() > 0).then(|| {
             let mut kids = kids;
             kids.shrink_to_fit();
             Box::new(Below { subs, kids })
@@ -388,7 +387,7 @@ impl Transcripts {
         Some(Node::new(
             ms,
             ino,
-            subs,
+            Packed::from(&subs),
             kids,
             files.join("\0").into_boxed_str(),
         ))
@@ -676,17 +675,22 @@ fn next_piece<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> Option<(String, u8)> 
     }
 }
 
-/// The names of one field, up to the tab or line end `last` that closes it.
-fn read_names<R: BufRead>(r: &mut R, buf: &mut Vec<u8>, last: u8) -> Option<Vec<String>> {
-    let mut names = Vec::new();
+/// The folder names of one field, up to the tab or line end `last` that closes it, packed as they are read: no
+/// string for each name is held, so a folder with many folders below it does not raise the peak.
+fn read_names<R: BufRead>(r: &mut R, buf: &mut Vec<u8>, last: u8) -> Option<Packed> {
+    let mut text = String::new();
+    let mut ends: Vec<u32> = Vec::new();
     loop {
         let (name, d) = next_piece(r, buf)?;
         if !name.is_empty() {
-            names.push(name);
+            text.push_str(&name);
+            ends.push(text.len() as u32);
         }
         if d == last {
-            names.shrink_to_fit();
-            return Some(names);
+            return Some(Packed {
+                text: text.into_boxed_str(),
+                ends: ends.into_boxed_slice(),
+            });
         }
         if d != 0x1f {
             return None;
@@ -785,8 +789,12 @@ fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
         let subs = read_names(&mut r, &mut buf, b'\t')?;
         let files = read_packed(&mut r, &mut buf, b'\n')?;
         // A folder at the lowest level listed has no folders below it in the tree.
-        let subs = if depth < DEPTH { subs } else { Vec::new() };
-        let kids = subs.iter().map(|_| None).collect();
+        let subs = if depth < DEPTH {
+            subs
+        } else {
+            Packed::default()
+        };
+        let kids = (0..subs.len()).map(|_| None).collect();
         while path.len() > depth && path.len() > 1 {
             close(&mut path)?;
         }
