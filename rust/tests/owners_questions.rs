@@ -185,7 +185,12 @@ fn the_folder_owner_is_one_no_over_any_yes_over_nothing() {
         OwnerAnswer::Mine { who: "b".into() }
     );
     assert_eq!(
-        owner_of_folder_with(&folder, None, None, &mut [("a", &mut none), ("b", &mut yes)]),
+        owner_of_folder_with(
+            &folder,
+            None,
+            None,
+            &mut [("a", &mut none), ("b", &mut yes)]
+        ),
         OwnerAnswer::Over { who: "b".into() }
     );
     assert_eq!(
