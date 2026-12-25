@@ -1,38 +1,26 @@
-//! Shared measuring helpers for the trial programs: CPU and memory read from the kernel.
+//! The Rust engine of Swarm Janitor, in preview.
+//!
+//! The Node engine in `src/` is the reference and the one that cleans (the `engine` setting picks it). This crate
+//! reads and logs only: it never ends a process, removes a folder, or writes the hot or cool verdict or the status
+//! file. `tests/no_harm.rs` fails the build if a code path appears that could. Read `docs/rust.md` before editing.
+//!
+//! Layout: `types` and `consts` are shared by every part; `readings`, `owners`, `judge` and `walk` are the four parts
+//! that are ported one by one (each has public functions and no body yet); `settings`, `lock`, `log` and `run` are the
+//! shell; `sys` holds every `unsafe` call, one small function each.
 
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct Timeval {
-    sec: i64,
-    usec: i32,
-}
+#![deny(unsafe_code)]
 
-#[repr(C)]
-#[derive(Default)]
-struct Rusage {
-    utime: Timeval,
-    stime: Timeval,
-    maxrss: i64,
-    rest: [i64; 13],
-}
+pub mod consts;
+pub mod judge;
+pub mod lock;
+pub mod log;
+pub mod owners;
+pub mod readings;
+pub mod run;
+pub mod settings;
+#[allow(unsafe_code)]
+pub mod sys;
+pub mod types;
+pub mod walk;
 
-extern "C" {
-    fn getrusage(who: i32, usage: *mut Rusage) -> i32;
-}
-
-/// CPU time used by this process so far, in milliseconds (user plus system).
-pub fn cpu_ms() -> f64 {
-    let mut u = Rusage::default();
-    // SAFETY: Rusage matches the macOS struct rusage layout; 0 is RUSAGE_SELF.
-    unsafe { getrusage(0, &mut u) };
-    let t = |v: Timeval| v.sec as f64 * 1000.0 + v.usec as f64 / 1000.0;
-    t(u.utime) + t(u.stime)
-}
-
-/// Peak resident memory of this process so far, in bytes (macOS reports bytes).
-pub fn peak_rss_bytes() -> i64 {
-    let mut u = Rusage::default();
-    // SAFETY: as above.
-    unsafe { getrusage(0, &mut u) };
-    u.maxrss
-}
+pub use sys::{cpu_ms, peak_rss_bytes};

@@ -1,4 +1,4 @@
-# CI: the Swift tests, then the Node tests on macOS, where the tool reads process, memory and Spotlight state.
+# CI: the Rust build and its checks, the Swift tests, then the Node tests on macOS, where the tool reads process, memory and Spotlight state.
 # The Swift step builds swarmjanitor-probe, which the Node engine tests start.
 # Read-only token, no secrets, no publish. Every action is pinned to the full commit of its release tag.
 name: ci
@@ -33,5 +33,22 @@ jobs:
       # The leak guard runs inside this required job, so it adds no job and no run. It scans only the new commits, by the general rules, with no private list. The macOS runner has no gitleaks, which the action looks for first.
       - run: brew install gitleaks
       - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
+      # The Rust engine (rust/): the same checks as AGENTS.md lists, then the idle memory bar of 2 MB read on this Mac.
+      - run: cargo build --release --locked
+        working-directory: rust
+      - run: cargo test --locked
+        working-directory: rust
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: rust
+      - run: cargo fmt --check
+        working-directory: rust
+      - name: Idle memory of the Rust binary is at most 2 MB
+        working-directory: rust
+        run: |
+          mkdir -p "$RUNNER_TEMP/sj-rs"
+          /usr/bin/time -l target/release/swarmjanitor-rs --dir "$RUNNER_TEMP/sj-rs" --turns 3 2> "$RUNNER_TEMP/time.txt"
+          peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
+          echo "Rust idle peak memory footprint on the macOS runner: $peak bytes (bar 2097152)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$peak" && test "$peak" -le 2097152
       - run: swift test --package-path mac
       - run: npm test
