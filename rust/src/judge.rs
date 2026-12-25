@@ -406,9 +406,7 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
 fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
     // What no rule touches: a process on the shipped protected list, or on the user's.
     let procs = look.procs.as_deref().unwrap_or(&[]);
-    if let Some(name) =
-        crate::shipped::shipped_hit(p.pid, p.ppid, &p.command, procs, &look.home)
-    {
+    if let Some(name) = crate::shipped::shipped_hit(p.pid, p.ppid, &p.command, procs, &look.home) {
         return keep(format!("on the protected list: {name}"));
     }
     if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {

@@ -484,6 +484,7 @@ fn the_loop_with_its_own_look_writes_the_keeps_it_judged_into_cache_json() {
         rest: &mut rest,
         events: None,
         look: Some(&mut take),
+        judge: None,
         transcripts: None,
     };
     let mut log = Log::new(Vec::new());

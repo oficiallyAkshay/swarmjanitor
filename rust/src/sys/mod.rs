@@ -329,17 +329,6 @@ pub enum PathsError {
     Refused,
 }
 
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn proc_pidinfo(
-        pid: i32,
-        flavor: i32,
-        arg: u64,
-        buffer: *mut std::ffi::c_void,
-        size: i32,
-    ) -> i32;
-}
-
 /// The working folder and open files of one process, read with `proc_pidinfo` (`PROC_PIDVNODEPATHINFO`,
 /// `PROC_PIDLISTFDS`, `PROC_PIDFDVNODEPATHINFO`): no program is started. Only the files of vnode type are named.
 #[cfg(target_os = "macos")]
@@ -400,7 +389,8 @@ pub fn proc_paths(pid: i32) -> Result<ProcPaths, PathsError> {
         return Err(fail());
     }
     let mut one = vec![0u8; 24 + VIP];
-    for rec in fds[..got as usize].chunks_exact(8) {
+    for at in (0..got as usize / 8).map(|i| i * 8) {
+        let rec = &fds[at..at + 8];
         let fd = i32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
         let ty = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
         if ty != FDTYPE_VNODE {

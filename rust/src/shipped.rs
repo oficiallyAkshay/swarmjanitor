@@ -59,7 +59,10 @@ fn is_claude(cmd: &str) -> bool {
         return false;
     };
     let named = |t: &str| t == "claude" || t.ends_with("/claude");
-    named(first) || tokens.next().is_some_and(|t| !t.starts_with('-') && named(t))
+    named(first)
+        || tokens
+            .next()
+            .is_some_and(|t| !t.starts_with('-') && named(t))
 }
 
 /// The name of the shipped entry that protects this command by itself, or `None`.
@@ -128,12 +131,18 @@ mod tests {
         let headless = format!("{app} --headless=new");
         assert_eq!(shipped_hit(5, 1, &headless, &[], HOME), None);
         assert_eq!(shipped_hit(5, 1, "/usr/bin/node a.js", &[], HOME), None);
-        assert_eq!(shipped_hit(5, 1, "/Applications/.app/Contents/x", &[], HOME), None);
+        assert_eq!(
+            shipped_hit(5, 1, "/Applications/.app/Contents/x", &[], HOME),
+            None
+        );
     }
 
     #[test]
     fn a_claude_program_or_its_first_argument_is_an_open_session() {
-        assert_eq!(shipped_hit(5, 1, "claude", &[], HOME), Some("open sessions"));
+        assert_eq!(
+            shipped_hit(5, 1, "claude", &[], HOME),
+            Some("open sessions")
+        );
         assert_eq!(
             shipped_hit(5, 1, "/u/pat/.local/bin/claude --resume", &[], HOME),
             Some("open sessions")
