@@ -12,7 +12,8 @@
  *     a given folder, so a session that used a path by its full name keeps it.
  */
 
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { listDirStrict } from "../walk.mjs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { under } from "../probes.mjs";
 
@@ -96,7 +97,7 @@ function readFolder(path, known, depth) {
 	if (known?.ms === st.mtimeMs && known.ino === st.ino) return known;
 	let ents;
 	try {
-		ents = readdirSync(path, { withFileTypes: true });
+		ents = listDirStrict(path);
 	} catch {
 		return null;
 	}

@@ -49,8 +49,8 @@ so merges in a row never cut every walk.
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
-  session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
-  minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
+  session ends (at most once in 30 minutes after the last session end's walk ended, or after a restart the last walk began: a session that ends sooner waits for those 30
+  minutes or for the 15-minute walk, whichever comes first); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
   back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. The 15-minute walk and a session end's walk rest 1 s after each 50 ms slice of work (`walkRestMs`); the rest is no part of the pass's time, so the pass keeps its 3.5 s of work while its CPU spreads over minutes. Open files are read only for
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
@@ -84,7 +84,7 @@ so merges in a row never cut every walk.
   in `transcripts.list` (written at most once an hour), so a new engine reads only the folders that changed, not all
   20,000 of them (3 seconds of its first walk). When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
-  10 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its
+  30 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its
   start, not at once, unless the disk is low: until then the cached verdicts stand. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
@@ -245,9 +245,8 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
 - **Paused and slowed work resumes when cool.** The list is kept in `~/.swarmjanitor/paused.json`, so a restart
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
-  removed folder grown back to half its size and at least 1 MB) is respawning, kept in
-  `~/.swarmjanitor/respawning.json`, and only named for a day. A cache a tool makes again small on its next run did
-  not come back: it goes again under pressure. A list an older engine wrote (bare names) is dropped.
+  removed folder that is there again), by any rule, is respawning, kept in
+  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or

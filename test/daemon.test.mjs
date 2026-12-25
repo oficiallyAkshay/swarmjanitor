@@ -413,7 +413,7 @@ test("real-acts: a default run ends and removes what the judge decides through t
 		rmSync(join(scene.dir, `alive-${pid}`), { force: true });
 	};
 	const acted = (l, act) => l.act?.act === act && l.act.done;
-	const lines = await runScene(scene, (l) => l.some((o) => acted(o, "end")) && l.some((o) => acted(o, "remove")), { actDeps: { kill } });
+	const lines = await runScene(scene, (l) => l.some((o) => acted(o, "end")) && l.some((o) => acted(o, "remove")), { actDeps: { kill, footprint: async () => "PID COMMAND MEM\n91700 run-over 10M\n" } });
 	const fast = lines.find((l) => l.loop === "fast" && l.rules);
 	assert.deepEqual(fast?.rules["gone-job-app"], { candidates: 2, goes: 1 }, JSON.stringify(lines));
 	// The finished job's app is ended by its id, and its memory is the freed amount; the live job's app is left.
