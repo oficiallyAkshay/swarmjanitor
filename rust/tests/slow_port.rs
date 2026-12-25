@@ -368,34 +368,6 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn the_walk_line_carries_the_look_the_loop_took() {
-    let root = tree_with_repos("look");
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut level = || None;
-    let job = WalkJob {
-        roots: vec![root.to_string_lossy().into_owned()],
-        every_turns: 100,
-        cache_file: None,
-        hot: &mut hot,
-        level: &mut level,
-        rest: &mut rest,
-        events: None,
-        judge: None,
-        transcripts: None,
-    };
-    let mut log = Log::new(Vec::new());
-    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
-    let text = String::from_utf8(log.into_inner()).unwrap();
-    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
-    assert!(walk.contains("\"lookRead\":true"), "{walk}");
-    // Only a Mac lists processes; elsewhere the look has no list and every part is unknown (-1), which keeps.
-    let listed = cfg!(target_os = "macos");
-    assert_eq!(!walk.contains("\"lookProcs\":-1"), listed, "{walk}");
-    assert_eq!(!walk.contains("\"lookCwds\":-1"), listed, "{walk}");
-    let _ = fs::remove_dir_all(&root);
-}
-
 fn gen_cache(file: &Path, repos: usize) {
     let mut s = String::from("{\"format\":4,\"seen\":{\"x\":1},\"note\":\"head stays\"}");
     for start in (0..repos).step_by(500) {
@@ -578,6 +550,43 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
         fs::copy(&file, &pinned).unwrap();
     }
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_rewrite_writes_the_keeps_the_walk_judged_and_replaces_an_old_one() {
+    use swarmjanitor::cache::{record_judged, Verdicts};
+    use swarmjanitor::cachefile::rewrite_keeping_with;
+    use swarmjanitor::types::Verdict;
+    let dir = std::env::temp_dir().join(format!("sj-rs-add-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    fs::write(&f, "{\"format\":4}\n{\"/w\":{\"old\":3,\"gone\":4}}").unwrap();
+    let mut added = Verdicts::default();
+    let keep = Verdict::keep("protected branch");
+    assert!(record_judged(
+        &mut added,
+        "/w/old",
+        &keep,
+        Some("p".into()),
+        5
+    ));
+    assert!(record_judged(
+        &mut added,
+        "/w/new",
+        &keep,
+        Some("q".into()),
+        5
+    ));
+    let found: std::collections::HashSet<String> =
+        ["/w/old", "/w/new"].iter().map(|s| s.to_string()).collect();
+    let r = rewrite_keeping_with(&f, |p| found.contains(p), &added).unwrap();
+    assert_eq!((r.kept, r.dropped), (2, 1));
+    let mut v = read_verdicts(&f).unwrap();
+    assert_eq!(v.len(), 2);
+    assert!(matches!(v.get_mut("/w/old"), Some(Hit::Own(_))));
+    assert!(matches!(v.get_mut("/w/new"), Some(Hit::Own(_))));
+    assert!(v.get_mut("/w/gone").is_none());
     let _ = fs::remove_dir_all(&dir);
 }
 
