@@ -526,3 +526,14 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 - Cause: both spend the repeat pass in system calls, a file existence check and a size read for each session, so the kept answer does not remove the cost. Rust is far smaller in memory (2 MB against 21 MB), but not in repeat CPU.
 - The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
 - Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
+
+### The walk against a copy of the real cache (2026-12-25)
+
+Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --dir <copy> --turns 3` with a copy of the Node engine's own `cache.json` (3,003 verdicts, 6 of the 16 verdicts under the roots below carry a look print) so the live file is never rewritten. Roots: five backstop roots from the cache's `roots` list (a clones folder, two swarm and worktree folders, two build worktree folders), 7,241 folders.
+
+`walk` line: `folders 7241, opened 7241, changed 7241, cacheVerdicts 3003, candidates 2, cached 0, checked 2, differs 2, judged 2, wouldRemove 0, keptByJudge 2, cpuMs 5082`.
+
+- Cached is 0 of 2. The Node cache holds 16 verdicts under these roots; the Rust finder found 2 repositories and neither was answered from the cache (`differs 2`).
+- So keying the finders did not yet make the real cache answer: the finder reaches 2 of the 16 repositories the Node engine knows, and for those 2 the print the Rust walk takes does not match the stored one (the walk's candidates carry no print in `run.rs`, `print: Box::new(|| None)`).
+- A first try over all 38 roots of the cache did not finish its first pass in 10 minutes (the walk waits and rests under load), so it gave no number.
+- Not measured: cached against the real cache over all roots; why 14 of 16 repositories are not found.
