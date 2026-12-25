@@ -100,7 +100,7 @@ import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mj
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
-import { statusRows, writeStatus } from "./status.mjs";
+import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
@@ -312,7 +312,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	}
 	// Made once the lock is held: the saved day and alert hours are read after the engine before this one has written them.
 	const claims = claimMeter({ freeBytes: () => platform.diskSpace().freeBytes });
-	report ??= createReport({ log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	const folders = loadStore(dir);
+	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and leaves it to restart itself while `walkSince` names a running walk.
 	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
@@ -621,7 +622,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const realFinders = async () =>
 			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
-		const status = statusRows();
+		const status = statusRows({ store: folders });
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
 		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
@@ -707,20 +708,29 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		};
 		const cleared = () => (handed ? { acted: since(relieved.acted, handed.acted), named: relieved.named.slice(handed.named), left: relieved.left.slice(handed.left) } : relieved);
 		if (lost) return { ...counts, paused: "canary lost", relief: cleared(), stages: staged() };
+		// A walk's verdicts are merged by path into the last status, so a partial walk refreshes what it saw and keeps the rest.
+		const writeSt = (full) => timed("status", () => {
+			writeStatus(dir, status.rows({ full }));
+			saveStore(dir, folders);
+		});
 		// A canary walk saw no real folder: the status file and the report keep the last real walk's.
 		if (alone) return { ...counts, ...(cut && { stopped: true }), stages: staged() };
-		// A memory spell's walk saw some of the folders: it moves no clock and writes no status.
-		if (memory) return { ...counts, ...(cut && { stopped: true }), relief: cleared(), stages: staged() };
+		// A memory spell's walk saw some of the folders: it moves no clock, and its status is merged into the last.
+		if (memory) {
+			await writeSt(false);
+			return { ...counts, ...(cut && { stopped: true }), relief: cleared(), stages: staged() };
+		}
 		cache.data.walkedAt = engine.state.lastSlowAt;
 		// A pass that ended before its last rule is followed at once by the clearing, which saves.
 		if (!walked.rest) await save();
-		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
-		if (cut) return { ...counts, stopped: true, relief: cleared(), stages: staged() };
-		// A pass that left candidates unasked saw only part of the folders: the clearing after it writes the status.
-		if (!walked.left && !walked.rest && !scope) {
-			report.sawSlow(held);
-			await timed("status", () => writeStatus(dir, status.rows()));
+		// A stop ends the walk at once: its status is merged too. What earlier rules removed stays removed.
+		if (cut) {
+			await writeSt(false);
+			return { ...counts, stopped: true, relief: cleared(), stages: staged() };
 		}
+		// A pass that left candidates unasked saw only part of the folders: it merges them, and the clearing writes the rest.
+		if (!walked.left && !walked.rest && !scope) report.sawSlow(held);
+		await writeSt(!walked.left && !walked.rest && !scope);
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
 		return { ...counts, goes: since(gone, handed?.goes), rules: sinceEach(byRule, handed?.rules), owners: seen.answers?.readers, relief: cleared(), stages: staged() };

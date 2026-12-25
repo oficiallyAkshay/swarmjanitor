@@ -3,7 +3,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { openCache } from "../src/cache.mjs";
 import { useRules } from "../src/judge.mjs";
 import { folderFinders } from "../src/rules.mjs";
 import { slowPass } from "../src/slow.mjs";
-import { STATUS_LIST_MAX, stateOf, statusFile, statusRows, writeStatus } from "../src/status.mjs";
+import { STATUS_LIST_MAX, loadStore, saveStore, sizeStore, stateOf, statusFile, statusRows, writeStatus } from "../src/status.mjs";
 
 const folderRule = (name, find) => ({ name, about: "a test folder", subject: "folder", owner: "session", rebuildable: false, act: "remove", marks: {}, idle: () => null, find });
 
@@ -94,4 +94,42 @@ test("status-bytes: a row sums the bytes the walk measured, and counts the folde
 	assert.deepEqual(row.bytes, { clearable: 150, backstop: 0, never: 0, kept: 0 });
 	assert.deepEqual(row.sized, { clearable: 2, backstop: 0, never: 0, kept: 0 });
 	assert.deepEqual(row.counts, { clearable: 3, backstop: 0, never: 0, kept: 1 });
+});
+
+test("status-store: a partial walk merges into the last status, keeps sizes and owners, and drops folders that are gone", () => {
+	const root = mkdtempSync(join(tmpdir(), "status-store-"));
+	const make = (n) => {
+		const p = join(root, n);
+		mkdirSync(p);
+		return p;
+	};
+	const [a, b, c] = ["a", "b", "c"].map(make);
+	const store = loadStore(root);
+	const first = statusRows({ store });
+	first.seen({ path: a, rule: "worktree", id: "s-a" }, { agent: "desktop", bytes: 500 });
+	first.seen({ path: b, rule: "built" }, { keep: "in use", question: 3 });
+	first.seen({ path: c, rule: "built" }, { keep: "its owner is alive", question: 2, agent: "desktop", session: "s-c" });
+	saveStore(root, store);
+	writeStatus(root, first.rows({ full: true }));
+
+	// A later walk reads the store back and sees only `a`, now with no size and no reader.
+	rmSync(c, { recursive: true });
+	const next = loadStore(root);
+	const part = statusRows({ store: next });
+	part.seen({ path: a, rule: "worktree", id: "s-a" }, { keep: "in use", question: 3 });
+	const rows = part.rows();
+	const row = (kind) => rows.find((r) => r.kind === kind);
+	// `a` keeps the size and agent an earlier walk measured; `b` is kept from the last status; `c` is gone.
+	assert.deepEqual([row("worktree").agent, row("worktree").session, row("worktree").bytes.kept, row("worktree").sized.kept], ["desktop", "s-a", 500, 1]);
+	assert.deepEqual(row("built").kept, [b]);
+	assert.equal(rows.flatMap((r) => r.kept).includes(c), false);
+	// Sizes the report measured fill the folders it names; an unknown path is ignored.
+	sizeStore(next, new Map([[b, 70], [join(root, "nope"), 9]]));
+	assert.equal(statusRows({ store: next }).rows().find((r) => r.kind === "built").bytes.kept, 70);
+	// A full walk drops every folder it did not see.
+	assert.equal(part.rows({ full: true }).some((r) => r.kind === "built"), false);
+	// With no reader, a worktree is its own session by its folder name.
+	const bare = statusRows();
+	bare.seen({ path: join(root, "wt-1"), rule: "worktree" }, {});
+	assert.equal(bare.rows()[0].session, "wt-1");
 });

@@ -22,8 +22,9 @@
  * "backstop", "never", "kept" }] }`
  */
 
-import { renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
 export const STATES = ["clearable", "backstop", "never", "kept"];
@@ -44,27 +45,93 @@ export function stateOf(verdict) {
 
 const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
 
-/** Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file. */
-export function statusRows() {
-	const byKey = new Map();
+/** The rules whose folder name is the worktree or session folder itself: with no session read, the name stands for it. */
+const NAMED_BY_FOLDER = new Set(["worktree", "scratch"]);
+
+/** The file that keeps one entry per folder across walks, beside `status.json`. */
+export const foldersFile = (dir) => join(dir, "status-folders.json");
+
+/**
+ * The last status per folder, kept across walks: `path -> { rule, agent, session, state, bytes, alive }`. A walk that saw
+ * only some folders (a memory spell, a stop, a hand-over) merges what it saw into this, so the status is never older
+ * than the last walk that reached each folder. Read from `status-folders.json`; an unreadable file is an empty store.
+ */
+export function loadStore(dir) {
+	const store = new Map();
+	try {
+		const file = JSON.parse(readFileSync(foldersFile(dir), "utf8"));
+		for (const [path, e] of Object.entries(file?.folders ?? {})) {
+			if (Array.isArray(e) && STATES.includes(e[3])) store.set(path, { rule: e[0], agent: e[1], session: e[2], state: e[3], bytes: Number.isFinite(e[4]) ? e[4] : null, alive: Boolean(e[5]) });
+		}
+	} catch {}
+	return store;
+}
+
+/** Writes the store whole, like the status. */
+export function saveStore(dir, store) {
+	const file = foldersFile(dir);
+	const tmp = `${file}.${process.pid}.tmp`;
+	const folders = {};
+	for (const [path, e] of store) folders[path] = [e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0];
+	writeFileSync(tmp, JSON.stringify({ folders }));
+	renameSync(tmp, file);
+}
+
+/** Records the sizes the engine measured elsewhere (the report's listing of the biggest folders) on the folders it knows. */
+export function sizeStore(store, sizes) {
+	for (const [path, bytes] of sizes) {
+		const e = store.get(path);
+		if (e && Number.isFinite(bytes) && bytes > 0) e.bytes = bytes;
+	}
+}
+
+const gone = (path) => {
+	try {
+		lstatSync(path);
+		return false;
+	} catch {
+		return true;
+	}
+};
+
+/**
+ * Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file.
+ * With a `store`, what the walk sees is merged into it by path, and `rows({ full })` drops the folders that are gone
+ * (every unseen one after a `full` walk) and groups the whole store.
+ */
+export function statusRows({ store = new Map() } = {}) {
+	const visited = new Set();
 	return {
 		seen(item, verdict) {
 			if (!item.rule) return; // the canary's planted folders are no one's
-			const agent = verdict.agent ?? null;
-			const session = verdict.session ?? item.id ?? null;
-			const key = JSON.stringify([agent, session, item.rule]);
-			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			const was = store.get(item.path);
+			// What names the owner: the owner reader and session of the verdict, else the folder's session id, else what an
+			// earlier walk knew, else the app a known path or rule shows, else the worktree's own folder name.
+			const maker = makerOf({ path: item.path, rule: item.rule, agent: verdict.agent, session: verdict.session ?? item.id }, { source: () => UNKNOWN });
+			const agent = verdict.agent ?? was?.agent ?? (maker.agent !== UNKNOWN ? maker.agent : null);
+			const session = verdict.session ?? item.id ?? was?.session ?? (NAMED_BY_FOLDER.has(item.rule) ? basename(item.path) : null);
 			const state = stateOf(verdict);
-			if (state === "kept" && verdict.question === 2) row.alive++;
-				// The size the walk already measured (a scratch walk lists it); none is guessed and none starts a walk.
-				if (Number.isFinite(verdict.bytes)) {
-					row.bytes[state] += verdict.bytes;
-					row.sized[state]++;
-				}
-			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
+			// The size the engine already measured (a scratch walk lists it); none is guessed and none starts a walk.
+			const bytes = Number.isFinite(verdict.bytes) ? verdict.bytes : (was?.bytes ?? null);
+			visited.add(item.path);
+			store.set(item.path, { rule: item.rule, agent, session, state, bytes, alive: state === "kept" && verdict.question === 2 });
 		},
-		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
+		rows({ full = false } = {}) {
+			for (const [path] of store) if (!visited.has(path) && (full || gone(path))) store.delete(path);
+			const byKey = new Map();
+			for (const [path, e] of store) {
+				const key = JSON.stringify([e.agent, e.session, e.rule]);
+				let row = byKey.get(key);
+				if (!row) byKey.set(key, (row = { agent: e.agent, session: e.session, kind: e.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+				if (e.alive) row.alive++;
+				if (e.bytes !== null) {
+					row.bytes[e.state] += e.bytes;
+					row.sized[e.state]++;
+				}
+				if (row.counts[e.state]++ < STATUS_LIST_MAX) row[e.state].push(path);
+			}
+			return [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
+		},
 	};
 }
 
