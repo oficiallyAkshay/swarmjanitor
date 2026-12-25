@@ -201,10 +201,10 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 
 ### The slow pass, the cache file and the loop (preview, OSS-5004, second part)
 
-- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
+- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. `write_verdicts` writes the same format (head line kept, one line for each 1,000 verdicts, paths in order, a temporary file and a rename); only the `cachecheck` trial program calls it, and the engine loop never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
 - `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
 - `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
-- Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+- Not done: the engine loop writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
 
 ### Mac measurement of the engine's walk, with `getattrlistbulk` (2026-12-25)
 
@@ -240,3 +240,17 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 r
 Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "Process list and owners" and far inside the 5 MB bar. The footprint of 100 passes is 0.1 MB above one pass, so the memory does not grow with the number of passes. The CPU is about 2 ms each pass, which is 0.2 percent of one core when a pass runs every second; that is about 70 times the one-hundredth bar of 0.003 percent. Nearly all of it is the 400 `proc_pid_rusage` calls (the list itself costs about 0.18 ms, as measured above), so a pass each second does not meet the CPU bar; a pass must run on a change or every few minutes, or read the footprint only for processes the judge asks about. The judge here has no rules, so its real cost is still an estimate (0.15 MB).
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
+
+## The cache file written by Rust, read by Node (2026-12-25)
+
+`cachefile::write_verdicts` writes format 4. A keep of the item's own is written with `at` 0 (Rust does not hold when a keep was made; Node reads only `until`). `rust/tests/slow_port.rs` pins the bytes against `rust/tests/fixtures/cache-written-by-rust.json`, and `test/rust-cache-write.test.mjs` has `readCache` of `src/cache.mjs` read that file: the 7 verdicts of the Node fixture come back equal. On a larger file, a Node `save()` of 90,000 verdicts (4.25 MB, all three shapes) was read and written again by `cachecheck`, and `readCache` read the Rust file: 90,000 of 90,000 verdicts present, 0 differing, and two runs wrote identical bytes.
+
+Measured on an Apple silicon Mac (macOS 26.4, arm64, release build), `/usr/bin/time -l` ("peak memory footprint") and `getrusage` CPU inside, `cachecheck <node cache> <out>` (read, then write):
+
+| Verdicts | Peak footprint | CPU, read | CPU, read and write |
+|---|---|---|---|
+| 7 | 1.07 MB (floor) | 4.4 to 5.9 ms | 5.1 to 6.5 ms |
+| 5,000 | 3.67 MB | 15.6 ms | 21.9 ms |
+| 90,000 | 28.6 to 28.7 MB | 124 to 167 ms | 214 to 282 ms |
+
+Reading: the footprint is the reader holding every verdict (about 0.3 KB each, a `String` path plus the keep text), not the writer, which holds one line of 1,000. A cache of 90,000 verdicts is far over the 5 MB bar, so the engine must not hold a whole cache of that size: keeping verdicts by parent folder as Node does, or reading and writing a chunk at a time, is the next change. The writer is not on the loop's path, so the idle bar is not affected.

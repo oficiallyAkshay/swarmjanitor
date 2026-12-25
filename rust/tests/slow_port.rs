@@ -215,3 +215,58 @@ fn the_loop_walk_rests_while_memory_is_hot() {
     assert_eq!(rests, 4);
     let _ = fs::remove_dir_all(&root);
 }
+
+fn written_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json")
+}
+
+/// The verdicts of the Node fixture, written by Rust, are the file `test/rust-cache-write.test.mjs` hands to
+/// `readCache`. Run with UPDATE=1 to rewrite it.
+#[test]
+fn rust_writes_a_cache_file_that_reads_back_and_matches_the_pinned_bytes() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-cw-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("cache.json");
+    let v = read_verdicts(&fixture()).unwrap();
+    swarmjanitor::cachefile::write_verdicts(&out, &v).unwrap();
+    let mut back = read_verdicts(&out).expect("Rust reads what Rust wrote");
+    assert_eq!(back.len(), 7);
+    assert!(matches!(back.get_mut("/w/failed"), Some(Hit::Held(h)) if h.hold == Some(900_000)));
+    assert!(matches!(back.get_mut("top"), Some(Hit::Look(2))));
+    assert!(matches!(back.get_mut("/w/café"), Some(Hit::Own(o)) if o.keep == "k\"q"));
+    let text = fs::read_to_string(&out).unwrap();
+    if std::env::var("UPDATE").is_ok() {
+        fs::write(written_fixture(), &text).unwrap();
+    }
+    assert_eq!(text, fs::read_to_string(written_fixture()).unwrap());
+    // A second write over it keeps the head line and gives the same bytes.
+    swarmjanitor::cachefile::write_verdicts(&out, &v).unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), text);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_write_keeps_the_head_line_node_left_and_splits_lines_at_a_thousand() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-cw2-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("cache.json");
+    fs::write(
+        &out,
+        "{\"format\":4,\"records\":{\"a\":1},\"walkedAt\":42}\n{}",
+    )
+    .unwrap();
+    let mut v = Verdicts::default();
+    for i in 0..2500 {
+        v.put(&format!("/w/d{}/x{i}", i % 3), Hit::Look(1));
+    }
+    swarmjanitor::cachefile::write_verdicts(&out, &v).unwrap();
+    let text = fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        "{\"format\":4,\"records\":{\"a\":1},\"walkedAt\":42}"
+    );
+    assert_eq!(lines.len(), 4);
+    assert_eq!(read_verdicts(&out).unwrap().len(), 2500);
+    let _ = fs::remove_dir_all(&dir);
+}
