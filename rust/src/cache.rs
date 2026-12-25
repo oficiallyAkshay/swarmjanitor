@@ -6,6 +6,7 @@
 //! next read (`until`). Until then nothing of the item is read; after it the keep holds on while the print matches.
 
 use crate::consts::{AGING_MS, FAILED_MAX_MS};
+use crate::types::Verdict;
 use std::collections::HashMap;
 
 /// A kept verdict of the item's own, as cached.
@@ -223,4 +224,37 @@ pub fn look_answer<'a>(
         return None;
     }
     Some(k)
+}
+
+/// Records the judge's answer for `path` found at `now`, as the slow loop does after it asks: a keep of the item's own
+/// is cached with its print and the time the print is next read. A removal is never cached (the item is asked again
+/// before anything acts), and neither is a keep that ends while the item stays the same, a keep that only says
+/// something could not be read, or an item whose print cannot be read. Gives whether a verdict was recorded.
+pub fn record_judged(
+    verdicts: &mut Verdicts,
+    path: &str,
+    verdict: &Verdict,
+    print: Option<String>,
+    now: i64,
+) -> bool {
+    let Verdict::Keep(why) = verdict else {
+        return false;
+    };
+    let Some(print) = print else {
+        return false;
+    };
+    if transient_keep(why) || while_keep(why, 0) {
+        return false;
+    }
+    verdicts.put(
+        path,
+        Hit::Own(OwnKeep {
+            keep: why.clone(),
+            question: 0,
+            print,
+            until: aging_until(path, now, AGING_MS),
+            extra: Vec::new(),
+        }),
+    );
+    true
 }
