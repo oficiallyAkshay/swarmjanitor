@@ -23,6 +23,7 @@ pub mod lock;
 pub mod log;
 pub mod lookprint;
 pub mod owners;
+pub mod ownlook;
 pub mod readings;
 pub mod report;
 pub mod run;

@@ -78,6 +78,19 @@ fn main() {
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
     let streaming = swarmjanitor::start_events(&roots);
+    let uid = swarmjanitor::current_uid();
+    let mut look = move || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        swarmjanitor::ownlook::take_look(swarmjanitor::ownlook::Reading {
+            now_ms: now,
+            boot_ms: 0,
+            user_id: uid,
+            low_space: false,
+            processes: swarmjanitor::readings::processes(),
+        })
+    };
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -86,6 +99,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        look: Some(&mut look),
     };
     run::run_jobs(
         &mut log,

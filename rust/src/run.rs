@@ -34,6 +34,9 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The loop's own look for one walk (`ownlook::take_look`); with it each asked repository is judged and counted.
+    /// `None` judges nothing.
+    pub look: Option<&'a mut dyn FnMut() -> crate::judge::Look>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -114,6 +117,10 @@ fn walk_once<W: Write>(
         }
         _ => None,
     };
+    let judged = job.look.as_mut().map(|take| {
+        let look = take();
+        crate::ownlook::judge_folders(slow.asked.iter(), &look)
+    });
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -128,6 +135,14 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
+        (
+            "judgedKeep",
+            Value::Int(judged.as_ref().map_or(0, |j| j.keep) as i64),
+        ),
+        (
+            "judgedRemove",
+            Value::Int(judged.as_ref().map_or(0, |j| j.remove) as i64),
+        ),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -364,6 +379,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            look: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));

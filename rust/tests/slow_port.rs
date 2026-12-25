@@ -178,6 +178,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -233,6 +234,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
+            look: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -347,6 +349,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -463,4 +466,41 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_judges_the_asked_repositories_under_its_own_look_and_only_logs_them() {
+    let root = tree_with_repos("own-look");
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let mut take = || {
+        swarmjanitor::ownlook::take_look(swarmjanitor::ownlook::Reading {
+            now_ms: 1_000_000_000_000,
+            boot_ms: 0,
+            user_id: 501,
+            low_space: false,
+            processes: vec![],
+        })
+    };
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 3,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        look: Some(&mut take),
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    // Five repositories were asked; the look reads no rules or owners, so each is kept and none is removed.
+    assert!(
+        walk.contains("\"judgedKeep\":5") && walk.contains("\"judgedRemove\":0"),
+        "{walk}"
+    );
+    assert!(root.join("g0/.git").exists());
+    let _ = fs::remove_dir_all(&root);
 }
