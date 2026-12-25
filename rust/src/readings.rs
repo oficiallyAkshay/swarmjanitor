@@ -385,6 +385,51 @@ pub fn command_lines_where(
         .collect()
 }
 
+/// Command lines kept between passes. A command line never changes for one process, and `(pid, started_ms)` names one
+/// process for good, so a repeat pass reads `KERN_PROCARGS2` only for a process it has not seen: the cost of a pass
+/// follows the new candidates and not the candidates there are.
+#[derive(Default)]
+pub struct CommandLines {
+    kept: std::collections::HashMap<(i32, i64), Vec<String>>,
+}
+
+impl CommandLines {
+    /// Like `command_lines_where`, answering from the kept lines and asking `read` for the rest. A process that left
+    /// the table is forgotten; one whose arguments could not be read is left out and asked again next pass.
+    pub fn lines_where(
+        &mut self,
+        table: &[Process],
+        rule: &dyn Fn(&Raw) -> bool,
+        read: &dyn Fn(i32) -> Option<Vec<String>>,
+    ) -> Vec<(i32, Vec<String>)> {
+        let started: std::collections::HashMap<i32, i64> =
+            table.iter().map(|p| (p.pid, p.started_ms)).collect();
+        self.kept
+            .retain(|(pid, at), _| started.get(pid) == Some(at));
+        let mut out = Vec::new();
+        for pid in args_wanted(table, rule) {
+            let key = (pid, started[&pid]);
+            if !self.kept.contains_key(&key) {
+                match read(pid) {
+                    Some(args) => {
+                        self.kept.insert(key, args);
+                    }
+                    None => continue,
+                }
+            }
+            out.push((pid, self.kept[&key].clone()));
+        }
+        out
+    }
+}
+
+/// The kernel's answer for one pid, parsed (`None` when it ended or is not this user's).
+pub fn read_command_line(pid: i32) -> Option<Vec<String>> {
+    crate::sys::proc_args(pid)
+        .as_deref()
+        .and_then(parse_procargs2)
+}
+
 #[cfg(test)]
 mod raw_tests {
     use super::*;
@@ -457,6 +502,33 @@ mod raw_tests {
         );
         // Nothing accepted, nothing read.
         assert!(args_wanted(&table, &|_: &Raw| false).is_empty());
+    }
+
+    #[test]
+    fn a_repeat_pass_reads_only_the_processes_it_has_not_seen() {
+        use std::cell::RefCell;
+        let table = vec![proc(1, 0, 0), proc(100, 1, 501), proc(101, 1, 501)];
+        let asked = RefCell::new(Vec::new());
+        let read = |pid: i32| {
+            asked.borrow_mut().push(pid);
+            Some(vec![format!("p{pid}")])
+        };
+        let mut kept = CommandLines::default();
+        let first = kept.lines_where(&table, &orphan_of(501), &read);
+        assert_eq!(first.len(), 2);
+        assert_eq!(asked.borrow().len(), 2);
+        // Same table: nothing is asked again, the answer is the same.
+        assert_eq!(kept.lines_where(&table, &orphan_of(501), &read), first);
+        assert_eq!(asked.borrow().len(), 2);
+        // Pid 100 ended and the number came back for a new process (another start time): it is read again.
+        let mut later = table.clone();
+        later[1].started_ms = 9;
+        kept.lines_where(&later, &orphan_of(501), &read);
+        assert_eq!(*asked.borrow(), vec![100, 101, 100]);
+        // A process that cannot be read is left out and asked again.
+        let none = |_: i32| None;
+        let mut fresh = CommandLines::default();
+        assert!(fresh.lines_where(&table, &orphan_of(501), &none).is_empty());
     }
 
     #[test]

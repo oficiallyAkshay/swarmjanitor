@@ -4,8 +4,8 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `cmdlines <all|orphan> <passes>` (full command lines through `KERN_PROCARGS2`, for every process or for the
-//! candidates and their ancestors only), `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
+//! candidates and their ancestors only, or for those not read in an earlier pass), `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -24,7 +24,9 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{command_lines_where, orphan_of, processes_where};
+use swarmjanitor::readings::{
+    command_lines_where, orphan_of, processes_where, read_command_line, CommandLines,
+};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -180,12 +182,17 @@ fn main() {
         }
         "cmdlines" => {
             let all = args.get(2).is_some_and(|a| a == "all");
+            let kept = args.get(2).is_some_and(|a| a == "kept");
             let uid = current_uid();
+            let mut keep = CommandLines::default();
             let mut n = 0;
             for _ in 0..arg(&args, 3) {
                 let table = processes_where(&|_| true);
                 n = if all {
                     command_lines_where(&table, &|_| true).len()
+                } else if kept {
+                    keep.lines_where(&table, &orphan_of(uid), &read_command_line)
+                        .len()
                 } else {
                     command_lines_where(&table, &orphan_of(uid)).len()
                 };

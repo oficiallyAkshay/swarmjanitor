@@ -500,7 +500,17 @@ Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result 
 
 Tests (`cargo test --locked --lib readings`): `only_candidates_and_their_ancestors_have_their_arguments_read`, `a_parent_loop_ends`, `procargs2_gives_the_arguments_and_not_the_environment`.
 
-Not measured: this build ran on a machine with no Rust toolchain and no Mac, so the code was not compiled, linted or run, and there is no CPU figure. The one-hundredth bar is therefore not shown met; the measurement on a Mac (`/usr/bin/time -l`, `getrusage`) is still to do.
+Measured on a Mac (arm64, Rust 1.101.0, `lookreads cmdlines <part> <passes>` under `/usr/bin/time -l`, the passes 1 and 101 subtracted so one repeat pass is the difference over 100; 509 processes, 396 of this user's with parent 1):
+
+| Part | One pass (CPU) | One repeat pass (CPU) | Peak footprint |
+|---|---|---|---|
+| `all` (every process), 100 passes | 24.4 ms | 24.4 ms | 2.9 MB |
+| `orphan` (candidates and ancestors) | 32.7 ms | 17.2 ms | 2.8 MB |
+| `kept` (not read in an earlier pass) | 32.3 ms | 0.78 ms | 3.0 MB |
+
+Reading: the candidate rule (`orphan_of`) is not selective on a Mac with a signed-in desktop, because the desktop's own programs all have parent 1 (396 of 509), so reading only the candidates saves little (1.4 times) here, and `sysctl` costs about 40 microseconds for each process. Cause of the cost: one system call for each process, not parsing. Fix: `readings::CommandLines` keeps each command line under `(pid, started_ms)`, which names one process for good, so a repeat pass asks the kernel only for a process it has not seen and forgets one that left. A repeat pass then costs 0.78 ms, 22 times less than `orphan` and about the cost of the process table read alone (0.6 ms). One hundredth of Node's steady CPU (0.3 percent, one pass every `PROCESS_LIST_EVERY_S` = 30 s) is 0.003 percent, 0.9 ms a pass: 0.78 ms is under it (0.0026 percent). The first pass after a start costs 32 ms once. Test: `a_repeat_pass_reads_only_the_processes_it_has_not_seen`.
+
+Not done: the loop does not call `CommandLines` yet (the look fills `protected_entries` from it in a later part), so the figure is the part's, not the running engine's. A churn of new processes (a build starting hundreds of short programs between passes) costs 40 microseconds for each new one.
 
 ### The repeat transcript look on a Mac, against the 0.15 ms bar
 
@@ -537,4 +547,4 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 
 ### How to measure the command-line read on a Mac (OSS-6050)
 
-`lookreads cmdlines <all|orphan> <passes>` reads the process table and then the full command lines through `KERN_PROCARGS2`, for every process (`all`) or for the candidates and their ancestors only (`orphan`). Run each under `/usr/bin/time -l target/release/lookreads cmdlines orphan 100` and again with `all`, then read the "peak memory footprint" line and the `cpu_ms` it prints; the `orphan` figure over 100 passes, divided by 100, is the cost of one pass to set against the one-hundredth bar. No Mac number exists yet: this part was written on Linux with no Rust toolchain, so it was not compiled there.
+`lookreads cmdlines <all|orphan|kept> <passes>` reads the process table and then the full command lines through `KERN_PROCARGS2`, for every process (`all`) or for the candidates and their ancestors only (`orphan`). Run each under `/usr/bin/time -l target/release/lookreads cmdlines orphan 100` and again with `all` and `kept`, then read the "peak memory footprint" line and the `cpu_ms` it prints; the `orphan` figure over 100 passes, divided by 100, is the cost of one pass to set against the one-hundredth bar.
