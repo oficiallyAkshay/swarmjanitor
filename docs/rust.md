@@ -375,6 +375,25 @@ Against the budgets:
 - **CPU bar, one hundredth of Node:** not met. The Node look costs one `lsof` over every process: 0.31 to 0.40 s of CPU (user plus system, two runs) and 8.0 to 8.2 MB, plus starting the program. The Rust look costs 28 to 35 ms, about a tenth of that (about 8 to 12 percent), not a hundredth (3 to 4 ms). The cost is the 4,700 `proc_pidfdinfo` calls, one for each open file. The list and the protected list cost 1.5 ms together.
 - **Memory against Node:** 3.3 MB against 8.1 MB for `lsof` alone.
 
-Not changed: no code of the loop reads the look yet; `main` and `run.rs` still run with no look, so the judge keeps. To meet the CPU bar, the loop must not take the whole look on each turn: read the open files only for the processes the judge asks about (as `processes_where` does for the list), or only when the process list changes. That is separate work.
+### The look read as far as a question needs it (OSS-5920, second part)
+
+The measure above showed the cost is the 4,700 `proc_pidfdinfo` calls. `rust/src/look.rs` (`LookSource`) now reads them only when a folder question needs them, and keeps each process's reading under its pid and start time (`sys/procfiles.rs` holds the two reads, moved out of the probe). A process question (the judge's `process`) needs only the process list and the protected list, so a turn that asks only that reads no file. A folder question reads the working folder and open files of the processes that are new, or whose reading is older than `FILES_TTL_MS` (60 s); a process that is gone is dropped. A file a process opens in that time is seen after 60 s at most, and a process another owner holds stays unreadable, so `unreadable_may_be_in` is true and the judge keeps those folders, as before.
+
+Wired: `run::ProcessJob` takes an optional `LookJob`. On a process turn with candidates it reads the whole list (about 1 ms), puts each candidate to the judge, and logs one `look` line (`asked`, `kept`, `processes`, `filesRead`, `cpuMs`). `swarmjanitor-rs --facts <facts.json>` gives the protected list; with none the list is unread and the judge keeps every process. The loop asks no folder question yet, so it reads no open file. `lookprobe` now measures both: each pass is a process question over every process, then a folder question.
+
+Measured on the same Mac (macOS 26.4, 760 processes, release build, 2026-12-25; peak from `/usr/bin/time -l`, CPU read inside by `getrusage`):
+
+| Run | Peak memory | CPU of the pass |
+|---|---|---|
+| First folder question, three runs (reads all 760 processes) | 3.67, 3.67, 3.69 MB | 38.9, 39.8, 41.3 ms in all (folder look 36.5 to 38.8; list 1.3 to 1.5; process question 0.9 to 1.2) |
+| 100 passes (pass 1 on: 0 to 1 process read) | 4.19 MB | pass 1: 3.0 ms; pass 2: 2.6 ms; pass 99: 1.9 ms (list 0.6 to 1.1, process question 0.7 to 0.9, folder look 0.7 to 1.1) |
+
+Against the bars:
+
+- **Memory bar, 5 MB:** met. 3.7 MB for one pass, 4.2 MB for 100 passes (the kept paths are held for 60 s; the probe's 100 passes keep them all).
+- **CPU bar, one hundredth of Node's look (0.31 to 0.40 s, so 3 to 4 ms):** met for a question that follows another within 60 s: 1.9 to 3.0 ms, of which the process list is about half. Not met for the first question, or the first after 60 s, which reads every process again: 38 to 41 ms. Where the loop asks a folder question on each of its turns (a one-second turn) the average is then 3 ms plus 40 ms every 60 s, about 3.7 ms; a loop that asks every 30 s pays 40 ms per question, about a tenth of Node, not a hundredth.
+- **Budget of the parts:** the look holds 4,700 paths as `String`s (about 1.7 MB over the floor), so the 0.9 MB list row and 0.15 MB judge row are still exceeded together; the total stays inside the 5 MB bar.
+
+Tests: `cargo test --locked --lib look` (4: a process question reads no file; a folder question reads only new or old processes; an unreadable part marks the look unreadable; the protected list), `run::tests::the_look_job_puts_the_candidates_to_the_judge_and_reads_no_file`, and `sys::procfiles::tests` (this process's own folder and a file it holds open, read by the real calls). Left open: the loop asks no folder question yet; when it does, the first question each 60 s costs 40 ms, and a change of process list that reads only the new processes needs the TTL to be the only refresh.
 
 Not run: Linux (the program is macOS only). Tests run: `cargo test --locked --bin lookprobe` (1 test).

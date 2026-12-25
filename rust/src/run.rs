@@ -40,6 +40,15 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// The look of the loop: with it, the candidates are put to the judge and one `look` line is logged.
+    pub look: Option<LookJob<'a>>,
+}
+
+/// The loop's look as a job of the process turn. `all` gives the whole process list, read only when the turn has
+/// candidates; the judge's process question needs nothing more (no file is read, see `look`).
+pub struct LookJob<'a> {
+    pub source: crate::look::LookSource,
+    pub all: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
 fn now_ms() -> i64 {
@@ -249,6 +258,20 @@ pub fn run_jobs<W: Write>(
                     ("candidates", Value::Int(list.len() as i64)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
+                if let (Some(l), false) = (p.look.as_mut(), list.is_empty()) {
+                    let cpu0 = crate::cpu_ms();
+                    let all = (l.all)();
+                    let judged = l.source.judge_processes(&list, &all);
+                    log.write(&[
+                        ("engine", Value::Str("rust")),
+                        ("event", Value::Str("look")),
+                        ("asked", Value::Int(judged.asked as i64)),
+                        ("kept", Value::Int(judged.kept as i64)),
+                        ("processes", Value::Int(all.len() as i64)),
+                        ("filesRead", Value::Int(l.source.files_read as i64)),
+                        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                    ]);
+                }
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -292,6 +315,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            look: None,
         };
         run_jobs(
             &mut log,
@@ -305,6 +329,35 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_look_job_puts_the_candidates_to_the_judge_and_reads_no_file() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let mut all = || vec![crate::types::Process::default(); 5];
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            look: Some(LookJob {
+                source: crate::look::LookSource::new(None, 501),
+                all: &mut all,
+            }),
+        };
+        run_jobs(
+            &mut log,
+            Some(2),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let looks: Vec<&str> = text.lines().filter(|l| l.contains("\"look\"")).collect();
+        assert_eq!(looks.len(), 2, "{text}");
+        assert!(looks[0].contains("\"asked\":2") && looks[0].contains("\"kept\":2"));
+        assert!(looks[0].contains("\"processes\":5") && looks[0].contains("\"filesRead\":0"));
     }
 
     #[test]
