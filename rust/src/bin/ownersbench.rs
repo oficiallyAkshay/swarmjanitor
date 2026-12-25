@@ -8,12 +8,15 @@
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
 //!   transcripts <passes> <history dir> <list file> <since ms ago>
+//!   all <passes> <history dir> <list file> <sessions dir> <registry file> <headless dir> <board file>
+//!       every reader above in one process, one pass after another, the peak footprint printed at the end
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use swarmjanitor::cpu_ms;
+use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -138,9 +141,68 @@ fn main() {
                 t.end_look();
             }
         }
+        "all" => {
+            let ago = 86_400_000.0;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            let t = Rc::new(RefCell::new(Transcripts::new(&arg(3), Some(&arg(4)))));
+            let mut cache = DesktopCache::default();
+            let mut seen: HashMap<String, Option<String>> = HashMap::new();
+            let roots = vec![(arg(3), 1usize)];
+            let path = format!("{}/zz-no-such-folder/x", arg(3));
+            let item = |i: usize| Item {
+                path: format!("/wt/none-{i}"),
+                id: Some(format!("none-{i}")),
+                pid: Some(100 + i as i32),
+                session_pid: Some(100 + i as i32 / 3),
+                ..Item::default()
+            };
+            for p in 0..passes {
+                let c0 = cpu_ms();
+                let procs = swarmjanitor::readings::processes();
+                let proc_owner = ProcessOwner::new(&procs);
+                let board = Board::from_file(&arg(8), "/wt", Some("/work")).ok();
+                let board_owner = board
+                    .as_ref()
+                    .map(|b| BoardOwner::new(std::slice::from_ref(b)));
+                let reg = (!arg(6).is_empty()).then(|| arg(6));
+                let desktop = DesktopOwner::new(&arg(5), reg.as_deref(), &mut cache, t.clone());
+                let headless = HeadlessOwner::new(&arg(7), &mut seen, &|_| false, t.clone());
+                let named = t
+                    .borrow_mut()
+                    .mentioned(&roots, &|_| false, &path, now - ago);
+                let mut yes_now = named as usize;
+                for i in 0..400 {
+                    let it = item(i);
+                    asked += 1;
+                    yes_now += (proc_owner.ask(&it).word() == "yes") as usize;
+                    if let Some(b) = &board_owner {
+                        yes_now += (b.ask(&it).word() == "yes") as usize;
+                    }
+                }
+                if let Ok(mut d) = desktop {
+                    for i in 0..400 {
+                        yes_now += (d.ask(&item(i)).word() == "yes") as usize;
+                    }
+                }
+                if let Ok(mut h) = headless {
+                    for i in 0..400 {
+                        yes_now += (h.ask(&item(i)).word() == "yes") as usize;
+                    }
+                }
+                yes += yes_now;
+                t.borrow_mut().end_look();
+                let spent = cpu_ms() - c0;
+                ask_ms += spent;
+                let fp = swarmjanitor::footprint_bytes()
+                    .map_or(0.0, |(_, max)| max as f64 / 1_048_576.0);
+                extra += &format!(" pass{p}_cpu_ms {spent:.1} peak_footprint_mb {fp:.2}");
+            }
+        }
         _ => {
             eprintln!(
-                "usage: ownersbench process|command|desktop|headless|transcripts <passes> ..."
+                "usage: ownersbench process|command|desktop|headless|transcripts|all <passes> ..."
             );
             std::process::exit(2);
         }
