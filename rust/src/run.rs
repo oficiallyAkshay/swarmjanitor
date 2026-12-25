@@ -31,10 +31,13 @@ pub struct WalkJob<'a> {
     pub owners: Option<OwnersJob<'a>>,
 }
 
+/// What the owner reader answers: the session marks by process id, or `None` when `ps` could not be read.
+type OwnerAnswer = Option<HashMap<i32, Marks>>;
+
 /// The owner read as a job of the loop. The caller gives both readers, so a test runs with no program started.
 pub struct OwnersJob<'a> {
     pub processes: &'a mut dyn FnMut() -> Vec<Process>,
-    pub read: &'a mut dyn FnMut(&[Process]) -> Option<HashMap<i32, Marks>>,
+    pub read: &'a mut dyn FnMut(&[Process]) -> OwnerAnswer,
 }
 
 /// One owner read: logs one `owners` line with the processes read, how many carry a session mark, and `ok` false
