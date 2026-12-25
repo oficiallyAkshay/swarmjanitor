@@ -1,4 +1,4 @@
-//! The four parts have public functions and no body yet; a part without a body always answers keep.
+//! The parts without a body know nothing; the judge with no look taken keeps every item (its rules: `judge_port.rs`).
 
 use swarmjanitor::judge::{judge, kind_of};
 use swarmjanitor::owners;
@@ -27,7 +27,7 @@ fn the_owner_part_without_a_body_knows_nothing() {
 }
 
 #[test]
-fn the_judge_without_a_body_keeps_every_item_whatever_the_other_parts_say() {
+fn the_judge_with_no_look_keeps_every_item_whatever_the_other_parts_say() {
     let owners = [
         OwnerAnswer::Unknown,
         OwnerAnswer::NotMine,
