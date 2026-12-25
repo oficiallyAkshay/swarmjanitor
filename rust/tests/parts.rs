@@ -1,8 +1,8 @@
-//! The four parts have public functions and no body yet; a part without a body always answers keep.
+//! The parts without a body yet (owners, judge, walk) answer unknown or keep.
 
 use swarmjanitor::judge::{judge, kind_of};
 use swarmjanitor::types::*;
-use swarmjanitor::{owners, readings, walk};
+use swarmjanitor::{owners, walk};
 
 fn process() -> Process {
     Process {
@@ -20,9 +20,7 @@ fn folder() -> Folder {
 }
 
 #[test]
-fn the_parts_without_a_body_know_nothing() {
-    assert!(readings::processes().is_empty());
-    assert_eq!(readings::pressure(), None);
+fn the_owner_and_walk_parts_without_a_body_know_nothing() {
     assert_eq!(owners::owner_of_process(&process()), OwnerAnswer::Unknown);
     assert_eq!(owners::owner_of_folder(&folder()), OwnerAnswer::Unknown);
     assert_eq!(owners::git_of_folder(&folder()), GitAnswer::Unknown);

@@ -50,3 +50,40 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
     // SAFETY: `flock` takes a file descriptor the caller owns and two flags; it reads no memory.
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
 }
+
+// ── readings: memory pressure, CPU ticks and processes, read from the kernel with no program started ──
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{cpu_ticks, pid_cpu_footprint, pid_path, pressure_level, proc_table};
+
+/// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
+#[cfg(not(target_os = "macos"))]
+pub fn pressure_level() -> Option<i32> {
+    None
+}
+
+/// `(idle, total)` CPU ticks of the whole machine, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn cpu_ticks() -> Option<(u64, u64)> {
+    None
+}
+
+/// The raw process table, one entry for each process of every owner.
+#[cfg(not(target_os = "macos"))]
+pub fn proc_table() -> Option<Vec<u8>> {
+    None
+}
+
+/// `(cpu_ms, footprint_kb)` of one process, or `None` (the process is another user's or gone).
+#[cfg(not(target_os = "macos"))]
+pub fn pid_cpu_footprint(_pid: i32) -> Option<(u64, u64)> {
+    None
+}
+
+/// The program path of one process, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_path(_pid: i32) -> Option<String> {
+    None
+}

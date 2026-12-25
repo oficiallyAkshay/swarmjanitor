@@ -146,6 +146,18 @@ happens.
 
 The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. It has no dependency, no thread and no runtime.
 
-Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
+Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
+
+### Port 1: readings, heat and spells (OSS-5001)
+
+`readings.rs` reads memory pressure (`sysctlbyname`), whole-machine CPU (`host_statistics`, the tick counters `os.cpus()` sums in Node) and every process of every owner (`sysctl KERN_PROC_ALL`, then `proc_pid_rusage` for CPU time and footprint and `proc_pidpath` for the program path) directly from the kernel, so the Swift probe is not needed and no program is started. The command is the program path, not its arguments. Each system call is one small function in `sys/mac.rs`; the offsets of `struct kinfo_proc` are declared by hand and a test reads this process's own row to check them.
+
+`heat.rs` ports the one-second step of the fast loop (`tick` in `src/engine.mjs`: hot after memory at warn or critical, or CPU over 80 percent for a minute; the reason of each fast pass; the verdict lines with the 60 second cool hold) and `cpuSpells` of `src/heat.mjs`. `spells.rs` ports the memory spell line of `src/spells.mjs` (the preview writes no `spell.json`, so a spell open at a stop is lost). `proc.rs` ports the tree helpers of `src/proc.mjs` and the shape helpers of `src/virama.mjs`. Not ported yet: `listenerPids` (it runs `lsof`), the process rules of the judge, the parts of `src/virama.mjs` that read owners and launchd, and the label of a name in the cpu spell line (the caller gives it).
+
+The run loop reads the three each second, logs the verdict changes and the spell lines on standard output, and runs a fast pass (the process list, read once) every 30 seconds, and every 5 seconds while memory is hot. It never writes the verdict or status file.
+
+Same-as-Node test: `test/cases/heat/readings.json` holds recorded readings and the lines the Node engine gives for them (`test/heat-cases.test.mjs` runs the real engine on them); `rust/tests/heat_cases.rs` feeds the Rust watch the same readings and compares fast passes, reported verdicts and log lines. No program started: `rust/tests/no_program.rs` runs a pass over 400 processes, and `rust/tests/no_harm.rs` scans the sources for every way to start one.
+
+Memory (Mac, release build, 2026-12-24, `/usr/bin/time -l`, one real pass over 623 processes): 1.9 MB peak footprint with `--turns 1` and `--turns 3`, against 1.0 MB with `--turns 0`. A path buffer that was copied at 4 KB for each process had made it 4.3 MB; the string is now copied at its own length. The CI bar of 2 MB stays.
 
 Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.

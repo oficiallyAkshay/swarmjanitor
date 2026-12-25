@@ -11,13 +11,16 @@
 #![deny(unsafe_code)]
 
 pub mod consts;
+pub mod heat;
 pub mod judge;
 pub mod lock;
 pub mod log;
 pub mod owners;
+pub mod proc;
 pub mod readings;
 pub mod run;
 pub mod settings;
+pub mod spells;
 #[allow(unsafe_code)]
 pub mod sys;
 pub mod types;

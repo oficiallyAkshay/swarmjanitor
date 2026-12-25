@@ -7,6 +7,7 @@ use std::time::Duration;
 use swarmjanitor::consts::WATCH_MS;
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
+use swarmjanitor::readings::Kernel;
 use swarmjanitor::{run, settings};
 
 fn main() {
@@ -41,7 +42,14 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
-    run::run(&mut log, turns, Duration::from_millis(WATCH_MS));
+    let home = home.unwrap_or_default();
+    run::run(
+        &mut log,
+        &mut Kernel::default(),
+        &home,
+        turns,
+        Duration::from_millis(WATCH_MS),
+    );
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {

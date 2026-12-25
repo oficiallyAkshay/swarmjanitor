@@ -1,0 +1,154 @@
+//! The macOS readers: each one small system call, with its `// SAFETY:` note, returning a safe type. No program is
+//! started: `sysctl`, `host_statistics` and libproc answer from the kernel.
+
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int, c_void};
+
+extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *const c_void,
+        newlen: usize,
+    ) -> c_int;
+    fn sysctl(
+        name: *mut c_int,
+        namelen: u32,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *mut c_void,
+        newlen: usize,
+    ) -> c_int;
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
+    fn proc_pidpath(pid: c_int, buffer: *mut c_void, size: u32) -> c_int;
+    fn mach_host_self() -> u32;
+    fn host_statistics(host: u32, flavor: c_int, info: *mut c_int, count: *mut u32) -> c_int;
+    fn mach_timebase_info(info: *mut Timebase) -> c_int;
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
+}
+
+const CTL_KERN: c_int = 1;
+const KERN_PROC: c_int = 14;
+const KERN_PROC_ALL: c_int = 0;
+const RUSAGE_INFO_V4: c_int = 4;
+const HOST_CPU_LOAD_INFO: c_int = 3;
+const HOST_CPU_LOAD_INFO_COUNT: u32 = 4;
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+/// The kernel's memory pressure level: 1 normal, 2 warn, 4 critical.
+pub fn pressure_level() -> Option<i32> {
+    let name = CString::new("kern.memorystatus_vm_pressure_level").ok()?;
+    let mut level: c_int = 0;
+    let mut len = std::mem::size_of::<c_int>();
+    // SAFETY: `name` is a NUL-terminated string; `level` and `len` are valid for `len` bytes; no new value is set.
+    let rc = unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            (&mut level as *mut c_int).cast(),
+            &mut len,
+            std::ptr::null(),
+            0,
+        )
+    };
+    (rc == 0 && len == std::mem::size_of::<c_int>()).then_some(level)
+}
+
+/// `(idle, total)` CPU ticks of the whole machine: the counters `os.cpus()` sums in Node.
+pub fn cpu_ticks() -> Option<(u64, u64)> {
+    let mut ticks = [0 as c_int; HOST_CPU_LOAD_INFO_COUNT as usize];
+    let mut count = HOST_CPU_LOAD_INFO_COUNT;
+    // SAFETY: `ticks` holds the four integers `HOST_CPU_LOAD_INFO` writes and `count` says so; the host port is the
+    // caller's own and needs no release.
+    let rc = unsafe {
+        host_statistics(
+            mach_host_self(),
+            HOST_CPU_LOAD_INFO,
+            ticks.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    // Order of the kernel: user, system, idle, nice. The counters wrap as unsigned 32-bit numbers.
+    let t: Vec<u64> = ticks.iter().map(|&x| u64::from(x as u32)).collect();
+    Some((t[2], t.iter().sum()))
+}
+
+/// The raw process table: `struct kinfo_proc` of every process of every owner, back to back.
+pub fn proc_table() -> Option<Vec<u8>> {
+    let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL];
+    for _ in 0..4 {
+        let mut len = 0usize;
+        // SAFETY: a size query: no buffer is given and `len` is valid for writing.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || len == 0 {
+            return None;
+        }
+        // Room for processes that start between the two calls.
+        let mut buf = vec![0u8; len + len / 4 + 4096];
+        let mut have = buf.len();
+        // SAFETY: `buf` is valid for `have` bytes and the call writes at most that many.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut have,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(have);
+            return Some(buf);
+        }
+    }
+    None
+}
+
+/// `(cpu_ms, footprint_kb)` of one process: CPU time so far (user plus system) and the physical footprint.
+pub fn pid_cpu_footprint(pid: i32) -> Option<(u64, u64)> {
+    // `struct rusage_info_v4` is 464 bytes; the fields read are at 16 (user time), 24 (system time) and 72 (footprint).
+    let mut buf = [0u64; 128];
+    // SAFETY: `buf` is 1,024 bytes, more than `rusage_info_v4` (464 bytes), and the call writes no more.
+    let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
+    if rc != 0 {
+        return None;
+    }
+    let mut base = Timebase::default();
+    // SAFETY: `base` is a valid `mach_timebase_info_data_t`.
+    unsafe { mach_timebase_info(&mut base) };
+    let (numer, denom) = (u64::from(base.numer.max(1)), u64::from(base.denom.max(1)));
+    let ticks = buf[2].saturating_add(buf[3]);
+    let cpu_ms = (u128::from(ticks) * u128::from(numer) / u128::from(denom) / 1_000_000) as u64;
+    Some((cpu_ms, buf[9] / 1024))
+}
+
+/// The program path of one process (not its arguments).
+pub fn pid_path(pid: i32) -> Option<String> {
+    // On the stack, and the string is copied out at its own length: a list of 700 paths holds the paths, not 700 buffers.
+    let mut buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+    // SAFETY: `buf` is valid for the size given.
+    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    std::str::from_utf8(&buf[..n as usize]).ok().map(str::to_owned)
+}
