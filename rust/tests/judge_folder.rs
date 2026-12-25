@@ -3,7 +3,7 @@
 //! `Remove` here: the tests show the owner answer, the unreadable-records answer and the loop's counts.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::log::Log;
 use swarmjanitor::lookconf::{read_conf, LookConf};
@@ -18,6 +18,16 @@ fn home(tag: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&h);
     fs::create_dir_all(&h).unwrap();
     h
+}
+
+/// One linked worktree of `repo` in its session folder: the item the walk asks about, as Node keys verdicts by the
+/// worktrees a repository has and never by the checkout.
+fn linked(repo: &Path, name: &str) {
+    let wt = repo.join(".claude/worktrees").join(name);
+    fs::create_dir_all(&wt).unwrap();
+    let meta = repo.join(".git/worktrees").join(name);
+    fs::create_dir_all(&meta).unwrap();
+    fs::write(meta.join("gitdir"), format!("{}/.git\n", wt.display())).unwrap();
 }
 
 fn record(paths: &SessionPaths, name: &str, cwd: &str, archived: bool) {
@@ -89,6 +99,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let root = home("loop-tree");
     for g in 0..3 {
         fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+        linked(&root.join(format!("g{g}")), "w1");
     }
     let state = home("loop-state");
     let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0, None);
@@ -134,6 +145,7 @@ impl Judge for Fake {
 fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let root = home("fake");
     fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root.join("g"), "w1");
     let mut fake = Fake(Vec::new());
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
