@@ -53,7 +53,9 @@ fn main() {
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
-        owners: home.as_deref().map(swarmjanitor::owners::set::OwnerPaths::for_home),
+        owners: home
+            .as_deref()
+            .map(swarmjanitor::owners::set::OwnerPaths::for_home),
     };
     let report = dir.join(REPORT_FILE);
     let mut level = swarmjanitor::pressure_level;
