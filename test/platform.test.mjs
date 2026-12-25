@@ -210,3 +210,17 @@ test("post-by-curl: one POST goes out by a curl run with the body on its stdin, 
 	postJson("https://example.invalid/", "{\"secret\":1}", { spawnImpl: (_bin, a) => ((args = a), child) });
 	assert.ok(args.at(-1) === "https://example.invalid/" && !args.join(" ").includes("secret"), args.join(" "));
 });
+
+test("remove-notempty: a folder that fills while rm runs (ENOTEMPTY) is removed again, and still fails if it never empties", async () => {
+	let calls = 0;
+	const fills = async () => {
+		calls++;
+		if (calls < 3) throw Object.assign(new Error("Directory not empty"), { code: "ENOTEMPTY" });
+	};
+	await removeTree("/x", { remove: fills });
+	assert.equal(calls, 3);
+	const never = async () => {
+		throw Object.assign(new Error("Directory not empty"), { code: "ENOTEMPTY" });
+	};
+	await assert.rejects(removeTree("/x", { remove: never }), (e) => e.code === "ENOTEMPTY");
+});
