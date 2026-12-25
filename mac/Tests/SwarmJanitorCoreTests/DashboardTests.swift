@@ -71,4 +71,23 @@ import Testing
         #expect(UnixSocket.parse(r)?.status == 409)
         #expect(UnixSocket.body(of: r) == nil)
     }
+
+    @Test func theWindowReadsMadeUpAnswersWithNoEngine() {
+        let reading = Dashboard.read { $0 == "/v1/state" ? Dashboard.madeUpState : nil }
+        guard case .state(let s) = reading else { Issue.record("not a state"); return }
+        #expect(s.verdict == "cool" && s.disk.low == false)
+        #expect(Dashboard.headline(reading) == "Your Mac is cool")
+        #expect(Dashboard.lines(reading) == ["31 percent of the disk is free", "Memory pressure: normal", "CPU at 12 percent"])
+    }
+
+    @Test func noAnswerAndAnOddAnswerAreNamed() {
+        #expect(Dashboard.read { _ in nil } == .engineOff)
+        #expect(Dashboard.read { _ in Data("{}".utf8) } == .unreadable)
+        #expect(Dashboard.lines(.engineOff).isEmpty)
+    }
+
+    @Test func onlyAnOkAnswerHasABody() {
+        #expect(UnixSocket.body(of: Data("HTTP/1.0 200 OK\r\n\r\n{\"a\":1}".utf8)) == Data("{\"a\":1}".utf8))
+        #expect(UnixSocket.body(of: Data("HTTP/1.0 400 Bad\r\n\r\n{}".utf8)) == nil)
+    }
 }
