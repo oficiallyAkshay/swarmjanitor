@@ -143,13 +143,13 @@ fn path_hash(p: &str) -> u64 {
     h.finish()
 }
 
-/// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
-/// verdicts. Logs one `walk` line.
 thread_local! {
     // The top-level names of each known repository, kept while its remote branch is unchanged.
     static TOP_MEMO: std::cell::RefCell<crate::find::TopMemo> = std::cell::RefCell::new(Default::default());
 }
 
+/// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
+/// verdicts. Logs one `walk` line.
 fn walk_once<W: Write>(
     log: &mut Log<W>,
     walker: &mut Walker,
