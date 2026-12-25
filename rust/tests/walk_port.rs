@@ -365,19 +365,26 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
 }
 
 #[test]
-fn a_sink_pass_hands_over_each_changed_folder_and_keeps_none() {
-    let root = temp("sink");
+fn a_pass_can_report_changes_without_holding_their_paths() {
+    let root = temp("callback");
     fs::create_dir_all(root.join("a/b")).unwrap();
     fs::create_dir_all(root.join("c")).unwrap();
     let (mut hot, mut rest) = (|| false, || {});
     let mut w = Walker::new();
-    let r = root.to_str().unwrap();
-    let mut seen: Vec<String> = Vec::new();
-    let p = w.pass_sink(r, &mut calm(&mut hot, &mut rest), &mut |f| {
-        seen.push(f.to_string())
-    });
-    assert_eq!((p.folders, p.opened, p.changed.len()), (4, 4, 0));
-    assert_eq!(seen.len(), 4);
-    assert_eq!(seen[0], r);
+    let mut seen = Vec::new();
+    let p = w.pass_with(
+        root.to_str().unwrap(),
+        &mut calm(&mut hot, &mut rest),
+        &mut |f| seen.push(f.to_string_lossy().into_owned()),
+    );
+    // Four folders are new, each reaches the callback, and the pass itself keeps no path for any of them.
+    assert_eq!((p.folders, p.changed_count, seen.len()), (4, 4, 4));
+    assert!(p.changed.is_empty());
+    let again = w.pass_with(
+        root.to_str().unwrap(),
+        &mut calm(&mut hot, &mut rest),
+        &mut |_| {},
+    );
+    assert_eq!((again.opened, again.changed_count), (0, 0));
     fs::remove_dir_all(&root).unwrap();
 }

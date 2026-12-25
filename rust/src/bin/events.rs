@@ -63,7 +63,7 @@ fn repeat(root: &Path, rounds: u64, settle_s: u64) {
     let mut hot = || false;
     let mut rest = || {};
     let mut walker = Walker::new();
-    walker.pass_sink(
+    walker.pass_with(
         root.to_str().unwrap(),
         &mut Pacer::new(&mut hot, &mut rest),
         &mut |_| {},
