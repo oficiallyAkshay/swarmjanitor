@@ -27,10 +27,10 @@ const FORBIDDEN: &[&str] = &[
     "exit_group",
 ];
 
-/// The words of `FORBIDDEN` that only writing a file needs. `src/cache.rs` alone may use them, to write the Node
+/// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
 /// `cache.json` through a temporary file and a rename; every other source file is scanned for all of them.
 const WRITING: &[&str] = &["fs::write", "File::create", "fs::rename"];
-const CACHE_WRITER: &str = "cache.rs";
+const CACHE_WRITER: &str = "cachefile.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
@@ -167,10 +167,10 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
         forbidden_in_file(Path::new("src/walk.rs"), planted),
         Some("fs::write")
     );
-    assert_eq!(forbidden_in_file(Path::new("src/cache.rs"), planted), None);
-    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cache.rs")).unwrap();
+    assert_eq!(forbidden_in_file(Path::new("src/cachefile.rs"), planted), None);
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
     let code = src.split("#[cfg(test)]").next().unwrap();
     // Every path it opens or renames to is the cache file or its temporary copy.
-    assert!(code.contains("dir.join(FILE_NAME)") && code.contains("{FILE_NAME}.tmp-"));
-    assert!(!code.contains("verdict\"") && !code.contains("status.json"));
+    assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
+    assert!(!code.contains("status.json") && !code.contains("hot.json"));
 }
