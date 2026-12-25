@@ -360,6 +360,27 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn a_refresh_the_stream_named_nothing_for_does_not_walk_the_kept_list() {
+    let dir = temp("refresh-skip");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(t.refresh() >= 8);
+    let walks = t.kept_walks;
+    let trusted = t.folders_trusted;
+    assert_eq!(t.refresh(), 0);
+    assert_eq!(t.kept_walks, walks, "an unnamed refresh walked the list");
+    assert!(t.folders_trusted > trusted);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    assert_eq!(t.refresh(), 1);
+    assert_eq!(t.kept_walks, walks + 1);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");

@@ -398,20 +398,30 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 
 /// What the file event stream has named since the last call; empty on a system with no stream.
 pub fn take_dirty() -> crate::events::Dirty {
-    stream::take()
+    stream::take(0)
+}
+
+/// What the stream over the transcript history has named since the last call; empty on a system with no stream.
+pub fn take_history_dirty() -> crate::events::Dirty {
+    stream::take(1)
+}
+
+/// Starts a second event stream over the transcript history folder, with its own queue. As `start_events`.
+pub fn start_history_events(dir: &str) -> bool {
+    stream::start(1, &[dir.to_string()], &[])
 }
 
 /// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
 pub fn start_events(roots: &[String]) -> bool {
-    stream::start(roots, &[])
+    stream::start(0, roots, &[])
 }
 
 /// As `start_events`, and the streams of `file_roots` (each also one of `roots`) name every transcript file written,
 /// made or removed (`Dirty::files`), so a reader of those files size-checks only the ones named.
 pub fn start_events_with_files(roots: &[String], file_roots: &[String]) -> bool {
-    stream::start(roots, file_roots)
+    stream::start(0, roots, file_roots)
 }
 
 #[cfg(target_os = "macos")]
@@ -420,23 +430,24 @@ mod stream {
     use crate::events::{Dirty, Queue};
     use std::sync::{Mutex, OnceLock};
 
-    static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
-    static STARTED: OnceLock<bool> = OnceLock::new();
+    /// Queue 0 is the walk roots', queue 1 the transcript history's.
+    static QUEUES: [Mutex<Option<Queue>>; 2] = [Mutex::new(None), Mutex::new(None)];
+    static STARTED: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
     /// The running streams, one for each root; they live for the whole process.
     static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
 
     const LATENCY_SECONDS: f64 = 1.0;
 
-    pub fn take() -> Dirty {
-        QUEUE
+    pub fn take(which: usize) -> Dirty {
+        QUEUES[which]
             .lock()
             .ok()
             .and_then(|mut q| q.as_mut().map(Queue::take))
             .unwrap_or_default()
     }
 
-    pub fn start(roots: &[String], file_roots: &[String]) -> bool {
-        *STARTED.get_or_init(|| {
+    pub fn start(which: usize, roots: &[String], file_roots: &[String]) -> bool {
+        *STARTED[which].get_or_init(|| {
             let streams: Vec<Stream> = roots
                 .iter()
                 .filter_map(|r| {
@@ -445,8 +456,8 @@ mod stream {
                         SINCE_NOW,
                         LATENCY_SECONDS,
                         file_roots.contains(r),
-                        Box::new(|events| {
-                            if let Ok(mut q) = QUEUE.lock() {
+                        Box::new(move |events| {
+                            if let Ok(mut q) = QUEUES[which].lock() {
                                 let q = q.get_or_insert_with(Queue::default);
                                 for e in events {
                                     q.push(e.path, e.flags);
@@ -467,10 +478,10 @@ mod stream {
 
 #[cfg(not(target_os = "macos"))]
 mod stream {
-    pub fn take() -> crate::events::Dirty {
+    pub fn take(_which: usize) -> crate::events::Dirty {
         crate::events::Dirty::default()
     }
-    pub fn start(_roots: &[String], _file_roots: &[String]) -> bool {
+    pub fn start(_which: usize, _roots: &[String], _file_roots: &[String]) -> bool {
         false
     }
 }
