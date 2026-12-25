@@ -29,6 +29,7 @@ pub mod owners;
 pub mod ownlook;
 pub mod readings;
 pub mod report;
+pub mod rules;
 pub mod run;
 pub mod settings;
 pub mod slow;
