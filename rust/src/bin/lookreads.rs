@@ -159,6 +159,41 @@ fn ask_board(board: &Board, runs: usize) -> usize {
         .count()
 }
 
+/// The transcript reader fed by the event stream, over the made-up tree under `root`: one look in all, then
+/// `passes - 1` more, each after `named` folders were named as changed (nothing in them did change). Every session
+/// is asked about with a working folder that has no history folder, so the reader uses its list of folders. Gives
+/// the sessions, the answers, the folders opened and the folders trusted.
+fn event_fed_looks(root: &str, passes: usize, named: usize) -> (usize, usize, u64, u64) {
+    // The stream names paths with every link resolved, so the history folder is given that way.
+    let root = std::fs::canonicalize(root).expect("root");
+    let root = root.to_str().expect("root text").to_string();
+    let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+    let list = format!("{root}/transcripts.list");
+    let mut t = Transcripts::new(&format!("{root}/history"), Some(&list));
+    t.attach_events();
+    let names: Vec<String> = (0..named.min(n))
+        .map(|i| {
+            format!(
+                "{root}/history/{}",
+                claude_scratch_name(&format!("/scratch/work/item-{i}"))
+            )
+        })
+        .collect();
+    let mut answered = 0;
+    for pass in 0..passes {
+        if pass > 0 {
+            t.note_dirty(&names);
+        }
+        t.end_look();
+        for i in 0..n {
+            let cwd = format!("/scratch/elsewhere/item-{i}");
+            let (own, all) = t.short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
+            answered += usize::from(own.is_some()) + all.len();
+        }
+    }
+    (n, answered, t.folders_read, t.folders_trusted)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let part = args.get(1).map_or("", String::as_str);
@@ -332,6 +367,21 @@ fn main() {
             }
             done(part, &format!("sessions {n} answered {answered}"));
         }
+        "transcriptsev" => {
+            let Some(root) = args.get(2) else {
+                eprintln!(
+                    "usage: lookreads transcriptsev <root> <passes> <named folders each pass>"
+                );
+                std::process::exit(2);
+            };
+            let (n, answered, read, trusted) = event_fed_looks(root, arg(&args, 3), arg(&args, 4));
+            done(
+                part,
+                &format!(
+                    "sessions {n} answered {answered} folders_read {read} folders_trusted {trusted}"
+                ),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -365,7 +415,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsev|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
@@ -384,6 +434,20 @@ mod tests {
         let back = read_cache(&file).unwrap();
         assert_eq!((back.keeps().len(), back.verdicts.len()), (30, 250));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn event_fed_looks_open_each_folder_once_and_trust_the_rest() {
+        let root = std::env::temp_dir().join(format!("lookreads-e-{}", std::process::id()));
+        let root = root.to_str().unwrap().to_string();
+        gen_sessions(&root, 6);
+        let (n, answered, read, trusted) = event_fed_looks(&root, 3, 2);
+        assert_eq!((n, answered), (6, 36));
+        // the history folder and its six folders are opened by the first look and by no later one
+        assert_eq!(read, 7);
+        // each later look trusts the history folder's other folders and the history folder itself is not named
+        assert!(trusted >= 8, "{trusted}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
