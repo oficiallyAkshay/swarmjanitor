@@ -30,7 +30,7 @@ import { isAlive } from "../../src/proc.mjs";
 import { boardOwner } from "../../src/owners/board.mjs";
 import { platform } from "../../src/platform/index.mjs";
 import { git } from "./git.mjs";
-import { board } from "./plant.mjs";
+import { board, workBoard } from "./plant.mjs";
 
 const DAY = 86_400_000;
 
@@ -104,7 +104,7 @@ export async function judgeFolderCase(c, registry) {
 	const now = Date.now() + (c.laterDays ?? 40) * DAY;
 	try {
 		plant(root, c.tree, now);
-		const boards = (c.boards ?? []).map((b) => board(root, b.runs));
+		const boards = (c.boards ?? []).map((b) => (b.tickets ? workBoard(root, b.tickets) : board(root, b.runs)));
 		const { rule, marks } = registry.current().rules.get(c.rule);
 		const sessionsDir = join(root, "sessions");
 		let registryPath;
