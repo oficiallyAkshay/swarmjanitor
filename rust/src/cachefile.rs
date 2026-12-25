@@ -162,6 +162,80 @@ fn split(path: &str) -> (&str, &str) {
     }
 }
 
+/// Rewrites the cache file `from` into `to` a line at a time, keeping only the verdicts whose path `keep` accepts.
+/// The first line is kept as it was, and each verdict is carried over as it was read, so a field this port does not
+/// know stays. At most one input line and one output chunk are in memory, whatever the file holds. `to` is made
+/// through a temporary file and a rename, and may be `from`. Gives the number of verdicts kept, or `None` for a
+/// file that is no format 4 cache (nothing is written then).
+pub fn rewrite_cache(
+    from: &Path,
+    to: &Path,
+    keep: &mut dyn FnMut(&str) -> bool,
+) -> std::io::Result<Option<usize>> {
+    let Ok(file) = File::open(from) else {
+        return Ok(None);
+    };
+    let mut lines = BufReader::new(file).lines();
+    let Some(first) = lines.next().transpose()? else {
+        return Ok(None);
+    };
+    let is_format = matches!(parse(&first), Some(Json::Obj(h))
+        if h.first().is_some_and(|(k, v)| k == "format" && v.as_f64() == Some(FORMAT)));
+    if !is_format {
+        return Ok(None);
+    }
+    let tmp = to.with_file_name(format!("cache.json.tmp-{}", std::process::id()));
+    let done = (|| {
+        let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+        out.write_all(first.as_bytes())?;
+        let (mut kept, mut n) = (0, 0);
+        let mut part: Vec<(String, Json)> = Vec::new();
+        for line in lines {
+            let Some(Json::Obj(dirs)) = parse(&line?) else {
+                return Err(std::io::Error::other(
+                    "a line of the cache is not an object",
+                ));
+            };
+            for (dir, names) in dirs {
+                let Json::Obj(names) = names else {
+                    return Err(std::io::Error::other(
+                        "a folder of the cache is not an object",
+                    ));
+                };
+                let mut mine: Vec<(String, Json)> = Vec::new();
+                for (name, v) in names {
+                    if keep(&joined(&dir, &name)) {
+                        mine.push((name, v));
+                        kept += 1;
+                        n += 1;
+                        if n == CHUNK {
+                            part.push((dir.clone(), Json::Obj(std::mem::take(&mut mine))));
+                            let text = Json::Obj(std::mem::take(&mut part)).render();
+                            write!(out, "\n{text}")?;
+                            n = 0;
+                        }
+                    }
+                }
+                if !mine.is_empty() {
+                    part.push((dir, Json::Obj(mine)));
+                }
+            }
+        }
+        if !part.is_empty() {
+            write!(out, "\n{}", Json::Obj(part).render())?;
+        }
+        out.flush()?;
+        Ok(kept)
+    })();
+    match done {
+        Ok(kept) => fs::rename(&tmp, to).map(|_| Some(kept)),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// Writes the cache the way Node does: the first line (`format` first, then `head`), then one line for each
 /// `CHUNK` verdicts, into a temporary file beside `file` and then a rename. A failed write leaves the old file.
 pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
