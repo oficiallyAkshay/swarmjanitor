@@ -4,7 +4,7 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::{run, settings};
@@ -43,13 +43,14 @@ fn main() {
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
     let wait = Duration::from_millis(WATCH_MS);
+    let report = dir.join(REPORT_FILE);
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
         dir: dir.clone(),
         level: &mut level,
     };
     if roots.is_empty() {
-        run::run_spells(&mut log, turns, wait, None, Some(spell));
+        run::run_reported(&mut log, turns, wait, None, Some(spell), Some(&report));
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -62,7 +63,7 @@ fn main() {
         hot: &mut hot,
         rest: &mut rest,
     };
-    run::run_spells(&mut log, turns, wait, Some(job), Some(spell));
+    run::run_reported(&mut log, turns, wait, Some(job), Some(spell), Some(&report));
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {

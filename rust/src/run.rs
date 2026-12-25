@@ -7,12 +7,13 @@ use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
+use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The disk walk as a job of the loop. `hot` says memory is hot and `rest` waits one rest; the caller gives both, so a
@@ -36,7 +37,12 @@ fn now_ms() -> i64 {
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
-fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
+fn walk_once<W: Write>(
+    log: &mut Log<W>,
+    walker: &mut Walker,
+    job: &mut WalkJob,
+    report: &mut Report,
+) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
@@ -60,6 +66,9 @@ fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob)
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    report.candidates += slow.candidates as u64;
+    report.asked += slow.checked as u64;
+    report.differs += slow.differs as u64;
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
@@ -70,6 +79,7 @@ fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob)
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
+        ("differs", Value::Int(slow.differs as i64)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -118,8 +128,20 @@ pub fn run_spells<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    spell: Option<SpellJob>,
+) -> u64 {
+    run_reported(log, turns, wait, job, spell, None)
+}
+
+/// As `run_spells`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
+pub fn run_reported<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut spell: Option<SpellJob>,
+    report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -134,10 +156,11 @@ pub fn run_spells<W: Write>(
         .as_ref()
         .and_then(|s| spellfile::take(&s.dir))
         .and_then(|text| parse_open(&text));
+    let mut report = Report::default();
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j);
+                walk_once(log, &mut walker, j, &mut report);
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -147,6 +170,10 @@ pub fn run_spells<W: Write>(
         }
         std::thread::sleep(wait);
         done += 1;
+        report.turns = done;
+        if let Some(file) = report_file {
+            report.write(file, now_ms());
+        }
     }
     if let Some(s) = spell.as_ref() {
         let now = now_ms();
