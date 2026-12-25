@@ -551,14 +551,14 @@ impl Transcripts {
     fn read_scratches(&mut self, id: &str, files: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
-        for file in files.iter().cloned() {
-            let Ok(md) = fs::metadata(&file) else {
+        for file in files {
+            let Ok(md) = fs::metadata(file) else {
                 continue;
             };
             let size = md.len();
             let mut hit = self
                 .short
-                .get(&file)
+                .get(file)
                 .cloned()
                 .filter(|h| h.at <= size)
                 .unwrap_or_default();
@@ -566,7 +566,7 @@ impl Transcripts {
                 let mut found: Vec<String> = hit.all.clone();
                 let mut last = hit.own.clone();
                 let marker = format!("\"sessionId\":\"{id}\"");
-                let at = read_lines(&file, hit.at, &mut |line| {
+                let at = read_lines(file, hit.at, &mut |line| {
                     for n in scratch_numbers(line) {
                         if !found.contains(&n) {
                             found.push(n.clone());
