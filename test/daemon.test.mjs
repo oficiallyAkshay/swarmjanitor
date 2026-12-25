@@ -941,7 +941,7 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
 	const lines = [];
 	// No walk at start (no disk is under a 0 percent mark) and none for 15 minutes: only the API's start makes a pass.
-	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0, walkRestMs: 0 }, log: (o) => lines.push(o), guards });
+	const running = runDaemon({ dir, rulesDir, marks: { ...TEST_MARKS, diskLowPct: 0, walkRestMs: 0 }, log: (o) => lines.push(o), guards });
 	try {
 		// A daemon that ends early is told at once, with its log, not as a timeout.
 		let died = null;
