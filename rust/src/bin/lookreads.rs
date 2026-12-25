@@ -4,7 +4,8 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
+//! the stream names), plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -282,6 +283,55 @@ fn main() {
             gen_sessions(root, arg(&args, 3));
             println!("gensessions {}", arg(&args, 3));
         }
+        "transcriptsfed" => {
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcriptsfed <root> <passes>");
+                std::process::exit(2);
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let transcripts = made_transcripts(root);
+            let history = swarmjanitor::events::real_roots(vec![format!("{root}/history")]);
+            if !swarmjanitor::sys::start_events_with_files(&history, &history) {
+                eprintln!("no file event stream here");
+                std::process::exit(3);
+            }
+            if args.iter().any(|a| a == "folderlevel") {
+                transcripts.borrow_mut().attach_events();
+            } else {
+                transcripts.borrow_mut().attach_file_events();
+            }
+            let by_list = args.get(4).is_some_and(|a| a == "bylist");
+            let mut answered = 0;
+            for pass in 0..arg(&args, 3) {
+                let dirty = swarmjanitor::sys::take_dirty();
+                if dirty.rescan || dirty.files_lost {
+                    transcripts.borrow_mut().events_lost();
+                }
+                transcripts.borrow_mut().note_dirty(&dirty.folders);
+                transcripts.borrow_mut().note_dirty_files(&dirty.files);
+                transcripts.borrow_mut().end_look();
+                let before = (cpu_ms(), transcripts.borrow().folders_trusted);
+                for i in 0..n {
+                    // `bylist` gives no working folder, so the look reads the list of folders, not one named file.
+                    let cwds = if by_list {
+                        Vec::new()
+                    } else {
+                        vec![format!("/scratch/work/item-{i}")]
+                    };
+                    let (own, all) = transcripts
+                        .borrow_mut()
+                        .short_scratches_of(&format!("cli-{i:06}"), &cwds);
+                    answered += usize::from(own.is_some()) + all.len();
+                }
+                println!(
+                    "pass {pass} look_cpu_ms {:.2} trusted {}",
+                    cpu_ms() - before.0,
+                    transcripts.borrow().folders_trusted - before.1
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+            done("transcriptsfed", &format!("answered {answered}"));
+        }
         "transcripts" | "desktop" | "headless" | "mentions" | "mentions-events" => {
             let Some(root) = args.get(2) else {
                 eprintln!("usage: lookreads {part} <root> <passes>");
@@ -381,7 +431,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
