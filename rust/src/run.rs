@@ -4,13 +4,14 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping_by};
+use crate::cache::{record_judged, Verdicts};
+use crate::cachefile::{read_verdicts, rewrite_keeping_with};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass_with, Candidate, Look};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -48,6 +49,16 @@ pub struct WalkJob<'a> {
 pub trait Judge {
     fn begin(&mut self);
     fn ask(&mut self, path: &str) -> Verdict;
+    /// The print of the look this walk would judge under (`lookPrint`), taking the look now; `None` when the judge has
+    /// no look. The slow pass reuses a look keep only under the same print, so a different print costs a question and
+    /// never removes anything. The look taken here answers the next `begin`.
+    fn look_print(&mut self) -> Option<String> {
+        None
+    }
+    /// What changes when the folder changes, read for a keep worth caching; `None` when it cannot be read.
+    fn print(&mut self, path: &str) -> Option<String> {
+        crate::lookread::folder_print(path)
+    }
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -175,12 +186,35 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
-        path: p.clone(),
-        print: Box::new(|| None),
+    let candidates = repos.found.iter().map(|p| {
+        let own = p.clone();
+        Candidate {
+            path: p.clone(),
+            print: Box::new(move || crate::lookread::folder_print(&own)),
+        }
+    });
+    // The look keeps of the cache answer only under this walk's own look: it is taken (once) only when the cache holds keeps.
+    let keeps = job
+        .cache_file
+        .as_deref()
+        .and_then(crate::cachefile::read_head)
+        .map(|c| c.keeps())
+        .unwrap_or_default();
+    let print = if keeps.is_empty() {
+        None
+    } else {
+        job.judge.as_deref_mut().and_then(|j| j.look_print())
+    };
+    // The rule registry is not ported: no item has a rule here, so only a keep found with no rule answers.
+    let no_rule = |_: &str| None;
+    let look = print.as_deref().map(|p| Look {
+        look: p,
+        keeps: &keeps,
+        low: false,
+        rule_of: &no_rule,
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
     // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
     drop(verdicts);
     report.candidates += slow.candidates as u64;
@@ -189,13 +223,18 @@ fn walk_once<W: Write>(
     // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
     let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    // The keeps worth caching, written into the cache file with the rewrite.
+    let mut recorded = Verdicts::default();
     if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
         j.begin();
         for path in &slow.asked {
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
             pacer.before_folder();
             judged += 1;
-            match j.ask(path) {
+            let verdict = j.ask(path);
+            let print = j.print(path);
+            record_judged(&mut recorded, path, &verdict, print, now);
+            match verdict {
                 Verdict::Remove(_) => would_remove += 1,
                 Verdict::Keep(_) => kept_by_judge += 1,
             }
@@ -214,9 +253,11 @@ fn walk_once<W: Write>(
     found.sort_unstable();
     found.dedup();
     let rewrite = match job.cache_file.as_deref() {
-        Some(file) if any_found => {
-            rewrite_keeping_by(file, |p| found.binary_search(&path_hash(p)).is_ok())
-        }
+        Some(file) if any_found => rewrite_keeping_with(
+            file,
+            |p| found.binary_search(&path_hash(p)).is_ok(),
+            &recorded,
+        ),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
