@@ -5,6 +5,8 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 **State of the evidence (2026-12-24).** The budget table is measured on the dev Mac (Rust 1.100.1, [mac.rs](rust-experiments/mac.rs)). Numbers marked Linux come from an earlier run on a Linux machine (musl, [walk.rs](rust-experiments/walk.rs)); a Linux number is a proxy and never a Mac number.
 **Linux test run (2026-12-25, Rust 1.101.0, target `x86_64-unknown-linux-musl`, linker `rust-lld`; no C linker on the machine).** `cargo test --locked`: all tests pass, including the cache, slow-pass and walk ports. `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing. A Linux result, not a Mac result.
 
+**Look keeps and held keeps (2026-12-25, Linux test run).** With `--own-cache yes` the loop records a keep that only says its look could not read something as a look keep number, and a keep that ends (in use, a recent change) as `[number, until]`, with the `keeps` entries written in format 4 and renumbered after each walk. The loop's look print has no owner list and a boot time of 0, so it never equals Node's: each engine reuses only the keeps it wrote. The print is taken at start; a later change of `rules.json` shows at the next start. Not yet done: the owner lists and the rule of each candidate (keeps carry no rule), `--own-cache` stays off while Node runs. A Linux result, not a Mac result.
+
 - **Source** means a link to the primary text.
 - **Estimate** means arithmetic, not a measurement; each is marked.
 

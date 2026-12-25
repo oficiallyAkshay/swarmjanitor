@@ -4,13 +4,14 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
+use crate::cache::{record_look_judged, LookKeeps, LookNote};
 use crate::cachefile::{read_cache, rewrite_keeping_by, write_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{record_judged, slow_pass, Candidate};
+use crate::slow::{record_judged, slow_pass_with, Candidate, Look as SlowLook};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -31,6 +32,9 @@ pub struct WalkJob<'a> {
     /// The Rust engine owns `cache.json`: each keep it judges is recorded with the folder's print, and the file is
     /// written whole in format 4 after the walk. Off while the Node engine runs (it owns the file; see docs/rust.md).
     pub owns_cache: bool,
+    /// The walk's look print, with the rule its candidates are found by and whether space is low. With it (and
+    /// `owns_cache`), the keeps the look decided are cached as look keeps and held keeps, and a cached one answers.
+    pub look: Option<LookSpec>,
     pub hot: &'a mut dyn FnMut() -> bool,
     /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
     pub level: &'a mut dyn FnMut() -> Option<i32>,
@@ -44,6 +48,13 @@ pub struct WalkJob<'a> {
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts:
         Option<std::rc::Rc<std::cell::RefCell<crate::owners::transcripts::Transcripts>>>,
+}
+
+/// The look of a walk as the cache records it (see `cache::LookNote`).
+pub struct LookSpec {
+    pub print: String,
+    pub rule: Option<String>,
+    pub low: bool,
 }
 
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
@@ -137,15 +148,25 @@ fn walk_once<W: Write>(
     }
     let repos = find_code_repos(&job.roots);
     let cache = job.cache_file.as_deref().and_then(read_cache);
+    let keep_list = cache.as_ref().map(|c| c.keeps()).unwrap_or_default();
     let (head, mut verdicts) = cache.map_or_else(Default::default, |c| (c.head, c.verdicts));
     let known = verdicts.len();
+    let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let spec = job.look.as_ref().filter(|_| job.owns_cache);
+    let rule_of = |_: &str| spec.and_then(|l| l.rule.clone());
+    let look = spec.map(|l| SlowLook {
+        look: &l.print,
+        keeps: &keep_list,
+        low: l.low,
+        rule_of: &rule_of,
+    });
+    let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
     // Unless the loop owns the file, the cached verdicts are not needed again in this walk: freed before the rewrite
     // reads the file a line at a time.
     if !job.owns_cache {
@@ -171,14 +192,24 @@ fn walk_once<W: Write>(
             }
             if job.owns_cache {
                 let after = folder_print(path);
-                recorded += i64::from(record_judged(
+                let own = record_judged(
                     &mut verdicts,
                     path,
                     &answer,
                     before.as_deref(),
                     after.as_deref(),
                     now,
-                ));
+                );
+                let by_look = !own
+                    && spec.is_some_and(|l| {
+                        let note = LookNote {
+                            look: &l.print,
+                            rule: l.rule.as_deref(),
+                            low: l.low,
+                        };
+                        record_look_judged(&mut verdicts, &mut keeps, path, &answer, &note, now)
+                    });
+                recorded += i64::from(own || by_look);
             }
         }
     }
@@ -188,6 +219,12 @@ fn walk_once<W: Write>(
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if job.owns_cache && any_found => {
             // The head line is kept as it was read; the verdicts are what this walk saw and judged.
+            let mut head = head;
+            if spec.is_some() {
+                keeps.compact(&mut verdicts);
+                head.retain(|(k, _)| k != "keeps");
+                head.push(("keeps".to_string(), keeps.to_json()));
+            }
             let cache = crate::cachefile::Cache { head, verdicts };
             written = write_cache(file, &cache).is_ok();
             None
@@ -464,6 +501,7 @@ mod tests {
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
+            look: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
@@ -517,6 +555,7 @@ mod tests {
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
+            look: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
