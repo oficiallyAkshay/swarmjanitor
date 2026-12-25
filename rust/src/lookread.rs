@@ -526,8 +526,8 @@ impl crate::run::Judge for Judging {
                 .ok()
                 .flatten()
         });
-        let boot = crate::sys::boot_ms()
-            .map_or(0, |b| ((b as f64) / 600_000.0 + 0.5).floor() as i64);
+        let boot =
+            crate::sys::boot_ms().map_or(0, |b| ((b as f64) / 600_000.0 + 0.5).floor() as i64);
         let (entries, _) = crate::rules::folder_entries(user.as_ref());
         Some(crate::lookprint::look_print_rules(
             look.owners_readable,
