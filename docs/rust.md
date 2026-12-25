@@ -245,6 +245,16 @@ Measured on Linux (musl, release build, a tree of 50,000 folders; a Linux number
 
 First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on this machine: it stats each folder as well as reading it. The Mac run is in the next section.
 
+Mac, same two measures on one tree (2026-12-25, Apple silicon, macOS 26.4, release build, ad-hoc signed, a tree of 40,000 folders made by `walk gen`). Node: `node scripts/walk-cpu.mjs <root> 3` (`walkDirs`, `process.cpuUsage`). Rust: `events repeat <root> 5 3` while `events touch <root> 100` ran every three seconds in another process (about 100 folders named for each pass):
+
+| Walk | CPU, repeat pass | Share of Node |
+|---|---|---|
+| Node `walkDirs`, three passes | 2,643.5, 2,540.1 and 2,391.4 ms | 100 percent |
+| Rust event-fed pass (`events repeat`), 5 passes, 505 folders opened in all | 7.49 ms a pass (37.47 ms in total) | about 0.3 percent (1 in 340) |
+| Rust folder-times pass inside the same `events repeat` run | 319.5 ms | about 12 percent |
+
+The Linux figures above are 206 to 240 ms for Node on 50,000 folders; the Mac Node walk is about ten times that, and the Rust event-fed pass is under one hundredth of Node's (about 26 ms) on the Mac tree. Footprint of the `events repeat` process: 3.46 MB after the cache fill, 3.75 MB peak after the rounds.
+
 ### The slow pass, the cache file and the loop (preview, OSS-5004, second part)
 
 - `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
