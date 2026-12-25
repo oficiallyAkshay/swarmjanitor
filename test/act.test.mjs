@@ -405,6 +405,17 @@ test("act-check-throws: a fresh check that throws keeps the folder with a plain 
 	assert.doesNotMatch(r.why, /split|undefined/);
 });
 
+test("act-cpu: an end and a pause line hold freedCpuPct, null when the process has no reading", async () => {
+	const records = [];
+	const rows = [{ pid: 91, startKey: "1", command: "/usr/bin/hot", cpu: 87.5, rssKb: 1024 }, { pid: 92, startKey: "2", command: "/usr/bin/cold", rssKb: 1024 }];
+	let gone = false;
+	const act = realAct({ report: { act: (r) => records.push(r) }, processes: async () => (gone ? [] : rows), kill: () => { gone = true; }, alive: () => true, sleep: async () => {}, priority: async () => {} });
+	await act({ ...rows[0], rule: "leftovers", act: "end" });
+	gone = false;
+	await act({ ...rows[1], rule: "heat", act: "pause" });
+	assert.deepEqual(records.map((r) => [r.act, r.done, r.freedCpuPct]), [["end", true, 87.5], ["pause", true, null]]);
+});
+
 test("a folder that is already gone is gone, not a failed removal; one that changed says so", async () => {
 	const root = mkdtempSync(join(tmpdir(), "act-gone-"));
 	const p = join(root, "lock");
