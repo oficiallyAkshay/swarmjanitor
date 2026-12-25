@@ -290,7 +290,11 @@ impl Transcripts {
                 return;
             }
             // A folder at the lowest level listed has no folders below it in the tree.
-            let subs: Box<str> = if depth < DEPTH { f[2].into() } else { "".into() };
+            let subs: Box<str> = if depth < DEPTH {
+                f[2].into()
+            } else {
+                "".into()
+            };
             let kids = names(&subs).map(|_| None).collect();
             stack.push(Open {
                 depth,
@@ -436,6 +440,7 @@ impl Transcripts {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &mut self,
         dir: &Path,
