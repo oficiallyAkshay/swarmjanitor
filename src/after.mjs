@@ -101,6 +101,9 @@ export function afterNumbers(lines, { from, to }) {
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
+	// A process the log says it ended more than once (same target) is one process.
+	const once = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
+	const endedOnce = once(acts);
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -120,8 +123,8 @@ export function afterNumbers(lines, { from, to }) {
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
 		freedBytes: won.filter((a) => a.act === "remove").reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		freedMb: won.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
-		ended: acts.filter((a) => a.act === "end").length,
+		freedMb: once(won).reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
+		ended: endedOnce.length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
 		alerts: { total: stays + lost.length, stays, canary: lost.length },

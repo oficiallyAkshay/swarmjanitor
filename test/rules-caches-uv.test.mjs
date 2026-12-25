@@ -5,7 +5,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -174,4 +174,13 @@ test("uv-held-entry-is-a-keep: unreadable open files or processes keep the entry
 		assert.equal(typeof v.keep, "string");
 		assert.equal("error" in v, false, JSON.stringify(Object.keys(v)));
 	}
+});
+
+test("uv-entries-unreadable-bucket: an environments bucket that cannot be read gives no candidates", async (t) => {
+	const fx = cacheFixture();
+	const bucket = join(fx.cacheDir, "environments-v2");
+	chmodSync(bucket, 0o000);
+	t.after(() => chmodSync(bucket, 0o755));
+	if (process.getuid?.() === 0) return t.skip("root reads a mode-000 folder");
+	assert.deepEqual(await uvEntries.find(fx.ctx()), []);
 });
