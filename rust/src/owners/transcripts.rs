@@ -120,6 +120,13 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// File event mode: the stream names each transcript that was written, so a look trusts the kept time and size of
+    /// every other file with no `stat`.
+    file_level: bool,
+    fstats: HashMap<String, Option<(f64, u64)>>,
+    dirty_files: HashSet<String>,
+    /// The files a look trusted with no `stat`, in all.
+    pub files_trusted: u64,
 }
 
 impl Transcripts {
@@ -138,6 +145,10 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            file_level: false,
+            fstats: HashMap::new(),
+            dirty_files: HashSet::new(),
+            files_trusted: 0,
         }
     }
 
@@ -147,6 +158,21 @@ impl Transcripts {
     pub fn attach_events(&mut self) {
         self.events = true;
         self.synced = false;
+    }
+
+    /// As `attach_events`, for a stream that also names each transcript written (`Dirty::files`, fed to
+    /// `note_dirty_files`): a look then `stat`s only the files named, because a file that only grew does not change
+    /// its folder. Use it only with a file level stream: a folder level stream never names a grown file.
+    pub fn attach_file_events(&mut self) {
+        self.attach_events();
+        self.file_level = true;
+    }
+
+    /// The file level stream named these files as written, made, removed or renamed since the last call.
+    pub fn note_dirty_files(&mut self, files: &[String]) {
+        if self.file_level {
+            self.dirty_files.extend(files.iter().cloned());
+        }
     }
 
     /// The stream named these folders as changed since the last call.
@@ -161,6 +187,8 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.fstats.clear();
+        self.dirty_files.clear();
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -439,6 +467,33 @@ impl Transcripts {
         self.listing = Some(l);
     }
 
+    /// `(mtime in ms, size)` of `file`. In file event mode, a file the stream did not name keeps the time and size read
+    /// last, with no `stat`.
+    fn stat_path(&mut self, file: &str) -> Option<(f64, u64)> {
+        if !self.file_level {
+            return fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+        }
+        if !self.dirty_files.contains(file) {
+            if let Some(st) = self.fstats.get(file) {
+                self.files_trusted += 1;
+                return *st;
+            }
+        }
+        self.dirty_files.remove(file);
+        let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+        self.fstats.insert(file.to_string(), st);
+        st
+    }
+
+    /// `(mtime, size)` of file `i` of this look's listing.
+    fn file_stat(&mut self, i: u32) -> Option<(f64, u64)> {
+        if self.file_level {
+            let file = self.listing().file(i);
+            return self.stat_path(&file);
+        }
+        self.listing().stat(i)
+    }
+
     fn listing(&mut self) -> &mut Listing {
         self.list(now_ms());
         self.listing.get_or_insert_with(Listing::default)
@@ -453,7 +508,7 @@ impl Transcripts {
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if Path::new(&f).exists() && !direct.contains(&f) {
+            if self.stat_path(&f).is_some() && !direct.contains(&f) {
                 direct.push(f);
             }
         }
@@ -487,10 +542,9 @@ impl Transcripts {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
-            let Ok(md) = fs::metadata(&file) else {
+            let Some((_, size)) = self.stat_path(&file) else {
                 continue;
             };
-            let size = md.len();
             let mut hit = self
                 .short
                 .get(&file)
@@ -561,11 +615,10 @@ impl Transcripts {
                 .join("/");
             let count = self.listing().names.len() as u32;
             for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
+                let Some((mtime, size)) = self.file_stat(i) else {
                     continue;
                 };
-                let file = l.file(i);
+                let file = self.listing().file(i);
                 if mtime < since || skip(&file) {
                     continue;
                 }

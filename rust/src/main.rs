@@ -86,11 +86,12 @@ fn main() {
         .and_then(|h| h.to_str().map(str::to_string));
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
-    let streaming = swarmjanitor::start_events(&watched);
+    let file_roots: Vec<String> = history.iter().cloned().collect();
+    let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::new(h, list.to_str());
-        t.attach_events();
+        t.attach_file_events();
         t
     });
     let job = run::WalkJob {

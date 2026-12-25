@@ -291,19 +291,24 @@ fn main() {
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let transcripts = made_transcripts(root);
             let history = swarmjanitor::events::real_roots(vec![format!("{root}/history")]);
-            if !swarmjanitor::sys::start_events(&history) {
+            if !swarmjanitor::sys::start_events_with_files(&history, &history) {
                 eprintln!("no file event stream here");
                 std::process::exit(3);
             }
-            transcripts.borrow_mut().attach_events();
+            if args.iter().any(|a| a == "folderlevel") {
+                transcripts.borrow_mut().attach_events();
+            } else {
+                transcripts.borrow_mut().attach_file_events();
+            }
             let by_list = args.get(4).is_some_and(|a| a == "bylist");
             let mut answered = 0;
             for pass in 0..arg(&args, 3) {
                 let dirty = swarmjanitor::sys::take_dirty();
-                if dirty.rescan {
+                if dirty.rescan || dirty.files_lost {
                     transcripts.borrow_mut().events_lost();
                 }
                 transcripts.borrow_mut().note_dirty(&dirty.folders);
+                transcripts.borrow_mut().note_dirty_files(&dirty.files);
                 transcripts.borrow_mut().end_look();
                 let before = (cpu_ms(), transcripts.borrow().folders_trusted);
                 for i in 0..n {

@@ -445,3 +445,82 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_look_fed_by_file_events_sizes_only_the_files_the_stream_named() {
+    let dir = temp("fileevents");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.files_trusted, 0, "the first look sizes every file");
+
+    // A file that only grew changes no folder: the stream names the file, and only the file is sized again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(more);
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert_eq!(
+        t.short_scratches_of("s1", &[]).1,
+        ["1"],
+        "not named: not seen"
+    );
+    assert_eq!(t.files_trusted, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(t.files_trusted, 1, "a named file is sized again");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 2, "a file is named once");
+
+    // Lost events: every file is sized again.
+    t.events_lost();
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 2);
+
+    // A reader fed by folders only never trusts a file, and ignores file names.
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.note_dirty_files(std::slice::from_ref(&s1));
+    let _ = f.short_scratches_of("s1", &[]);
+    f.end_look();
+    let _ = f.short_scratches_of("s1", &[]);
+    assert_eq!(f.files_trusted, 0);
+}
+
+#[test]
+fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
+    let dir = temp("mentions");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let line = |name: &str| format!("{{\"cwd\":\"/work/proj/{name}/src\"}}\n");
+    fs::write(&s1, line("alpha")).unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(&line("beta"));
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    assert!(t.files_trusted >= 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+}
