@@ -483,13 +483,18 @@ pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    let mut look = taken.look.clone();
-    look.system_flagged = flagged_in(path);
+    // The look is lent, not copied for each folder: only the flagged folders of this one are put in and taken out.
+    taken.look.system_flagged = flagged_in(path);
     let folder = Folder {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_asked(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    let verdict = judge_asked(
+        &Item::Folder(folder, owner, git_of_folder(path)),
+        &taken.look,
+    );
+    taken.look.system_flagged = Vec::new();
+    verdict
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.

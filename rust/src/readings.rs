@@ -143,6 +143,10 @@ pub trait Source {
     fn pressure(&mut self) -> Option<Pressure>;
     fn cpu_pct(&mut self) -> Option<f64>;
     fn processes(&mut self) -> Vec<Process>;
+    /// How many processes there are. A source that can count without building the list overrides it.
+    fn process_count(&mut self) -> usize {
+        self.processes().len()
+    }
 }
 
 /// The kernel, read directly.
@@ -163,6 +167,9 @@ impl Source for Kernel {
     }
     fn processes(&mut self) -> Vec<Process> {
         processes()
+    }
+    fn process_count(&mut self) -> usize {
+        entries().len()
     }
 }
 
