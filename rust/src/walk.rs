@@ -183,9 +183,13 @@ impl Walker {
     /// not the cached one, take the full `pass`. A dirty path outside `root` is ignored; one that is gone leaves the
     /// cache. The stream names the folder whose entries changed, so a file written in place deeper down is not seen
     /// (docs/rust.md, "Walk design that meets the bar"). When the stream asks for a rescan, call `pass` instead.
+    /// True when the cache holds `root` from an earlier pass, so an event-fed pass can build on it.
+    pub fn knows(&self, root: &str) -> bool {
+        self.tree.len() > 0 && self.tree.name(0) == root.as_bytes()
+    }
+
     pub fn pass_events(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
-        let known = self.tree.len() > 0 && self.tree.name(0) == root.as_bytes();
-        if !known {
+        if !self.knows(root) {
             return self.pass(root, pacer);
         }
         let root_path = root.trim_end_matches('/');

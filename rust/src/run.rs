@@ -5,12 +5,14 @@
 
 use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
+use crate::events::{write_event_id, EventSink};
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::slow::{slow_pass, Candidate};
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The disk walk as a job of the loop. `hot` says memory is hot and `rest` waits one rest; the caller gives both, so a
@@ -21,6 +23,10 @@ pub struct WalkJob<'a> {
     pub every_turns: u64,
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
+    /// The file event stream: when given, a repeat walk reads only the folders the stream named.
+    pub events: Option<Arc<EventSink>>,
+    /// Where the last event id is stored, so a restart replays what it missed.
+    pub event_id_file: Option<PathBuf>,
     pub hot: &'a mut dyn FnMut() -> bool,
     pub rest: &'a mut dyn FnMut(),
 }
@@ -37,12 +43,26 @@ fn now_ms() -> i64 {
 fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
+    let taken = job.events.as_ref().map(|e| e.take());
+    let mut fed = false;
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-        let pass = walker.pass(root, &mut pacer);
+        // A fed pass needs a cache from an earlier pass and a stream that lost nothing; else the full pass.
+        let pass = match &taken {
+            Some(t) if !t.rescan && walker.knows(root) => {
+                fed = true;
+                walker.pass_events(root, &t.dirty, &mut pacer)
+            }
+            _ => walker.pass(root, &mut pacer),
+        };
         folders += pass.folders;
         opened += pass.opened;
         changed += pass.changed.len();
+    }
+    if let (Some(t), Some(f)) = (&taken, &job.event_id_file) {
+        if t.last_id > 0 {
+            let _ = write_event_id(f, t.last_id);
+        }
     }
     let repos = find_code_repos(&job.roots);
     let mut verdicts = job
@@ -62,6 +82,7 @@ fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob)
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
         ("folders", Value::Int(folders as i64)),
+        ("fed", Value::Bool(fed)),
         ("opened", Value::Int(opened as i64)),
         ("changed", Value::Int(changed as i64)),
         ("cacheVerdicts", Value::Int(known as i64)),

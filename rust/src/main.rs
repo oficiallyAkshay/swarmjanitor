@@ -50,7 +50,15 @@ fn main() {
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
     let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+    // The file event stream feeds the walk (macOS only); its last id is kept, so a restart replays what it missed.
+    let sink = std::sync::Arc::new(swarmjanitor::events::EventSink::new());
+    let id_file = dir.join("rust-event-id");
+    let since = swarmjanitor::events::read_event_id(&id_file);
+    let streams = roots.len();
+    let live = start_streams(&roots, since, &sink);
     let job = run::WalkJob {
+        events: (live && streams > 0).then_some(sink),
+        event_id_file: Some(id_file),
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
@@ -63,4 +71,25 @@ fn main() {
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     log.write(&[("engine", Value::Str("rust")), ("error", Value::Str(why))]);
     std::process::exit(2);
+}
+
+/// Starts one stream for each root; true only when every one started (else the walk stays the full pass).
+#[cfg(target_os = "macos")]
+fn start_streams(
+    roots: &[String],
+    since: Option<u64>,
+    sink: &std::sync::Arc<swarmjanitor::events::EventSink>,
+) -> bool {
+    roots
+        .iter()
+        .all(|r| swarmjanitor::sys::fsevents::start(r, since, sink.clone()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_streams(
+    _roots: &[String],
+    _since: Option<u64>,
+    _sink: &std::sync::Arc<swarmjanitor::events::EventSink>,
+) -> bool {
+    false
 }

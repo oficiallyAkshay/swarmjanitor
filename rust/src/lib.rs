@@ -13,6 +13,7 @@
 pub mod cache;
 pub mod cachefile;
 pub mod consts;
+pub mod events;
 pub mod find;
 pub mod gitq;
 pub mod json;

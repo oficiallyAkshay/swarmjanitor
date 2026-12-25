@@ -85,3 +85,6 @@ pub fn pressure_level() -> Option<i32> {
 pub fn pressure_level() -> Option<i32> {
     None
 }
+
+#[cfg(target_os = "macos")]
+pub mod fsevents;

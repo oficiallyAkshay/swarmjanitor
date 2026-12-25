@@ -162,6 +162,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
+        events: None,
+        event_id_file: None,
         cache_file: Some(fixture()),
         hot: &mut hot,
         rest: &mut rest,
@@ -203,6 +205,8 @@ fn the_loop_walk_rests_while_memory_is_hot() {
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
             every_turns: 100,
+            events: None,
+            event_id_file: None,
             cache_file: None,
             hot: &mut hot,
             rest: &mut rest,
