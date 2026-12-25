@@ -311,7 +311,7 @@ Measured (2026-12-25, Apple silicon Mac, release build, `/usr/bin/time -l`), a c
 - Idle days: 7, or 1 while space is low; the backstop is the later of the last restart and now minus the idle days.
 - Tests: `rust/tests/judge_port.rs` (each question, both subjects), `rust/tests/parts.rs`.
 - Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). No Mac measurement of the judge's memory or CPU yet; the 0.15 MB budget above stays an estimate.
-- Not run: this change was written on a machine with no Rust toolchain, so `cargo test`, `clippy` and `fmt` were not run here; CI runs them.
+- Built and run later, on Linux (stable 1.101.0, musl target, linked with `rust-lld`, `src/bin/events.rs` set aside because it links Apple frameworks): `cargo test --locked --no-fail-fast` passed every test (lib 27, `judge_port` 15, `slow_port` 12, `walk_port` 11, `no_harm` 9, `owners` 8, `owners_questions` 4, `bulk` 3, `lookprint` 2, `parts` 2, bins 2), 0 failed; `cargo fmt --check` showed no difference; `cargo clippy --locked --all-targets -- -D warnings` showed no warning except the unused imports in `src/bin/pass400.rs`, which only its macOS code uses (run with `-A unused-imports` on Linux). Not run: the macOS-only code (the `statfs` call and the Mac parts of `pass400`) has no Linux build, so a Mac run is still open.
 
 ### The memory spell file (preview, OSS-5530)
 
