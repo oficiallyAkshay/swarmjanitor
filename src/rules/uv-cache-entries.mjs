@@ -27,7 +27,8 @@ const UV_COMMAND = /(?:^|\/)uvx?(?:\s|$)/;
  */
 function uvEnvLinks(cacheDir) {
 	const links = new Map();
-	for (const bucket of listDir(cacheDir).filter((n) => /^environments-v\d+$/.test(n))) {
+	for (const { name: bucket } of listDirStrict(cacheDir)) {
+		if (!/^environments-v\d+$/.test(bucket)) continue;
 		for (const { name } of listDirStrict(join(cacheDir, bucket))) {
 			const link = join(cacheDir, bucket, name);
 			try {

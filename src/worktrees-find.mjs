@@ -5,14 +5,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { guardedGit, protectedBranches } from "./judge.mjs";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
 import { git } from "./probes.mjs";
-import { walkDirs } from "./walk.mjs";
+import { listDir, listDirStrict, walkDirs } from "./walk.mjs";
 import { isInside, platform } from "./platform/index.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 
@@ -60,10 +60,7 @@ function gitStamp(realRepo) {
 	}
 	const admin = join(dotGit, "worktrees");
 	const parts = [statPrint(join(dotGit, "HEAD")), statPrint(join(dotGit, "refs", "remotes", "origin", "HEAD")), statPrint(admin)];
-	let names = [];
-	try {
-		names = readdirSync(admin).sort();
-	} catch {}
+	const names = listDir(admin).sort();
 	for (const name of names) {
 		const dir = join(admin, name);
 		parts.push(name, statPrint(join(dir, "HEAD")), statPrint(join(dir, "gitdir")), existsSync(join(dir, "locked")) ? "L" : "");
@@ -280,7 +277,7 @@ async function remoteTopNames(repo, execImpl) {
 async function copyOf(dir, repos, execImpl) {
 	let names;
 	try {
-		names = new Set(readdirSync(dir));
+		names = new Set(listDirStrict(dir).map((e) => e.name));
 	} catch {
 		return null;
 	}
@@ -324,16 +321,10 @@ export function scratchCandidates(ctx, { idleDays }) {
 		return [];
 	}
 	const items = [];
-	for (const top of readdirSync(realRoot, { withFileTypes: true })) {
+	for (const top of listDir(realRoot, { types: true })) {
 		if (!top.isDirectory() || !SCRATCH_GROUP_RE.test(top.name)) continue;
 		const parent = join(realRoot, top.name);
-		let names;
-		try {
-			names = readdirSync(parent, { withFileTypes: true });
-		} catch {
-			continue;
-		}
-		for (const e of names) {
+		for (const e of listDir(parent, { types: true })) {
 			if (e.isDirectory() || e.isSymbolicLink()) items.push({ path: join(parent, e.name), id: e.name, ...(top.name === "s" ? { shortScratch: e.name } : {}), realRoot, idleDays, bootMs: s.bootMs, uid: s.uid, execImpl: s.execImpl });
 		}
 	}

@@ -1,17 +1,17 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>` and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::WATCH_MS;
+use swarmjanitor::consts::{WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::{run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns) = (None, None);
+    let (mut dir, mut turns, mut roots) = (None, None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -20,6 +20,7 @@ fn main() {
                 Ok(n) => turns = Some(n),
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
+            ("--walk-root", Some(v)) => roots.push(v),
             _ => return usage(&mut log, "unknown option"),
         }
     }
@@ -41,7 +42,22 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
-    run::run(&mut log, turns, Duration::from_millis(WATCH_MS));
+    let wait = Duration::from_millis(WATCH_MS);
+    if roots.is_empty() {
+        run::run(&mut log, turns, wait);
+        return;
+    }
+    // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
+    let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
+    let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+    let job = run::WalkJob {
+        roots,
+        every_turns: WALK_EVERY_S,
+        cache_file: Some(dir.join("cache.json")),
+        hot: &mut hot,
+        rest: &mut rest,
+    };
+    run::run_with(&mut log, turns, wait, Some(job));
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
