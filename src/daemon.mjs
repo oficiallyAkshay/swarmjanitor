@@ -102,6 +102,7 @@ import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
+import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
@@ -479,12 +480,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				since = performance.now();
 				handed({ pass: sofar });
 			};
-			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" }), () => since);
+			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
+			runNow.verdict(verdict);
 			const { memHot, cpuHot, reading } = engine.state;
 			hooks.observe?.({ memHot, cpuHot, cpuPct: reading?.cpuPct, pressure: reading?.pressure });
 		},
@@ -492,6 +494,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		marks,
 		log,
 	});
+	// The API's one action: a pass started now, held while the Mac is hot (src/run-now.mjs).
+	const runNow = createRunNow({ engine });
 	// One walk as the engine runs it: on record while it runs, and what it held let go at its end.
 	// `since()`: when the walk handed over to the clearing (null: it did not): its stages are then the clearing's.
 	async function guarded(run, since = () => null) {
@@ -727,7 +731,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
 	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
 	const startedAt = new Date().toISOString();
-	const api = createApi({ dir, state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	const api = createApi({ dir, run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
 	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));

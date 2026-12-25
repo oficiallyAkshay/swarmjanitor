@@ -63,6 +63,13 @@ export async function runContract({ socket, doc = spec() }) {
 	const faults = [];
 	const fail = (path, list) => faults.push(...list.map((f) => `${path} ${f}`));
 	for (const [path, item] of Object.entries(doc.paths)) {
+		if (item.post) {
+			// An action is never run here (it would start a pass on a real engine): its examples must keep its schema, and a read of it is refused.
+			for (const [status, r] of Object.entries(item.post.responses)) fail(`${path} POST ${status} (its example)`, check(r.content["application/json"].schema, r.content["application/json"].example, doc));
+			const read = await get(socket, path);
+			if (read.status !== 405) fail(`${path} GET`, [`answered ${read.status}, not 405 (an action is POST only)`]);
+			continue;
+		}
 		const ok = item.get.responses[200].content["application/json"];
 		fail(`${path} (its example)`, check(ok.schema, ok.example, doc));
 		const first = await get(socket, path);
