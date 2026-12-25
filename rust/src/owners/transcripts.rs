@@ -314,7 +314,7 @@ impl Transcripts {
         changed: &mut bool,
     ) -> Option<Node> {
         let now = now_ms();
-        // A cold folder checked lately is taken as it was: no stat. Its folders below decide for themselves.
+        // A cold folder checked lately is taken as it was: no stat, and the folders below it are not visited either (a new transcript deeper down shows after the recheck time).
         if let Some(k) = known.as_ref() {
             let cold = now - (k.ms / 1_000_000) as i64 > self.cold_age_ms;
             if cold && k.seen > 0 && now - k.seen < self.cold_recheck_ms {
