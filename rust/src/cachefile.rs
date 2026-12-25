@@ -6,7 +6,7 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{parse, Json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -204,4 +204,99 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
         f.flush()?;
         fs::rename(&tmp, file)
     })()
+}
+
+/// Opens a format 4 cache file and gives its first line (without `format`) and the lines of verdicts still to read.
+fn open_lines(file: &Path) -> Option<(Vec<(String, Json)>, std::io::Lines<BufReader<File>>)> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
+        return None;
+    };
+    if head
+        .first()
+        .and_then(|(k, v)| (k == "format").then_some(v))
+        .and_then(Json::as_f64)
+        != Some(FORMAT)
+    {
+        return None;
+    }
+    head.remove(0);
+    Some((head, lines))
+}
+
+/// The verdicts of the cache file at `file` for the paths in `keep` only. One line is held at a time, so the memory
+/// is one chunk and the kept verdicts, never the whole file.
+pub fn read_verdicts_of(file: &Path, keep: &HashSet<String>) -> Option<Verdicts> {
+    let (_, lines) = open_lines(file)?;
+    let mut out = Verdicts::default();
+    for line in lines {
+        let Json::Obj(dirs) = parse(&line.ok()?)? else {
+            return None;
+        };
+        for (dir, names) in dirs {
+            let Json::Obj(names) = names else {
+                return None;
+            };
+            for (name, v) in names {
+                let path = joined(&dir, &name);
+                if keep.contains(&path) {
+                    if let Some(hit) = hit_of(&v) {
+                        out.put(&path, hit);
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Rewrites the cache file at `file` without the verdicts of paths outside `keep`, a line at a time: the first line
+/// is copied as it was, each line of verdicts is filtered and written at once, into a temporary file and then a
+/// rename. Gives how many verdicts stay. A missing, broken or other-format file is left as it is (`None`), and so is
+/// the file when a write fails.
+pub fn rewrite_cache(file: &Path, keep: &HashSet<String>) -> Option<usize> {
+    let (head, lines) = open_lines(file)?;
+    let tmp = file.with_file_name(format!("cache.json.tmp-{}", std::process::id()));
+    let result = (|| -> Option<usize> {
+        let mut first = vec![("format".to_string(), Json::Num(FORMAT))];
+        first.extend(head);
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)
+            .ok()?;
+        f.write_all(Json::Obj(first).render().as_bytes()).ok()?;
+        let mut kept = 0;
+        for line in lines {
+            let Json::Obj(dirs) = parse(&line.ok()?)? else {
+                return None;
+            };
+            let mut part: Vec<(String, Json)> = Vec::new();
+            for (dir, names) in dirs {
+                let Json::Obj(names) = names else {
+                    return None;
+                };
+                let mine: Vec<(String, Json)> = names
+                    .into_iter()
+                    .filter(|(name, _)| keep.contains(&joined(&dir, name)))
+                    .collect();
+                kept += mine.len();
+                if !mine.is_empty() {
+                    part.push((dir, Json::Obj(mine)));
+                }
+            }
+            if !part.is_empty() {
+                f.write_all(format!("\n{}", Json::Obj(part).render()).as_bytes())
+                    .ok()?;
+            }
+        }
+        f.flush().ok()?;
+        fs::rename(&tmp, file).ok()?;
+        Some(kept)
+    })();
+    if result.is_none() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }

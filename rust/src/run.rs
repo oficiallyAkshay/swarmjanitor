@@ -1,9 +1,10 @@
 //! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
 //! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder, and the Node engine's `cache.json` is read, never written.
+//! remove a folder. The one file the loop writes is `cache.json`, and only to drop the verdicts of folders the walk
+//! did not find as repositories (`rewrite_cache`).
 
-use crate::cachefile::read_verdicts;
+use crate::cachefile::{read_verdicts_of, rewrite_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -88,10 +89,11 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
+    let keep: std::collections::HashSet<String> = repos.found.iter().cloned().collect();
     let mut verdicts = job
         .cache_file
         .as_deref()
-        .and_then(read_verdicts)
+        .and_then(|f| read_verdicts_of(f, &keep))
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
@@ -101,6 +103,10 @@ fn walk_once<W: Write>(
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let kept = job
+        .cache_file
+        .as_deref()
+        .and_then(|f| rewrite_cache(f, &keep));
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -111,6 +117,7 @@ fn walk_once<W: Write>(
         ("opened", Value::Int(opened as i64)),
         ("changed", Value::Int(changed as i64)),
         ("cacheVerdicts", Value::Int(known as i64)),
+        ("cacheKept", Value::Int(kept.map_or(-1, |k| k as i64))),
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),

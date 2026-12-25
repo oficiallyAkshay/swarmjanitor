@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
-use swarmjanitor::cachefile::{read_cache, read_verdicts, write_cache};
+use swarmjanitor::cachefile::{read_cache, read_verdicts, rewrite_cache, write_cache};
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
 use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
@@ -161,12 +161,23 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 #[test]
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
+    // A copy of the fixture with verdicts for two repositories the walk finds and one folder it does not.
+    let file = root.join("cache.json");
+    let mut cache = read_cache(&fixture()).unwrap();
+    for p in [
+        format!("{}/g0", root.display()),
+        format!("{}/g1", root.display()),
+        "/w/gone".to_string(),
+    ] {
+        cache.verdicts.put(&p, Hit::Look(1));
+    }
+    write_cache(&file, &cache).unwrap();
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
-        cache_file: Some(fixture()),
+        cache_file: Some(file.clone()),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
@@ -189,7 +200,12 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // Only the verdicts of the repositories found are read, and the file is rewritten with only those.
+    assert!(walks[0].contains("\"cacheVerdicts\":2"), "{}", walks[0]);
+    assert!(walks[0].contains("\"cacheKept\":2"), "{}", walks[0]);
+    let after = read_cache(&file).unwrap();
+    assert_eq!(after.verdicts.len(), 2);
+    assert_eq!(after.head.len(), cache.head.len(), "the first line stays");
     assert!(walks[0].contains("\"candidates\":5"));
     let _ = fs::remove_dir_all(&root);
 }
@@ -351,5 +367,27 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
     let pinned =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rewrite_cache_keeps_only_the_paths_it_is_given_and_leaves_a_bad_file_alone() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-rw-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    fs::copy(fixture(), &file).unwrap();
+    let keep: std::collections::HashSet<String> =
+        ["/w/held", "/w/own", "top"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(rewrite_cache(&file, &keep), Some(3));
+    let after = read_cache(&file).unwrap();
+    let mut paths: Vec<&String> = after.verdicts.iter().map(|(p, _)| p).collect();
+    paths.sort();
+    assert_eq!(paths, ["/w/held", "/w/own", "top"]);
+    assert_eq!(after.head.len(), read_cache(&fixture()).unwrap().head.len());
+    // A file that is not format 4 stays as it is.
+    fs::write(&file, "{\"format\":3}\n").unwrap();
+    assert_eq!(rewrite_cache(&file, &keep), None);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"format\":3}\n");
+    assert_eq!(rewrite_cache(&dir.join("none.json"), &keep), None);
     let _ = fs::remove_dir_all(&dir);
 }
