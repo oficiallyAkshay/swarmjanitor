@@ -81,6 +81,8 @@ fn an_own_keep_before_its_time_holds_without_a_look_and_the_rest_are_asked() {
     assert_eq!(out.cached, 3);
     assert_eq!(out.checked, 3);
     assert_eq!(out.asked.len(), 3);
+    // Two of the three asked had a verdict in the Node cache that this pass could not reuse; the new one had none.
+    assert_eq!(out.differs, 2);
     // Only the verdicts of the candidates held stay; the aged one moved its time.
     assert_eq!(verdicts.len(), 3);
     assert!(
@@ -99,7 +101,7 @@ fn an_own_keep_past_its_time_is_asked_when_its_print_changed_or_cannot_be_read()
         NOW,
         &mut pacer,
     );
-    assert_eq!((out.cached, out.checked), (0, 1));
+    assert_eq!((out.cached, out.checked, out.differs), (0, 1, 1));
     assert!(verdicts.is_empty());
     let mut verdicts = read_verdicts(&fixture()).unwrap();
     let out = slow_pass(vec![cand("/w/aged", None)], &mut verdicts, NOW, &mut pacer);

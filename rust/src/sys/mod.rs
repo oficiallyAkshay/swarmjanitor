@@ -218,3 +218,26 @@ mod bulk {
         Some(out)
     }
 }
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    fn getpid() -> i32;
+}
+
+/// Physical footprint of this process now and at its highest, in bytes, read with `proc_pid_rusage` as
+/// `docs/rust.md` ("How to measure") says. `None` when it cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn footprint_bytes() -> Option<(u64, u64)> {
+    // `rusage_info_v4` is a 16-byte uuid then 8-byte fields: `ri_phys_footprint` is field 7 and
+    // `ri_lifetime_max_phys_footprint` field 28 after the uuid. The buffer is larger than the 296-byte struct.
+    const RUSAGE_INFO_V4: i32 = 4;
+    let mut buf = [0u64; 64];
+    // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn footprint_bytes() -> Option<(u64, u64)> {
+    None
+}
