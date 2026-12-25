@@ -25,15 +25,6 @@ pub fn real_roots(roots: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// The folder of Claude's transcripts under `home` (`.claude/projects`), as the stream names paths, or `None` when
-/// there is no such folder.
-pub fn history_dir(home: Option<&str>) -> Option<String> {
-    let dir = std::path::Path::new(home?).join(".claude/projects");
-    std::fs::canonicalize(dir)
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_string))
-}
-
 /// What the stream said since the last turn.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Dirty {
@@ -78,21 +69,6 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_history_folder_is_found_under_home_with_symlinks_resolved() {
-        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        let home = base.join(format!("sj-hist-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(history_dir(home.to_str()), None);
-        assert_eq!(history_dir(None), None);
-        std::fs::create_dir_all(home.join(".claude/projects")).unwrap();
-        assert_eq!(
-            history_dir(home.to_str()),
-            Some(format!("{}/.claude/projects", home.display()))
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
 
     #[test]
     fn roots_are_given_with_symlinks_resolved() {

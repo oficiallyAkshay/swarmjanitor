@@ -78,19 +78,21 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
-    // The transcript reader is fed by the same stream, so the history folder is watched with the walk roots (a
-    // folder outside the walk roots is ignored by the walk).
-    let history = swarmjanitor::events::history_dir(home.as_deref());
+    // The transcript reader is fed by the same stream: its history folder is watched too and the reader trusts every
+    // folder the stream did not name. No history folder (no Claude here) means no reader.
+    let claude = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let history = settings::history_dir(claude.as_deref(), home.as_deref())
+        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| h.to_str().map(str::to_string));
     let mut watched = roots.clone();
-    watched.extend(history.clone());
+    watched.extend(history.iter().cloned());
     let streaming = swarmjanitor::start_events(&watched);
-    let list = dir.join("transcripts.list");
-    let mut transcripts = history
-        .as_deref()
-        .map(|h| Transcripts::new(h, list.to_str()));
-    if let (Some(t), true) = (transcripts.as_mut(), streaming) {
+    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+        let list = dir.join("transcripts.list");
+        let mut t = Transcripts::new(h, list.to_str());
         t.attach_events();
-    }
+        t
+    });
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
