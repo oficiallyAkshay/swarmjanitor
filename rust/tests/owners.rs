@@ -409,7 +409,7 @@ fn a_look_fed_by_file_events_stats_no_folder_it_was_not_told_about() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     fs::write(
         hist.join("a/c/s9.jsonl"),
-        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/x/s/9/p\"}\n",
+        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/x/s/9/scratchpad\"}\n",
     )
     .unwrap();
     let read = t.folders_read;
@@ -424,7 +424,12 @@ fn a_look_fed_by_file_events_stats_no_folder_it_was_not_told_about() {
     t.end_look();
 
     // Lost events: the next look checks every folder again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(
+        hist.join("a/b/s8.jsonl"),
+        "{\"sessionId\":\"s8\",\"scratchpadDirectory\":\"/x/s/8/scratchpad\"}\n",
+    )
+    .unwrap();
     t.named(&[], true);
-    let _ = t.short_scratches_of("s1", &[]);
-    assert!(t.folders_read >= read + 1);
+    assert_eq!(t.short_scratches_of("s8", &[]).1, ["8"]);
 }

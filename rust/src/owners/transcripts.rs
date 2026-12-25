@@ -38,9 +38,10 @@ struct Node {
     /// The change print: modified time (ns) and inode.
     ms: u64,
     ino: u64,
-    subs: Vec<String>,
-    kids: Vec<Option<Node>>,
-    files: Vec<String>,
+    // Boxed slices, not vectors: 20,000 folders are kept, and a slice is 8 bytes smaller than a vector, three times.
+    subs: Box<[String]>,
+    kids: Box<[Option<Node>]>,
+    files: Box<[String]>,
 }
 
 fn print_of(md: &fs::Metadata) -> (u64, u64) {
@@ -227,6 +228,7 @@ impl Transcripts {
                     Vec::new()
                 };
                 let kids = subs.iter().map(|_| None).collect();
+                let (subs, files) = (subs.into_boxed_slice(), files.into_boxed_slice());
                 (
                     rel,
                     Node {
@@ -283,7 +285,7 @@ impl Transcripts {
             if node.subs.iter().chain(node.files.iter()).any(bad) {
                 return false;
             }
-            let join = |v: &Vec<String>| v.join(&SEP.to_string());
+            let join = |v: &[String]| v.join(&SEP.to_string());
             out.push_str(&format!(
                 "{rel}\t{}:{}\t{}\t{}\n",
                 node.ms,
@@ -367,7 +369,7 @@ impl Transcripts {
         files.sort();
         let mut was: HashMap<String, Option<Node>> = HashMap::new();
         if let Some(k) = known {
-            for (name, kid) in k.subs.into_iter().zip(k.kids) {
+            for (name, kid) in k.subs.into_vec().into_iter().zip(k.kids.into_vec()) {
                 was.insert(name, kid);
             }
         }
@@ -375,9 +377,9 @@ impl Transcripts {
         Some(Node {
             ms,
             ino,
-            subs,
+            subs: subs.into_boxed_slice(),
             kids,
-            files,
+            files: files.into_boxed_slice(),
         })
     }
 
