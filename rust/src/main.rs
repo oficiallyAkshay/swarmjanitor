@@ -9,6 +9,7 @@ use swarmjanitor::consts::{
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
+use swarmjanitor::owners::transcripts::Transcripts;
 use swarmjanitor::{readings, run, settings};
 
 fn main() {
@@ -77,7 +78,19 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
-    let streaming = swarmjanitor::start_events(&roots);
+    // The transcript reader is fed by the same stream, so the history folder is watched with the walk roots (a
+    // folder outside the walk roots is ignored by the walk).
+    let history = swarmjanitor::events::history_dir(home.as_deref());
+    let mut watched = roots.clone();
+    watched.extend(history.clone());
+    let streaming = swarmjanitor::start_events(&watched);
+    let list = dir.join("transcripts.list");
+    let mut transcripts = history
+        .as_deref()
+        .map(|h| Transcripts::new(h, list.to_str()));
+    if let (Some(t), true) = (transcripts.as_mut(), streaming) {
+        t.attach_events();
+    }
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -86,7 +99,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        transcripts: None,
+        transcripts: transcripts.as_mut(),
     };
     run::run_jobs(
         &mut log,
