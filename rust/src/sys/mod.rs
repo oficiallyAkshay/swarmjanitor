@@ -109,6 +109,13 @@ pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
 /// 8 KB buffer, no per-entry stat) and with `read_dir` on any other system. A link is no folder. `None` when the
 /// folder cannot be opened.
 pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    let names = list_subfolders_packed(path)?;
+    Some((0..names.len()).map(|i| names.get(i).to_string()).collect())
+}
+
+/// As `list_subfolders`, kept in one packed list (in the order read) so a folder of 30,000 names holds no `String` for
+/// each.
+pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::Packed> {
     #[cfg(target_os = "macos")]
     {
         bulk::list_subfolders(path)
@@ -116,11 +123,11 @@ pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
     #[cfg(not(target_os = "macos"))]
     {
         let rd = std::fs::read_dir(path).ok()?;
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         for e in rd.flatten() {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 if let Some(n) = e.file_name().to_str() {
-                    out.push(n.to_string());
+                    out.push(n);
                 }
             }
         }
@@ -169,7 +176,7 @@ mod bulk {
     /// After the name reference (8 bytes) comes the object type.
     const OBJTYPE_AT: usize = 32;
 
-    pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
         let mut c = path.as_os_str().as_bytes().to_vec();
         c.push(0);
         // SAFETY: `c` is NUL-ended and lives for the call.
@@ -187,7 +194,7 @@ mod bulk {
             forkattr: 0,
         };
         let mut buf = [0u64; 1024]; // 8 KB
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         loop {
             // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
             let n = unsafe {
@@ -226,7 +233,7 @@ mod bulk {
                         .position(|&b| b == 0)
                         .map_or(rec_end, |z| name_at + z);
                     if rd(OBJTYPE_AT) == VDIR {
-                        out.push(String::from_utf8_lossy(&bytes[name_at..end]).into_owned());
+                        out.push(&String::from_utf8_lossy(&bytes[name_at..end]));
                     }
                 }
                 p += len;
