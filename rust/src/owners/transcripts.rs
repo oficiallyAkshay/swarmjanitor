@@ -299,6 +299,18 @@ struct Kept {
     spill: Option<Spill>,
     /// True when a chunk could not be spilled: the spilled chunks are lost and the walk is made again in memory.
     spill_failed: bool,
+    /// `(hash of a transcript name, chunk)` sorted, built by the first question that names a session only by its id;
+    /// dropped when a chunk changes. 8 bytes for each transcript.
+    index: Option<Vec<(u32, u32)>>,
+}
+
+/// FNV-1a folded to 32 bits; a collision only makes a look scan one more chunk.
+fn name_hash(name: &str) -> u32 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    (h ^ (h >> 32)) as u32
 }
 
 /// The first listing (no list kept) writes each chunk to a file of its own as it is made and keeps only where it lies,
@@ -345,6 +357,7 @@ impl Kept {
 
     /// Puts `new` in place of chunk `i` (`replace`), or in front of it.
     fn put(&mut self, i: usize, replace: bool, new: &[u8], files: u32) {
+        self.index = None;
         if self.spill.is_some() {
             if !replace && i == self.chunks.len() && self.spill_chunk(new, files) {
                 return;
@@ -367,6 +380,7 @@ impl Kept {
 
     /// Appends `new` to the spill file as the next chunk; `false` when it cannot be written.
     fn spill_chunk(&mut self, new: &[u8], files: u32) -> bool {
+        self.index = None;
         let Some(s) = self.spill.as_mut() else {
             return false;
         };
@@ -408,6 +422,7 @@ impl Kept {
 
     /// Reads the spilled chunks back into memory (the list could not be written from them).
     fn unspill(&mut self) {
+        self.index = None;
         let Some(s) = self.spill.take() else { return };
         let Ok(all) = fs::read(&s.path) else {
             self.chunks.clear();
@@ -428,7 +443,58 @@ impl Kept {
     }
 
     fn remove(&mut self, i: usize) {
+        self.index = None;
         self.chunks.remove(i);
+    }
+
+    /// The paths of every transcript called `target` (`<id>.jsonl`): one binary search and a walk of the chunks that
+    /// may hold it, not of every name.
+    fn find_named(&mut self, base: &str, target: &str, walked: &mut u64) -> Vec<String> {
+        if self.index.is_none() {
+            let mut idx: Vec<(u32, u32)> = Vec::new();
+            for i in 0..self.chunks.len() {
+                let mut path = base.to_string();
+                let mut ord = 0;
+                visit(
+                    &mut Rd::new(self.bytes(i)),
+                    &mut path,
+                    &mut ord,
+                    &mut |_, p, start| {
+                        idx.push((name_hash(&p[start..]), i as u32));
+                        false
+                    },
+                );
+            }
+            idx.sort_unstable();
+            idx.dedup();
+            self.index = Some(idx);
+        }
+        let h = name_hash(target);
+        let idx = self.index.as_deref().unwrap_or(&[]);
+        let from = idx.partition_point(|e| e.0 < h);
+        let mut found = Vec::new();
+        for e in idx[from..].iter().take_while(|e| e.0 == h) {
+            *walked += 1;
+            let mut path = base.to_string();
+            let mut ord = 0;
+            visit(
+                &mut Rd::new(self.bytes(e.1 as usize)),
+                &mut path,
+                &mut ord,
+                &mut |_, p, start| {
+                    if p[start..] == *target {
+                        found.push(p.to_string());
+                    }
+                    false
+                },
+            );
+        }
+        for name in &self.root_files {
+            if name == target {
+                found.push(format!("{base}{name}"));
+            }
+        }
+        found
     }
 
     /// Calls `f(ordinal, path, name start)` for each transcript, the same order every time.
@@ -571,12 +637,21 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The chunks walked to find a session's transcripts by its id, in all.
+    pub chunks_walked: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
     pub chunks_spilled: u64,
     /// Event mode: what each session's last look answered, by session id, until the stream names one of its folders.
     answers: HashMap<String, Settled>,
     /// The sessions answered from `answers` with no file call, in all.
     pub answers_kept: u64,
+    /// File event mode: the stream names each transcript that was written, so a look trusts the kept time and size of
+    /// every other file with no `stat`.
+    file_level: bool,
+    fstats: HashMap<String, Option<(f64, u64)>>,
+    dirty_files: HashSet<String>,
+    /// The files a look trusted with no `stat`, in all.
+    pub files_trusted: u64,
 }
 
 /// What `short_scratches_of` answered for one session, and the folders that answer rests on.
@@ -610,9 +685,14 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            chunks_walked: 0,
             chunks_spilled: 0,
             answers: HashMap::new(),
             answers_kept: 0,
+            file_level: false,
+            fstats: HashMap::new(),
+            dirty_files: HashSet::new(),
+            files_trusted: 0,
         }
     }
 
@@ -641,6 +721,41 @@ impl Transcripts {
         self.synced = false;
     }
 
+    /// As `attach_events`, for a stream that also names each transcript written (`Dirty::files`, fed to
+    /// `note_dirty_files`): a look then `stat`s only the files named, because a file that only grew does not change
+    /// its folder. Use it only with a file level stream: a folder level stream never names a grown file.
+    pub fn attach_file_events(&mut self) {
+        self.attach_events();
+        self.file_level = true;
+    }
+
+    /// The file level stream named these files as written, made, removed or renamed since the last call.
+    pub fn note_dirty_files(&mut self, files: &[String]) {
+        if self.file_level {
+            self.answers.retain(|_, a| {
+                !files.iter().any(|f| {
+                    a.dirs
+                        .iter()
+                        .any(|d| f.rsplit_once('/').is_some_and(|(p, _)| p == d))
+                })
+            });
+            self.dirty_files.extend(files.iter().cloned());
+        }
+    }
+
+    /// `(mtime in ms, size)` of `file`. In file event mode, a file the stream did not name keeps the time and size read
+    /// last, with no `stat`.
+    fn stat_path(&mut self, file: &str) -> Option<(f64, u64)> {
+        let Transcripts {
+            file_level,
+            fstats,
+            dirty_files,
+            files_trusted,
+            ..
+        } = self;
+        stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
+    }
+
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
@@ -656,6 +771,8 @@ impl Transcripts {
         self.synced = false;
         self.dirty.clear();
         self.answers.clear();
+        self.fstats.clear();
+        self.dirty_files.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1100,7 +1217,7 @@ impl Transcripts {
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if Path::new(&f).exists() && !direct.contains(&f) {
+            if self.stat_path(&f).is_some() && !direct.contains(&f) {
                 direct.push(f);
             }
         }
@@ -1119,15 +1236,9 @@ impl Transcripts {
     fn named(&mut self, id: &str) -> Vec<String> {
         let target = format!("{id}.jsonl");
         self.list(now_ms());
-        let mut found = Vec::new();
+        let base = under(&self.history_dir);
         self.kept
-            .each_file(&under(&self.history_dir), &mut |_, path, start| {
-                if path[start..] == target {
-                    found.push(path.to_string());
-                }
-                false
-            });
-        found
+            .find_named(&base, &target, &mut self.chunks_walked)
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -1151,13 +1262,12 @@ impl Transcripts {
         let mut settled = trusted && direct;
         let now = now_ms() as f64;
         for file in files {
-            let Ok(md) = fs::metadata(&file) else {
+            let Some((mtime, size)) = self.stat_path(&file) else {
                 continue;
             };
-            if now - mtime_ms(&md) < ANSWER_SETTLE_MS {
+            if now - mtime < ANSWER_SETTLE_MS {
                 settled = false;
             }
-            let size = md.len();
             let mut hit = self
                 .short
                 .remove(&file)
@@ -1273,6 +1383,10 @@ impl Transcripts {
                 kept,
                 stats,
                 mentions,
+                file_level,
+                fstats,
+                dirty_files,
+                files_trusted,
                 ..
             } = &mut *self;
             if stats.is_empty() {
@@ -1281,10 +1395,8 @@ impl Transcripts {
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
                 if stats[i].0.is_nan() {
-                    stats[i] = match fs::metadata(file) {
-                        Ok(m) => (mtime_ms(&m), m.len()),
-                        Err(_) => (f64::NEG_INFINITY, 0),
-                    };
+                    stats[i] = stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
+                        .unwrap_or((f64::NEG_INFINITY, 0));
                 }
                 let (mtime, size) = stats[i];
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
@@ -1305,6 +1417,29 @@ impl Transcripts {
         // Not under a listed folder: nothing was read for it, so it cannot be told.
         true
     }
+}
+
+/// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
+fn stat_kept(
+    file_level: bool,
+    fstats: &mut HashMap<String, Option<(f64, u64)>>,
+    dirty_files: &mut HashSet<String>,
+    trusted: &mut u64,
+    file: &str,
+) -> Option<(f64, u64)> {
+    if !file_level {
+        return fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+    }
+    if !dirty_files.contains(file) {
+        if let Some(st) = fstats.get(file) {
+            *trusted += 1;
+            return *st;
+        }
+    }
+    dirty_files.remove(file);
+    let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+    fstats.insert(file.to_string(), st);
+    st
 }
 
 /// Folder names held packed in one buffer (a history folder can hold tens of thousands of them); `order` lists them
