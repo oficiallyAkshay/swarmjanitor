@@ -110,6 +110,45 @@ pub struct Owners {
 pub struct Kept {
     desktop: DesktopCache,
     headless: HashMap<String, Option<String>>,
+    cwds: CwdCache,
+}
+
+/// A working folder is read again after this long: a process can change folder, so an old reading is not trusted.
+pub const CWD_MAX_AGE_MS: i64 = 300_000;
+
+/// The working folder of each process already read, by pid and start time (which name one process for good) and the
+/// time of the reading. A process is read when it is new, or when its reading is older than `CWD_MAX_AGE_MS`. A read
+/// that failed is never kept: that process is tried again at the next look.
+#[derive(Default)]
+pub struct CwdCache {
+    seen: HashMap<(i32, i64), (Option<String>, i64)>,
+    /// Readings made since the cache was built: the calls that were not answered from the cache.
+    pub reads: u64,
+}
+
+impl CwdCache {
+    pub fn get(
+        &mut self,
+        pid: i32,
+        started_ms: i64,
+        now_ms: i64,
+        read: impl FnOnce() -> Option<Option<String>>,
+    ) -> Option<Option<String>> {
+        if let Some((cwd, at)) = self.seen.get(&(pid, started_ms)) {
+            if now_ms - at < CWD_MAX_AGE_MS {
+                return Some(cwd.clone());
+            }
+        }
+        self.reads += 1;
+        let got = read()?;
+        self.seen.insert((pid, started_ms), (got.clone(), now_ms));
+        Some(got)
+    }
+
+    /// Forgets every process that is not in `live`, so the cache never holds more than the list.
+    pub fn retain(&mut self, live: &HashSet<(i32, i64)>) {
+        self.seen.retain(|k, _| live.contains(k));
+    }
 }
 
 impl Owners {
@@ -233,19 +272,23 @@ pub struct Processes {
 
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
-pub fn read_processes(uid: u32) -> Processes {
+pub fn read_processes(uid: u32, cache: &mut CwdCache, now_ms: i64) -> Processes {
     let table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
+    cache.retain(&table.iter().map(|p| (p.pid, p.started_ms)).collect());
     for p in table.iter().filter(|p| p.uid == uid) {
-        let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
-        else {
+        let read = || {
+            crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
+                .map(|info| parse_cwd(&info))
+        };
+        let Some(cwd) = cache.get(p.pid, p.started_ms, now_ms, read) else {
             unreadable = true;
             continue;
         };
-        cwds.extend(parse_cwd(&info));
+        cwds.extend(cwd);
         let Some(fds) = crate::sys::proc_info(p.pid, PIDLISTFDS, 0, 0) else {
             unreadable = true;
             continue;
@@ -404,7 +447,7 @@ pub fn take_look_with(
     claude_config: Option<&str>,
     conf: &LookConf,
 ) -> Taken {
-    let p = read_processes(uid);
+    let p = read_processes(uid, &mut kept.cwds, now_ms);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
     Taken {
@@ -521,6 +564,32 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn a_working_folder_is_read_only_when_the_process_is_new_or_its_reading_is_old() {
+        let mut c = CwdCache::default();
+        let folder = || Some(Some("/a".to_string()));
+        assert_eq!(c.get(7, 100, 0, folder), folder());
+        assert_eq!(c.reads, 1);
+        // Same process, young reading: answered from the cache, the reader is not called.
+        let again = c.get(7, 100, CWD_MAX_AGE_MS - 1, || panic!("read again"));
+        assert_eq!(again, folder());
+        assert_eq!(c.reads, 1);
+        // A new process on the same pid is read.
+        c.get(7, 200, 1, folder);
+        assert_eq!(c.reads, 2);
+        // An old reading is read again.
+        c.get(7, 100, CWD_MAX_AGE_MS, folder);
+        assert_eq!(c.reads, 3);
+        // A failed read is not kept: the next look tries again.
+        assert_eq!(c.get(9, 1, 0, || None), None);
+        assert_eq!(c.get(9, 1, 1, folder), folder());
+        assert_eq!(c.reads, 5);
+        // A process that left the list is forgotten.
+        c.retain(&HashSet::from([(9, 1)]));
+        c.get(7, 100, CWD_MAX_AGE_MS + 1, folder);
+        assert_eq!(c.reads, 6);
     }
 
     #[test]

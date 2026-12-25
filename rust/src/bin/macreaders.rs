@@ -3,46 +3,46 @@
 //! counts read and refused. Trial program: it reads only. Read the peak from outside with `/usr/bin/time -l`.
 
 use swarmjanitor::cpu_ms;
-use swarmjanitor::sys::{boot_ms, kern_proc_all, procfiles};
-
-/// Bytes of one `kinfo_proc` on macOS and the offset of its pid.
-const KINFO_SIZE: usize = 648;
-const OFF_PID: usize = 40;
+use swarmjanitor::lookread::CwdCache;
+use swarmjanitor::readings::processes_where;
+use swarmjanitor::sys::{boot_ms, procfiles};
 
 fn main() {
-    let passes: u32 = std::env::args()
-        .nth(1)
-        .and_then(|a| a.parse().ok())
-        .unwrap_or(1);
+    let mut args = std::env::args().skip(1);
+    let passes: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(1);
+    // `fresh` reads every folder each pass, as the look did before the cache.
+    let fresh = args.next().as_deref() == Some("fresh");
+    let mut cache = CwdCache::default();
     for pass in 1..=passes {
         let t0 = cpu_ms();
         let boot = boot_ms();
         let t1 = cpu_ms();
-        let table = kern_proc_all().unwrap_or_default();
-        let pids: Vec<i32> = table
-            .as_chunks::<KINFO_SIZE>()
-            .0
-            .iter()
-            .map(|e| {
-                u32::from_ne_bytes([e[OFF_PID], e[OFF_PID + 1], e[OFF_PID + 2], e[OFF_PID + 3]])
-                    as i32
-            })
-            .collect();
+        let table = processes_where(&|_| true);
         let t2 = cpu_ms();
-        let read = pids
+        let before = cache.reads;
+        let now = i64::from(pass) * 1000;
+        let read = table
             .iter()
-            .filter(|p| procfiles::cwd(**p).is_some())
+            .filter(|p| {
+                let get = || procfiles::cwd(p.pid).map(Some);
+                if fresh {
+                    get().is_some()
+                } else {
+                    cache.get(p.pid, p.started_ms, now, get).is_some()
+                }
+            })
             .count();
         let t3 = cpu_ms();
         println!(
-            "pass {pass}: boot {} in {:.3} ms; list {} processes in {:.3} ms; cwd read {} refused {} in {:.3} ms",
+            "pass {pass}: boot {} in {:.3} ms; list {} processes in {:.3} ms; cwd read {} refused {} in {:.3} ms ({} calls made)",
             boot.map_or("none".into(), |b| b.to_string()),
             t1 - t0,
-            pids.len(),
+            table.len(),
             t2 - t1,
             read,
-            pids.len() - read,
-            t3 - t2
+            table.len() - read,
+            t3 - t2,
+            if fresh { table.len() as u64 } else { cache.reads - before }
         );
     }
 }

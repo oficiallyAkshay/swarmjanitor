@@ -509,6 +509,19 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release profil
 - The boot time read agrees with `sysctl -n kern.boottime` on the same Mac (1798124339 s and 10,836 us, read as 1798124339010 ms).
 - A pass read 508 working folders and was refused 249 to 250 (another owner's processes), as a user who is not root. The judge keeps those folders as in use (`unreadable_may_be_in`).
 - **Memory bar, 5 MB:** met. The two reads add 0.56 to 0.57 MB over the floor for one pass and 0.75 MB for 100 passes; it does not grow with the passes.
-- **CPU bar, one hundredth of Node's look (3 to 4 ms; Node's `lsof` look costs 0.31 to 0.40 s, measured in the OSS-5920 section on the loop's look):** the boot time is far inside it. The working folders of all processes (3.3 to 3.9 ms) alone are at the bar, so a look that also reads the list (0.4 to 1.0 ms) is just above it when it reads every process each pass. Reading a process's folder only when it is new or its reading is old, as the loop's look does, cuts this.
+- **CPU bar, one hundredth of Node's look (3 to 4 ms; Node's `lsof` look costs 0.31 to 0.40 s, measured in the OSS-5920 section on the loop's look):** the boot time is far inside it. The working folders of all processes (3.3 to 3.9 ms) alone are at the bar, so a look that also reads the list (0.4 to 1.0 ms) is just above it when it reads every process each pass. Reading a process's folder only when it is new or its reading is old cuts this; the loop's look does so now (next paragraph).
 
 Tests: `cargo test --locked --lib the_boot_time` (boot time is after 2000, before now and not after pid 1 started) and `cargo test --locked --lib this_process_gives` (a process's own working folder and a file it holds open). Both run on a Mac only.
+
+**Working folders read only when new or old (2026-12-25).** `lookread::CwdCache` keeps the working folder of each process by pid and start time, with the time of the reading (`Kept` holds it between looks). A process is read when it is new, or when its reading is older than `CWD_MAX_AGE_MS` (5 minutes: a process can change folder). A read that failed is never kept, so a process that cannot be read is tried again at each look and still sets `unreadable_may_be_in`. Open files are still read at each look.
+
+Measured on the same Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release, ad-hoc signed, `macreaders 100`, two runs, 711 to 712 processes; `macreaders 100 fresh` is the old way, every process read each pass; the program asks every process including other owners', 247 of which are refused):
+
+| Run | Working folders, CPU for each pass | Calls to `proc_pidinfo` | Peak memory (floor 1.59 MB) |
+|---|---|---|---|
+| Every process each pass (`fresh`) | 3.06 to 3.13 ms | 711 | 2.36 MB |
+| Cache, first pass | 3.67 to 4.03 ms | 712 | |
+| Cache, passes 2 to 100 | 1.02 to 1.08 ms | 247 (the refused ones, never kept) | 2.69 MB |
+
+The CPU of the folders drops to about a third. The look reads only processes of this user, so the refused ones of other owners are not asked and a repeat pass is mostly cache lookups. The list, 0.4 to 0.6 ms, is now the larger part of a repeat look. The CPU bar (3 to 4 ms for the look) is met on a repeat pass; the first pass of a look is still at the bar. Test: `cargo test --locked --lib a_working_folder_is_read_only`.
+
