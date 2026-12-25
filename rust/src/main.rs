@@ -76,7 +76,7 @@ fn main() {
     let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
     let mut level = swarmjanitor::pressure_level;
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
-    let mut processes = swarmjanitor::readings::processes;
+    let mut processes = swarmjanitor::readings::ps_processes;
     let mut read = swarmjanitor::owners::ps::read_owners;
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
