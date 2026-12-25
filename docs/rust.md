@@ -533,3 +533,20 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 - Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
 
 Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release build, the `swarmjanitor-rs` loop itself with an empty home folder so no transcript reader runs, one turn, `--walk-root` on a synthetic tree of 30,000 repositories each with a `.git` folder: 60,031 folders, no cache file). `/usr/bin/time -l` "peak memory footprint": 10,371,480 bytes (the engine with the real history folder: 17,416,624 bytes). This is the loop with its judge, not the `cacherw` trial program, and it does not meet the 5 MB bar. Peak resident size after each step of `walk_once` (a temporary print, taken out again): after the walk pass 7.44 MB, after `find_code_repos` 9.86 MB (+2.4 MB for the 30,000 found paths), after the slow pass 11.89 MB (+2.0 MB: the verdicts and the asked list), after the judge and the freed paths 12.98 MB, after the rewrite 12.98 MB (the rewrite adds nothing; the floor is 1.57 MB). So the hash set of found paths (the cut built in b46a78e) is not where the memory is: the walk tree and its pass hold about 6 MB over the floor, and the path strings of `find_code_repos` and the slow pass 4.4 MB more, all alive at once. Next cuts to try: walk the folders for repositories in the same pass as the tree, instead of a second walk that keeps a path string for each repository; hand each found path to the slow pass and the judge one at a time and keep none; find out why the pass alone holds 6 MB for a tree of 1.1 MB of columns. The bar stays open.
+
+## The merged crate checked on a Mac (OSS-6110, 2026-12-25)
+
+Apple M5, macOS 26.4, Rust 1.101.0, current main. From `rust/`: `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` report nothing; `cargo test` passes (every test binary ok, 51 unit tests, none failed).
+
+Memory and CPU of the engine binary: `cargo build --release --locked`, then `/usr/bin/time -l target/release/swarmjanitor-rs --dir <empty settings folder> --walk-root <tree> --turns <n>` on a made-up tree of 1,500 repositories (7,501 folders: a `.git` folder, `src/a` and `src/b` in each). The first walk judges all 1,500 (all kept, `wouldRemove` 0). CPU is the walk line's `cpuMs`.
+
+| Run | Peak memory footprint | First walk CPU | Process list CPU |
+|---|---|---|---|
+| Empty `HOME` (no owner stores), 3 runs | 4.54, 4.54, 4.59 MB | 2.1 to 2.5 s | 1 ms |
+| Real `HOME` (7,107 transcript folders, desktop records), 4 runs | 10.86 to 11.08 MB | 4.8 s | 1 ms |
+
+A repeat turn fed by the event stream (4 folders named) opens 0 folders and costs 0 ms.
+
+- The 5 MB bar is met by the walk and the judge alone (4.5 MB at 7,501 folders) and is missed by the look of a real owner store: the readers of the desktop records and the transcript history add about 6.3 MB. This agrees with the owner reader rows above (desktop records 8.8 to 9.1 MB, transcripts 35 to 44 MB), and shows they are not freed or bounded when the loop runs them.
+- The first walk costs 2.1 to 4.8 s of CPU, once; the event-fed repeat turns cost 0 ms. Node was not run on this tree, so no ratio to Node is stated.
+- Not measured: 30,000 repositories, and a real repository tree (the tree is synthetic).
