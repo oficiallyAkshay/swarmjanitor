@@ -171,14 +171,21 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	const alertsTrashPanda = covers(runs, win) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
 
 	const firsts = [vSpan, hSpan, rSpan].filter(Boolean).map((x) => x.first);
-	return { from, to, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+	const covered = [virama, runs, removals, events].some((lines) => covers(lines, win));
+	return { from, to, covered, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
 }
 
 export const UNKNOWN = "unknown";
 export const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 export const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
-/** The line a report prints when its logs hold no history; `what` is the logs, `verb` is "has" or "have". */
-export const noHistory = (what, firstAt, verb = "has") => `No history exists yet: ${what} ${firstAt == null ? `${verb} no entries` : `began ${stamp(firstAt)}`}.`;
+/**
+ * The line a report prints when its logs hold nothing for the window; `what` is the logs, `verb` is "has" or "have".
+ * Logs that began before the window end hold entries, just none in it; only logs with no entries at all have no history.
+ */
+export const noHistory = (what, firstAt, to, verb = "has") => {
+	if (firstAt != null && firstAt < to) return `${what[0].toUpperCase()}${what.slice(1)} ${verb} no entries in this window; ${verb === "has" ? "it" : "they"} began ${stamp(firstAt)}.`;
+	return `No history exists yet: ${what} ${firstAt == null ? `${verb} no entries` : `began ${stamp(firstAt)}`}.`;
+};
 
 /** 45 s, 4 min 10 s, 2 h 5 min. */
 export function duration(sec) {
@@ -200,8 +207,7 @@ export function formatBefore(n) {
 			? UNKNOWN
 			: `${virama === null || trashPanda === null ? UNKNOWN : virama + trashPanda} (Trash Panda run warnings ${known(trashPanda)}, Virama ${known(virama)}; Trash Panda's low-disk alerts are not logged)`;
 	const head = ["Before Swarm Janitor: Virama and Trash Panda, from their logs", `Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`];
-	const nothing = [n.memory, n.cpu, n.lowestFreeBytes, n.freedBytes, n.ended, n.paused, n.removed, n.alerts.virama, n.alerts.trashPanda].every((v) => v === null);
-	if (nothing) return `${[...head, noHistory("the old tools' logs", n.firstAt, "have")].join("\n")}\n`;
+	if (!n.covered) return `${[...head, noHistory("the old tools' logs", n.firstAt, n.to, "have")].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
