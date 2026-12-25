@@ -43,8 +43,13 @@ fn main() {
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
     let wait = Duration::from_millis(WATCH_MS);
+    let mut level = swarmjanitor::pressure_level;
+    let spell = run::SpellJob {
+        dir: dir.clone(),
+        level: &mut level,
+    };
     if roots.is_empty() {
-        run::run(&mut log, turns, wait);
+        run::run_spells(&mut log, turns, wait, None, Some(spell));
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -57,7 +62,7 @@ fn main() {
         hot: &mut hot,
         rest: &mut rest,
     };
-    run::run_with(&mut log, turns, wait, Some(job));
+    run::run_spells(&mut log, turns, wait, Some(job), Some(spell));
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
