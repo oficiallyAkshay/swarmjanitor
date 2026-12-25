@@ -428,6 +428,23 @@ pub fn take_look_with(
     }
 }
 
+/// What changes when the folder at `path` is replaced or changed: its inode and times, as `folderPrint` of
+/// `src/act.mjs` writes them; `None` when it cannot be read or is no folder.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        m.ino(),
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec())
+    ))
+}
+
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
 pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
     let owner = taken
@@ -591,5 +608,23 @@ mod tests {
         let p = SessionPaths::under("/h");
         assert_eq!(p.history_dir, "/h/.claude/projects");
         assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
+    }
+}
+
+#[cfg(test)]
+mod print_tests {
+    use super::folder_print;
+
+    #[test]
+    fn a_folder_has_a_print_and_a_file_or_a_missing_path_has_none() {
+        let dir = std::env::temp_dir().join(format!("sj-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = folder_print(dir.to_str().unwrap()).unwrap();
+        assert_eq!(p.split(':').count(), 3);
+        let f = dir.join("f");
+        std::fs::write(&f, "x").unwrap();
+        assert!(folder_print(f.to_str().unwrap()).is_none());
+        assert!(folder_print("/no/such/path").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

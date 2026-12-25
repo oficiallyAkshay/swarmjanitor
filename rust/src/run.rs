@@ -4,7 +4,8 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping};
+use crate::cache::{record_judged, Verdicts};
+use crate::cachefile::{read_verdicts, rewrite_keeping_with};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -47,6 +48,10 @@ pub struct WalkJob<'a> {
 pub trait Judge {
     fn begin(&mut self);
     fn ask(&mut self, path: &str) -> Verdict;
+    /// What changes when the folder changes, read for a keep worth caching; `None` when it cannot be read.
+    fn print(&mut self, path: &str) -> Option<String> {
+        crate::lookread::folder_print(path)
+    }
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -110,9 +115,12 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
-        path: p.clone(),
-        print: Box::new(|| None),
+    let candidates = repos.found.iter().map(|p| {
+        let own = p.clone();
+        Candidate {
+            path: p.clone(),
+            print: Box::new(move || crate::lookread::folder_print(&own)),
+        }
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
@@ -122,13 +130,18 @@ fn walk_once<W: Write>(
     // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
     let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    // The keeps worth caching, written into the cache file with the rewrite.
+    let mut recorded = Verdicts::default();
     if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
         j.begin();
         for path in &slow.asked {
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
             pacer.before_folder();
             judged += 1;
-            match j.ask(path) {
+            let verdict = j.ask(path);
+            let print = j.print(path);
+            record_judged(&mut recorded, path, &verdict, print, now);
+            match verdict {
                 Verdict::Remove(_) => would_remove += 1,
                 Verdict::Keep(_) => kept_by_judge += 1,
             }
@@ -138,7 +151,7 @@ fn walk_once<W: Write>(
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
             let found: HashSet<String> = repos.found.iter().cloned().collect();
-            rewrite_keeping(file, &found)
+            rewrite_keeping_with(file, &found, &recorded)
         }
         _ => None,
     };
