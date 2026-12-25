@@ -78,6 +78,12 @@ fn main() {
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
     let streaming = swarmjanitor::start_events(&roots);
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -86,6 +92,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        judge: Some(&mut judging),
     };
     run::run_jobs(
         &mut log,

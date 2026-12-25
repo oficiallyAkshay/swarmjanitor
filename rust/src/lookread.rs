@@ -110,7 +110,11 @@ pub struct Kept {
 
 impl Owners {
     /// `None` when a reader cannot read its records: the judge then keeps every folder.
-    pub fn load(paths: &SessionPaths, kept: &mut Kept, alive: &dyn Fn(i32) -> bool) -> Option<Owners> {
+    pub fn load(
+        paths: &SessionPaths,
+        kept: &mut Kept,
+        alive: &dyn Fn(i32) -> bool,
+    ) -> Option<Owners> {
         let transcripts = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
         let registry = std::path::Path::new(&paths.registry)
             .exists()
@@ -122,13 +126,8 @@ impl Owners {
             transcripts.clone(),
         )
         .ok()?;
-        let headless = HeadlessOwner::new(
-            &paths.headless_dir,
-            &mut kept.headless,
-            alive,
-            transcripts,
-        )
-        .ok()?;
+        let headless =
+            HeadlessOwner::new(&paths.headless_dir, &mut kept.headless, alive, transcripts).ok()?;
         Some(Owners { desktop, headless })
     }
 
@@ -185,7 +184,9 @@ pub fn parse_cwd(buf: &[u8]) -> Option<String> {
 
 /// The descriptors of vnodes (files and folders) in a `PROC_PIDLISTFDS` answer.
 pub fn parse_vnode_fds(buf: &[u8]) -> Vec<i32> {
-    buf.chunks_exact(FDINFO_SIZE)
+    buf.as_chunks::<FDINFO_SIZE>()
+        .0
+        .iter()
         .filter_map(|c| {
             let fd = i32::from_le_bytes([c[0], c[1], c[2], c[3]]);
             let kind = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
@@ -365,12 +366,7 @@ pub fn take_look(
     claude_config: Option<&str>,
 ) -> Taken {
     let p = read_processes(uid);
-    let alive: HashSet<i32> = p
-        .procs
-        .iter()
-        .flatten()
-        .map(|r| r.pid)
-        .collect();
+    let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid));
     Taken {
         look: Look {
@@ -406,6 +402,59 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         ..Folder::default()
     };
     judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+}
+
+/// The judge of the loop: one look for each walk, then a verdict for each folder asked.
+pub struct Judging {
+    paths: SessionPaths,
+    claude_config: Option<String>,
+    uid: u32,
+    kept: Kept,
+    taken: Option<Taken>,
+}
+
+impl Judging {
+    pub fn new(paths: SessionPaths, claude_config: Option<String>, uid: u32) -> Judging {
+        Judging {
+            paths,
+            claude_config,
+            uid,
+            kept: Kept::default(),
+            taken: None,
+        }
+    }
+}
+
+impl crate::run::Judge for Judging {
+    fn begin(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        // The boot time is left at 0: the backstop is then the idle days alone, which keeps at least as much.
+        self.taken = Some(take_look(
+            &self.paths,
+            &mut self.kept,
+            now,
+            0,
+            self.uid,
+            self.claude_config.as_deref(),
+        ));
+    }
+
+    fn ask(&mut self, path: &str) -> Verdict {
+        match self.taken.as_mut() {
+            Some(t) => judge_folder(t, path),
+            None => crate::judge::judge(&Item::Folder(
+                Folder {
+                    path: path.to_string(),
+                    ..Folder::default()
+                },
+                OwnerAnswer::Unknown,
+                GitAnswer::Unknown,
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
