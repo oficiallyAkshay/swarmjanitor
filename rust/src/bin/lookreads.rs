@@ -3,7 +3,7 @@
 //! `lookreads print <rules> <passes>`, `lookreads gen <file> <keeps> <verdicts>`, `lookreads keeps <file> <passes>`,
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
-//! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
+//! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`, and `stream` after it to start the file level stream), plus
 //! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
@@ -24,7 +24,9 @@ use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
 use swarmjanitor::readings::{orphan_of, processes_where};
-use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
+use swarmjanitor::{
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, start_file_events, take_grown,
+};
 
 fn arg(args: &[String], i: usize) -> usize {
     args.get(i).and_then(|a| a.parse().ok()).unwrap_or(1)
@@ -289,11 +291,21 @@ fn main() {
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let transcripts = made_transcripts(root);
+            // A fifth word `stream` starts the file level stream over the history folder: after the first look, a
+            // look stats only the files the stream named. Without it, or off a Mac, every look stats every file.
+            let streaming = args.get(4).is_some_and(|a| a == "stream")
+                && start_file_events(&format!("{root}/history"));
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
             for _ in 0..arg(&args, 3) {
                 transcripts.borrow_mut().end_look();
+                if streaming {
+                    let grown = take_grown();
+                    transcripts
+                        .borrow_mut()
+                        .note_grown(grown.files, grown.rescan);
+                }
                 match part {
                     "transcripts" => {
                         for i in 0..n {

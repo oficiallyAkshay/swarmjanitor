@@ -410,4 +410,6 @@ Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial progra
 
 Tests: `a_look_after_the_stream_stats_only_the_files_it_named` (`cargo test --locked --test owners`: 20 files, 0 stats on a second look, 1 after one file grew, 20 after a rescan) and `the_file_queue_keeps_only_changed_files` (`cargo test --locked --lib`). Linux: these were type-checked and linted only; this machine has no C linker, so the tests were not run here.
 
-Not done: the measure of the repeat look against one hundredth of Node's CPU. It needs a Mac (`lookreads transcripts` with the stream on, read with `/usr/bin/time -l`); no number is claimed here, and the engine does not start the file stream yet.
+The trial program starts the stream: `lookreads transcripts <root> <passes> stream` calls `start_file_events` over the history folder and, before each look, `take_grown` then `note_grown`. Without `stream`, every look stats every file. `lookreads` is the only transcript reader that exists in the engine's binaries; `main.rs` has no transcript job, so there is nothing in the engine for the stream to feed yet.
+
+Not done: the measure of the repeat look against one hundredth of Node's CPU. It needs a Mac: run `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` with and without `stream` and read "peak memory footprint" and the CPU line. No number is claimed here (this machine is Linux). Starting the stream in the engine waits for a transcript job in `main.rs`.
