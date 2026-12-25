@@ -238,12 +238,14 @@ test("the command shows the record, and `services restore` restores all of it no
 	const bin = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 	const home = mkdtempSync(join(tmpdir(), "services-cli-"));
 	const cli = (...a) => spawnSync(process.execPath, [bin, "services", ...a], { encoding: "utf8", timeout: 30_000, env: { ...process.env, HOME: home } });
-	assert.equal(cli().stdout, '{"acted":false}\n');
+	assert.equal(cli().stdout, "The services guard has switched nothing off.\n");
+	assert.equal(cli("--json").stdout, '{"acted":false}\n');
 	// An empty record: the restore runs only the read-only `launchctl list`.
 	mkdirSync(join(home, ".swarmjanitor"));
 	writeFileSync(recordFile(join(home, ".swarmjanitor")), JSON.stringify({ at: "2026-12-21T00:00:00.000Z", off: [], paused: [], slowed: [], system: [] }));
-	assert.match(cli().stdout, /"at":"2026-12-21/);
-	const r = cli("restore");
+	assert.match(cli().stdout, /acted since 2026-12-21/);
+	assert.match(cli("--json").stdout, /"at":"2026-12-21/);
+	const r = cli("restore", "--json");
 	assert.equal(r.status, 0, r.stderr);
 	assert.deepEqual(JSON.parse(r.stdout), { restored: 0, system: 0, helper: null });
 	assert.equal(existsSync(recordFile(join(home, ".swarmjanitor"))), false);
