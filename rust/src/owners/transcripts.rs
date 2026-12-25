@@ -12,7 +12,7 @@
 use super::under;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -30,17 +30,23 @@ pub fn claude_scratch_name(p: &str) -> String {
         .collect()
 }
 
-/// One row of the kept list: folder, print (time, inode), folders below, transcripts.
-type KeptRow = (String, u64, u64, Vec<String>, Vec<String>);
-
+/// The folders of a tree are held as small as the list kept on disk: the names of a folder are two strings joined by
+/// `SEP` (no string for each name), and a folder below another is one box. About 20,000 folders must fit the 5 MB bar.
 #[derive(Debug, Clone, PartialEq)]
 struct Node {
     /// The change print: modified time (ns) and inode.
     ms: u64,
     ino: u64,
-    subs: Vec<String>,
-    kids: Vec<Option<Node>>,
-    files: Vec<String>,
+    /// The names of the folders below, then of the transcripts, each joined by `SEP`.
+    subs: Box<str>,
+    files: Box<str>,
+    /// `kids[k]` is the folder named by the k-th name of `subs`, when it has been listed.
+    kids: Box<[Option<Box<Node>>]>,
+}
+
+/// The names in a string joined by `SEP`.
+fn names(joined: &str) -> impl Iterator<Item = &str> {
+    joined.split(SEP).filter(|n| !n.is_empty())
 }
 
 fn print_of(md: &fs::Metadata) -> (u64, u64) {
@@ -50,22 +56,96 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
-/// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
+/// The transcripts of one look: file `i` is `names[name_end[i-1]..name_end[i]]` inside the folder `dir_of[i]`. A folder
+/// is held as its parent and its own name (`folder_names`), so a path is made when it is asked for, never kept.
 #[derive(Default)]
 struct Listing {
-    bases: Vec<String>,
-    names: Vec<String>,
+    root: String,
+    parent: Vec<u32>,
+    folder_names: String,
+    folder_end: Vec<u32>,
+    names: String,
+    name_end: Vec<u32>,
     dir_of: Vec<u32>,
-    by_name: Option<HashMap<String, Vec<u32>>>,
     stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
+const NO_FOLDER: u32 = u32::MAX;
+
 impl Listing {
+    fn count(&self) -> u32 {
+        self.name_end.len() as u32
+    }
+
+    fn name(&self, i: u32) -> &str {
+        let i = i as usize;
+        let from = if i == 0 { 0 } else { self.name_end[i - 1] };
+        &self.names[from as usize..self.name_end[i] as usize]
+    }
+
+    fn folder_name(&self, d: u32) -> &str {
+        let d = d as usize;
+        let from = if d == 0 { 0 } else { self.folder_end[d - 1] };
+        &self.folder_names[from as usize..self.folder_end[d] as usize]
+    }
+
+    /// Makes room for what a tree already holds, so growing does not leave a second copy of each list for a moment.
+    fn reserve_for(&mut self, node: &Node) {
+        fn count(node: &Node, folders: &mut usize, files: &mut usize, bytes: &mut usize) {
+            *folders += 1;
+            *files += names(&node.files).count();
+            *bytes += node.files.len();
+            for k in node.kids.iter().flatten() {
+                count(k, folders, files, bytes);
+            }
+        }
+        let (mut folders, mut files, mut bytes) = (0, 0, 0);
+        count(node, &mut folders, &mut files, &mut bytes);
+        self.parent.reserve_exact(folders);
+        self.folder_end.reserve_exact(folders);
+        self.name_end.reserve_exact(files);
+        self.dir_of.reserve_exact(files);
+        self.names.reserve_exact(bytes);
+    }
+
+    fn add_folder(&mut self, parent: u32, name: &str) -> u32 {
+        self.folder_names.push_str(name);
+        self.folder_end.push(self.folder_names.len() as u32);
+        self.parent.push(parent);
+        (self.parent.len() - 1) as u32
+    }
+
+    fn add_name(&mut self, name: &str, dir: u32) {
+        self.names.push_str(name);
+        self.name_end.push(self.names.len() as u32);
+        self.dir_of.push(dir);
+    }
+
+    /// Lets go of what growing the lists left over.
+    fn trim(&mut self) {
+        self.folder_names.shrink_to_fit();
+        self.folder_end.shrink_to_fit();
+        self.parent.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.name_end.shrink_to_fit();
+        self.dir_of.shrink_to_fit();
+    }
+
     fn file(&self, i: u32) -> String {
-        format!(
-            "{}{}",
-            self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
-        )
+        let mut chain: Vec<&str> = Vec::new();
+        let mut d = self.dir_of[i as usize];
+        // The history folder (folder 0) is `root`; every other folder adds its name.
+        while d != 0 && d != NO_FOLDER {
+            chain.push(self.folder_name(d));
+            d = self.parent[d as usize];
+        }
+        let mut out = self.root.clone();
+        for part in chain.iter().rev() {
+            out.push_str(part);
+            out.push('/');
+        }
+        out.push_str(self.name(i));
+        out
     }
 
     /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
@@ -134,24 +214,52 @@ impl Transcripts {
         self.listing = None;
     }
 
+    /// Reads the list kept on disk a line at a time. The rows are in the order they were written (a folder, then
+    /// each folder below it), so each folder joins its parent as soon as its rows end, and no second copy is held.
     fn load_kept(&mut self) {
         if self.loaded {
             return;
         }
         self.loaded = true;
         let Some(store) = &self.store else { return };
-        let Ok(text) = fs::read_to_string(store) else {
+        let Ok(file) = fs::File::open(store) else {
             return;
         };
-        let mut lines = text.lines();
-        let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+        let mut lines = BufReader::new(file).lines().map_while(Result::ok);
+        let head_line = lines.next().unwrap_or_default();
+        let head: Vec<&str> = head_line.split('\t').collect();
         if head.len() != 3 || head[0] != HEADER || head[1] != self.history_dir {
             return;
         }
         let Ok(at) = head[2].parse::<i64>() else {
             return;
         };
-        let mut rows: Vec<KeptRow> = Vec::new();
+        /// A folder whose rows are still being read: its name, its level and its folder.
+        struct Open {
+            depth: usize,
+            name: String,
+            node: Node,
+        }
+        fn close(open: Open, stack: &mut [Open], root: &mut Option<Node>) -> bool {
+            match stack.last_mut() {
+                None => {
+                    if root.is_some() {
+                        return false;
+                    }
+                    *root = Some(open.node);
+                    true
+                }
+                Some(parent) => {
+                    let Some(k) = names(&parent.node.subs).position(|s| s == open.name) else {
+                        return false;
+                    };
+                    parent.node.kids[k] = Some(Box::new(open.node));
+                    true
+                }
+            }
+        }
+        let mut stack: Vec<Open> = Vec::new();
+        let mut root: Option<Node> = None;
         let mut complete = false;
         for line in lines {
             if line == "end" {
@@ -166,66 +274,45 @@ impl Transcripts {
             let (Ok(ms), Ok(ino)) = (print[0].parse(), print[1].parse()) else {
                 return;
             };
-            let split = |s: &str| -> Vec<String> {
-                s.split(SEP)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string)
-                    .collect()
+            let depth = if rel.is_empty() {
+                0
+            } else {
+                rel.split('/').count()
             };
-            rows.push((rel.to_string(), ms, ino, split(f[2]), split(f[3])));
+            while stack.last().is_some_and(|o| o.depth >= depth) {
+                let Some(top) = stack.pop() else { return };
+                if !close(top, &mut stack, &mut root) {
+                    return;
+                }
+            }
+            // A folder joins the folder just above it; the first row is the history folder itself.
+            if stack.last().map_or(depth != 0, |o| o.depth + 1 != depth) {
+                return;
+            }
+            // A folder at the lowest level listed has no folders below it in the tree.
+            let subs: Box<str> = if depth < DEPTH { f[2].into() } else { "".into() };
+            let kids = names(&subs).map(|_| None).collect();
+            stack.push(Open {
+                depth,
+                name: rel.rsplit('/').next().unwrap_or("").to_string(),
+                node: Node {
+                    ms,
+                    ino,
+                    subs,
+                    files: f[3].into(),
+                    kids,
+                },
+            });
         }
         if !complete {
             return;
         }
-        let depth_of = |rel: &str| {
-            if rel.is_empty() {
-                0
-            } else {
-                rel.split('/').count()
-            }
-        };
-        let mut nodes: HashMap<String, Node> = rows
-            .into_iter()
-            .map(|(rel, ms, ino, subs, files)| {
-                // A folder at the lowest level listed has no folders below it in the tree.
-                let subs = if depth_of(&rel) < DEPTH {
-                    subs
-                } else {
-                    Vec::new()
-                };
-                let kids = subs.iter().map(|_| None).collect();
-                (
-                    rel,
-                    Node {
-                        ms,
-                        ino,
-                        subs,
-                        kids,
-                        files,
-                    },
-                )
-            })
-            .collect();
-        // Join each folder to its parent, deepest first.
-        let mut rels: Vec<String> = nodes.keys().cloned().collect();
-        rels.sort_by_key(|r| std::cmp::Reverse(depth_of(r)));
-        for rel in rels {
-            if rel.is_empty() {
-                continue;
-            }
-            let (parent, name) = match rel.rfind('/') {
-                Some(i) => (rel[..i].to_string(), rel[i + 1..].to_string()),
-                None => (String::new(), rel.clone()),
-            };
-            if let Some(kid) = nodes.remove(&rel) {
-                if let Some(p) = nodes.get_mut(&parent) {
-                    if let Some(k) = p.subs.iter().position(|s| *s == name) {
-                        p.kids[k] = Some(kid);
-                    }
-                }
+        while let Some(top) = stack.pop() {
+            if !close(top, &mut stack, &mut root) {
+                return;
             }
         }
-        if let Some(root) = nodes.remove("") {
+        if let Some(root) = root {
             if self.tree.is_none() {
                 self.tree = Some(root);
             }
@@ -244,24 +331,34 @@ impl Transcripts {
             }
         }
         self.kept_at = Some(now);
-        let mut out = format!("{HEADER}\t{}\t{now}\n", self.history_dir);
-        fn rows(rel: &str, node: &Node, out: &mut String) -> bool {
-            let bad = |s: &String| s.contains(['\t', '\n', SEP]);
-            if node.subs.iter().chain(node.files.iter()).any(bad) {
+        // The list is this engine's own cache, written a line at a time and whole: a list without its last line is not
+        // used. It is not built in memory first.
+        let Ok(file) = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(store)
+        else {
+            return;
+        };
+        let mut out = std::io::BufWriter::new(file);
+        fn rows(rel: &str, node: &Node, out: &mut dyn Write) -> bool {
+            if node.subs.contains(['\t', '\n']) || node.files.contains(['\t', '\n']) {
                 return false;
             }
-            let join = |v: &Vec<String>| v.join(&SEP.to_string());
-            out.push_str(&format!(
-                "{rel}\t{}:{}\t{}\t{}\n",
-                node.ms,
-                node.ino,
-                join(&node.subs),
-                join(&node.files)
-            ));
-            for (k, sub) in node.subs.iter().enumerate() {
+            if writeln!(
+                out,
+                "{rel}\t{}:{}\t{}\t{}",
+                node.ms, node.ino, node.subs, node.files
+            )
+            .is_err()
+            {
+                return false;
+            }
+            for (k, sub) in names(&node.subs).enumerate() {
                 if let Some(kid) = &node.kids[k] {
                     let at = if rel.is_empty() {
-                        sub.clone()
+                        sub.to_string()
                     } else {
                         format!("{rel}/{sub}")
                     };
@@ -272,19 +369,11 @@ impl Transcripts {
             }
             true
         }
-        let ok = self.tree.as_ref().is_some_and(|t| rows("", t, &mut out));
-        if !ok {
-            return;
-        }
-        out.push_str("end\n");
-        // The list is this engine's own cache: written whole, and a list without its last line is not used.
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(store)
-        {
-            let _ = std::io::Write::write_all(&mut f, out.as_bytes());
+        let ok = writeln!(out, "{HEADER}\t{}\t{now}", self.history_dir).is_ok()
+            && self.tree.as_ref().is_some_and(|t| rows("", t, &mut out));
+        if ok {
+            let _ = writeln!(out, "end");
+            let _ = out.flush();
         }
     }
 
@@ -316,6 +405,10 @@ impl Transcripts {
             let (Ok(ft), Ok(name)) = (e.file_type(), e.file_name().into_string()) else {
                 continue;
             };
+            // A name with the separator in it cannot be kept in the list: it is left out, as a name that is not text is.
+            if name.contains(SEP) {
+                continue;
+            }
             if ft.is_dir() {
                 if depth > 0 {
                     subs.push(name);
@@ -326,45 +419,44 @@ impl Transcripts {
         }
         subs.sort();
         files.sort();
-        let mut was: HashMap<String, Option<Node>> = HashMap::new();
+        let mut was: HashMap<String, Option<Box<Node>>> = HashMap::new();
         if let Some(k) = known {
-            for (name, kid) in k.subs.into_iter().zip(k.kids) {
-                was.insert(name, kid);
+            for (name, kid) in names(&k.subs).zip(Vec::from(k.kids)) {
+                was.insert(name.to_string(), kid);
             }
         }
         let kids = subs.iter().map(|s| was.remove(s).flatten()).collect();
+        let sep = SEP.to_string();
         Some(Node {
             ms,
             ino,
-            subs,
+            subs: subs.join(&sep).into(),
+            files: files.join(&sep).into(),
             kids,
-            files,
         })
     }
 
     fn walk(
         &mut self,
         dir: &Path,
-        base: &str,
+        name: &str,
+        parent: u32,
         known: Option<Node>,
         depth: usize,
         changed: &mut bool,
         l: &mut Listing,
     ) -> Option<Node> {
         let mut node = self.read_folder(dir, known, depth, changed)?;
-        for k in 0..node.subs.len() {
-            let sub = dir.join(&node.subs[k]);
-            let sub_base = format!("{base}{}/", node.subs[k]);
-            let kid = node.kids[k].take();
-            node.kids[k] = self.walk(&sub, &sub_base, kid, depth - 1, changed, l);
+        let me = l.add_folder(parent, name);
+        let subs: Vec<String> = names(&node.subs).map(str::to_string).collect();
+        for (k, sub) in subs.iter().enumerate() {
+            let kid = node.kids[k].take().map(|b| *b);
+            node.kids[k] = self
+                .walk(&dir.join(sub), sub, me, kid, depth - 1, changed, l)
+                .map(Box::new);
         }
-        if !node.files.is_empty() {
-            l.bases.push(base.to_string());
-            let at = (l.bases.len() - 1) as u32;
-            for name in &node.files {
-                l.names.push(name.clone());
-                l.dir_of.push(at);
-            }
+        for file in names(&node.files) {
+            l.add_name(file, me);
         }
         Some(node)
     }
@@ -376,17 +468,25 @@ impl Transcripts {
         }
         self.load_kept();
         let dir = self.history_dir.clone();
-        let mut l = Listing::default();
+        let mut l = Listing {
+            root: under(&dir),
+            ..Listing::default()
+        };
         let mut changed = false;
         let known = self.tree.take();
+        if let Some(k) = &known {
+            l.reserve_for(k);
+        }
         self.tree = self.walk(
             Path::new(&dir),
-            &under(&dir),
+            "",
+            NO_FOLDER,
             known,
             DEPTH,
             &mut changed,
             &mut l,
         );
+        l.trim();
         self.keep(changed, now);
         self.listing = Some(l);
     }
@@ -412,21 +512,12 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
+        let want = format!("{id}.jsonl");
         let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
-            }
-            l.by_name = Some(m);
-        }
-        let found = l
-            .by_name
-            .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
-            .cloned()
-            .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        (0..l.count())
+            .filter(|&i| l.name(i) == want)
+            .map(|i| l.file(i))
+            .collect()
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -511,7 +602,7 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
-            let count = self.listing().names.len() as u32;
+            let count = self.listing().count();
             for i in 0..count {
                 let l = self.listing();
                 let Some((mtime, size)) = l.stat(i) else {
@@ -588,7 +679,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 fn read_lines(file: &str, from: u64, on_line: &mut dyn FnMut(&[u8])) -> Option<u64> {
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    let mut r = BufReader::with_capacity(64 * 1024, f.by_ref());
+    let mut r = BufReader::with_capacity(64 * 1024, Read::by_ref(&mut f));
     let mut at = from;
     let mut buf = Vec::new();
     loop {
