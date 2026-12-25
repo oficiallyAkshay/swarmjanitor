@@ -256,6 +256,30 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 - Not done: writing `cache.json`, and the rest of the look and its keeps (the judge's questions are in the last section), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
 
 
+### Cargo build and test on Linux (preview, OSS-5540)
+
+All numbers here are Linux, never a Mac number. Machine: x86_64 Linux with Rust 1.101 from rustup and no C compiler, so the musl target was used with `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld`.
+
+- `cargo test --locked --target x86_64-unknown-linux-musl` on a copy of `rust/` without `src/bin/events.rs` (it links Apple frameworks and builds on a Mac only): 33 tests passed, 0 failed (lib 7, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10, `walk` bin 1).
+- `cargo build --release --locked` for `swarmjanitor-rs`, `walk`, `walkcpu` and `pressure` on musl: built; `ls -l` of `swarmjanitor-rs` shows 458,360 bytes (disk size, not memory).
+- Not done on Linux: `cargo clippy`, `cargo fmt --check`, the `events` binary and every Mac measurement; the Mac section below holds them.
+
+### Cargo build, test, lint and Mac measurement (preview, OSS-5540)
+
+Machine: Apple silicon Mac, Rust 1.101.0 from rustup, 2026-12-25. These are Mac numbers.
+
+- `cargo build --release --locked`: built every binary, including `events`. `cargo test --locked`: 34 tests passed, 0 failed (lib 7, `events` 1, `walk` 1, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10). `cargo clippy --locked --all-targets -- -D warnings`: no warning. `cargo fmt --check`: no difference.
+- Idle engine, `/usr/bin/time -l swarmjanitor-rs --dir <empty> --turns 2`: peak memory footprint 1,048,912 bytes (bar: 2,097,152); 0.00 s user and 0.00 s system; binary 353,008 bytes on disk.
+- `events watch <root> 3`, idle: peak memory footprint 1,638,784 bytes.
+- Walk, a tree of 25,051 folders, `walkcpu` against `walkDirs` of `src/walk.mjs` (`process.cpuUsage`):
+
+| Walk | CPU, first pass | CPU, repeat pass with nothing changed | Peak memory footprint |
+|---|---|---|---|
+| Node `walkDirs` | 1,940 ms | 1,786 ms and 1,743 ms | 20.5 MB |
+| Rust folder-time cache (two runs) | 1,958 and 1,865 ms | 163 and 213 ms; 207 and 216 ms | 5.6 MB |
+
+The repeat pass costs about one ninth of the Node walk in CPU and about 0.27 times its memory. The one hundredth CPU bar is not met by the folder-time pass (the stat of every folder is the floor, as the design above says) and the memory is above 5 MB at this tree size. The `events` design above is the one that meets the bar. `getattrlistbulk` and the memory pressure event are measured in the section after these two.
+
 ### Mac measurement of the engine's walk, with `getattrlistbulk` (2026-12-25)
 
 `sys::list_subfolders` reads the folders under one folder with `getattrlistbulk` on a Mac (8 KB buffer, name and object type, no stat for each entry) and with `read_dir` elsewhere; the walk calls it when it opens a folder. `rust/tests/bulk.rs` checks it against folders, links, files, long names and more entries than one buffer holds. Measured on an Apple silicon Mac (macOS 26.4, arm64, Rust release build), a tree of 40,000 folders (8 wide at the top, 6 wide below, 6 deep), `walkcpu <root>` and `/usr/bin/time -l` ("peak memory footprint"), two runs each:
@@ -311,7 +335,7 @@ On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long i
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
 - `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are ported in `judge_with` (see the preview section above); `judge(item)` with no look taken keeps on purpose, because an unread look fails closed.
-- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+- Tests: `rust/tests/owners_questions.rs`. Built and run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25): `cargo test --locked` passes 49 tests in all, 0 failed, of which `owners_questions` is 4; `cargo clippy --locked --all-targets -- -D warnings` gives no warning and `cargo fmt --check` no difference. The memory and CPU of the whole pass with these parts is in the next section.
 
 ## A 400-process pass on a Mac (OSS-5570)
 
