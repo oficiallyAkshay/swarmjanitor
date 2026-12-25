@@ -24,7 +24,8 @@ use std::rc::Rc;
 /// One session record, cut to what the reader needs.
 #[derive(Debug, Clone, Default)]
 pub struct Record {
-    paths: Vec<String>,
+    /// `path_keys` of each path, worked out once when the record is cut (a `canonicalize` for each path).
+    keys: Vec<Vec<String>>,
     ids: Vec<String>,
     cli: Option<String>,
     cwds: Vec<String>,
@@ -118,11 +119,12 @@ fn cut_record(file: &str) -> Result<Record, OwnerError> {
             .map(str::to_string)
     };
     let spawned = r.get("spawnedFrom");
+    let paths: Vec<String> = ["cwd", "worktreePath", "originCwd"]
+        .iter()
+        .filter_map(|k| text_of(k))
+        .collect();
     Ok(Record {
-        paths: ["cwd", "worktreePath", "originCwd"]
-            .iter()
-            .filter_map(|k| text_of(k))
-            .collect(),
+        keys: paths.iter().map(|p| path_keys(p)).collect(),
         ids: ["sessionId", "cliSessionId"]
             .iter()
             .filter_map(|k| text_of(k))
@@ -262,11 +264,11 @@ impl DesktopOwner {
             for id in &r.ids {
                 note(&mut by_id, id.clone(), !r.archived);
             }
-            for path in &r.paths {
-                for key in path_keys(path) {
+            for keys in &r.keys {
+                for key in keys {
                     note(&mut by_path, key.clone(), !r.archived);
                     if !r.archived {
-                        above.extend(with_parents(&key));
+                        above.extend(with_parents(key));
                     }
                 }
             }
