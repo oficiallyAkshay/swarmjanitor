@@ -278,7 +278,7 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
 - **Never reached, in code:** the Downloads folder, the Trash, browser profiles, app data (`~/Library/Application
   Support`, `Containers`, `Group Containers`) and Claude's session history. A folder inside one, or holding one, is
   kept, and no setting changes this.
-- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`src/protected.json`)
+- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`protected` in `src/facts.json`)
   holds the owner's apps (a program in an Applications folder, not started headless), open Claude sessions and the
   Outcome Factory engine, each session and the engine with every process under it. In a memory spell only, a rule
   marked `inSessions` (idle tool servers) reaches under a session, as a rebuildable thing; the session, the engine
