@@ -275,6 +275,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         "keeps".into(),
         Json::Arr(vec![Json::Obj(vec![
             ("look".into(), Json::Str(under.into())),
+            ("rule".into(), Json::Str("no-rule-folder".into())),
             ("verdict".into(), Json::Str("keep".into())),
         ])]),
     ));
