@@ -265,9 +265,7 @@ fn main() {
                 .collect();
             let (mut k, mut v) = (0, 0);
             for _ in 0..arg(&args, 4) {
-                let Some(cache) =
-                    read_cache_for(Path::new(file), &|d| found.iter().any(|f| f == d))
-                else {
+                let Some(cache) = read_cache_for(Path::new(file), &found) else {
                     eprintln!("lookreads: {file} is not a format 4 cache file");
                     std::process::exit(1);
                 };
