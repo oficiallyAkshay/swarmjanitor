@@ -184,3 +184,11 @@ test("uv-entries-unreadable-bucket: an environments bucket that cannot be read g
 	if (process.getuid?.() === 0) return t.skip("root reads a mode-000 folder");
 	assert.deepEqual(await uvEntries.find(fx.ctx()), []);
 });
+
+test("uv-entries-unlistable-cache: a cache folder that can be entered but not listed gives no candidates", async (t) => {
+	const fx = cacheFixture();
+	chmodSync(fx.cacheDir, 0o311);
+	t.after(() => chmodSync(fx.cacheDir, 0o755));
+	if (process.getuid?.() === 0) return t.skip("root lists a mode-311 folder");
+	assert.deepEqual(await uvEntries.find(fx.ctx()), []);
+});
