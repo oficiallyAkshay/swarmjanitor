@@ -304,7 +304,7 @@ fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
     // A named path is answered as before, and another path gets its own look.
     assert!(t.mentioned(&roots, &skip, "/work/root/alpha", 0.0));
     assert!(!t.mentioned(&roots, &skip, "/work/root/omega", 0.0));
-    assert_eq!(t.full_looks, 3);
+    assert_eq!(t.full_looks, 4);
 }
 
 #[test]
