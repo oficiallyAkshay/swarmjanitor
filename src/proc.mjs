@@ -11,8 +11,11 @@ const LINE = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+)?([A-Za-z<]\S*)\s+([\d.]+)\s+(?:(\
 /** Parse `ps` output into process records. Lines that do not parse are skipped. */
 export function parsePs(text) {
 	const out = [];
-	for (const line of text.split("\n")) {
-		const m = LINE.exec(line);
+	for (let at = 0; at < text.length; ) {
+		let end = text.indexOf("\n", at);
+		if (end < 0) end = text.length;
+		const m = LINE.exec(text.slice(at, end));
+		at = end + 1;
 		if (!m) continue;
 		const started = Date.parse(m[7]);
 		out.push({
