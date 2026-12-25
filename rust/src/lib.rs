@@ -10,8 +10,12 @@
 
 #![deny(unsafe_code)]
 
+pub mod cache;
 pub mod consts;
+pub mod find;
+pub mod gitq;
 pub mod judge;
+pub mod liveness;
 pub mod lock;
 pub mod log;
 pub mod owners;

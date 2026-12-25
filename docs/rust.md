@@ -149,3 +149,20 @@ The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two tria
 Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
 
 Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
+
+## The disk walk and its cache in Rust (preview, OSS-5004)
+
+Ported from `src/slow.mjs`, `src/cache.mjs`, `src/worktrees-find.mjs`, `src/worktree-git.mjs` and `src/worktree-liveness.mjs`, plus `guardedGit` and `protectedBranches` of `src/judge.mjs`. It reads only. Where each part lives: `find.rs` (repository finder, scratch folders), `walk.rs` (folder-time cache and the walk that rests), `cache.rs` (when a cached keep answers without a look), `gitq.rs` (porcelain parse, guarded git arguments, protected branches), `liveness.rs` (live folders, lsof parse). The three constants the walk takes from the judge (`PROTECTED_BRANCHES`, `GIT_SAFE`, `GIT_POINTERS`) are in `consts.rs`, so the judge port reads the same values.
+
+- **Same candidates as Node.** `test/rust-walk-parity.test.mjs` builds a tree of 50,000 folders and `rust/tests/walk_port.rs` builds the same tree; each compares to `rust/tests/fixtures/walk-50k.json` (100 repositories, 320 plain folders).
+- **Rests while memory is hot.** `Pacer` waits before each folder while the hot flag is set, and rests `WALK_REST_MS` after each `SLICE_MS` of work, as `slowPass` does with `hold` and `pause`.
+- **Folder cache.** One record for each folder: name, time, end of subtree (18 bytes plus the name), no path kept. The first pass opens every folder; a repeat pass reads one `lstat` for each folder and opens none unless its time changed. Same caveat as above: a file written deeper down does not change a folder's time.
+
+Measured on Linux (musl, release build, a tree of 50,000 folders; a Linux number, not a Mac number), `rust/target/<target>/release/walkcpu <root>` against `walkDirs` of `src/walk.mjs` over the same tree (`process.cpuUsage`), two repeat passes each:
+
+| Walk | CPU, repeat pass with nothing changed | Peak memory |
+|---|---|---|
+| Node (`walkDirs`, reads every folder each time) | 239.5 ms and 206.4 ms | 63 MB |
+| Rust folder-time cache | 88.0 ms and 55.2 ms | 5.9 MB (cache itself 1.5 MB) |
+
+First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on this machine: it stats each folder as well as reading it. Not measured: a Mac run, `getattrlistbulk` (the pass still uses `read_dir`), and the CPU bar of one hundredth of Node.
