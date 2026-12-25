@@ -20,7 +20,10 @@ MainActor.assumeIsolated {
     app.setActivationPolicy(.accessory)
     let get: ApiTransport
     if madeUp {
-        get = { path in path == Dashboard.statePath ? Dashboard.madeUpState : nil }
+        get = { path in
+            if path == Dashboard.statePath { return Dashboard.madeUpState }
+            return SpaceBy.allCases.first { path.hasPrefix("/v1/space?by=\($0.rawValue)&") }.map(SpaceView.madeUp)
+        }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
     }
