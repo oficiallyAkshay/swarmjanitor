@@ -13,10 +13,11 @@
  * A file that cannot be read throws, which keeps every item.
  */
 
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathKeys } from "../probes.mjs";
 import { within } from "../platform/index.mjs";
+import { listDirStrict } from "../walk.mjs";
 import { mentionIndex, shortScratchesOf } from "./transcripts.mjs";
 
 const isHeadless = (entrypoint) => typeof entrypoint === "string" && entrypoint.startsWith("sdk");
@@ -24,7 +25,7 @@ const isHeadless = (entrypoint) => typeof entrypoint === "string" && entrypoint.
 export function headlessOwner({ headlessDir, historyDir, cache, once, alive }) {
 	const running = [];
 	const over = new Map();
-	const files = existsSync(headlessDir) ? readdirSync(headlessDir).filter((n) => n.endsWith(".json")) : [];
+	const files = existsSync(headlessDir) ? listDirStrict(headlessDir).map((e) => e.name).filter((n) => n.endsWith(".json")) : [];
 	const present = new Set();
 	for (const name of files) {
 		let r;
