@@ -91,6 +91,15 @@ impl Tree {
         self.mtime.len()
     }
 
+    /// Gives back the growth slack of the columns once a tree is built (a column that doubled holds up to twice its use).
+    fn shrink(&mut self) {
+        self.name_off.shrink_to_fit();
+        self.name_len.shrink_to_fit();
+        self.end.shrink_to_fit();
+        self.mtime.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+
     /// Bytes this tree holds, for the memory note.
     fn bytes(&self) -> usize {
         self.names.capacity()
@@ -178,14 +187,20 @@ impl Walker {
         pacer: &mut Pacer,
         on_changed: &mut dyn FnMut(&std::path::Path),
     ) -> Pass {
-        let mut fresh = Tree::default();
         let mut out = Pass::default();
-        let old = std::mem::take(&mut self.tree);
-        let old_root = if old.len() > 0 && old.name(0) == root.as_bytes() {
+        let old_root = if self.tree.len() > 0 && self.tree.name(0) == root.as_bytes() {
             Some(0)
         } else {
             None
         };
+        // A repeat pass that finds every folder as it was keeps the one tree it has: no second copy is built, so the
+        // old and the new tree are never alive together (the common case; a change falls through to the rebuild).
+        if old_root.is_some() && unchanged(&self.tree, 0, &mut PathBuf::from(root), pacer) {
+            out.folders = self.tree.len();
+            return out;
+        }
+        let mut fresh = Tree::default();
+        let old = std::mem::take(&mut self.tree);
         let mut path = PathBuf::from(root);
         let k = Known {
             old: &old,
@@ -196,6 +211,7 @@ impl Walker {
             on_changed,
         };
         visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
+        fresh.shrink();
         out.folders = fresh.len();
         self.tree = fresh;
         out
@@ -248,6 +264,28 @@ impl Walker {
         self.tree = fresh;
         out
     }
+}
+
+/// True when folder `i` and every known folder under it still has the time the tree holds. Reads, never writes.
+fn unchanged(t: &Tree, i: usize, path: &mut PathBuf, pacer: &mut Pacer) -> bool {
+    pacer.before_folder();
+    let Ok(meta) = fs::symlink_metadata(&*path) else {
+        return false;
+    };
+    if !meta.is_dir() || mtime_ns(&meta) != t.mtime[i] {
+        return false;
+    }
+    let mut j = i + 1;
+    while j < t.end[i] as usize {
+        path.push(String::from_utf8_lossy(t.name(j)).as_ref());
+        let ok = unchanged(t, j, path, pacer);
+        path.pop();
+        if !ok {
+            return false;
+        }
+        j = t.end[j] as usize;
+    }
+    true
 }
 
 /// Copies the known subtree at `o` into `fresh` as it stands, with no system call.
@@ -333,6 +371,37 @@ mod tests {
 
     fn no_rest(p: &mut Pacer) {
         p.slice_ms = u64::MAX;
+    }
+
+    #[test]
+    fn a_repeat_pass_with_no_change_builds_no_second_tree() {
+        let root = std::env::temp_dir().join(format!("sj-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["a/x", "b"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        assert_eq!(w.pass(&r, &mut pacer).folders, 4);
+        let before = w.tree.mtime.as_ptr();
+        let again = w.pass(&r, &mut pacer);
+        assert_eq!(
+            (again.folders, again.changed_count, again.opened),
+            (4, 0, 0)
+        );
+        assert_eq!(w.tree.mtime.as_ptr(), before);
+        // A change is still found, by the rebuild.
+        fs::create_dir(root.join("a/x/new")).unwrap();
+        let got = w.pass(&r, &mut pacer);
+        assert_eq!(got.folders, 5);
+        assert_eq!(
+            got.changed,
+            vec![format!("{r}/a/x"), format!("{r}/a/x/new")]
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
