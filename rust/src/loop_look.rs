@@ -42,16 +42,9 @@ pub fn protected_list(facts: &str) -> Option<Vec<String>> {
                 format!("{app}.app/Contents/")
             });
         } else if let Some(program) = entry.get("program").and_then(|a| a.as_str()) {
-            out.push(
-                program
-                    .replace("(^|/)", "")
-                    .replace('$', "")
-                    .replace('^', ""),
-            );
-        } else if let Some(command) = entry.get("command").and_then(|a| a.as_str()) {
-            out.push(command.to_string());
+            out.push(program.replace("(^|/)", "").replace(['$', '^'], ""));
         } else {
-            return None;
+            out.push(entry.get("command").and_then(|a| a.as_str())?.to_string());
         }
     }
     Some(out)
@@ -143,7 +136,10 @@ mod tests {
         };
         let look = take_look(&r, 5_000, 501, Some(vec![]));
         assert!(look.read);
-        assert_eq!((look.now_ms, look.boot_ms, look.user_id), (5_000, 1_000, 501));
+        assert_eq!(
+            (look.now_ms, look.boot_ms, look.user_id),
+            (5_000, 1_000, 501)
+        );
         assert_eq!(look.cwds, Some(vec!["/work/50".to_string()]));
         assert_eq!(look.open_paths, Some(vec!["/open/50".to_string()]));
         assert_eq!(look.procs.as_ref().map(Vec::len), Some(3));

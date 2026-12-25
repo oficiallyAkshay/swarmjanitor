@@ -4,6 +4,7 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 
 **State of the evidence (2026-12-24).** The budget table is measured on the dev Mac (Rust 1.100.1, [mac.rs](rust-experiments/mac.rs)). Numbers marked Linux come from an earlier run on a Linux machine (musl, [walk.rs](rust-experiments/walk.rs)); a Linux number is a proxy and never a Mac number.
 **Linux test run (2026-12-25, Rust 1.101.0, target `x86_64-unknown-linux-musl`, linker `rust-lld`; no C linker on the machine).** `cargo test --locked`: all tests pass, including the cache, slow-pass and walk ports. `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing. A Linux result, not a Mac result.
+**Loop look (2026-12-25, Linux musl).** The loop look code (`loop_look.rs`, the `sys` readers of working folders and open files) builds, passes its tests, and passes `cargo fmt --check`. Clippy with `-D warnings` is clean on the library apart from dead-code notes for four macOS-only constants, which are silenced off macOS. The `events` binary needs FSEvents and does not build on Linux, so Linux test runs move it aside. Peak memory and CPU of the loop look on a Mac are **not yet measured**.
 
 - **Source** means a link to the primary text.
 - **Estimate** means arithmetic, not a measurement; each is marked.

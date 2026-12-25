@@ -317,7 +317,9 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 /// The pids of the vnode entries of a `PROC_PIDLISTFDS` buffer: each entry is 8 bytes, the descriptor (`i32`) then its
 /// type (`u32`); type 1 is a vnode (`PROX_FDTYPE_VNODE`). A short tail is ignored.
 pub fn vnode_fds(buf: &[u8]) -> Vec<i32> {
-    buf.chunks_exact(8)
+    buf.as_chunks::<8>()
+        .0
+        .iter()
         .filter(|e| u32::from_le_bytes([e[4], e[5], e[6], e[7]]) == 1)
         .map(|e| i32::from_le_bytes([e[0], e[1], e[2], e[3]]))
         .collect()
@@ -331,10 +333,14 @@ pub fn path_at(buf: &[u8], at: usize) -> Option<String> {
 }
 
 /// `proc_vnodepathinfo`: `vip_cdir` first, a `vnode_info` of 152 bytes then the path.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const CWD_PATH_AT: usize = 152;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const VNODE_PATH_INFO_SIZE: usize = 2352;
 /// `vnode_fdinfowithpath`: a `proc_fileinfo` of 24 bytes, a `vnode_info` of 152, then the path.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const FD_PATH_AT: usize = 176;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const FD_PATH_INFO_SIZE: usize = 1200;
 
 #[cfg(target_os = "macos")]

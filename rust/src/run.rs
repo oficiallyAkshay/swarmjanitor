@@ -8,14 +8,14 @@ use crate::cachefile::read_cache;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
-use crate::log::{Log, Value};
-use crate::report::Report;
 use crate::judge::{judge_with, Look as JudgeLook};
+use crate::log::{Log, Value};
 use crate::lookprint::look_print;
+use crate::report::Report;
 use crate::slow::{slow_pass_with, Candidate, Look as SlowLook};
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer};
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -124,7 +124,13 @@ fn walk_once<W: Write>(
         _ => None,
     };
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, slow_look.as_ref());
+    let slow = slow_pass_with(
+        candidates,
+        &mut verdicts,
+        now,
+        &mut pacer,
+        slow_look.as_ref(),
+    );
     // The judge answers for each candidate the cache did not; the answer is logged and nothing acts on it.
     let (mut judged, mut would_remove) = (0i64, 0i64);
     if let Some(l) = taken.as_ref() {
