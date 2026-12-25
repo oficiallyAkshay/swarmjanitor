@@ -729,6 +729,7 @@ mod tests {
             Some(procs),
             None,
             None,
+            None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         // The headless reader and the process reader load.
