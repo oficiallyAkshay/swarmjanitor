@@ -1,14 +1,12 @@
 //! Port of the loop of `src/slow.mjs` (`slowPass`) for a walk with no look: each candidate whose own kept verdict
 //! holds is kept at once (its print is read only once `until` has passed), and the rest are named for the judge.
-//! A candidate that needs asking is returned in `asked`; `judge_asked` then asks the judge about each one and records
-//! the keeps worth caching. Keeps found by a look, or held for a while, are reused only with the walk's look (`look !== null`
+//! A candidate that needs asking is returned in `asked`; the loop (`run.rs`) asks the judge about each one, and
+//! `record_judged` is how a keep worth caching is stored. Keeps found by a look, or held for a while, are reused only with the walk's look (`look !== null`
 //! in Node), which this port does not read yet, so they are asked again, which costs time and never removes anything.
 //! The walk rests while memory is hot and after each slice, through the same `Pacer` as the disk walk.
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
-use crate::cache::{look_answer, record_judged, reuse_own, Hit, LookKeep, Reuse, Verdicts};
-use crate::judge::judge_with;
-use crate::types::{Item, Verdict};
+use crate::cache::{look_answer, reuse_own, Hit, LookKeep, Reuse, Verdicts};
 use crate::walk::Pacer;
 
 /// One item for the pass: its path and a reader of its print (what changes when the item changes). The reader is
@@ -101,74 +99,11 @@ pub fn slow_pass_with<'a>(
     out
 }
 
-/// Asks the judge about each path of `asked` (the `asked` of a pass) with the item `item_of` builds for it and the
-/// `look` the other parts took, and records each keep worth caching in `verdicts` with the print `print_of` reads.
-/// A path `item_of` gives no item for is left unasked. Gives every verdict, in the order of `asked`. It never acts.
-pub fn judge_asked(
-    asked: &[String],
-    verdicts: &mut Verdicts,
-    now: i64,
-    look: &crate::judge::Look,
-    item_of: &mut dyn FnMut(&str) -> Option<Item>,
-    print_of: &mut dyn FnMut(&str) -> Option<String>,
-) -> Vec<(String, Verdict)> {
-    let mut out = Vec::new();
-    for path in asked {
-        let Some(item) = item_of(path) else { continue };
-        let verdict = judge_with(&item, look);
-        record_judged(verdicts, path, &verdict, print_of(path), now);
-        out.push((path.clone(), verdict));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::judge::Look as JudgeLook;
-    use crate::types::{Folder, GitAnswer, OwnerAnswer};
-
-    fn folder_item() -> Item {
-        Item::Folder(
-            Folder::default(),
-            OwnerAnswer::default(),
-            GitAnswer::default(),
-        )
-    }
-
-    #[test]
-    fn judge_asked_keeps_with_no_look_and_caches_nothing_transient() {
-        let mut v = Verdicts::default();
-        let asked = vec!["/a/b".to_string()];
-        let look = JudgeLook::default();
-        let got = judge_asked(
-            &asked,
-            &mut v,
-            1000,
-            &look,
-            &mut |_| Some(folder_item()),
-            &mut |_| Some("p".into()),
-        );
-        assert_eq!(got.len(), 1);
-        assert!(got[0].1.is_keep());
-        // "the look could not be read" is a transient keep: not cached.
-        assert!(v.is_empty());
-    }
-
-    #[test]
-    fn judge_asked_skips_a_path_with_no_item() {
-        let mut v = Verdicts::default();
-        let look = JudgeLook::default();
-        let got = judge_asked(
-            &["/gone".to_string()],
-            &mut v,
-            0,
-            &look,
-            &mut |_| None,
-            &mut |_| None,
-        );
-        assert!(got.is_empty());
-    }
+    use crate::cache::record_judged;
+    use crate::types::Verdict;
 
     #[test]
     fn record_judged_caches_an_own_keep_only() {
