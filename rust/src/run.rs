@@ -462,6 +462,18 @@ pub fn run_jobs<W: Write>(
                 events_once(log, &mut walker, j);
             }
         }
+        if let Some(t) = job.as_ref().and_then(|j| j.transcripts.clone()) {
+            if done % crate::consts::TRANSCRIPT_LOOK_EVERY_S == 0 {
+                let cpu0 = crate::cpu_ms();
+                let opened = t.borrow_mut().look();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("transcripts")),
+                    ("opened", Value::Int(opened as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
+            }
+        }
         if let Some(p) = procs.as_mut() {
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
@@ -647,6 +659,40 @@ mod tests {
             first + 1,
             "only the folder the stream named is read"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_loop_takes_a_transcript_look_and_logs_the_folders_it_opened() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/s1.jsonl"), "{}\n").unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let t = std::rc::Rc::new(std::cell::RefCell::new(Transcripts::new(&r, None)));
+        t.borrow_mut().attach_events();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut events = Dirty::default;
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+            judge: None,
+            transcripts: Some(t.clone()),
+            look_rules: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert!(text.contains("\"event\":\"transcripts\""), "{text}");
+        assert!(t.borrow().folders_read > 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
