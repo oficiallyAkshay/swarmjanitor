@@ -9,14 +9,13 @@
 
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
-import { listDir } from "./walk.mjs";
 import { homedir, uptime } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
 import { platform, isInside } from "./platform/index.mjs";
 import { pathKeys } from "./probes.mjs";
-import { repoAnswers } from "./worktrees-find.mjs";
+import { findCodeRepos, repoAnswers } from "./worktrees-find.mjs";
 
 export const execFileP = promisify(execFile);
 
@@ -79,33 +78,6 @@ async function resolveRepo(baseRepo, { home, execImpl, gitMemo }) {
 	}
 }
 
-/** Git repositories (a `.git` directory, never a worktree's `.git` file) up to two levels under each root. */
-function findCodeRepos(roots) {
-	const found = [];
-	const walk = (dir, depth) => {
-		for (const ent of listDir(dir, { types: true })) {
-			if (!ent.isDirectory() || ent.name.startsWith(".") || ent.name === "node_modules") continue;
-			const p = join(dir, ent.name);
-			let dotGit = null;
-			try {
-				dotGit = lstatSync(join(p, ".git"));
-			} catch {
-				// not a checkout
-			}
-			if (dotGit?.isDirectory()) found.push(p);
-			else if (depth < 2) walk(p, depth + 1);
-		}
-	};
-	for (const root of roots) {
-		try {
-			if (lstatSync(root).isDirectory()) walk(root, 1);
-		} catch {
-			// a missing root or a link is not walked
-		}
-	}
-	return found;
-}
-
 /** The parent folder of each known repository, inside the home folder and never the home folder itself. */
 function defaultRepoRoots(repos, home) {
 	let realHome = home;
@@ -139,7 +111,7 @@ export async function visited(ctx = {}) {
 			const repo = await resolveRepo(base, { home, execImpl, gitMemo: ctx.gitMemo });
 			if (repo) repos.set(repo.realRepo, repo);
 		}
-		for (const p of findCodeRepos(ctx.repoRoots ?? defaultRepoRoots([...repos.values()], home))) {
+		for (const p of findCodeRepos(ctx.repoRoots ?? defaultRepoRoots([...repos.values()], home)).found) {
 			const repo = await resolveRepo(p, { home, execImpl, gitMemo: ctx.gitMemo });
 			if (repo && !repos.has(repo.realRepo)) repos.set(repo.realRepo, repo);
 		}

@@ -54,6 +54,11 @@ if (no) {
 	const { runDaemon } = await import("../src/daemon.mjs");
 	// Leaves at once: a program the engine still waits on must not keep a stopped engine alive.
 	process.exit(await runDaemon());
+} else if (command === "load-check") {
+	// The dry start of `update`: loads the engine's modules and starts nothing; a fault exits non-zero.
+	await import("../src/daemon.mjs");
+	await import("../src/setup.mjs");
+	process.stdout.write("loaded\n");
 } else if (command === "session-end") {
 	const { noteSessionEnd } = await import("../src/daemon.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
