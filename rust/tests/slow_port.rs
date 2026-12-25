@@ -182,6 +182,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         events: None,
         judge: None,
         transcripts: None,
+        look_rules: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -239,6 +240,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             events: None,
             judge: None,
             transcripts: None,
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -355,6 +357,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         events: None,
         judge: None,
         transcripts: None,
+        look_rules: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -551,4 +554,50 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
     }
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
+    let root = tree_with_repos("lookwalk");
+    let state = std::env::temp_dir().join(format!("sj-rs-lookwalk-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let rules = "[[],0]";
+    let print = swarmjanitor::lookprint::look_print(false, false, Some(rules), false);
+    let dir = root.to_string_lossy().into_owned();
+    let names: Vec<String> = (0..5).map(|g| format!("\"g{g}\":0")).collect();
+    let cache_text = |look: &str| {
+        format!(
+            "{{\"format\":4,\"keeps\":[{{\"look\":\"{look}\",\"rule\":null,\"verdict\":{{\"keep\":\"space is not low\"}}}}]}}\n{{\"{dir}\":{{{}}}}}",
+            names.join(",")
+        )
+    };
+    let walk = |look: &str, with_look: bool| {
+        let cache = state.join("cache.json");
+        fs::write(&cache, cache_text(look)).unwrap();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut level = || None;
+        let mut rules_of = || rules.to_string();
+        let job = WalkJob {
+            roots: vec![dir.clone()],
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            level: &mut level,
+            rest: &mut rest,
+            events: None,
+            judge: None,
+            transcripts: None,
+            look_rules: if with_look { Some(&mut rules_of) } else { None },
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        String::from_utf8(log.into_inner()).unwrap()
+    };
+    // Under the walk's own look the five keeps answer; under another look, or with no look, none does.
+    assert!(walk(&print, true).contains("\"cached\":5"));
+    assert!(walk("other", true).contains("\"cached\":0"));
+    assert!(walk(&print, false).contains("\"cached\":0"));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
 }

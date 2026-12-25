@@ -4,13 +4,13 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping};
+use crate::cachefile::{read_head, read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass_with, Candidate, Look};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -40,6 +40,9 @@ pub struct WalkJob<'a> {
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
+    /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
+    /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
+    pub look_rules: Option<&'a mut dyn FnMut() -> String>,
 }
 
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
@@ -115,7 +118,31 @@ fn walk_once<W: Write>(
         print: Box::new(|| None),
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    // The walk's look: the print of what the look could read and of the rules, and the keeps the cache holds. A rule
+    // is not named for an item (the registered rules are not ported), so only keeps found with no rule answer.
+    let look_text = job.look_rules.as_deref_mut().map(|f| {
+        let print = crate::lookprint::look_print(
+            job.judge.is_some(),
+            job.judge.is_some(),
+            Some(f().as_str()),
+            false,
+        );
+        let keeps = job
+            .cache_file
+            .as_deref()
+            .and_then(read_head)
+            .map(|c| c.keeps())
+            .unwrap_or_default();
+        (print, keeps)
+    });
+    let no_rule = |_: &str| -> Option<String> { None };
+    let look = look_text.as_ref().map(|(print, keeps)| Look {
+        look: print,
+        keeps,
+        low: false,
+        rule_of: &no_rule,
+    });
+    let slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -404,6 +431,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: None,
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -455,6 +483,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: Some(&mut t),
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
