@@ -95,9 +95,9 @@ fn main() {
         let user = std::fs::read_to_string(&rules_file).ok();
         swarmjanitor::ownlook::OwnLook {
             registry: swarmjanitor::ownlookread::registry(user.as_deref()),
-            owners: home
-                .as_deref()
-                .and_then(|_| swarmjanitor::ownlookread::read_owners(&owner_paths, procs.as_deref())),
+            owners: home.as_deref().and_then(|_| {
+                swarmjanitor::ownlookread::read_owners(&owner_paths, procs.as_deref())
+            }),
             procs,
             boot_ms,
             low_space: swarmjanitor::ownlookread::is_low(swarmjanitor::free_pct()),

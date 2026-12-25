@@ -101,6 +101,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
         judge: Some(&mut judging),
         transcripts: None,
     };
@@ -143,6 +144,7 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
         judge: Some(&mut fake),
         transcripts: None,
     };

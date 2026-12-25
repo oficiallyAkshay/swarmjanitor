@@ -1,8 +1,8 @@
 //! The loop's own look reads what Node reads. The expected texts were printed by Node itself: `rulesPrint` of
 //! `src/daemon.mjs` over the shipped rules (`fixtures/rules-print.json`), and `lookPrint` of `src/slow.mjs`.
 
-use swarmjanitor::ownlookread::{is_low, read_owners, registry, OwnerPaths};
 use swarmjanitor::ownlook::OwnLook;
+use swarmjanitor::ownlookread::{is_low, read_owners, registry, OwnerPaths};
 use swarmjanitor::sys::parse_statfs;
 use swarmjanitor::types::ProcRef;
 
