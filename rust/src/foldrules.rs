@@ -9,16 +9,17 @@ use std::path::Path;
 
 use crate::judge::{in_use, Look};
 use crate::rulejudge::rule;
-use crate::types::ProcRef;
+use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 use crate::types::Verdict;
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 5] = [
+pub const FOLDER_PORTED: [&str; 6] = [
     "dev-caches",
     "claude-vm-images",
     "uv-cache-entries",
     "chrome-copies",
     "test-folders",
+    "closed-ticket-folders",
 ];
 
 /// The least a developer cache must hold to be worth removing (`RELIEF.backMinBytes`).
@@ -428,4 +429,59 @@ pub fn judge_test_folder(t: &TestFolder, look: &Look) -> Verdict {
         return keep(w);
     }
     gone("test-folders")
+}
+
+/// `find` of closed-ticket-folders: each plain folder right inside a board's `work` folder that can be resolved. A `work`
+/// folder that cannot be resolved or listed has none to find, so nothing from it is judged.
+pub fn find_closed_ticket_folders(works: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for work in works {
+        let Ok(root) = fs::canonicalize(work) else {
+            continue;
+        };
+        let Ok(rd) = fs::read_dir(&root) else {
+            continue;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        out.extend(names.into_iter().map(|n| format!("{}/{n}", root.to_string_lossy())));
+    }
+    out
+}
+
+/// closed-ticket-folders: its owner readable and over, not in use, no git work saved only there. A live owner (an open
+/// or unknown ticket) keeps it; so does an owner no reader claims, a records file that could not be read and a git
+/// answer that is not clean.
+pub fn judge_closed_ticket_folder(
+    path: &str,
+    owner: &OwnerAnswer,
+    git: GitAnswer,
+    look: &Look,
+) -> Verdict {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    match owner {
+        OwnerAnswer::Unknown => return keep("its owner cannot be read: session records unreadable"),
+        OwnerAnswer::Mine { who } => return Verdict::Keep(format!("its owner is alive: {who}")),
+        OwnerAnswer::NotMine => return keep("no ticket board owns it, so it stays"),
+        OwnerAnswer::Over { .. } => {}
+    }
+    if let Some(w) = in_use(path, look).or_else(|| unreadable_inside(look)) {
+        return keep(w);
+    }
+    match git {
+        GitAnswer::Unknown => return keep("a git checkout that could not be checked"),
+        GitAnswer::Dirty => return keep("uncommitted or untracked files"),
+        GitAnswer::Unpushed => return keep("commits no remote holds"),
+        GitAnswer::Clean | GitAnswer::NotARepo => {}
+    }
+    if let Some(w) = not_plain_folder(path) {
+        return keep(w);
+    }
+    gone("closed-ticket-folders")
 }

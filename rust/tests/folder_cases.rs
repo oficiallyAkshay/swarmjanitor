@@ -6,12 +6,15 @@ use std::fs;
 use std::path::PathBuf;
 
 use swarmjanitor::foldrules::{
-    find_chrome_copies, find_dev_caches, find_test_folders, find_uv_entries, find_vm_images,
-    judge_chrome_copy, judge_dev_cache, judge_test_folder, judge_uv_entry, judge_vm_image,
+    find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_test_folders, find_uv_entries, find_vm_images,
+    judge_chrome_copy, judge_closed_ticket_folder, judge_dev_cache, judge_test_folder, judge_uv_entry, judge_vm_image,
     FOLDER_PORTED,
 };
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::Look;
+use swarmjanitor::owners::board::{Board, BoardOwner};
+use swarmjanitor::owners::{Answer, Item};
+use swarmjanitor::types::{GitAnswer, OwnerAnswer};
 use swarmjanitor::rulejudge::rule;
 use swarmjanitor::types::Verdict;
 
@@ -193,6 +196,40 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                 .into_iter()
                 .map(|p| {
                     let v = judge_chrome_copy(&p, &l);
+                    (p, v)
+                })
+                .collect()
+        } else if name == "closed-ticket-folders" {
+            let tickets: Vec<(String, String)> = c.get("boards").unwrap().arr()[0]
+                .get("tickets")
+                .map(|t| match t {
+                    Value::Obj(m) => m
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.str().unwrap_or("").to_string()))
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+            let work = r.join("work").to_string_lossy().to_string();
+            let board = Board {
+                worktrees: format!("{rs}/none"),
+                work: Some(work.clone()),
+                runs: Vec::new(),
+                tickets,
+            };
+            let owner = BoardOwner::new(&[board]);
+            find_closed_ticket_folders(&[work])
+                .into_iter()
+                .map(|p| {
+                    let o = match owner.ask(&Item {
+                        path: p.clone(),
+                        ..Item::default()
+                    }) {
+                        Answer::Yes(_) => OwnerAnswer::Over { who: String::new() },
+                        Answer::No(w) => OwnerAnswer::Mine { who: w },
+                        Answer::NotMine => OwnerAnswer::NotMine,
+                    };
+                    let v = judge_closed_ticket_folder(&p, &o, GitAnswer::NotARepo, &l);
                     (p, v)
                 })
                 .collect()
@@ -430,5 +467,54 @@ fn each_state_that_cannot_be_read_keeps_a_chrome_copy_and_a_test_folder() {
     assert!(judge_test_folder(&linked, &good).is_keep());
     assert!(find_test_folders(&["relative".into(), "/nonexistent".into()]).is_empty());
     assert!(find_chrome_copies(&["/nonexistent".into()], &|_| true, uid()).is_empty());
+    let _ = fs::remove_dir_all(&r);
+}
+
+#[test]
+fn each_state_that_cannot_be_read_keeps_a_closed_ticket_folder() {
+    let r = root("closed-unreadable");
+    let dir = r.join("work/abc-1-job");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().to_string();
+    let good = Look {
+        read: true,
+        user_id: uid(),
+        cwds: Some(Vec::new()),
+        open_paths: Some(Vec::new()),
+        procs: Some(Vec::new()),
+        ..Look::default()
+    };
+    let over = OwnerAnswer::Over {
+        who: String::new(),
+    };
+    let go = |o: &OwnerAnswer, g: GitAnswer, l: &Look| judge_closed_ticket_folder(&path, o, g, l);
+    let is_keep = |v: Verdict| matches!(v, Verdict::Keep(_));
+    assert!(matches!(
+        go(&over, GitAnswer::Clean, &good),
+        Verdict::Remove(_)
+    ));
+    assert!(is_keep(go(&OwnerAnswer::Unknown, GitAnswer::Clean, &good)));
+    assert!(is_keep(go(&over, GitAnswer::Unknown, &good)));
+    assert!(is_keep(go(&over, GitAnswer::Dirty, &good)));
+    for l in [
+        Look {
+            read: false,
+            ..good.clone()
+        },
+        Look {
+            procs: None,
+            ..good.clone()
+        },
+        Look {
+            open_paths: None,
+            ..good.clone()
+        },
+        Look {
+            cwds: None,
+            ..good.clone()
+        },
+    ] {
+        assert!(is_keep(go(&over, GitAnswer::Clean, &l)));
+    }
     let _ = fs::remove_dir_all(&r);
 }
