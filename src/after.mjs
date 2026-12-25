@@ -92,7 +92,7 @@ export function afterNumbers(lines, { from, to }) {
 	}
 	const covers = ts.length > 0 && first < to && last >= from;
 	const partial = covers && first > from + SLACK_MS ? first : null;
-	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
 	const hours = new Set(ts.filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
@@ -139,6 +139,7 @@ export function afterNumbers(lines, { from, to }) {
 		firstAt: first,
 		covered: true,
 		coveredDays,
+		coveredHours: hours.size,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,
@@ -173,9 +174,9 @@ export function formatAfter(n, { mac = null } = {}) {
 	const head = [
 		`Swarm Janitor${mac ? ` on ${mac}` : ""}, from its engine log`,
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
-		`Engine log covers: ${n.coveredDays} of ${days} days`,
+		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
 	];
-	if (!n.coveredDays) return `${[...head, noHistory("the engine log", n.firstAt)].join("\n")}\n`;
+	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
