@@ -37,15 +37,17 @@ pub struct WalkJob<'a> {
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
     /// The judge for the folders the slow pass asks about; `None` leaves them asked and not judged.
     pub judge: Option<&'a mut dyn Judge>,
-    /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
-    /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
-    pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
 }
 
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
 /// the verdict for one folder. The verdicts are counted and logged, never acted on.
 pub trait Judge {
     fn begin(&mut self);
+    /// The file event stream named these folders. A judge that reads the transcript history in event mode keeps them
+    /// and reads only those folders at its next look; the default ignores them.
+    fn note_dirty(&mut self, _folders: &[String]) {}
+    /// The stream lost events: the next look checks every folder again.
+    fn events_lost(&mut self) {}
     fn ask(&mut self, path: &str) -> Verdict;
 }
 
@@ -173,11 +175,11 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
     if dirty.folders.is_empty() && !dirty.rescan {
         return;
     }
-    if let Some(t) = job.transcripts.as_mut() {
+    if let Some(j) = job.judge.as_deref_mut() {
         if dirty.rescan {
-            t.events_lost();
+            j.events_lost();
         } else {
-            t.note_dirty(&dirty.folders);
+            j.note_dirty(&dirty.folders);
         }
     }
     let cpu0 = crate::cpu_ms();
@@ -403,7 +405,6 @@ mod tests {
             level: &mut level,
             events: Some(&mut events),
             judge: None,
-            transcripts: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -417,54 +418,62 @@ mod tests {
     }
 
     #[test]
-    fn the_event_stream_also_feeds_the_transcript_reader() {
-        use crate::owners::transcripts::Transcripts;
+    fn the_event_stream_also_feeds_the_judge_that_reads_the_transcripts() {
+        struct Spy {
+            named: Vec<String>,
+            lost: u32,
+        }
+        impl Judge for Spy {
+            fn begin(&mut self) {}
+            fn note_dirty(&mut self, folders: &[String]) {
+                self.named.extend(folders.iter().cloned());
+            }
+            fn events_lost(&mut self) {
+                self.lost += 1;
+            }
+            fn ask(&mut self, _path: &str) -> Verdict {
+                Verdict::Keep("test".to_string())
+            }
+        }
         let root = std::env::temp_dir().join(format!("sj-run-tr-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("a")).unwrap();
-        std::fs::write(root.join("a/s1.jsonl"), "{}\n").unwrap();
         let r = root.to_str().unwrap().to_string();
-        let mut t = Transcripts::new(&r, None);
-        t.attach_events();
-        assert!(t.short_scratches_of("s1", &[]).1.is_empty());
-        let first = t.folders_read;
         let (mut hot, mut rest, mut level) = (|| false, || (), || None);
         let mut turn = 0;
         let rr = r.clone();
         let mut events = move || {
             turn += 1;
             match turn {
-                1 => {
-                    std::thread::sleep(Duration::from_millis(30));
-                    std::fs::write(std::path::Path::new(&rr).join("a/s2.jsonl"), "{}\n").unwrap();
-                    Dirty {
-                        folders: vec![format!("{rr}/a")],
-                        rescan: false,
-                    }
-                }
+                1 => Dirty {
+                    folders: vec![format!("{rr}/a")],
+                    rescan: false,
+                },
+                2 => Dirty {
+                    folders: Vec::new(),
+                    rescan: true,
+                },
                 _ => Dirty::default(),
             }
         };
+        let mut spy = Spy {
+            named: Vec::new(),
+            lost: 0,
+        };
         let job = WalkJob {
-            roots: vec![r],
+            roots: vec![r.clone()],
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            judge: None,
-            transcripts: Some(&mut t),
+            judge: Some(&mut spy),
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
-        t.end_look();
-        let _ = t.short_scratches_of("s2", &[]);
-        assert_eq!(
-            t.folders_read,
-            first + 1,
-            "only the folder the stream named is read"
-        );
+        assert_eq!(spy.named, vec![format!("{r}/a")]);
+        assert_eq!(spy.lost, 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
