@@ -1,7 +1,69 @@
-//! Part 2 (owners): who owns each process and folder. No body yet: it never says anyone owns an item,
-//! and `Unknown` keeps the item.
+//! Part 2 (owners): who owns each process and folder. The session marks of a process are read from the kernel; the
+//! owner of a process or a folder is not decided yet: `Unknown` keeps the item.
 
+use crate::sys;
 use crate::types::{Folder, GitAnswer, OwnerAnswer, Process};
+use std::collections::HashMap;
+
+/// The session marks of a process, from its environment: the agent session that started it (`parseOwners` of
+/// `src/virama.mjs`). A mark that appears twice with different values counts as none.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionMarks {
+    /// `CLAUDE_PID`, when it is a pid above 1.
+    pub pid: Option<i32>,
+    /// `CLAUDE_CODE_SESSION_ID`.
+    pub session: Option<String>,
+}
+
+/// The one value of the environment entries `NAME=value` whose value `fits`, or `None` when there are none or two
+/// different ones.
+fn only<'a>(env: &[&'a str], name: &str, fits: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let mut found: Option<&str> = None;
+    for e in env {
+        if let Some(v) = e.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            if fits(v) {
+                match found {
+                    Some(f) if f != v => return None,
+                    _ => found = Some(v),
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The marks in the raw `KERN_PROCARGS2` answer (`sys::pid_args`), or `None` when the process has neither.
+pub fn parse_marks(raw: &[u8]) -> Option<SessionMarks> {
+    let argc = u32::from_ne_bytes(raw.get(..4)?.try_into().ok()?) as usize;
+    let mut texts = raw[4..].split(|&b| b == 0);
+    // The program path, then the empty texts that pad it, then `argc` arguments, then the environment.
+    texts.next()?;
+    let env: Vec<&str> = texts
+        .skip_while(|t| t.is_empty())
+        .skip(argc)
+        .filter_map(|t| std::str::from_utf8(t).ok())
+        .collect();
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    let word = |v: &str| {
+        !v.is_empty()
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let pid = only(&env, "CLAUDE_PID", digits)
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|p| *p > 1);
+    let session = only(&env, "CLAUDE_CODE_SESSION_ID", word).map(str::to_string);
+    (pid.is_some() || session.is_some()).then_some(SessionMarks { pid, session })
+}
+
+/// The session marks of each process that has one, read from the kernel with no program started. A process of
+/// another owner is not readable and is left out, as `ps -E` shows an ordinary user only their own.
+pub fn session_marks(procs: &[Process]) -> HashMap<i32, SessionMarks> {
+    procs
+        .iter()
+        .filter_map(|p| Some((p.pid, parse_marks(&sys::pid_args(p.pid)?)?)))
+        .collect()
+}
 
 /// The owner of one process.
 pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
@@ -16,4 +78,70 @@ pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
 /// What git says about one folder, read without starting a program.
 pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape the kernel gives: count, path, zero padding, arguments, environment.
+    fn raw(argv: &[&str], env: &[&str]) -> Vec<u8> {
+        let mut b = (argv.len() as u32).to_ne_bytes().to_vec();
+        b.extend(b"/bin/tool\0\0\0\0");
+        for t in argv.iter().chain(env) {
+            b.extend(t.as_bytes());
+            b.push(0);
+        }
+        b
+    }
+
+    #[test]
+    fn the_marks_are_read_from_the_environment_only() {
+        let got = parse_marks(&raw(
+            &["tool", "CLAUDE_PID=9"],
+            &["A=1", "CLAUDE_PID=42", "CLAUDE_CODE_SESSION_ID=ab-12_c"],
+        ));
+        assert_eq!(
+            got,
+            Some(SessionMarks {
+                pid: Some(42),
+                session: Some("ab-12_c".into())
+            })
+        );
+        assert_eq!(
+            parse_marks(&raw(&["tool"], &["A=1", "CLAUDE_PID_X=5"])),
+            None
+        );
+    }
+
+    #[test]
+    fn two_different_values_count_as_none_and_a_repeat_counts_once() {
+        let two = raw(
+            &["t"],
+            &["CLAUDE_PID=5", "CLAUDE_PID=6", "CLAUDE_CODE_SESSION_ID=s"],
+        );
+        assert_eq!(
+            parse_marks(&two),
+            Some(SessionMarks {
+                pid: None,
+                session: Some("s".into())
+            })
+        );
+        let same = raw(&["t"], &["CLAUDE_PID=5", "CLAUDE_PID=5"]);
+        assert_eq!(parse_marks(&same).unwrap().pid, Some(5));
+        // The pid must be above 1 and all digits; the session is word characters and dashes.
+        assert_eq!(parse_marks(&raw(&["t"], &["CLAUDE_PID=1"])), None);
+        assert_eq!(parse_marks(&raw(&["t"], &["CLAUDE_PID=4x"])), None);
+        assert_eq!(
+            parse_marks(&raw(&["t"], &["CLAUDE_CODE_SESSION_ID=a b"])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_short_or_cut_off_answer_is_no_mark() {
+        assert_eq!(parse_marks(&[]), None);
+        assert_eq!(parse_marks(&[1, 0]), None);
+        assert_eq!(parse_marks(&raw(&["t"], &[])), None);
+    }
 }

@@ -89,6 +89,23 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 **Forma and Sculta, compared like with like.** The README table gives "Binary / Install Footprint" 953 MB for Blender against about 5.7 to 7.2 MB native (2.96 MB WASM) for Sculta, and "Peak Memory RSS" 223 MB against about 6 to 14 MB (6.1 MB on macOS, 13.5 MB on Linux). Size on disk and memory are two numbers: the disk row mixes an install folder with one binary, and the memory row is RSS, not footprint. Even the small one needs 6.1 MB of RSS on macOS, above our 5 MB bar, so a small file is no proof of low memory. What they left out is the desktop stack, scripting and import of `.blend` files, which need an optional Blender bridge; their README names only "self-contained LTO musl binaries" and `wasm-opt -Oz`, no opt-level, codegen-units, panic or strip settings, and the method sits in two reports the run could not read.
 
+## Kernel readers, measured on a Mac (2026-12-25)
+
+Apple M5, macOS 26.4, release build, `rust/src/bin/readers.rs` (`readers 20`, three runs, run by an ordinary user: 672 to 677 processes, 449 to 455 of them the caller's own). Memory is `/usr/bin/time -l` "peak memory footprint"; CPU is `getrusage` over the loop.
+
+| Reader | Offsets and calls | Each pass | CPU each pass | Result |
+|---|---|---|---|---|
+| Process list | `sysctl KERN_PROC_ALL`, then `proc_pid_rusage` and `proc_pidpath` for each process | 9.9 to 18.5 ms | 9.1 to 10.8 ms | 672 to 677 processes |
+| Listeners | `proc_pidinfo PROC_PIDLISTFDS`, `proc_pidfdinfo PROC_PIDFDSOCKETINFO`; `soi_kind` at 256 (24 + 136 + 96), `soi_proto` at 264, TCP state at 344, local socket peer at 264 and path at 282 | 4.3 to 8.0 ms | 3.5 to 5.7 ms | 35 to 37 listener pids |
+| Session marks | `sysctl KERN_PROCARGS2` for each process, environment text parsed in place | 24.0 to 28.6 ms | 20.3 to 21.2 ms | 68 to 75 marked pids |
+| Peak memory footprint of all three | | | | 2.33 to 2.49 MB (floor 0.99 MB) |
+
+- The offsets are checked, not trusted: `rust/tests/listeners.rs` opens a real TCP listener, a real local listener and a connected pair, and compares the pids with `lsof`; it also starts a child with the two session marks set and reads them back. All three tests pass.
+- Memory: 2.3 to 2.5 MB at the peak, inside the 2.9 MB budget and the 5 MB bar. Each reader holds under 1.5 MB over the floor.
+- CPU: the three readers together cost about 35 ms for one pass of everything. The Node engine's `lsof` pair costs 0.09 to 0.10 s of wall time and about 0.09 s of CPU for each reading and starts two programs; the kernel listener reader is 12 to 25 times cheaper in CPU and starts none. The process list is far above the 0.18 ms of the bare `sysctl` row, because it reads the footprint and path of every process; a pass that reads them only for chosen candidates is the way to the CPU bar, and the CPU bar is still not met by any reader run each second.
+- Reading the sockets and the environment sees only processes of the caller's own owner (the kernel refuses the others), as `lsof` and `ps -E` do for an ordinary user.
+- Not measured: launchd jobs (no reader exists yet).
+
 ## Still owed
 
 1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
