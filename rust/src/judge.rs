@@ -53,21 +53,21 @@ pub struct Look {
     pub system_flagged: Vec<String>,
 }
 
-struct Out {
-    verdict: Verdict,
-    lifts_at: Option<i64>,
+pub(crate) struct Out {
+    pub(crate) verdict: Verdict,
+    pub(crate) lifts_at: Option<i64>,
     /// The number of the question that kept the item (0 when none did, or the keep names none).
-    question: u8,
+    pub(crate) question: u8,
 }
 
 impl Out {
-    fn q(mut self, n: u8) -> Out {
+    pub(crate) fn q(mut self, n: u8) -> Out {
         self.question = n;
         self
     }
 }
 
-fn keep(why: impl Into<String>) -> Out {
+pub(crate) fn keep(why: impl Into<String>) -> Out {
     Out {
         verdict: Verdict::Keep(why.into()),
         lifts_at: None,
@@ -75,7 +75,7 @@ fn keep(why: impl Into<String>) -> Out {
     }
 }
 
-fn keep_until(why: &str, changed_at: i64, look: &Look) -> Out {
+pub(crate) fn keep_until(why: &str, changed_at: i64, look: &Look) -> Out {
     Out {
         verdict: Verdict::keep(why),
         lifts_at: Some(changed_at + idle_ms(look, false)),
@@ -139,7 +139,7 @@ fn idle_ms(look: &Look, low: bool) -> i64 {
 }
 
 /// What an item nothing proves or attributes must have been unchanged since.
-fn backstop(look: &Look) -> i64 {
+pub(crate) fn backstop(look: &Look) -> i64 {
     look.boot_ms
         .max(look.now_ms - idle_ms(look, look.low_space))
 }
@@ -156,14 +156,14 @@ fn changed_at_top(path: &str, since: i64) -> Option<i64> {
     (m.is_dir() && at > since).then_some(at)
 }
 
-enum Change {
+pub(crate) enum Change {
     Nothing,
     At(i64),
     Unreadable,
 }
 
 /// The first change after `since` in the folder or anything inside it (`changeAfter`). No link is followed.
-fn change_after(path: &str, since: i64) -> Change {
+pub(crate) fn change_after(path: &str, since: i64) -> Change {
     let mut stack = vec![PathBuf::from(path)];
     while let Some(cur) = stack.pop() {
         let Ok(m) = fs::symlink_metadata(&cur) else {
@@ -270,7 +270,7 @@ fn lock_inside(path: &str) -> Result<Option<&'static str>, ()> {
 }
 
 /// What keeps a folder in use: a process inside, a file open inside, a process naming it (`inUse`).
-fn in_use(path: &str, look: &Look) -> Option<&'static str> {
+pub(crate) fn in_use(path: &str, look: &Look) -> Option<&'static str> {
     if dir_has_live_cwd(look.cwds.as_deref(), path, look.unreadable_may_be_in) != Some(false) {
         return Some("a process is inside, or that could not be checked");
     }
@@ -334,7 +334,7 @@ fn protected_hit<'a>(
     Ok(list.iter().find(|e| protects(e, path, command)))
 }
 
-const COULD_NOT_FINISH: &str =
+pub(crate) const COULD_NOT_FINISH: &str =
     "kept: the judge could not finish its check, so it left the item alone";
 
 fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {

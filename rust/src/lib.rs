@@ -28,6 +28,7 @@ pub mod lookprint;
 pub mod lookread;
 pub mod owners;
 pub mod ownlook;
+pub mod plaincopy;
 pub mod readings;
 pub mod report;
 pub mod rules;

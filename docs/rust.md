@@ -365,6 +365,16 @@ Measured (2026-12-25, Apple silicon Mac, release build, `/usr/bin/time -l`), a c
 - Idle days: 7, or 1 while space is low; the backstop is the later of the last restart and now minus the idle days.
 - Tests: `rust/tests/judge_port.rs` (each question, both subjects), `rust/tests/parts.rs`.
 - Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). No Mac measurement of the judge's memory or CPU yet; the 0.15 MB budget above stays an estimate.
+
+### Plain-copy judge (`rust/src/plaincopy.rs`)
+
+Ports the `plainCopy` rule of `src/judge.mjs`: a folder with no `.git` whose files are the tree of a commit that a known repository has pushed. The questions run in the Node order (plain directory, no git link, owner readable and not alive, in use, idle, no nested repository or link out, then the match), and git is asked last. The tree id is computed in Rust (`folder_tree_id`, with SHA-1 and SHA-256 written in the file because no crate is allowed) and a test shows it equals `git write-tree` for both object formats. The judge itself starts no program: the three git answers come in through the `GitSource` trait. `src/bin/plaincopy.rs` reads them with git and counts the starts; it is a trial program, outside the engine.
+
+Git starts for one copy that matches: 6 (`rev-parse --show-object-format`, one `log --remotes` that stops at the match, `remote`, `remote get-url` per remote, `for-each-ref` per remote, `rev-list --count`). A copy kept by any cheaper question starts none.
+
+Measured on Linux only (2026-12-25, Linux 6.18 container, git 2.x, release build, a local clone of this repository with 205 commits and one remote, a copy of 360 files and 4 MB): 6 starts, 43 to 53 ms wall and 14 to 18 ms CPU of the trial program for each pass, over 4 passes; largest resident size of any child, the trial program or git, 11.3 MB (`getrusage` of children). This is a Linux number and does not stand for a Mac number. The Mac cost of the starts (wall time, CPU, and the engine's peak memory with a git child alive) is not measured yet; read it with `/usr/bin/time -l target/release/plaincopy <repo> <copy> 4` on a Mac.
+
+Not wired: the walk and the loop do not call the plain-copy judge yet, and the loop starts no git.
 - Not run: this change was written on a machine with no Rust toolchain, so `cargo test`, `clippy` and `fmt` were not run here; CI runs them.
 
 ### The memory spell file (preview, OSS-5530)
