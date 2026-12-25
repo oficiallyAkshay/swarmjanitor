@@ -23,6 +23,7 @@ const no = refusal();
 // The one table of commands: `help` prints from it, and a test checks every dispatched command has a row.
 const COMMANDS = [
 	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
+	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a new copy with it)" },
 	{ name: "session-end", usage: "session-end --pid <pid>", description: "tell the engine a session is ending" },
 	{ name: "metrics", usage: "metrics [on|off]", description: "show or set the anonymous metrics" },
 	{ name: "report", usage: "report --before | --since <date>", description: "print the numbers for a window, from the logs" },
