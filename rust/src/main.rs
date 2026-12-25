@@ -87,11 +87,11 @@ fn main() {
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
     let streaming = swarmjanitor::start_events(&watched);
-    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+    let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::new(h, list.to_str());
         t.attach_events();
-        t
+        std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
     let mut judging = swarmjanitor::lookread::Judging::new(
@@ -103,6 +103,9 @@ fn main() {
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
     // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
     let mut look_rules = || "[[],0]".to_string();
+    if let Some(t) = &transcripts {
+        judging = judging.with_transcripts(t.clone());
+    }
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -112,7 +115,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
-        transcripts: transcripts.as_mut(),
+        transcripts,
         look_rules: Some(&mut look_rules),
     };
     run::run_jobs(
