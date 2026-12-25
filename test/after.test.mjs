@@ -101,7 +101,7 @@ test("after-unknown: a number the log does not hold prints as unknown, never as 
 	const text = formatAfter(afterNumbers(Array.from({ length: 24 }, (_, i) => line(`22T${String(i).padStart(2, "0")}:00:00.000`, { start: 1 })), WINDOW));
 	for (const name of ["Lowest free disk", "Own memory", "Own CPU"]) assert.match(text, new RegExp(`^${name}: unknown$`, "m"));
 	// A log that reaches the window but holds no disk or self line: those numbers alone are unknown.
-	const quiet = afterNumbers([line("20T00:00:00.000", { start: 1 }), line("29T00:00:00.000", { stop: "signal" })], WINDOW);
+	const quiet = afterNumbers([line("20T00:00:00.000", { start: 1 }), line("23T00:00:00.000", { start: 1 }), line("29T00:00:00.000", { stop: "signal" })], WINDOW);
 	assert.equal(quiet.lowestFreeBytes, null);
 	assert.equal(quiet.self, null);
 	assert.equal(quiet.ended, 0);
@@ -239,4 +239,17 @@ test("after-full-log: self and spell lines are read from a long log (most is a l
 	const n = afterNumbers(lines, { from: t0, to: t0 + 7 * 864e5 });
 	assert.equal(n.self.peakMb, 68);
 	assert.equal(n.memory.longestSec, 98);
+});
+
+test("after-gap: an engine log with no line inside the window does not cover it", () => {
+	const lines = [line("10T00:00:00.000", { self: {} }), line("29T00:00:00.000", { self: {} })];
+	const n = afterNumbers(lines, WINDOW);
+	assert.equal(n.covered, false);
+	assert.equal(n.freedBytes, null);
+	assert.equal(n.ended, null);
+	assert.equal(n.alerts, null);
+	assert.ok(Number.isFinite(n.firstAt));
+	const text = formatAfter(n);
+	assert.match(text, /^The engine log has no entries in this window; it began 2026-12-10 00:00 UTC\.$/m);
+	assert.doesNotMatch(text, /No history exists yet/);
 });
