@@ -91,6 +91,62 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
     move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
+/// The command line in a raw `KERN_PROCARGS2` answer: the arguments (the program as it was started, then the rest)
+/// joined by one space, as `ps` prints them. The count and the program path come first and the environment last; both
+/// are skipped. `None` when the answer is cut or holds no argument.
+pub fn parse_procargs2(buf: &[u8]) -> Option<String> {
+    let argc = i32::from_le_bytes(buf.get(..4)?.try_into().ok()?);
+    if argc <= 0 {
+        return None;
+    }
+    let mut rest = &buf[4..];
+    // The program path, then the NULs that pad it.
+    rest = &rest[rest.iter().position(|&c| c == 0)?..];
+    rest = &rest[rest.iter().position(|&c| c != 0)?..];
+    let mut parts = Vec::new();
+    for _ in 0..argc {
+        let end = rest.iter().position(|&c| c == 0).unwrap_or(rest.len());
+        parts.push(String::from_utf8_lossy(&rest[..end]).into_owned());
+        rest = rest.get(end + 1..).unwrap_or(&[]);
+    }
+    Some(parts.join(" "))
+}
+
+/// The full command line of a process, or `fallback` (its short name) when the kernel refuses its arguments, as it
+/// does for another user's process.
+pub fn command_line(pid: i32, fallback: &str) -> String {
+    crate::sys::kern_procargs2(pid)
+        .and_then(|b| parse_procargs2(&b))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// The look of the process list: every process with its full command line, and the shipped protected entries with
+/// the home folder, so the judge can ask who is protected. `None` list parts stay `None` when the table is unread.
+pub fn process_look(uid: u32, now_ms: i64, home: &str) -> crate::judge::Look {
+    let table = crate::sys::kern_proc_all();
+    let procs = table.map(|t| {
+        parse_where(&t, &|_| true)
+            .into_iter()
+            .map(|p| crate::types::ProcRef {
+                pid: p.pid,
+                ppid: p.ppid,
+                uid: p.uid,
+                command: command_line(p.pid, &p.command),
+            })
+            .collect::<Vec<_>>()
+    });
+    crate::judge::Look {
+        read: procs.is_some(),
+        now_ms,
+        user_id: uid,
+        procs,
+        protected: Some(Vec::new()),
+        protected_entries: Some(crate::protected::default_entries()),
+        home: home.to_string(),
+        ..crate::judge::Look::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +175,59 @@ mod tests {
         assert_eq!(got[0].command, "node");
         assert_eq!(got[0].started_ms, 1_700_000_000_500);
         assert_eq!(parse_where(&table, &|_| true).len(), 4);
+    }
+
+    fn procargs(argc: i32, path: &str, pad: usize, args: &[&str], env: &[&str]) -> Vec<u8> {
+        let mut b = argc.to_le_bytes().to_vec();
+        b.extend(path.as_bytes());
+        b.extend(vec![0u8; 1 + pad]);
+        for a in args.iter().chain(env) {
+            b.extend(a.as_bytes());
+            b.push(0);
+        }
+        b
+    }
+
+    #[test]
+    fn the_command_line_is_the_arguments_without_the_path_padding_or_environment() {
+        let b = procargs(
+            3,
+            "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus",
+            3,
+            &[
+                "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus",
+                "-x",
+                "a b",
+            ],
+            &["HOME=/Users/x", "PATH=/bin"],
+        );
+        assert_eq!(
+            parse_procargs2(&b).as_deref(),
+            Some("/Applications/Notes Plus.app/Contents/MacOS/Notes Plus -x a b")
+        );
+    }
+
+    #[test]
+    fn a_cut_or_empty_answer_has_no_command_line() {
+        assert_eq!(parse_procargs2(&[]), None);
+        assert_eq!(parse_procargs2(&procargs(0, "/bin/x", 0, &[], &[])), None);
+        assert_eq!(parse_procargs2(&[1, 0, 0, 0, b'/', b'x']), None);
+        // A cut inside the arguments gives what was there.
+        let mut b = procargs(2, "/bin/x", 0, &["/bin/x", "one"], &[]);
+        b.truncate(b.len() - 1);
+        assert_eq!(parse_procargs2(&b).as_deref(), Some("/bin/x one"));
+    }
+
+    #[test]
+    fn this_process_reads_its_own_full_command_line_on_a_mac() {
+        let me = std::process::id() as i32;
+        let got = command_line(me, "fallback");
+        if cfg!(target_os = "macos") {
+            let first = std::env::args().next().unwrap();
+            assert!(got.starts_with(&first), "{got}");
+        } else {
+            assert_eq!(got, "fallback");
+        }
     }
 
     #[test]

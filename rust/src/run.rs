@@ -42,6 +42,36 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// Takes the look of the process list (full command lines, protected entries) and has the judge answer each
+    /// candidate. `None`: the candidates are only counted. The answers are logged, never acted on.
+    pub look: Option<&'a mut dyn FnMut() -> crate::judge::Look>,
+}
+
+/// What the judge answers for each candidate under `look`: (keeps, removes). A candidate takes its full command line
+/// from the look's process list.
+pub fn judge_candidates(cands: &[crate::types::Process], look: &crate::judge::Look) -> (i64, i64) {
+    use crate::types::{Item, OwnerAnswer, Verdict};
+    let procs = look.procs.as_deref().unwrap_or(&[]);
+    let (mut keeps, mut removes) = (0, 0);
+    for c in cands {
+        let mut p = c.clone();
+        if let Some(r) = procs.iter().find(|r| r.pid == p.pid) {
+            p.command = r.command.clone();
+        }
+        // The same parent test as `owners::process`: pid 1 or a parent not in the list means the session is over.
+        let over = p.ppid <= 1 || !procs.iter().any(|r| r.pid == p.ppid);
+        let who = String::new();
+        let owner = if over {
+            OwnerAnswer::Over { who }
+        } else {
+            OwnerAnswer::Mine { who }
+        };
+        match crate::judge::judge_with(&Item::Process(p, owner), look) {
+            Verdict::Keep(_) => keeps += 1,
+            Verdict::Remove(_) => removes += 1,
+        }
+    }
+    (keeps, removes)
 }
 
 fn now_ms() -> i64 {
@@ -256,12 +286,18 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
-                log.write(&[
+                let judged = p.look.as_mut().map(|look| judge_candidates(&list, &look()));
+                let mut fields = vec![
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
-                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
-                ]);
+                ];
+                if let Some((keeps, removes)) = judged {
+                    fields.push(("keeps", Value::Int(keeps)));
+                    fields.push(("wouldRemove", Value::Int(removes)));
+                }
+                fields.push(("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)));
+                log.write(&fields);
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -305,6 +341,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            look: None,
         };
         run_jobs(
             &mut log,
@@ -318,6 +355,84 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_judge_reads_full_command_lines_from_the_look_not_the_short_name() {
+        use crate::judge::Look;
+        use crate::protected::default_entries;
+        use crate::types::{ProcRef, Process};
+        let r = |pid, ppid, command: &str| ProcRef {
+            pid,
+            ppid,
+            uid: 501,
+            command: command.to_string(),
+        };
+        let look = Look {
+            read: true,
+            user_id: 501,
+            home: "/Users/x".into(),
+            protected: Some(vec![]),
+            protected_entries: Some(default_entries()),
+            procs: Some(vec![
+                r(10, 1, "claude --resume"),
+                r(11, 10, "node server.js"),
+                r(
+                    12,
+                    1,
+                    "/Users/x/Applications/Notes.app/Contents/MacOS/Notes",
+                ),
+                r(13, 1, "node stray.js"),
+                r(14, 1, "/bin/sh /Outcome Factory/engine/run.sh"),
+            ]),
+            ..Look::default()
+        };
+        // Short names only: every candidate is a plain `node` or `Notes` to a judge without the command lines.
+        let cand = |pid, ppid, comm: &str| Process {
+            pid,
+            ppid,
+            uid: 501,
+            command: comm.to_string(),
+            ..Process::default()
+        };
+        let cands = [
+            cand(11, 10, "node"),
+            cand(12, 1, "Notes"),
+            cand(13, 1, "node"),
+            cand(14, 1, "sh"),
+        ];
+        // 11 sits under a session, 12 is an app, 14 is the engine: kept. 13 is a stray: the only one that would go.
+        assert_eq!(judge_candidates(&cands, &look), (3, 1));
+        // A look that did not read the entries keeps all four.
+        let unread = Look {
+            protected_entries: None,
+            ..look
+        };
+        assert_eq!(judge_candidates(&cands, &unread), (4, 0));
+    }
+
+    #[test]
+    fn the_process_job_logs_what_the_judge_would_do_when_it_has_a_look() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let mut look = crate::judge::Look::default;
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            look: Some(&mut look),
+        };
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        // An unread look keeps both.
+        assert!(text.contains("\"keeps\":2,\"wouldRemove\":0"), "{text}");
     }
 
     #[test]
