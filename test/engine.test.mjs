@@ -12,12 +12,12 @@ import { probePath, startProbe } from "../src/probe.mjs";
 const cool = { pressure: "normal", cpuPct: 10, freePct: 50 };
 
 /** An engine on a fake clock; `run(seconds, reading)` ticks once a second and returns the loops started, in order. */
-function rig({ ended = () => [], lastSlowAt } = {}) {
+function rig({ ended = () => [], lastSlowAt, marks } = {}) {
 	let t = 0;
 	let reading = cool;
 	const started = [];
 	const verdicts = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks,
 		now: () => t,
 		sample: () => reading,
 		processes: async () => [],
@@ -43,6 +43,9 @@ function rig({ ended = () => [], lastSlowAt } = {}) {
 		},
 	};
 }
+
+// The session-end gap these tests pin is 10 minutes: the default is longer (MARKS.sessionWalkGapMs).
+const GAP10 = { ...MARKS, sessionWalkGapMs: 10 * 60_000 };
 
 test("engine-memory: memory pressure at warn or critical starts the fast loop at once, not the slow loop", async () => {
 	const r = rig();
@@ -137,7 +140,7 @@ test("engine-one-at-a-time: a session end while the slow loop runs joins that wa
 	let release;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks: GAP10,
 		now: () => t,
 		sample: () => cool,
 		processes: async () => [],
@@ -178,7 +181,7 @@ test("engine-session-gap: sessions that end within 10 minutes of a walk's start 
 	let ended = [];
 	// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
 	const marks = { ...MARKS, slowEveryMs: 60 * 60_000 };
-	const engine = createEngine({ now: () => t, marks, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	const engine = createEngine({ now: () => t, marks: { ...marks, sessionWalkGapMs: 10 * 60_000 }, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
 	const tick = async (n = 1) => {
 		for (let i = 0; i < n; i++) {
 			t += 1000;
@@ -242,10 +245,10 @@ test("engine-session-join: session ends during a long walk join it, and the next
 	let release = null;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks: GAP10,
 		now: () => t,
 		// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
-		marks: { ...MARKS, slowEveryMs: 60 * 60_000, slowDeadlineMs: 60 * 60_000 },
+		marks: { ...MARKS, sessionWalkGapMs: 10 * 60_000, slowEveryMs: 60 * 60_000, slowDeadlineMs: 60 * 60_000 },
 		sample: () => cool,
 		processes: async () => [],
 		endedSessions: () => ended.splice(0),
@@ -289,7 +292,7 @@ test("engine-canary-clocks: a canary walk moves no walk clock, and a session tha
 	let release = null;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks: GAP10,
 		now: () => t,
 		sample: () => cool,
 		processes: async () => [],
@@ -608,7 +611,7 @@ test("engine-start-after-walk: a start within 10 minutes of the last walk walks 
 	let t = 5 * 60_000;
 	const runs = [];
 	let ended = [1];
-	const engine = createEngine({ now: () => t, lastSlowAt: 0, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	const engine = createEngine({ now: () => t, lastSlowAt: 0, marks: GAP10, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
 	for (; t < 10 * 60_000; t += 1000) {
 		engine.tick();
 		await engine.settled();
@@ -719,7 +722,7 @@ test("engine-own-cpu: the engine's own CPU time is its user and system time in m
 test("engine-session-scope: a session end's walk does not move the 15-minute walk over every folder", async () => {
 	let ended = [];
 	// The last whole walk began just before this start.
-	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0 });
+	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0, marks: GAP10 });
 	const walks = [];
 	for (let minute = 1; minute <= 16; minute++) {
 		// A session ends each minute; its walks come at most once in 10 minutes.
