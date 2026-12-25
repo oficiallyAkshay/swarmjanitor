@@ -1,0 +1,58 @@
+[
+	{
+		"id": "closed-ticket-folders: a closed ticket's folder goes, an open one's and an unknown one's stay",
+		"rule": "closed-ticket-folders",
+		"boards": [
+			{
+				"tickets": {
+					"ABC-1": "done",
+					"ABC-2": "running"
+				}
+			}
+		],
+		"tree": [
+			{
+				"path": "work/abc-1-job",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-1-job/f",
+				"type": "file"
+			},
+			{
+				"path": "work/abc-2-job",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-2-job/f",
+				"type": "file"
+			},
+			{
+				"path": "work/abc-9",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-9/f",
+				"type": "file"
+			}
+		],
+		"expect": [
+			{
+				"path": "work/abc-1-job",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "work/abc-2-job",
+				"verdict": "keep",
+				"reason": "its owner is alive: its ticket ABC-2 is open"
+			},
+			{
+				"path": "work/abc-9",
+				"verdict": "keep",
+				"reason": "its owner is alive: no known ticket for the folder abc-9"
+			}
+		],
+		"left": []
+	}
+]
