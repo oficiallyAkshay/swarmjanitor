@@ -457,15 +457,15 @@ mod tests {
         let mut pacer = Pacer::new(&mut hot, &mut rest);
         no_rest(&mut pacer);
         assert_eq!(w.pass(&r, &mut pacer).folders, 6);
-        assert!(w.tree.still_same(&r, &mut pacer));
+        assert!(unchanged(&w.tree, 0, &mut PathBuf::from(&r), &mut pacer));
         let same = w.pass(&r, &mut pacer);
         assert_eq!((same.folders, same.opened, same.changed.len()), (6, 0, 0));
         // A folder made, then one removed: the in-place check fails and the full pass sees each.
         fs::create_dir(root.join("a/x/deep")).unwrap();
-        assert!(!w.tree.still_same(&r, &mut pacer));
+        assert!(!unchanged(&w.tree, 0, &mut PathBuf::from(&r), &mut pacer));
         assert_eq!(w.pass(&r, &mut pacer).folders, 7);
         fs::remove_dir_all(root.join("b/z")).unwrap();
-        assert!(!w.tree.still_same(&r, &mut pacer));
+        assert!(!unchanged(&w.tree, 0, &mut PathBuf::from(&r), &mut pacer));
         assert_eq!(w.pass(&r, &mut pacer).folders, 6);
         let _ = fs::remove_dir_all(&root);
     }
