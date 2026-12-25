@@ -234,7 +234,7 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 | After (the list read a row at a time) | 2.85 MB | 2.64 MB |
 | After, a planted history of 60,001 folders (before: 44.2 MB and 65.1 MB) | 4.11 MB | 4.06 MB |
 
-  Later look CPU: 0.29 s user before, 0.09 s after (20,101 folders). The bar is 5 MB; the figure is the reader's own look and the process floor, not the whole engine. Not measured: `mentioned` over a large number of transcripts (it keeps one set of names for each transcript changed since the time asked, and stats each file once for each question), and the CPU of a question that scans the list many times in one look.
+  Later look CPU: 0.29 s user before, 0.09 s after (20,101 folders). The bar is 5 MB; the figure is the reader's own look and the process floor, not the whole engine. `mentioned` over 5,000 transcripts of 200 command lines each (1,000,000 lines, 78 MB on disk, same Mac and method, `transcheck makementions` then `transcheck mention`, one question in a new process, kept names capped at 512 KB): a name found in an early transcript took 0.00 s user and 1.97 to 2.28 MB; a name found nowhere read every transcript, took 2.3 s (1.82 s user, 0.36 s system) and 2.70 MB. Both are under the 5 MB bar. The CPU of a full miss is not under the one-hundredth bar for one question; the engine must ask it rarely or only for sessions that are still open. Not measured: the CPU of a question that scans the list many times in one look.
 - Memory and CPU of the other readers are **not measured** yet: no budget row exists for them. Measure on the Mac before the engine wires them.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
