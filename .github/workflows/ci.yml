@@ -54,8 +54,9 @@ jobs:
       - if: steps.scope.outputs.mac != 'none'
         run: cargo fmt --check
         working-directory: rust
+      # A change whose unit tests fail here takes no Mac. The tests in rust/tests/ judge macOS folders and processes: only `mac` runs them.
       - if: steps.scope.outputs.mac != 'none'
-        run: cargo test --locked
+        run: cargo test --locked --lib
         working-directory: rust
       # The Node tests that read files of rust/.
       - if: steps.scope.outputs.mac != 'none'
