@@ -363,3 +363,25 @@ Measured on Linux (x86-64, musl build, rust 1.101, release profile; not a Mac nu
 The loop in `run.rs` now calls the rewrite after each walk with the repositories the walk found (a walk that found none leaves the file alone), and the `walk` log line carries `cacheKept` and `cacheDropped`. On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+## The process look on a Mac: full command lines (OSS-5995)
+
+Program: `rust/src/bin/argsprobe.rs`, release profile above, ad-hoc signed. One pass lists the processes with `readings::processes_where`, reads the full command line of each with `sysctl KERN_PROCARGS2` (a buffer of `kern.argmax` bytes, the arguments only, the environment left out), and asks `judge::protected` whether the protected list of `src/facts.json` names it. Run it as `argsprobe <facts.json> <passes>`. It starts no `ps`. It is a trial program: the loop does not call it yet, and it does not fill `Look` yet.
+
+Measured on the dev Mac (Apple silicon, macOS 26.4, 2026-12-25, 797 to 804 processes), peak read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage`:
+
+| Run | Peak memory | CPU of the pass |
+|---|---|---|
+| Floor: start, read nothing (`argsprobe <facts> 0`) | 1.66 MB | |
+| One pass, three runs | 2.80, 2.70, 2.80 MB | 12.2, 21.2, 18.7 ms (list 0.5 to 1.3, command lines and match 11.7 to 20.7) |
+| 100 passes | 2.98 MB | 17.2 ms for the last pass; 2.03 s in all |
+
+A pass read 554 or 555 command lines and refused 243 (another owner's processes), the longest 3,927 bytes; one command matched the protected list.
+
+Against the budgets:
+
+- **Memory bar, 5 MB:** met. 2.7 to 2.8 MB for one pass and 2.98 MB for 100, so it does not grow with the passes. About 1.1 MB over the floor, most of it the `kern.argmax` buffer.
+- **CPU bar, one hundredth of Node:** not met. The Node look reads the same lines with `ps -axww` (two runs: 0.03 s user and 0.11 s system, 0.14 s, from a shell on this Mac). The Rust pass costs 12 to 21 ms, about a tenth to a seventh of that, not a hundredth (1.4 ms). The cost is the 800 `sysctl` calls. As with the open-files read, the loop must read command lines only for the processes the judge asks about, or only when the list changes.
+- The Node peak memory of `ps` was not read (`/usr/bin/time -l` printed no peak line for it), so no memory ratio is claimed.
+
+Tests run: `cargo test --locked --bin argsprobe` (4 tests).
