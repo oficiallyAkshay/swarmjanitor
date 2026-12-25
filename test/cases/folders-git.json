@@ -1,0 +1,500 @@
+[
+	{
+		"id": "worktrees: a worktree whose session is over and an unowned idle one go; one the registry lists, a process uses, a session owns, git locks or that holds changes stays",
+		"rule": "worktrees",
+		"lowSpace": true,
+		"marks": {
+			"repoRoots": "$ROOT/code"
+		},
+		"tree": [
+			{
+				"path": "code/repo",
+				"type": "repo",
+				"ageDays": 60,
+				"remote": "remotes/repo.git",
+				"ignore": [
+					"node_modules/",
+					"*.log"
+				],
+				"tracked": {
+					"a.txt": "a\n"
+				},
+				"worktrees": [
+					{
+						"path": "code/repo/.claude/worktrees/archived"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/unowned"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/registry"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/live-session"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/app-session"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/locked",
+						"locked": true
+					},
+					{
+						"path": "code/repo/.claude/worktrees/cwd"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/open-file"
+					},
+					{
+						"path": "code/repo/.claude/worktrees/changed",
+						"changed": {
+							"a.txt": "changed\n"
+						}
+					},
+					{
+						"path": "code/repo/.claude/worktrees/untracked",
+						"untracked": {
+							"new.txt": "new\n"
+						}
+					},
+					{
+						"path": "code/repo/.claude/worktrees/detached",
+						"detached": true
+					},
+					{
+						"path": "code/repo/.claude/worktrees/default-branch",
+						"branch": "main"
+					}
+				]
+			}
+		],
+		"registry": {
+			"baseRepo": "code/repo",
+			"listed": [
+				"code/repo/.claude/worktrees/registry"
+			]
+		},
+		"sessions": [
+			{
+				"cwd": "code/repo/.claude/worktrees/archived",
+				"archived": true
+			},
+			{
+				"cwd": "code/repo/.claude/worktrees/app-session",
+				"archived": false
+			}
+		],
+		"processes": [
+			{
+				"pid": 700,
+				"command": "claude --add-dir $ROOT/code/repo/.claude/worktrees/live-session"
+			}
+		],
+		"cwds": [
+			"code/repo/.claude/worktrees/cwd"
+		],
+		"openFiles": [
+			"code/repo/.claude/worktrees/open-file/open-file.wt.txt"
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "code/repo/.claude/worktrees/app-session",
+				"verdict": "keep",
+				"reason": "an unarchived app session names it"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/archived",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/changed",
+				"verdict": "keep",
+				"reason": "uncommitted or untracked files"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/cwd",
+				"verdict": "keep",
+				"reason": "a process is inside, or that could not be checked"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/default-branch",
+				"verdict": "keep",
+				"reason": "default branch"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/detached",
+				"verdict": "keep",
+				"reason": "detached HEAD that no ref holds"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/live-session",
+				"verdict": "keep",
+				"reason": "a live process names it"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/locked",
+				"verdict": "keep",
+				"reason": "locked"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/open-file",
+				"verdict": "keep",
+				"reason": "a process has a file open inside"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/registry",
+				"verdict": "keep",
+				"reason": "the app's registry names it"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/unowned",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "code/repo/.claude/worktrees/untracked",
+				"verdict": "keep",
+				"reason": "uncommitted or untracked files"
+			}
+		]
+	},
+	{
+		"id": "plain-copies: a folder with no .git whose files match a pushed commit goes; an edited copy, one in use and a folder that copies nothing stay",
+		"rule": "plain-copies",
+		"lowSpace": true,
+		"marks": {
+			"repoRoots": "$ROOT/code"
+		},
+		"tree": [
+			{
+				"path": "code/repo",
+				"type": "repo",
+				"ageDays": 60,
+				"remote": "remotes/repo.git",
+				"ignore": [
+					"node_modules/",
+					"*.log"
+				],
+				"tracked": {
+					"a.txt": "a\n"
+				}
+			},
+			{
+				"path": "code/copy-same",
+				"type": "dir"
+			},
+			{
+				"path": "code/copy-same/.gitignore",
+				"type": "file",
+				"content": "node_modules/\n*.log\n"
+			},
+			{
+				"path": "code/copy-same/a.txt",
+				"type": "file",
+				"content": "a\n"
+			},
+			{
+				"path": "code/copy-edited",
+				"type": "dir"
+			},
+			{
+				"path": "code/copy-edited/.gitignore",
+				"type": "file",
+				"content": "node_modules/\n*.log\n"
+			},
+			{
+				"path": "code/copy-edited/a.txt",
+				"type": "file",
+				"content": "edited\n"
+			},
+			{
+				"path": "code/copy-open",
+				"type": "dir"
+			},
+			{
+				"path": "code/copy-open/.gitignore",
+				"type": "file",
+				"content": "node_modules/\n*.log\n"
+			},
+			{
+				"path": "code/copy-open/a.txt",
+				"type": "file",
+				"content": "a\n"
+			},
+			{
+				"path": "code/other-folder",
+				"type": "dir"
+			},
+			{
+				"path": "code/other-folder/readme.txt",
+				"type": "file",
+				"content": "x\n"
+			}
+		],
+		"registry": {
+			"baseRepo": "code/repo"
+		},
+		"openFiles": [
+			"code/copy-open/a.txt"
+		],
+		"left": [
+			"code/other-folder"
+		],
+		"expect": [
+			{
+				"path": "code/copy-edited",
+				"verdict": "keep",
+				"reason": "its files match no commit on the remote"
+			},
+			{
+				"path": "code/copy-open",
+				"verdict": "keep",
+				"reason": "a process has a file open inside"
+			},
+			{
+				"path": "code/copy-same",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "uv-cache-entries: while a uv holds the lock and space is low an unused entry goes; one in use, one a live environment names and a fresh one stay",
+		"rule": "uv-cache-entries",
+		"lowSpace": true,
+		"uv": {
+			"cacheDir": "uv",
+			"holders": [
+				11
+			]
+		},
+		"tree": [
+			{
+				"path": "uv/archive-v0",
+				"type": "dir"
+			},
+			{
+				"path": "uv/archive-v0/unused",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/unused/lib",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/unused/lib/f",
+				"type": "file",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/open",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/open/lib",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/open/lib/f",
+				"type": "file",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/linked",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/linked/lib",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/linked/lib/f",
+				"type": "file",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/fresh",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "uv/archive-v0/fresh/lib",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "uv/archive-v0/fresh/lib/f",
+				"type": "file",
+				"ageDays": 0
+			},
+			{
+				"path": "uv/environments-v2",
+				"type": "dir"
+			},
+			{
+				"path": "uv/environments-v2/h",
+				"type": "link",
+				"to": "$ROOT/uv/archive-v0/linked"
+			}
+		],
+		"processes": [
+			{
+				"pid": 11,
+				"command": "/fake/bin/uv run tool"
+			},
+			{
+				"pid": 12,
+				"command": "$ROOT/uv/environments-v2/h/bin/python server"
+			}
+		],
+		"openFiles": [
+			"uv/archive-v0/open/lib/f"
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "uv/archive-v0/fresh",
+				"verdict": "keep",
+				"reason": "changed in the last day"
+			},
+			{
+				"path": "uv/archive-v0/linked",
+				"verdict": "keep",
+				"reason": "a live process names an environment linked to it"
+			},
+			{
+				"path": "uv/archive-v0/open",
+				"verdict": "keep",
+				"reason": "a process has a file open inside"
+			},
+			{
+				"path": "uv/archive-v0/unused",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "uv-cache-entries: with space not low every entry stays",
+		"rule": "uv-cache-entries",
+		"lowSpace": false,
+		"uv": {
+			"cacheDir": "uv",
+			"holders": [
+				11
+			]
+		},
+		"tree": [
+			{
+				"path": "uv/archive-v0",
+				"type": "dir"
+			},
+			{
+				"path": "uv/archive-v0/unused",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/unused/lib",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/unused/lib/f",
+				"type": "file",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/open",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/open/lib",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/open/lib/f",
+				"type": "file",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/linked",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/linked/lib",
+				"type": "dir",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/linked/lib/f",
+				"type": "file",
+				"ageDays": 2
+			},
+			{
+				"path": "uv/archive-v0/fresh",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "uv/archive-v0/fresh/lib",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "uv/archive-v0/fresh/lib/f",
+				"type": "file",
+				"ageDays": 0
+			},
+			{
+				"path": "uv/environments-v2",
+				"type": "dir"
+			},
+			{
+				"path": "uv/environments-v2/h",
+				"type": "link",
+				"to": "$ROOT/uv/archive-v0/linked"
+			}
+		],
+		"processes": [
+			{
+				"pid": 11,
+				"command": "/fake/bin/uv run tool"
+			}
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "uv/archive-v0/fresh",
+				"verdict": "keep",
+				"reason": "space is not low"
+			},
+			{
+				"path": "uv/archive-v0/linked",
+				"verdict": "keep",
+				"reason": "space is not low"
+			},
+			{
+				"path": "uv/archive-v0/open",
+				"verdict": "keep",
+				"reason": "space is not low"
+			},
+			{
+				"path": "uv/archive-v0/unused",
+				"verdict": "keep",
+				"reason": "space is not low"
+			}
+		]
+	}
+]
