@@ -93,6 +93,13 @@ struct ShortHit {
     own: Option<String>,
 }
 
+/// A kept answer of `short_scratches_of`: the folders it depends on, and whether any change in the history voids it.
+struct KeptAnswer {
+    deps: Vec<String>,
+    any: bool,
+    answer: (Option<String>, Vec<String>),
+}
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -110,6 +117,10 @@ pub struct Transcripts {
     listing: Option<Listing>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
+    /// Event mode: the answer to each session's last question, kept until the stream names a folder it depends on.
+    answers: HashMap<String, KeptAnswer>,
+    /// The questions answered from `answers` with no lookup of a file, in all.
+    pub answers_kept: u64,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
     /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
@@ -133,6 +144,8 @@ impl Transcripts {
             listing: None,
             short: HashMap::new(),
             mentions: HashMap::new(),
+            answers: HashMap::new(),
+            answers_kept: 0,
             folders_read: 0,
             events: false,
             synced: false,
@@ -152,8 +165,21 @@ impl Transcripts {
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
-            self.dirty
-                .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
+            let named: Vec<String> = folders
+                .iter()
+                .map(|f| f.trim_end_matches('/').to_string())
+                .collect();
+            if !named.is_empty() {
+                self.answers.retain(|_, a| {
+                    !a.any
+                        && !a.deps.iter().any(|d| {
+                            named
+                                .iter()
+                                .any(|n| n == d || n.starts_with(&format!("{d}/")))
+                        })
+                });
+            }
+            self.dirty.extend(named);
         }
     }
 
@@ -161,6 +187,7 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.answers.clear();
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -445,7 +472,7 @@ impl Transcripts {
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
-    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<String> {
+    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> (Vec<String>, bool) {
         let mut direct: Vec<String> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
@@ -458,7 +485,7 @@ impl Transcripts {
             }
         }
         if !direct.is_empty() {
-            return direct;
+            return (direct, true);
         }
         let l = self.listing();
         if l.by_name.is_none() {
@@ -474,19 +501,57 @@ impl Transcripts {
             .and_then(|m| m.get(&format!("{id}.jsonl")))
             .cloned()
             .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        (found.into_iter().map(|i| l.file(i)).collect(), false)
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
     /// the session's own id, `all` every number any line of its transcripts names. Only what a file gained is read.
+    ///
+    /// In event mode, once a full look has run, the answer is kept: a repeat question is one lookup, with no file
+    /// opened or measured, until the stream names a folder the answer depends on (`answers_kept` counts them).
     pub fn short_scratches_of(
         &mut self,
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        let key = format!("{id}\u{1}{}", cwds.join("\u{2}"));
+        if self.events && self.synced {
+            if let Some(a) = self.answers.get(&key) {
+                self.answers_kept += 1;
+                return a.answer.clone();
+            }
+        }
+        let (files, direct) = self.transcripts_of(id, cwds);
+        let answer = self.read_scratches(id, &files);
+        if self.events && self.synced {
+            let mut deps: Vec<String> = files
+                .iter()
+                .filter_map(|f| Path::new(f).parent().map(|d| d.to_string_lossy().into_owned()))
+                .collect();
+            if direct {
+                let h = self.history_dir.trim_end_matches('/');
+                deps.extend(
+                    cwds.iter()
+                        .filter(|c| !c.is_empty())
+                        .map(|c| format!("{h}/{}", claude_scratch_name(c))),
+                );
+            }
+            self.answers.insert(
+                key,
+                KeptAnswer {
+                    deps,
+                    any: !direct,
+                    answer: answer.clone(),
+                },
+            );
+        }
+        answer
+    }
+
+    fn read_scratches(&mut self, id: &str, files: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
-        for file in self.transcripts_of(id, cwds) {
+        for file in files.iter().cloned() {
             let Ok(md) = fs::metadata(&file) else {
                 continue;
             };

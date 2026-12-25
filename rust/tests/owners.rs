@@ -445,3 +445,37 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_repeat_question_in_event_mode_is_one_lookup_until_its_folder_is_named() {
+    let dir = temp("kept-answer");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.answers_kept, 0, "the first question is read");
+
+    // The same question again: answered from the kept answer, even with the file gone from the disk.
+    t.end_look();
+    let gone = hist.join("a/c/s9.jsonl");
+    fs::write(&gone, "{\"scratchpadDirectory\":\"/x/s/9/scratchpad\"}\n").unwrap();
+    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.answers_kept, 1);
+
+    // The stream names the folder: the answer for s9 is read again and now holds its number.
+    t.note_dirty(&[format!("{h}/a/c/")]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
+
+    // Lost events void every kept answer.
+    t.events_lost();
+    t.end_look();
+    let before = t.answers_kept;
+    let _ = t.short_scratches_of("s2", &[]);
+    assert_eq!(t.answers_kept, before);
+}
