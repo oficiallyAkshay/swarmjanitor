@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
 use swarmjanitor::cachefile::{
-    read_cache, read_cache_for, read_head, read_verdicts, rewrite_cache, write_cache,
+    read_cache, read_cache_for, read_head, read_verdicts, read_verdicts_where, rewrite_cache,
+    write_cache,
 };
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
@@ -570,4 +571,24 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(by_set, by_fn);
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_against_a_test_of_each_path_holds_only_the_verdicts_it_accepts_and_counts_them_all() {
+    let whole = read_verdicts(&fixture()).unwrap();
+    let mut seen = Vec::new();
+    let (some, total) = read_verdicts_where(&fixture(), &mut |p| {
+        seen.push(p.to_string());
+        p == "/w/own"
+    })
+    .unwrap();
+    assert_eq!(total, whole.len());
+    assert_eq!(seen.len(), whole.len());
+    assert_eq!(some.len(), 1);
+    let mut some = some;
+    assert!(matches!(some.get_mut("/w/own"), Some(Hit::Own(o)) if o.print == "p1"));
+    let (none, total) = read_verdicts_where(&fixture(), &mut |_| false).unwrap();
+    assert_eq!((none.len(), total), (0, whole.len()));
+    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-such-cache.json");
+    assert!(read_verdicts_where(&missing, &mut |_| true).is_none());
 }

@@ -4,7 +4,7 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping_by};
+use crate::cachefile::{read_verdicts_where, rewrite_keeping_by};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -111,12 +111,18 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
+    // The found set is one sorted 64-bit hash for each repository, not its path. The cache is read against it, so only
+    // the verdicts of repositories this walk found are held; the rest of the file is parsed and dropped a line at a
+    // time, and the same hashes serve the rewrite.
+    let any_found = !repos.found.is_empty();
+    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    found.sort_unstable();
+    found.dedup();
+    let (mut verdicts, known) = job
         .cache_file
         .as_deref()
-        .and_then(read_verdicts)
+        .and_then(|f| read_verdicts_where(f, &mut |p| found.binary_search(&path_hash(p)).is_ok()))
         .unwrap_or_default();
-    let known = verdicts.len();
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
         path: p.clone(),
@@ -145,14 +151,10 @@ fn walk_once<W: Write>(
         }
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
-    // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
-    // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
-    let any_found = !repos.found.is_empty();
-    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    // The paths, the asked list and the plain folders are freed first, so the rewrite holds 8 bytes for each
+    // repository found.
     drop(repos);
     drop(std::mem::take(&mut slow.asked));
-    found.sort_unstable();
-    found.dedup();
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if any_found => {
             rewrite_keeping_by(file, |p| found.binary_search(&path_hash(p)).is_ok())

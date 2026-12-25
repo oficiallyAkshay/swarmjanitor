@@ -88,24 +88,43 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
-    read_cache_with(file, Some(None))
+    read_cache_with(file, Some(None), None)
+}
+
+/// The verdicts of the paths `keep` accepts, with the number of verdicts the file holds. The others are parsed and
+/// dropped one at a time, so a file of 90,000 verdicts costs the memory of the ones the walk found, not of all.
+pub fn read_verdicts_where(
+    file: &Path,
+    keep: &mut dyn FnMut(&str) -> bool,
+) -> Option<(Verdicts, usize)> {
+    let mut total = 0;
+    let cache = read_cache_with(file, Some(None), Some((keep, &mut total)))?;
+    Some((cache.verdicts, total))
 }
 
 /// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
 /// the verdict lines (the bulk of a large file) are never read.
 pub fn read_head(file: &Path) -> Option<Cache> {
-    read_cache_with(file, None)
+    read_cache_with(file, None, None)
 }
 
 /// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
 /// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
 /// whole.
 pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
-    read_cache_with(file, Some(Some(dirs)))
+    read_cache_with(file, Some(Some(dirs)), None)
 }
 
 /// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
-fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
+/// A test of each path, with the count of verdicts seen.
+type Filter<'a> = (&'a mut dyn FnMut(&str) -> bool, &'a mut usize);
+
+/// `filter`: a test of each path and the count of verdicts seen; a verdict it refuses is counted and not kept.
+fn read_cache_with(
+    file: &Path,
+    want: Option<Option<&[String]>>,
+    mut filter: Option<Filter>,
+) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -152,7 +171,14 @@ fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache
             };
             for (name, v) in names {
                 if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                    let path = joined(&dir, &name);
+                    if let Some((keep, total)) = filter.as_mut() {
+                        **total += 1;
+                        if !keep(&path) {
+                            continue;
+                        }
+                    }
+                    out.put(&path, hit);
                 }
             }
         }

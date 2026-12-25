@@ -240,6 +240,15 @@ pub struct Processes {
     pub unreadable_may_be_in: bool,
 }
 
+/// A list of paths with each path once and no spare room: the judge only asks whether a path is in it, and a few
+/// hundred processes name the same folders over and over.
+fn compact(mut paths: Vec<String>) -> Vec<String> {
+    paths.sort_unstable();
+    paths.dedup();
+    paths.shrink_to_fit();
+    paths
+}
+
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
@@ -271,17 +280,17 @@ pub fn read_processes(uid: u32) -> Processes {
     Processes {
         procs: Some(
             table
-                .iter()
+                .into_iter()
                 .map(|p| ProcRef {
                     pid: p.pid,
                     ppid: p.ppid,
                     uid: p.uid,
-                    command: p.command.clone(),
+                    command: p.command,
                 })
                 .collect(),
         ),
-        cwds: Some(cwds),
-        open_paths: Some(open),
+        cwds: Some(compact(cwds)),
+        open_paths: Some(compact(open)),
         unreadable_may_be_in: unreadable,
     }
 }
@@ -443,13 +452,18 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    let mut look = taken.look.clone();
-    look.system_flagged = flagged_in(path);
+    // The look is lent, not copied: a clone of it for each folder would hold a second copy of every list in it.
+    taken.look.system_flagged = flagged_in(path);
     let folder = Folder {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    let verdict = judge_with(
+        &Item::Folder(folder, owner, git_of_folder(path)),
+        &taken.look,
+    );
+    taken.look.system_flagged = Vec::new();
+    verdict
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
