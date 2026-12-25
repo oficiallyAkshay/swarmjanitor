@@ -1,7 +1,8 @@
 //! Each state the judge cannot read is a keep, never a guess: git fails, no process list, no session records,
 //! an owner no reader could name, a user that cannot be read.
 
-use swarmjanitor::judge::{judge, judge_folder, judge_process, Look};
+use swarmjanitor::judge::judge;
+use swarmjanitor::rulejudge::{judge_folder, judge_process, Look};
 use swarmjanitor::types::*;
 
 fn orphan() -> Process {

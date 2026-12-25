@@ -388,7 +388,7 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
     })
 }
 
-/// The rules whose finding code is ported. A rule not here finds nothing and is named by `judge::NOT_PORTED`.
+/// The rules whose finding code is ported. A rule not here finds nothing and is named by `rulejudge::not_ported`.
 pub const PORTED: [&str; 8] = [
     "gone-job-app",
     "idle-simulator",

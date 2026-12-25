@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use swarmjanitor::judge::{judge_process, not_ported, rules, Look};
+use swarmjanitor::rulejudge::{judge_process, not_ported, rules, Look};
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
 

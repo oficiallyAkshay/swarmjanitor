@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use swarmjanitor::judge::{judge_process, HeadlessJob, Look};
+use swarmjanitor::rulejudge::{judge_process, HeadlessJob, Look};
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::owners::headless;
 use swarmjanitor::shapes::{find, FindCtx, PORTED};

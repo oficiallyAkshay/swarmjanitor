@@ -4,7 +4,7 @@
 use std::fs;
 
 use swarmjanitor::jsonv::{self, Value};
-use swarmjanitor::judge::{judge_process, not_ported, rule, HeadlessJob, Look};
+use swarmjanitor::rulejudge::{judge_process, not_ported, rule, HeadlessJob, Look};
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
