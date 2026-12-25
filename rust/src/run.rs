@@ -9,6 +9,7 @@ use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
+use crate::owners::transcripts::Transcripts;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
@@ -42,6 +43,14 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+}
+
+/// The transcript reader as a job of the loop. The history folder is on the event stream: a turn whose events name a
+/// folder under `history_dir` (or lost events) lets go of the last listing and lists again, which opens only the
+/// folders whose print changed. A turn with no such event reads nothing.
+pub struct TranscriptJob<'a> {
+    pub history_dir: String,
+    pub transcripts: &'a mut Transcripts,
 }
 
 fn now_ms() -> i64 {
@@ -133,14 +142,14 @@ fn walk_once<W: Write>(
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
-/// events were lost. Logs one `events` line, only when the stream named something.
-fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
+/// events were lost. Logs one `events` line, only when the stream named something. Gives what the stream named.
+fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) -> Dirty {
     let Some(source) = job.events.as_mut() else {
-        return;
+        return Dirty::default();
     };
     let dirty = source();
     if dirty.folders.is_empty() && !dirty.rescan {
-        return;
+        return dirty;
     }
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -163,6 +172,35 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
         ("folders", Value::Int(folders as i64)),
         ("opened", Value::Int(opened as i64)),
         ("changed", Value::Int(changed as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+    dirty
+}
+
+/// One turn of the transcript reader, fed by what the stream named this turn. Lists again only when a named folder is
+/// under the history folder, or events were lost. Logs one `transcripts` line, only when it listed.
+fn transcripts_once<W: Write>(log: &mut Log<W>, job: &mut TranscriptJob, dirty: &Dirty) {
+    let base = job.history_dir.trim_end_matches('/');
+    let named = dirty
+        .folders
+        .iter()
+        .any(|f| f == base || f.strip_prefix(base).is_some_and(|r| r.starts_with('/')));
+    if !named && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let before = job.transcripts.folders_read;
+    job.transcripts.end_look();
+    let transcripts = job.transcripts.refresh();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("transcripts")),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("transcripts", Value::Int(transcripts as i64)),
+        (
+            "foldersRead",
+            Value::Int((job.transcripts.folders_read - before) as i64),
+        ),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -223,10 +261,25 @@ pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    report_file: Option<&Path>,
+) -> u64 {
+    run_all(log, turns, wait, job, procs, spell, report_file, None)
+}
+
+/// As `run_jobs`, and the transcript reader when `transcripts` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn run_all<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
+    mut transcripts: Option<TranscriptJob>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -249,7 +302,10 @@ pub fn run_jobs<W: Write>(
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
             } else {
-                events_once(log, &mut walker, j);
+                let dirty = events_once(log, &mut walker, j);
+                if let Some(t) = transcripts.as_mut() {
+                    transcripts_once(log, t, &dirty);
+                }
             }
         }
         if let Some(p) = procs.as_mut() {
@@ -374,6 +430,80 @@ mod tests {
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stream_event_under_the_history_lists_the_transcripts_and_others_read_nothing() {
+        let base = std::env::temp_dir().join(format!("sj-run-tr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let hist = base.join("hist");
+        std::fs::create_dir_all(hist.join("f1")).unwrap();
+        std::fs::write(hist.join("f1/a.jsonl"), "{}\n").unwrap();
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let (h, r) = (
+            hist.to_str().unwrap().to_string(),
+            root.to_str().unwrap().to_string(),
+        );
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut turn = 0;
+        let (hh, rr) = (h.clone(), r.clone());
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                // Turn 2: a folder outside the history. Turn 3: a new transcript. Turn 4: lost events.
+                1 => Dirty {
+                    folders: vec![rr.clone()],
+                    rescan: false,
+                },
+                2 => {
+                    std::fs::write(format!("{hh}/f1/b.jsonl"), "{}\n").unwrap();
+                    Dirty {
+                        folders: vec![format!("{hh}/f1")],
+                        rescan: false,
+                    }
+                }
+                3 => Dirty {
+                    folders: vec![],
+                    rescan: true,
+                },
+                _ => Dirty::default(),
+            }
+        };
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+        };
+        let mut transcripts = Transcripts::new(&h, None);
+        let t = TranscriptJob {
+            history_dir: h,
+            transcripts: &mut transcripts,
+        };
+        let mut log = Log::new(Vec::new());
+        run_all(
+            &mut log,
+            Some(5),
+            Duration::ZERO,
+            Some(job),
+            None,
+            None,
+            None,
+            Some(t),
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"transcripts\""))
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"rescan\":false") && lines[0].contains("\"transcripts\":2"));
+        assert!(lines[1].contains("\"rescan\":true") && lines[1].contains("\"foldersRead\":0"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

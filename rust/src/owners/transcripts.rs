@@ -134,6 +134,11 @@ impl Transcripts {
         self.listing = None;
     }
 
+    /// Lists the history now (only the folders whose print changed are opened) and gives the number of transcripts.
+    pub fn refresh(&mut self) -> usize {
+        self.listing().names.len()
+    }
+
     fn load_kept(&mut self) {
         if self.loaded {
             return;

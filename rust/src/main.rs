@@ -77,7 +77,19 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
-    let streaming = swarmjanitor::start_events(&roots);
+    // The transcript history is on the same stream, so a look lists it again only when the stream names it.
+    let history = home
+        .as_deref()
+        .map(|h| format!("{}/.claude/projects", h.trim_end_matches('/')))
+        .filter(|h| std::path::Path::new(h).is_dir())
+        .map(|h| swarmjanitor::events::real_roots(vec![h]).remove(0));
+    let mut stream_roots = roots.clone();
+    stream_roots.extend(history.clone());
+    let streaming = swarmjanitor::start_events(&stream_roots);
+    let list_file = dir.join("transcripts.list");
+    let mut transcripts = history
+        .as_deref()
+        .map(|h| swarmjanitor::owners::transcripts::Transcripts::new(h, list_file.to_str()));
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -87,7 +99,14 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
     };
-    run::run_jobs(
+    let tjob = match (history, transcripts.as_mut(), streaming) {
+        (Some(history_dir), Some(transcripts), true) => Some(run::TranscriptJob {
+            history_dir,
+            transcripts,
+        }),
+        _ => None,
+    };
+    run::run_all(
         &mut log,
         turns,
         wait,
@@ -95,6 +114,7 @@ fn main() {
         Some(procs),
         Some(spell),
         Some(&report),
+        tjob,
     );
 }
 
