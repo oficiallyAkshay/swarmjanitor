@@ -12,9 +12,9 @@
 use super::under;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -516,8 +516,10 @@ impl Transcripts {
                 return m.answer.clone();
             }
         }
+        // Whole before the read: the first look after lost events lists again and keeps nothing.
+        let whole = self.events && self.synced;
         let answer = Rc::new(self.read_short_scratches(id, cwds));
-        if self.events && self.synced {
+        if whole {
             self.memo.insert(
                 key,
                 Rc::new(Memoed {

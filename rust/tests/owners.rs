@@ -459,7 +459,7 @@ fn a_repeat_ask_in_event_mode_is_answered_from_the_kept_answer_until_a_folder_is
     assert_eq!(first.1, ["2"]);
 
     // Same question, no event: the very same answer comes back, and the file is not touched (it is gone here).
-    let moved = hist.join("moved");
+    let moved = dir.join("moved");
     fs::rename(&hist, &moved).unwrap();
     t.end_look();
     let again = t.short_scratches_shared("s2", &[]);
