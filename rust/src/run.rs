@@ -7,10 +7,11 @@ use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
+use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The disk walk as a job of the loop. `hot` says memory is hot and `rest` waits one rest; the caller gives both, so a
@@ -57,15 +58,20 @@ pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>)
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
-fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
+fn walk_once<W: Write>(
+    log: &mut Log<W>,
+    walker: &mut Walker,
+    job: &mut WalkJob,
+    report: &mut Report,
+) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-        let pass = walker.pass(root, &mut pacer);
+        let pass = walker.pass_with(root, &mut pacer, &mut |_| {});
         folders += pass.folders;
         opened += pass.opened;
-        changed += pass.changed.len();
+        changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
     let mut verdicts = job
@@ -81,6 +87,9 @@ fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob)
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    report.candidates += slow.candidates as u64;
+    report.asked += slow.checked as u64;
+    report.differs += slow.differs as u64;
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
@@ -91,6 +100,7 @@ fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob)
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
+        ("differs", Value::Int(slow.differs as i64)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -106,7 +116,18 @@ pub fn run_with<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+) -> u64 {
+    run_reported(log, turns, wait, job, None)
+}
+
+/// As `run_with`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
+pub fn run_reported<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
+    report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -117,15 +138,20 @@ pub fn run_with<W: Write>(
     let mut done = 0;
     let mut walker = Walker::new();
     let mut last_level = 1;
+    let mut report = Report::default();
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j);
+                walk_once(log, &mut walker, j, &mut report);
             }
         }
         std::thread::sleep(wait);
         done += 1;
+        report.turns = done;
+        if let Some(file) = report_file {
+            report.write(file, now_ms());
+        }
     }
     log.write(&[
         ("engine", Value::Str("rust")),
