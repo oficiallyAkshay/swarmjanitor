@@ -171,6 +171,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -195,6 +196,45 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
 }
 
 #[test]
+fn the_loop_judges_each_candidate_it_must_ask_with_its_own_look_and_never_acts() {
+    let root = tree_with_repos("looked");
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    // A look nobody could read fully: no owner records, so the judge keeps every folder and removes none.
+    let mut take = || swarmjanitor::judge::Look {
+        read: true,
+        now_ms: 1_000,
+        boot_ms: 500,
+        user_id: 501,
+        procs: Some(Vec::new()),
+        cwds: Some(Vec::new()),
+        open_paths: Some(Vec::new()),
+        protected: Some(Vec::new()),
+        ..Default::default()
+    };
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        look: Some(&mut take),
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    assert!(walk.contains("\"candidates\":5"), "{walk}");
+    assert!(walk.contains("\"judged\":5"), "{walk}");
+    assert!(walk.contains("\"wouldRemove\":0"), "{walk}");
+    // Every folder the judge looked at is still there.
+    assert!(root.join("g0/.git").is_dir());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_loop_walk_rests_while_memory_is_hot() {
     let root = tree_with_repos("hotloop");
     let mut asked = 0;
@@ -215,6 +255,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
+            look: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -329,6 +370,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));

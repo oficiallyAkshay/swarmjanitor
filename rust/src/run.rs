@@ -3,13 +3,17 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder, and the Node engine's `cache.json` is read, never written.
 
-use crate::cachefile::read_verdicts;
+use crate::cache::Verdicts;
+use crate::cachefile::read_cache;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::judge::{judge_with, Look as JudgeLook};
+use crate::lookprint::look_print;
+use crate::slow::{slow_pass_with, Candidate, Look as SlowLook};
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::walk::{Pacer, Walker};
@@ -32,6 +36,10 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The loop's own look (`loop_look::take_look`), taken once for each walk. With it the slow pass reuses look keeps
+    /// under the look's print and each candidate it must ask is given to the judge, and the loop logs what the judge
+    /// would say; it never acts on that. `None` keeps the old behaviour: the candidates are only counted.
+    pub look: Option<&'a mut dyn FnMut() -> JudgeLook>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -88,19 +96,52 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
-        .cache_file
-        .as_deref()
-        .and_then(read_verdicts)
-        .unwrap_or_default();
+    let (mut verdicts, keeps) = match job.cache_file.as_deref().and_then(read_cache) {
+        Some(cache) => {
+            let keeps = cache.keeps();
+            (cache.verdicts, keeps)
+        }
+        None => (Verdicts::default(), Vec::new()),
+    };
     let known = verdicts.len();
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
     });
+    let taken = job.look.as_mut().map(|take| take());
+    let print = taken
+        .as_ref()
+        .map(|l| look_print(l.owners_readable, l.procs.is_some(), None, l.low_space));
+    let no_rule = |_: &str| -> Option<String> { None };
+    let slow_look = match (taken.as_ref(), print.as_deref()) {
+        (Some(l), Some(print)) => Some(SlowLook {
+            look: print,
+            keeps: &keeps,
+            low: l.low_space,
+            rule_of: &no_rule,
+        }),
+        _ => None,
+    };
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, slow_look.as_ref());
+    // The judge answers for each candidate the cache did not; the answer is logged and nothing acts on it.
+    let (mut judged, mut would_remove) = (0i64, 0i64);
+    if let Some(l) = taken.as_ref() {
+        for path in &slow.asked {
+            pacer.before_folder();
+            let item = Item::Folder(
+                Folder {
+                    path: path.clone(),
+                    ..Folder::default()
+                },
+                OwnerAnswer::Unknown,
+                GitAnswer::Unknown,
+            );
+            judged += 1;
+            would_remove += i64::from(!judge_with(&item, l).is_keep());
+        }
+    }
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -115,6 +156,8 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
+        ("judged", Value::Int(judged)),
+        ("wouldRemove", Value::Int(would_remove)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -351,6 +394,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            look: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));

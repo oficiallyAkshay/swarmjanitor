@@ -9,7 +9,7 @@ use swarmjanitor::consts::{
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
-use swarmjanitor::{readings, run, settings};
+use swarmjanitor::{loop_look, readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
@@ -78,6 +78,18 @@ fn main() {
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
     let streaming = swarmjanitor::start_events(&roots);
+    // The loop's own look, read from the kernel (no program started) once for each walk.
+    let list = || readings::processes_where(&|_| true);
+    let (cwd, open) = (swarmjanitor::proc_cwd, swarmjanitor::proc_open_paths);
+    let boot = swarmjanitor::boot_ms;
+    let readers = loop_look::Readers {
+        procs: &list,
+        cwd: &cwd,
+        open_paths: &open,
+        boot_ms: &boot,
+    };
+    let protected = loop_look::protected_list(loop_look::FACTS);
+    let mut look = || loop_look::take_look(&readers, now_ms(), uid, protected.clone());
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -86,6 +98,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        look: Some(&mut look),
     };
     run::run_jobs(
         &mut log,
@@ -96,6 +109,13 @@ fn main() {
         Some(spell),
         Some(&report),
     );
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
