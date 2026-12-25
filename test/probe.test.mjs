@@ -212,3 +212,18 @@ test("the engine stops with probe:Exited only when the probe keeps ending", asyn
 	assert.equal(lines.find((l) => l.stop)?.stop, "probe ended");
 	assert.equal(code, 1);
 });
+
+test("startProbe: the footprint of the engine, the probe and its programs comes from the self reply", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "probe-fp-"));
+	const bin = join(dir, "probe");
+	writeFileSync(bin, `#!/bin/sh\nwhile read l; do echo '{"self":{"cpuMs":5,"rssKb":1024,"footprintKb":2048,"engineKb":71680,"programsKb":12288,"programsNow":2}}'; done\n`);
+	chmodSync(bin, 0o755);
+	const probe = startProbe(bin);
+	try {
+		assert.equal(probe.footprint(), null);
+		assert.equal(await probe.cpuMs(), 5);
+		assert.deepEqual(probe.footprint(), { engineMb: 70, probeMb: 2, programsMb: 12 });
+	} finally {
+		probe.stop();
+	}
+});
