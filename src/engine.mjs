@@ -38,6 +38,8 @@ export const MARKS = {
 	// 30-second scan.
 	memProcsEveryMs: 5000,
 	verdictEveryMs: 10_000,
+	// A hot time that ends and comes back within this long is one hot time in the log: its cool line waits this long.
+	coolLogHoldMs: 60_000,
 	slowEveryMs: 15 * 60_000,
 	sessionWalkGapMs: 10 * 60_000,
 	selfEveryMs: 60_000,
@@ -316,6 +318,8 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	let wholeBeganAt = walked ? state.lastSlowAt : now();
 	let wholeEndedAt = null;
 	let sessionEnded = false;
+	// The cool line of the log, held until the Mac has stayed cool for `coolLogHoldMs`; null when none waits.
+	let coolLine = null;
 	// The walk that runs: "real", "canary" (the canaries alone), or null when none runs.
 	let walking = null;
 
@@ -449,8 +453,14 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			Object.assign(state, { memHot, cpuHot, diskLow });
 
 			const verdict = memHot || cpuHot ? "hot" : "cool";
+			if (coolLine && verdict === "cool" && t - coolLine.at >= (marks.coolLogHoldMs ?? MARKS.coolLogHoldMs)) {
+				log(coolLine.line);
+				coolLine = null;
+			}
 			if (verdict !== state.verdict || t - state.lastVerdictAt >= marks.verdictEveryMs) {
-				if (verdict !== state.verdict) log({ verdict, was: state.verdict, memory: reading.pressure ?? null, cpuPct: reading.cpuPct });
+				if (verdict === "cool" && state.verdict === "hot") coolLine = { at: t, line: { verdict, was: "hot", memory: reading.pressure ?? null, cpuPct: reading.cpuPct } };
+				else if (verdict === "hot" && coolLine) coolLine = null;
+				else if (verdict !== state.verdict) log({ verdict, was: state.verdict, memory: reading.pressure ?? null, cpuPct: reading.cpuPct });
 				Object.assign(state, { verdict, lastVerdictAt: t });
 				try {
 					onVerdict(verdict);

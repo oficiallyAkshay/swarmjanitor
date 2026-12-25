@@ -10,19 +10,12 @@
 
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, rebuildableFolders } from "../rebuildables.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const idleBranchIsTheOtherRules = (it) => (it.found.idle && it.name === "node_modules" ? "idle: idle-node-modules decides it" : null);
 
 export default {
-	name: "rebuildable-folders",
-	about: "a node_modules or Swift .build folder in a linked worktree that git ignores, with no unfinished work, no use, and a committed lockfile",
-	subject: "folder",
-	owner: "none",
-	rebuildable: true,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: { idleDays: 7 },
+	...ruleFacts("rebuildable-folders"),
 	find: (ctx, marks) => rebuildableFolders(ctx, marks),
 	checks: [fromLook, ...JUDGE_CHECKS.rebuildable, idleBranchIsTheOtherRules],
 	// The judge's own checks decided what a rebuildable folder needs; nothing is left for idle to ask.
