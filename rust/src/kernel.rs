@@ -79,7 +79,9 @@ pub const FDTYPE_SOCKET: u32 = 2;
 
 /// The descriptors of a process that are sockets, from the buffer of `proc_pidinfo(PROC_PIDLISTFDS)`.
 pub fn parse_socket_fds(buf: &[u8]) -> Vec<i32> {
-    buf.chunks_exact(PROC_FDINFO_SIZE)
+    buf.as_chunks::<PROC_FDINFO_SIZE>()
+        .0
+        .iter()
         .filter_map(|c| {
             let fd = i32::from_ne_bytes([c[0], c[1], c[2], c[3]]);
             let kind = u32::from_ne_bytes([c[4], c[5], c[6], c[7]]);
