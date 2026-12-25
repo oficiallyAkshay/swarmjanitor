@@ -34,7 +34,7 @@ import Testing
         #expect(day.map(\.label) == ["Cleared", "Space saved", "RAM saved", "CPU saved", "Times it stepped in"])
         #expect(day[0].value == "31" && day[1].value == "104.9 MB" && day[2].value == "512.0 MB" && day[4].value == "5")
         #expect(Dashboard.rightNow(s.plan)[0] == "Run now would delete 15 things, freeing 4.2 GB")
-        #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, 157286400, 209715200])
+        #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, nil, nil])   // week and month are null in the made-up scorecard
     }
 
     @Test func aNullValueReadsNotMeasuredNeverZero() {
