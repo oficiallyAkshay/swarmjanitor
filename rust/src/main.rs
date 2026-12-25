@@ -7,7 +7,6 @@ use std::time::Duration;
 use swarmjanitor::consts::{
     PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
 };
-use swarmjanitor::events::Split;
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::owners::transcripts::Transcripts;
@@ -15,7 +14,7 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots, mut history) = (None, None, Vec::new(), None);
+    let (mut dir, mut turns, mut roots) = (None, None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -25,7 +24,6 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
-            ("--history", Some(v)) => history = Some(v),
             _ => return usage(&mut log, "unknown option"),
         }
     }
@@ -48,7 +46,6 @@ fn main() {
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
     let roots = swarmjanitor::events::real_roots(roots);
-    let history = history.map(|h| swarmjanitor::events::real_roots(vec![h]).remove(0));
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
@@ -63,33 +60,6 @@ fn main() {
         dir: dir.clone(),
         level: &mut level,
     };
-    // The one file event stream feeds both readers: the walk and the transcript reader each take their share.
-    let mut stream_roots = roots.clone();
-    stream_roots.extend(history.clone());
-    let streaming = !stream_roots.is_empty() && swarmjanitor::start_events(&stream_roots);
-    let split = std::cell::RefCell::new(Split::new(history.as_deref().unwrap_or("")));
-    let pull = || {
-        if streaming {
-            split.borrow_mut().add(swarmjanitor::take_dirty());
-        }
-    };
-    let mut walk_events = || {
-        pull();
-        split.borrow_mut().take_walk()
-    };
-    let mut history_events = || {
-        pull();
-        split.borrow_mut().take_history()
-    };
-    // The preview's question to the transcript reader: how many transcripts name a probe session.
-    let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
-    let mut reader = history.as_deref().map(|h| Transcripts::new(h, None));
-    let transcripts = reader.as_mut().map(|t| run::TranscriptJob {
-        every_turns: TRANSCRIPT_EVERY_S,
-        history: t,
-        events: &mut history_events,
-        ask: &mut ask,
-    });
     if roots.is_empty() {
         run::run_jobs(
             &mut log,
@@ -98,7 +68,6 @@ fn main() {
             None,
             Some(procs),
             Some(spell),
-            transcripts,
             Some(&report),
         );
         return;
@@ -107,6 +76,32 @@ fn main() {
     let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
     let mut level = swarmjanitor::pressure_level;
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+    // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
+    let mut events = || swarmjanitor::take_dirty();
+    // The transcript reader is fed by the same stream: its history folder is watched too and the reader trusts every
+    // folder the stream did not name. No history folder (no Claude here) means no reader.
+    let claude = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let history = settings::history_dir(claude.as_deref(), home.as_deref())
+        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| h.to_str().map(str::to_string));
+    let mut watched = roots.clone();
+    watched.extend(history.iter().cloned());
+    let streaming = swarmjanitor::start_events(&watched);
+    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+        let list = dir.join("transcripts.list");
+        let mut t = Transcripts::new(h, list.to_str());
+        t.attach_events();
+        t
+    });
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
+    // The preview's question to the transcript reader: how many transcripts name a probe session.
+    let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -114,11 +109,13 @@ fn main() {
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
-        events: if streaming {
-            Some(&mut walk_events)
-        } else {
-            None
-        },
+        events: if streaming { Some(&mut events) } else { None },
+        judge: Some(&mut judging),
+        transcripts: transcripts.as_mut(),
+        ask: Some(run::TranscriptAsk {
+            every_turns: TRANSCRIPT_EVERY_S,
+            ask: &mut ask,
+        }),
     };
     run::run_jobs(
         &mut log,
@@ -127,7 +124,6 @@ fn main() {
         Some(job),
         Some(procs),
         Some(spell),
-        transcripts,
         Some(&report),
     );
 }

@@ -340,6 +340,7 @@ fn main() {
             let history = format!("{root}/history");
             let streaming = swarmjanitor::start_events(std::slice::from_ref(&history));
             let mut t = Transcripts::new(&history, None);
+            t.attach_events();
             let mut events = || {
                 if streaming {
                     swarmjanitor::take_dirty()
@@ -357,19 +358,29 @@ fn main() {
                     })
                     .sum()
             };
-            let mut job = swarmjanitor::run::TranscriptJob {
-                every_turns: 1,
-                history: &mut t,
-                events: &mut events,
-                ask: &mut ask,
+            let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+            let job = swarmjanitor::run::WalkJob {
+                roots: vec![],
+                every_turns: u64::MAX,
+                cache_file: None,
+                hot: &mut hot,
+                level: &mut level,
+                rest: &mut rest,
+                events: Some(&mut events),
+                judge: None,
+                transcripts: Some(&mut t),
+                ask: Some(swarmjanitor::run::TranscriptAsk {
+                    every_turns: 1,
+                    ask: &mut ask,
+                }),
             };
             let mut log = swarmjanitor::log::Log::new(std::io::stdout());
             let turns = arg(&args, 3) as u64;
-            swarmjanitor::run::run_transcripts(
+            swarmjanitor::run::run_with(
                 &mut log,
-                turns,
+                Some(turns),
                 std::time::Duration::from_secs(1),
-                &mut job,
+                Some(job),
             );
             done(
                 "transcriptloop",
