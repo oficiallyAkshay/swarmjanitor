@@ -115,6 +115,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         transcripts: transcripts.as_mut(),
+        owner_commands: commands,
     };
     run::run_jobs(
         &mut log,

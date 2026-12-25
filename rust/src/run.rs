@@ -37,6 +37,9 @@ pub struct WalkJob<'a> {
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
+    /// The owner commands of `settings.json`. Each repository folder the walk found is asked of them, so a named
+    /// command is started (the one program this crate starts); with none named nothing is started.
+    pub owner_commands: Vec<Vec<String>>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -75,6 +78,27 @@ pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>)
     now
 }
 
+/// Asks the owner commands about each folder: gives the counts asked, mine (a command says its owner is live), over
+/// and unknown (a command failed, so the judge keeps the folder). Starts nothing when no command is named.
+fn ask_owner_commands(commands: &[Vec<String>], folders: &[String]) -> [usize; 4] {
+    use crate::owners::command::owner_of_programs;
+    use crate::types::OwnerAnswer;
+    let mut n = [0; 4];
+    if commands.is_empty() {
+        return n;
+    }
+    for path in folders {
+        n[0] += 1;
+        match owner_of_programs(commands, path, None) {
+            OwnerAnswer::Mine { .. } => n[1] += 1,
+            OwnerAnswer::Over { .. } => n[2] += 1,
+            OwnerAnswer::Unknown => n[3] += 1,
+            OwnerAnswer::NotMine => {}
+        }
+    }
+    n
+}
+
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
 fn walk_once<W: Write>(
@@ -99,6 +123,7 @@ fn walk_once<W: Write>(
         .and_then(read_verdicts)
         .unwrap_or_default();
     let known = verdicts.len();
+    let owners = ask_owner_commands(&job.owner_commands, &repos.found);
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
         path: p.clone(),
@@ -124,6 +149,10 @@ fn walk_once<W: Write>(
         ("folders", Value::Int(folders as i64)),
         ("opened", Value::Int(opened as i64)),
         ("changed", Value::Int(changed as i64)),
+        ("ownersAsked", Value::Int(owners[0] as i64)),
+        ("ownersMine", Value::Int(owners[1] as i64)),
+        ("ownersOver", Value::Int(owners[2] as i64)),
+        ("ownersUnknown", Value::Int(owners[3] as i64)),
         ("cacheVerdicts", Value::Int(known as i64)),
         ("cacheKept", Value::Int(kept as i64)),
         ("cacheDropped", Value::Int(dropped as i64)),
@@ -375,6 +404,7 @@ mod tests {
             level: &mut level,
             events: Some(&mut events),
             transcripts: None,
+            owner_commands: Vec::new(),
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -425,6 +455,7 @@ mod tests {
             level: &mut level,
             events: Some(&mut events),
             transcripts: Some(&mut t),
+            owner_commands: Vec::new(),
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -452,5 +483,18 @@ mod tests {
         assert!(lines[0].contains("\"event\":\"pressure\",\"level\":\"warn\""));
         assert!(lines[1].contains("\"level\":\"critical\""));
         assert!(lines[2].contains("\"level\":\"normal\""));
+    }
+
+    #[test]
+    fn the_walk_asks_each_folder_of_the_owner_commands_and_counts_the_answers() {
+        let sh = |c: &str| vec!["/bin/sh".to_string(), "-c".into(), c.into(), "sh".into()];
+        let folders = vec!["/a".to_string(), "/b".to_string()];
+        // No command named: nothing is asked and nothing is started.
+        assert_eq!(ask_owner_commands(&[], &folders), [0, 0, 0, 0]);
+        // `no` for /a keeps it (mine); `yes` for /b is over.
+        let by_path = sh(r#"[ "$1" = /a ] && echo no || echo yes"#);
+        assert_eq!(ask_owner_commands(&[by_path], &folders), [2, 1, 1, 0]);
+        // A failing command leaves both unknown, which keeps them.
+        assert_eq!(ask_owner_commands(&[sh("exit 3")], &folders), [2, 0, 0, 2]);
     }
 }
