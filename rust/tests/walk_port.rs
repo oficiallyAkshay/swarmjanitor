@@ -390,3 +390,30 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
     assert_eq!((again.opened, again.changed_count), (0, 0));
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_plain_copy_is_keyed_by_the_top_level_names_of_a_known_repository() {
+    let root = temp("copyof");
+    let dir = root.join("copy");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("README.md"), "x").unwrap();
+    fs::write(dir.join("extra.txt"), "x").unwrap();
+    let names = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    // No remote branch; an empty branch; a missing `lib`; the first whose names are all there; a later match.
+    let tops = vec![
+        None,
+        Some(vec![]),
+        names(&["README.md", "lib"]),
+        names(&["src", "README.md"]),
+        names(&["src"]),
+    ];
+    assert_eq!(copy_of(&dir, &tops), Some(3));
+    assert_eq!(copy_of(&dir, &tops[..3]), None);
+    assert_eq!(copy_of(&root.join("missing"), &tops), None);
+    assert_eq!(parse_top_names("src\nREADME.md\n"), vec!["src", "README.md"]);
+    let dev = "refs/remotes/o/dev";
+    assert_eq!(remote_ref("", "refs/remotes/o/dev\n").as_deref(), Some(dev));
+    assert_eq!(remote_ref(&format!("{dev}\n"), "x").as_deref(), Some(dev));
+    assert_eq!(remote_ref("\n", ""), None);
+    let _ = fs::remove_dir_all(&root);
+}

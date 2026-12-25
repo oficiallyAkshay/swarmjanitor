@@ -73,6 +73,38 @@ fn walk(dir: &Path, depth: u32, res: &mut CodeRepos, checkouts: &mut HashSet<Pat
     }
 }
 
+/// The ref to read a repository's top-level names from: the answer of `symbolic-ref -q refs/remotes/origin/HEAD`, else
+/// the first line of `for-each-ref --count=1 --sort=-committerdate --format=%(refname) refs/remotes`. `None` when
+/// both are empty (no remote branch: nothing is a copy of it).
+pub fn remote_ref(symbolic: &str, newest: &str) -> Option<String> {
+    let first = |s: &str| s.trim().to_string();
+    let (a, b) = (first(symbolic), first(newest));
+    [a, b].into_iter().find(|r| !r.is_empty())
+}
+
+/// The names `git ls-tree --name-only <ref>` printed, one for each line.
+pub fn parse_top_names(out: &str) -> Vec<String> {
+    out.split('\n')
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// The known repository a folder with no `.git` is a copy of: the index of the first whose remote top-level names
+/// (`None` when it has no remote branch, empty when the branch holds nothing) are all in the folder. A folder that
+/// cannot be read is a copy of none. A copy with changed files is still found, and judged.
+pub fn copy_of(dir: &Path, tops: &[Option<Vec<String>>]) -> Option<usize> {
+    let names: HashSet<String> = fs::read_dir(dir)
+        .ok()?
+        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    tops.iter().position(|t| {
+        t.as_ref()
+            .is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n)))
+    })
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {
