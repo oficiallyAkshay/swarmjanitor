@@ -287,6 +287,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
         judge: Some(&mut judge),
         transcripts: None,
     };
