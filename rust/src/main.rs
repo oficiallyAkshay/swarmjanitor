@@ -42,6 +42,7 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let report = dir.join(REPORT_FILE);
     if roots.is_empty() {

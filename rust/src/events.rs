@@ -11,6 +11,20 @@ pub const DROPPED: u32 = 0x02 | 0x04;
 /// The most folders the queue keeps between two turns.
 pub const MAX_DIRTY: usize = 10_000;
 
+/// The roots as the stream names paths: with every symlink resolved (the stream says `/private/tmp`, never `/tmp`).
+/// A root that cannot be resolved stays as given.
+pub fn real_roots(roots: Vec<String>) -> Vec<String> {
+    roots
+        .into_iter()
+        .map(|r| {
+            std::fs::canonicalize(&r)
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_string))
+                .unwrap_or(r)
+        })
+        .collect()
+}
+
 /// What the stream said since the last turn.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Dirty {
@@ -55,6 +69,28 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roots_are_given_with_symlinks_resolved() {
+        let base = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("sj-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("a")).unwrap();
+        std::os::unix::fs::symlink(base.join("a"), base.join("link")).unwrap();
+        let got = real_roots(vec![
+            base.join("link").to_str().unwrap().to_string(),
+            "/no/such/folder".to_string(),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                base.join("a").to_str().unwrap().to_string(),
+                "/no/such/folder".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn keeps_each_folder_once_sorted_and_empties_on_take() {
