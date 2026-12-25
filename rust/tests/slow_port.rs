@@ -481,6 +481,7 @@ fn the_loop_reuses_look_keeps_only_under_its_own_look() {
             } else {
                 None
             },
+            judge: None,
             transcripts: None,
         };
         let mut log = Log::new(Vec::new());
