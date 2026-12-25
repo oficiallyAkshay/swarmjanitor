@@ -270,6 +270,55 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn the_file_event_stream_tells_the_transcript_reader_which_folders_to_open() {
+    use swarmjanitor::events::Dirty;
+    let dir = temp("events");
+    let hist = dir.join("history");
+    history(&hist);
+    // The stream names real paths; the reader is given the history folder by a link.
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&hist, &link).unwrap();
+    let real = fs::canonicalize(&hist).unwrap();
+    let said: Rc<RefCell<Dirty>> = Rc::new(RefCell::new(Dirty::default()));
+    let feed = said.clone();
+    let mut t = Transcripts::new(link.to_str().unwrap(), None);
+    t.use_events(Box::new(move || std::mem::take(&mut *feed.borrow_mut())));
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let first = t.folders_read;
+    assert!(first >= 8, "the first look reads every folder: {first}");
+
+    // A transcript appears and the stream is silent: the folder is not opened, so it is not seen.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(
+        hist.join("a/c/s9.jsonl"),
+        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n",
+    )
+    .unwrap();
+    t.end_look();
+    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    assert_eq!(
+        t.folders_read, first,
+        "a folder the stream did not name was opened"
+    );
+
+    // The stream names the folder: only it is opened.
+    said.borrow_mut().folders = vec![real.join("a/c").to_str().unwrap().to_string()];
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
+    assert_eq!(t.folders_read, first + 1);
+
+    // Lost events: every folder is checked again, and a change anywhere is seen.
+    fs::write(
+        hist.join("d/s8.jsonl"),
+        "{\"sessionId\":\"s8\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/8/scratchpad\"}\n",
+    )
+    .unwrap();
+    said.borrow_mut().rescan = true;
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s8", &[]).1, ["8"]);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
