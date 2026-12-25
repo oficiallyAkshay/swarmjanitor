@@ -465,7 +465,7 @@ const fn step(number: u8, name: &'static str, folder_only: bool) -> Step {
 }
 
 /// The questions in the order they are asked, as in the Node judge. A rule's own checks (early ones before
-/// "changed lately", late ones after "safe to touch") are added by the rule, which is not ported yet.
+/// "changed lately", late ones after "safe to touch") are added by the rule; only the two no-rule rules are ported.
 pub const QUESTIONS: [Step; 12] = [
     step(1, "owner readable", false),
     step(2, "owner alive", false),
