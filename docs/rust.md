@@ -501,3 +501,36 @@ Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result 
 ## The bulk-work rules in Rust (preview, OSS-5003, 2026-12-25)
 
 `rust/src/bulk.rs` ports `lower-bulk-work`, `pause-bulk-work` and `resume-bulk-work` and the run finder of `src/virama.mjs`. The crate has no regex, so the file holds a small matcher for the pattern subset the lists use (literals, `.`, escapes, classes, groups with `|`, `* + ?`, `^`, `$`, the `program:` prefix); a pattern outside that subset does not parse, and a list that does not parse keeps every item. A gentle act (lower, pause, resume) reads a `tree` entry of the protected list as guarding only the process it matches, as `gentle` of `src/judge.mjs` does. Each state that cannot be read keeps: no process list, heat, listeners, bulk lists or user (tests in `rust/tests/bulk_port.rs`). The shared cases of `test/cases/bulk-work.json` give the same verdict, act and reason as Node (`rust/tests/cases.rs`). Linux (musl) result, no Mac number: `cargo test` of `bulk_port`, `cases`, `planted`, `unreadable`, `judge_port`, `judge_folder`, `dead_runs`, `quiet_job`, `parts`, `no_harm` and the library pass; clippy and fmt are clean. Not ported yet: the folder rules, `relief.mjs` and `rebuildables.mjs`; each folder rule keeps its item and says so. The Node planted-leftover test in CI is not yet run against the Rust build.
+
+### The repeat transcript look on a Mac, against the 0.15 ms bar
+
+Measured 2026-12-25 on a dev Mac (Apple silicon, macOS 26.4, release build, `cargo build --release --locked --bin lookreads`), with `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`; 20 lines in each transcript, so a synthetic tree, not a real store). Each pass calls `short_scratches_of` once for each of the 500 sessions, after `end_look`. CPU is `getrusage` inside the process, so it includes the start.
+
+| Passes | CPU in all | Peak memory footprint | `time -l` user + sys |
+|---|---|---|---|
+| 1 | 54.1 ms | 2.06 MB | 0.01 + 0.03 s |
+| 2 | 61.6 ms | 2.03 MB | 0.02 + 0.04 s |
+| 21 | 217.2 ms | 2.11 MB | 0.06 + 0.15 s |
+| 101 | 890.0 ms | 2.20 MB | 0.21 + 0.67 s |
+
+A repeat pass (nothing changed) costs (890.0 - 54.1) / 100 = 8.4 ms for all 500 sessions, which is 0.017 ms for each session (the 21-pass run gives 8.2 ms, 0.016 ms). Reading against the bar:
+
+- Bar read as the cost of one session's repeat lookup (0.15 ms): met, at about one ninth of it.
+- Bar read as the cost of a whole repeat look over every session: not met for 500 sessions (8.4 ms against 0.15 ms). The cost is mostly system time (0.67 s of 0.88 s): each repeat lookup still finds the session's transcript files and reads their size, it does not answer from a kept result alone. Not measured: Node's number on the same tree, so the "one hundredth of Node" ratio is not stated here; and a real session store.
+
+### Node on the same 500-session tree (2026-12-25)
+
+Same Mac, same tree (`lookreads gensessions <root> 500`), each run under `/usr/bin/time -l`. Node is `node ops/transcript-look-bench.mjs <root> <passes>`, which calls `shortScratchesOf` once for each session in each pass. Rust was run again beside it (`lookreads transcripts <root> <passes>`).
+
+| Passes | Rust CPU in all | Rust footprint | Node CPU in all | Node footprint |
+|---|---|---|---|---|
+| 1 | 52.1 ms | 2.06 MB | 393.8 ms | 21.0 MB |
+| 21 | 205.6 ms | 2.13 MB | 550.8 ms | 21.8 MB |
+| 101 | 763.9 ms | 2.20 MB | 1569.8 ms | 23.2 MB |
+
+A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms (0.014 ms each session), Node 11.8 ms (0.024 ms each session). From the 1 and 21 pass runs: Rust 7.7 ms, Node 7.9 ms.
+
+- Ratio Node to Rust for a repeat pass: 1.0 to 1.7. The one hundredth bar (Rust at 1 percent of Node's CPU) is **not met** on this tree: Rust costs about as much as Node for the repeat look.
+- Cause: both spend the repeat pass in system calls, a file existence check and a size read for each session, so the kept answer does not remove the cost. Rust is far smaller in memory (2 MB against 21 MB), but not in repeat CPU.
+- The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
+- Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
