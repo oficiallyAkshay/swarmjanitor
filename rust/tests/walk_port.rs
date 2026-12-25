@@ -363,3 +363,56 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
     assert_eq!(v.len(), 1);
     assert!(v.get_mut("/a").is_some() && v.get_mut("/b").is_none());
 }
+
+#[test]
+fn an_event_fed_pass_reads_only_the_folders_the_stream_names() {
+    let root = temp("events");
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::create_dir_all(root.join("c/d")).unwrap();
+    fs::create_dir_all(root.join("e")).unwrap();
+    let (mut hot, mut rest) = (|| false, || {});
+    let mut w = Walker::new();
+    let r = root.to_str().unwrap();
+    assert_eq!(w.pass(r, &mut calm(&mut hot, &mut rest)).folders, 6);
+    // No event: nothing is read and the cache stands.
+    let none = w.pass_events(r, &[], &mut calm(&mut hot, &mut rest));
+    assert_eq!((none.folders, none.opened, none.changed.len()), (6, 0, 0));
+    // A new folder, a new subtree and a removed folder, each named by the stream.
+    fs::create_dir_all(root.join("a/b/new/deep")).unwrap();
+    fs::remove_dir_all(root.join("e")).unwrap();
+    let dirty = vec![
+        format!("{r}/a/b/"),
+        format!("{r}/"),
+        "/elsewhere/x".to_string(),
+    ];
+    let p = w.pass_events(r, &dirty, &mut calm(&mut hot, &mut rest));
+    // The two named folders are read, and the two new folders are opened once for the first time.
+    assert_eq!(p.opened, 4);
+    assert_eq!(
+        p.changed,
+        vec![
+            r.to_string(),
+            format!("{r}/a/b"),
+            format!("{r}/a/b/new"),
+            format!("{r}/a/b/new/deep")
+        ]
+    );
+    assert_eq!(p.folders, 7);
+    // The cache now equals a full walk: a full pass finds nothing changed.
+    let full = w.pass(r, &mut calm(&mut hot, &mut rest));
+    assert_eq!((full.folders, full.opened, full.changed.len()), (7, 0, 0));
+    // A folder the stream names that is gone leaves the cache.
+    fs::remove_dir_all(root.join("c")).unwrap();
+    let gone = w.pass_events(
+        r,
+        &[format!("{r}/c/d"), format!("{r}/c"), r.to_string()],
+        &mut calm(&mut hot, &mut rest),
+    );
+    assert_eq!(gone.folders, 5);
+    // A root that is not the cached one takes the full pass.
+    let other = temp("events-other");
+    let o = w.pass_events(other.to_str().unwrap(), &[], &mut calm(&mut hot, &mut rest));
+    assert_eq!(o.folders, 1);
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&other).unwrap();
+}

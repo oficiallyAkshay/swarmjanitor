@@ -205,3 +205,18 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 - `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
 - `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
 - Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), `getattrlistbulk`, and a Mac measurement. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+
+### The walk fed by the file event stream (preview, OSS-5600)
+
+`Walker::pass_events(root, dirty, pacer)` in `rust/src/walk.rs` is the repeat pass with no `lstat` of every folder. The caller gives the folders the event stream named; only those are read (one `lstat`, one `read_dir`) and their new subfolders walked. Every other known folder is copied inside the cache with slice copies and no system call. The first pass, a root that is not the cached one, and a stream rescan request (`MustScanSubDirs`) use the full `pass`. Same caveat as the stream itself: a file written in place deeper down names no folder. Test: `an_event_fed_pass_reads_only_the_folders_the_stream_names` in `rust/tests/walk_port.rs` (no event reads nothing; a new subtree, a removed folder, a trailing slash and a path outside the root; the cache then equals a full pass).
+
+Measured on Linux (musl, release build, 50,601 folders, `walkcpu <root> <dirty>`, a Linux number and not a Mac number; CPU is `process` time of one pass, two runs, noisy at this size):
+
+| Pass | CPU | Peak RSS |
+|---|---|---|
+| Repeat pass, `lstat` of every folder (OSS-5004 measure, same method) | 49 to 58 ms | 4.3 MB |
+| Event-fed, 1 folder named | about 1.0 ms | 4.3 MB |
+| Event-fed, 10 folders named | about 2.1 ms | 4.3 MB |
+| Event-fed, 100 folders named | about 5 ms | 4.4 MB |
+
+Node's repeat walk on a like tree was 206 to 240 ms (OSS-5004 table), so one hundredth is 2.1 to 2.4 ms: met for a batch up to about 10 folders, not for 100. What is left in a batch is the copy of the cache (one pass over 50,000 entries, about 1 ms) and the reads of the named folders. Not done: the live link from FSEvents to the loop in `run.rs` (the stream code is in `rust/src/bin/events.rs` and needs a Mac), the stored event id, and a Mac measurement.

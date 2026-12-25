@@ -11,6 +11,7 @@
 //! while memory is hot, before each folder, so it adds nothing to the pressure. Single thread.
 
 use crate::consts::SLICE_MS;
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -69,6 +70,26 @@ impl Tree {
         self.end.push(0);
         self.mtime.push(mtime);
         i
+    }
+
+    /// Copies folder `i` of `old` and its whole subtree to the end of `self`, with no system call. Entries and names
+    /// of a subtree are stored in one run, so each column is one slice copy.
+    fn copy_subtree(&mut self, old: &Tree, i: usize) {
+        let e = old.end[i] as usize;
+        let shift = self.len() as i64 - i as i64;
+        let first = old.name_off[i] as usize;
+        let last = old.name_off[e - 1] as usize + old.name_len[e - 1] as usize;
+        let name_shift = self.names.len() as i64 - first as i64;
+        self.names.extend_from_slice(&old.names[first..last]);
+        self.name_off.extend(
+            old.name_off[i..e]
+                .iter()
+                .map(|o| (*o as i64 + name_shift) as u32),
+        );
+        self.name_len.extend_from_slice(&old.name_len[i..e]);
+        self.mtime.extend_from_slice(&old.mtime[i..e]);
+        self.end
+            .extend(old.end[i..e].iter().map(|x| (*x as i64 + shift) as u32));
     }
 
     fn name(&self, i: usize) -> &[u8] {
@@ -153,6 +174,130 @@ impl Walker {
         self.tree = fresh;
         out
     }
+}
+
+impl Walker {
+    /// One pass fed by the file event stream: `dirty` names the folders the stream says changed. Only a dirty folder is
+    /// read (one `lstat` and one `read_dir`) and only its new subfolders are walked; every other known folder is copied
+    /// with no system call, so the cost follows the changes and not the folder count. The first pass, and a root that is
+    /// not the cached one, take the full `pass`. A dirty path outside `root` is ignored; one that is gone leaves the
+    /// cache. The stream names the folder whose entries changed, so a file written in place deeper down is not seen
+    /// (docs/rust.md, "Walk design that meets the bar"). When the stream asks for a rescan, call `pass` instead.
+    pub fn pass_events(&mut self, root: &str, dirty: &[String], pacer: &mut Pacer) -> Pass {
+        let known = self.tree.len() > 0 && self.tree.name(0) == root.as_bytes();
+        if !known {
+            return self.pass(root, pacer);
+        }
+        let root_path = root.trim_end_matches('/');
+        let mut marked: HashSet<String> = HashSet::new();
+        let mut hit: HashSet<String> = HashSet::new();
+        for d in dirty {
+            let d = d.trim_end_matches('/');
+            if d != root_path && !d.starts_with(&format!("{root_path}/")) {
+                continue;
+            }
+            hit.insert(d.to_string());
+            let mut a = d;
+            loop {
+                if !marked.insert(a.to_string()) {
+                    break;
+                }
+                match a.rfind('/') {
+                    Some(i) if a.len() > root_path.len() => a = &a[..i],
+                    _ => break,
+                }
+            }
+        }
+        let old = std::mem::take(&mut self.tree);
+        let mut fresh = Tree::default();
+        let mut out = Pass::default();
+        let mut path = PathBuf::from(root);
+        let mut cx = Cx {
+            old: &old,
+            marked: &marked,
+            hit: &hit,
+            pacer,
+        };
+        rebuild(&mut cx, &mut fresh, &mut path, root, Some(0), &mut out);
+        out.folders = fresh.len();
+        self.tree = fresh;
+        out
+    }
+}
+
+struct Cx<'a, 'b> {
+    old: &'a Tree,
+    marked: &'a HashSet<String>,
+    hit: &'a HashSet<String>,
+    pacer: &'a mut Pacer<'b>,
+}
+
+fn rebuild(
+    cx: &mut Cx,
+    fresh: &mut Tree,
+    path: &mut PathBuf,
+    name: &str,
+    old_idx: Option<usize>,
+    out: &mut Pass,
+) {
+    let key = path.to_string_lossy();
+    if !cx.marked.contains(&*key) {
+        if let Some(o) = old_idx {
+            fresh.copy_subtree(cx.old, o);
+        }
+        return;
+    }
+    let is_hit = cx.hit.contains(&*key);
+    drop(key);
+    let mt = if is_hit {
+        cx.pacer.before_folder();
+        let Ok(meta) = fs::symlink_metadata(&*path) else {
+            return;
+        };
+        if !meta.is_dir() {
+            return;
+        }
+        mtime_ns(&meta)
+    } else {
+        old_idx.map_or(0, |o| cx.old.mtime[o])
+    };
+    let me = fresh.push(name, mt);
+    if is_hit {
+        out.changed.push(path.to_string_lossy().into_owned());
+        out.opened += 1;
+        let mut names: Vec<String> = Vec::new();
+        if let Ok(rd) = fs::read_dir(&*path) {
+            for e in rd.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    if let Some(n) = e.file_name().to_str() {
+                        names.push(n.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        let kids: Vec<usize> = old_idx.map(|o| cx.old.children(o)).unwrap_or_default();
+        for n in names {
+            let known = kids
+                .binary_search_by(|&k| cx.old.name(k).cmp(n.as_bytes()))
+                .ok()
+                .map(|p| kids[p]);
+            path.push(&n);
+            match known {
+                Some(_) => rebuild(cx, fresh, path, &n, known, out),
+                None => visit(&Tree::default(), fresh, path, &n, None, cx.pacer, out),
+            }
+            path.pop();
+        }
+    } else if let Some(o) = old_idx {
+        for c in cx.old.children(o) {
+            let child = String::from_utf8_lossy(cx.old.name(c)).into_owned();
+            path.push(&child);
+            rebuild(cx, fresh, path, &child, Some(c), out);
+            path.pop();
+        }
+    }
+    fresh.end[me] = fresh.len() as u32;
 }
 
 fn visit(
