@@ -396,9 +396,8 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
 
 fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
     // What no rule touches: a process on the protected list.
-    match protected_hit(look, None, &p.command) {
-        Ok(Some(hit)) => return keep(format!("on the protected list: {hit}")),
-        Ok(None) | Err(()) => {}
+    if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {
+        return keep(format!("on the protected list: {hit}"));
     }
     // 1: its owner can be read.
     if look.procs.is_none() {
