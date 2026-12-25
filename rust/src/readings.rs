@@ -1,6 +1,10 @@
-//! Part 1 (readings): memory, CPU and the process list, read from the kernel with no program started.
-//! The process list has a body; the pressure level has none yet. It never writes the hot or cool verdict.
+//! Part 1 (readings): memory pressure, CPU and the process list, read from the kernel with no program started. It
+//! reads only; the hot or cool verdict is the watch's (`heat.rs`) and is logged, never written to a file.
+//!
+//! Node reads the same three through the Swift probe (`src/probe.mjs`: pressure, process list) and `os.cpus()`
+//! (`cpuSampler` in `src/engine.mjs`); this part reads the kernel directly, so the probe is not needed.
 
+use crate::sys;
 use crate::types::Process;
 
 /// The kernel's memory pressure level.
@@ -11,21 +15,251 @@ pub enum Pressure {
     Critical,
 }
 
+impl Pressure {
+    /// The kernel's `kern.memorystatus_vm_pressure_level` values: 1, 2 and 4.
+    pub fn from_level(level: i32) -> Option<Pressure> {
+        match level {
+            1 => Some(Pressure::Normal),
+            2 => Some(Pressure::Warn),
+            4 => Some(Pressure::Critical),
+            _ => None,
+        }
+    }
+
+    /// The name the log uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pressure::Normal => "normal",
+            Pressure::Warn => "warn",
+            Pressure::Critical => "critical",
+        }
+    }
+
+    pub fn is_hot(self) -> bool {
+        self != Pressure::Normal
+    }
+}
+
 /// The memory pressure level, or `None` when it is not read.
 pub fn pressure() -> Option<Pressure> {
-    None
+    sys::pressure_level().and_then(Pressure::from_level)
+}
+
+/// CPU use of the whole machine since the last call, in percent to one decimal: `cpuSampler` of `src/engine.mjs`.
+#[derive(Debug, Default)]
+pub struct CpuMeter {
+    last: Option<(u64, u64)>,
+}
+
+impl CpuMeter {
+    /// Gives the use since the previous call from the kernel's `(idle, total)` tick counters; `None` on the first
+    /// call, or when no tick passed or the counters could not be read.
+    pub fn percent(&mut self, ticks: Option<(u64, u64)>) -> Option<f64> {
+        let now = ticks?;
+        let last = self.last.replace(now)?;
+        let total = now.1.wrapping_sub(last.1) & 0xffff_ffff;
+        let idle = now.0.wrapping_sub(last.0) & 0xffff_ffff;
+        (total > 0).then(|| ((1.0 - idle as f64 / total as f64) * 1000.0).round() / 10.0)
+    }
+
+    /// One reading from the kernel.
+    pub fn read(&mut self) -> Option<f64> {
+        self.percent(sys::cpu_ticks())
+    }
+}
+
+/// One entry of the kernel's process table, before the footprint and path are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    pub pid: i32,
+    pub ppid: i32,
+    pub uid: u32,
+    pub started_ms: i64,
+    pub stopped: bool,
+}
+
+/// Size of `struct kinfo_proc` on macOS (arm64 and x86_64), and the offsets of the fields read from it.
+pub const KINFO_SIZE: usize = 648;
+const OFF_STARTTIME: usize = 0;
+const OFF_STAT: usize = 36;
+const OFF_PID: usize = 40;
+const OFF_UID: usize = 420;
+const OFF_PPID: usize = 560;
+/// `SSTOP`: stopped by a signal.
+const SSTOP: u8 = 4;
+
+fn le<const N: usize>(buf: &[u8; KINFO_SIZE], at: usize) -> [u8; N] {
+    let mut out = [0u8; N];
+    out.copy_from_slice(&buf[at..at + N]);
+    out
+}
+
+/// Parses the kernel's process table: `struct kinfo_proc` back to back. A partial entry at the end is dropped.
+pub fn parse_table(buf: &[u8]) -> Vec<Entry> {
+    buf.as_chunks::<KINFO_SIZE>()
+        .0
+        .iter()
+        .map(|k| Entry {
+            pid: i32::from_ne_bytes(le(k, OFF_PID)),
+            ppid: i32::from_ne_bytes(le(k, OFF_PPID)),
+            uid: u32::from_ne_bytes(le(k, OFF_UID)),
+            started_ms: i64::from_ne_bytes(le(k, OFF_STARTTIME)) * 1000
+                + i64::from(i32::from_ne_bytes(le(k, OFF_STARTTIME + 8))) / 1000,
+            stopped: k[OFF_STAT] == SSTOP,
+        })
+        .filter(|e| e.pid > 0)
+        .collect()
+}
+
+/// The process table with no footprint or path read: one system call, the cheap part of a pass.
+pub fn entries() -> Vec<Entry> {
+    sys::proc_table().map_or_else(Vec::new, |t| parse_table(&t))
+}
+
+/// One table entry made into a process: the footprint and CPU time (0 for a process this user may not read, as the
+/// probe gives) and the path each cost one system call, so a pass reads them only for the entries it chose.
+pub fn fill(e: &Entry) -> Process {
+    let (cpu_ms, footprint_kb) = sys::pid_cpu_footprint(e.pid).unwrap_or((0, 0));
+    Process {
+        pid: e.pid,
+        ppid: e.ppid,
+        uid: e.uid,
+        started_ms: e.started_ms,
+        footprint_kb,
+        cpu_ms,
+        stopped: e.stopped,
+        command: sys::pid_path(e.pid).unwrap_or_default(),
+    }
+}
+
+/// Every process of every owner, each one filled. Starts no program.
+pub fn processes() -> Vec<Process> {
+    entries().iter().map(fill).collect()
+}
+
+/// Where the run loop gets what it reads. The kernel is the real source; a test gives recorded readings.
+pub trait Source {
+    fn now_ms(&mut self) -> i64;
+    fn pressure(&mut self) -> Option<Pressure>;
+    fn cpu_pct(&mut self) -> Option<f64>;
+    fn processes(&mut self) -> Vec<Process>;
+}
+
+/// The kernel, read directly.
+#[derive(Debug, Default)]
+pub struct Kernel {
+    cpu: CpuMeter,
+}
+
+impl Source for Kernel {
+    fn now_ms(&mut self) -> i64 {
+        crate::log::now_ms()
+    }
+    fn pressure(&mut self) -> Option<Pressure> {
+        pressure()
+    }
+    fn cpu_pct(&mut self) -> Option<f64> {
+        self.cpu.read()
+    }
+    fn processes(&mut self) -> Vec<Process> {
+        processes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_levels_are_the_kernels() {
+        assert_eq!(Pressure::from_level(1), Some(Pressure::Normal));
+        assert_eq!(Pressure::from_level(2), Some(Pressure::Warn));
+        assert_eq!(Pressure::from_level(4), Some(Pressure::Critical));
+        assert_eq!(Pressure::from_level(3), None);
+        assert!(
+            !Pressure::Normal.is_hot() && Pressure::Warn.is_hot() && Pressure::Critical.is_hot()
+        );
+    }
+
+    #[test]
+    fn cpu_percent_is_the_busy_share_of_the_ticks_since_the_last_reading() {
+        let mut m = CpuMeter::default();
+        assert_eq!(m.percent(Some((100, 200))), None);
+        assert_eq!(m.percent(Some((150, 300))), Some(50.0));
+        assert_eq!(m.percent(Some((150, 300))), None);
+        assert_eq!(m.percent(Some((151, 303))), Some(66.7));
+        assert_eq!(m.percent(None), None);
+    }
+
+    #[test]
+    fn the_table_parser_reads_the_fields_at_their_offsets() {
+        let mut table = vec![0u8; KINFO_SIZE * 2 + 10];
+        let put = |t: &mut Vec<u8>, i: usize, at: usize, bytes: &[u8]| {
+            t[i * KINFO_SIZE + at..i * KINFO_SIZE + at + bytes.len()].copy_from_slice(bytes)
+        };
+        put(&mut table, 0, OFF_PID, &7i32.to_ne_bytes());
+        put(&mut table, 0, OFF_PPID, &1i32.to_ne_bytes());
+        put(&mut table, 0, OFF_UID, &501u32.to_ne_bytes());
+        put(
+            &mut table,
+            0,
+            OFF_STARTTIME,
+            &1_700_000_000i64.to_ne_bytes(),
+        );
+        put(&mut table, 0, OFF_STARTTIME + 8, &250_000i32.to_ne_bytes());
+        put(&mut table, 0, OFF_STAT, &[SSTOP]);
+        put(&mut table, 1, OFF_PID, &0i32.to_ne_bytes());
+        let got = parse_table(&table);
+        assert_eq!(
+            got,
+            [Entry {
+                pid: 7,
+                ppid: 1,
+                uid: 501,
+                started_ms: 1_700_000_000_250,
+                stopped: true
+            }]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_kernel_table_holds_this_process_at_the_offsets() {
+        let me = std::process::id() as i32;
+        let table = parse_table(&sys::proc_table().unwrap());
+        let mine = table
+            .iter()
+            .find(|e| e.pid == me)
+            .expect("this process is in the table");
+        let parent = std::os::unix::process::parent_id() as i32;
+        assert_eq!(mine.ppid, parent);
+        // The test program was built by the user who runs it.
+        let exe = std::env::current_exe().unwrap();
+        let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&exe).unwrap());
+        assert_eq!(mine.uid, owner);
+        assert!(!mine.stopped);
+        let now = crate::log::now_ms();
+        assert!(
+            mine.started_ms <= now && mine.started_ms > now - 24 * 3_600_000,
+            "{}",
+            mine.started_ms
+        );
+        let (cpu, kb) = sys::pid_cpu_footprint(me).unwrap();
+        assert!(kb > 0 && cpu < 3_600_000);
+        assert!(sys::pid_path(me)
+            .unwrap()
+            .ends_with(exe.file_name().unwrap().to_str().unwrap()));
+        assert!(pressure().is_some());
+        assert!(sys::cpu_ticks().is_some());
+    }
 }
 
 /// Size of one `struct kinfo_proc` on macOS (arm64 and x86_64), and the offsets of the fields read from it
 /// (`sys/sysctl.h`: `extern_proc` first, then `eproc`).
-pub const KINFO_SIZE: usize = 648;
 const OFF_STARTED_SEC: usize = 0;
 const OFF_STARTED_USEC: usize = 8;
-const OFF_PID: usize = 40;
 const OFF_COMM: usize = 243;
 const COMM_LEN: usize = 17;
-const OFF_UID: usize = 420;
-const OFF_PPID: usize = 560;
 
 /// What the table gives for one process before anything is copied: a rule judges these and only a match is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,115 +320,9 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
     move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
-/// The processes in one `kern.proc` buffer (`KINFO_SIZE` bytes each; a short tail is ignored). The footprint and CPU
-/// time stay 0 until `fill_usage` fills them.
-pub fn parse_kinfo(buf: &[u8]) -> Vec<Process> {
-    parse_where(buf, &|_| true)
-}
-
-/// Every process of every owner, from one `sysctl`; empty when the kernel cannot be read (and always off macOS).
-pub fn processes() -> Vec<Process> {
-    crate::sys::kern_proc_all_raw()
-        .map(|b| parse_kinfo(&b))
-        .unwrap_or_default()
-}
-
-/// One process now, read by its pid; `None` when it is gone.
-pub fn process(pid: i32) -> Option<Process> {
-    let raw = crate::sys::kern_proc_pid_raw(pid)?;
-    parse_kinfo(&raw).into_iter().find(|p| p.pid == pid)
-}
-
-/// Fills the footprint and CPU time of the chosen processes only (`proc_pid_rusage`). A process of another user, or
-/// one that ended, keeps 0.
-pub fn fill_usage(procs: &mut [Process], chosen: &[i32]) {
-    for p in procs.iter_mut().filter(|p| chosen.contains(&p.pid)) {
-        if let Some((bytes, ns)) = crate::sys::pid_usage_raw(p.pid) {
-            p.footprint_kb = bytes / 1024;
-            p.cpu_ms = ns / 1_000_000;
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
+mod raw_tests {
     use super::*;
-
-    fn kinfo_record(pid: i32, ppid: i32, uid: u32, comm: &str) -> Vec<u8> {
-        let mut b = vec![0u8; KINFO_SIZE];
-        b[OFF_PID..OFF_PID + 4].copy_from_slice(&pid.to_ne_bytes());
-        b[OFF_STARTED_SEC..OFF_STARTED_SEC + 8].copy_from_slice(&1_700_000_000i64.to_ne_bytes());
-        b[OFF_STARTED_USEC..OFF_STARTED_USEC + 4].copy_from_slice(&250_000i32.to_ne_bytes());
-        b[OFF_PPID..OFF_PPID + 4].copy_from_slice(&ppid.to_ne_bytes());
-        b[OFF_UID..OFF_UID + 4].copy_from_slice(&uid.to_ne_bytes());
-        b[OFF_COMM..OFF_COMM + comm.len()].copy_from_slice(comm.as_bytes());
-        b
-    }
-
-    #[test]
-    fn a_captured_table_parses_into_processes() {
-        let mut buf = kinfo_record(1, 0, 0, "launchd");
-        buf.extend(kinfo_record(4242, 1, 501, "a-tool"));
-        buf.extend([0u8; 100]);
-        let list = parse_kinfo(&buf);
-        assert_eq!(list.len(), 2);
-        assert_eq!((list[1].pid, list[1].ppid, list[1].uid), (4242, 1, 501));
-        assert_eq!(list[1].command, "a-tool");
-        assert_eq!(list[1].started_ms, 1_700_000_000_250);
-        assert_eq!(list[1].footprint_kb, 0);
-    }
-
-    #[test]
-    fn an_empty_or_short_table_gives_no_process() {
-        assert!(parse_kinfo(&[]).is_empty());
-        assert!(parse_kinfo(&[0u8; 647]).is_empty());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_real_list_holds_this_process_with_its_own_parent_and_owner() {
-        let me = std::process::id() as i32;
-        let list = processes();
-        let mine = list.iter().find(|p| p.pid == me).expect("this process");
-        assert_eq!(mine.uid, owner_of_temp_dir());
-        assert_eq!(Some(mine.ppid), parent_pid());
-        assert!(list.iter().any(|p| p.pid == 1 && p.command == "launchd"));
-        assert_eq!(process(me).map(|p| p.started_ms), Some(mine.started_ms));
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
-        assert!(mine.started_ms <= now_ms && now_ms - mine.started_ms < 3_600_000);
-    }
-
-    #[cfg(target_os = "macos")]
-    fn owner_of_temp_dir() -> u32 {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(std::env::temp_dir())
-            .map(|m| m.uid())
-            .unwrap_or(u32::MAX)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn parent_pid() -> Option<i32> {
-        std::os::unix::process::parent_id().try_into().ok()
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn usage_is_read_for_the_chosen_only() {
-        let me = std::process::id() as i32;
-        let mut list = processes();
-        fill_usage(&mut list, &[me]);
-        let mine = list.iter().find(|p| p.pid == me).unwrap();
-        assert!(mine.footprint_kb > 100 && mine.footprint_kb < 4_000_000);
-        assert!(list.iter().filter(|p| p.footprint_kb > 0).count() == 1);
-    }
-
-    #[test]
-    fn a_process_that_is_gone_has_no_kinfo_record() {
-        assert!(process(i32::MAX).is_none());
-    }
 
     fn record(pid: i32, ppid: i32, uid: u32, comm: &str) -> Vec<u8> {
         let mut r = vec![0u8; KINFO_SIZE];
