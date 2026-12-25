@@ -6,9 +6,9 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{parse, Json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 /// The format `cache.mjs` writes.
@@ -124,7 +124,7 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
 }
 
 /// How many verdicts one line holds, as in `src/cache.mjs`.
-const CHUNK: usize = 1000;
+pub const CHUNK: usize = 1000;
 
 /// A verdict as Node reads it back.
 fn json_of(hit: &Hit) -> Json {
@@ -204,4 +204,95 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
         f.flush()?;
         fs::rename(&tmp, file)
     })()
+}
+
+/// What `rewrite_keeping` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rewrite {
+    pub kept: usize,
+    pub dropped: usize,
+}
+
+/// Rewrites the cache file at `file` a line at a time, keeping only the verdicts of the paths in `found` (the
+/// repositories the loop found). The head line is copied as it is; kept verdicts are written `CHUNK` to a line into a
+/// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
+/// missing, cut or other-format file is left as it is and gives `None`.
+pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let head_line = lines.next()?.ok()?;
+    if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
+        return None;
+    }
+    let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
+    let done = write_kept(&tmp, &head_line, lines, found);
+    match done {
+        Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
+        _ => {
+            let _ = fs::remove_file(&tmp);
+            None
+        }
+    }
+}
+
+fn write_kept(
+    tmp: &Path,
+    head_line: &str,
+    lines: impl Iterator<Item = std::io::Result<String>>,
+    found: &HashSet<String>,
+) -> Option<Rewrite> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut out = BufWriter::new(
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(tmp)
+            .ok()?,
+    );
+    out.write_all(head_line.as_bytes()).ok()?;
+    let mut part: Vec<(String, Vec<(String, Json)>)> = Vec::new();
+    let (mut n, mut kept, mut dropped) = (0usize, 0usize, 0usize);
+    let mut flush = |part: &mut Vec<(String, Vec<(String, Json)>)>, n: &mut usize| -> Option<()> {
+        if *n > 0 {
+            let obj = Json::Obj(
+                part.drain(..)
+                    .map(|(d, names)| (d, Json::Obj(names)))
+                    .collect(),
+            );
+            let mut text = String::from("\n");
+            obj.write(&mut text);
+            out.write_all(text.as_bytes()).ok()?;
+        }
+        *n = 0;
+        Some(())
+    };
+    for line in lines {
+        let Json::Obj(dirs) = parse(&line.ok()?)? else {
+            return None;
+        };
+        for (dir, names) in dirs {
+            let Json::Obj(names) = names else {
+                return None;
+            };
+            for (name, v) in names {
+                if !found.contains(&joined(&dir, &name)) {
+                    dropped += 1;
+                    continue;
+                }
+                match part.last_mut() {
+                    Some((d, ns)) if *d == dir => ns.push((name, v)),
+                    _ => part.push((dir.clone(), vec![(name, v)])),
+                }
+                kept += 1;
+                n += 1;
+                if n == CHUNK {
+                    flush(&mut part, &mut n)?;
+                }
+            }
+        }
+    }
+    flush(&mut part, &mut n)?;
+    out.flush().ok()?;
+    Some(Rewrite { kept, dropped })
 }
