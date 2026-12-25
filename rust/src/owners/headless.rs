@@ -144,12 +144,11 @@ impl HeadlessOwner {
             let mut set = HashSet::new();
             for s in &self.running {
                 if let Some(cwd) = &s.cwd {
-                    set.extend(
-                        self.transcripts
-                            .borrow_mut()
-                            .short_scratches_of(&s.id, std::slice::from_ref(cwd))
-                            .1,
-                    );
+                    let hit = self
+                        .transcripts
+                        .borrow_mut()
+                        .short_scratches_shared(&s.id, std::slice::from_ref(cwd));
+                    set.extend(hit.1.iter().cloned());
                 }
             }
             self.short = Some(set);

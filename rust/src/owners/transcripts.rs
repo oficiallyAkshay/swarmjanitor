@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::rc::Rc;
 
 /// How many levels of folders below the history folder are listed.
 const DEPTH: usize = 3;
@@ -93,6 +95,16 @@ struct ShortHit {
     own: Option<String>,
 }
 
+/// The answer kept for one asked session, with the question it answers (a hash alone could collide).
+struct Memoed {
+    id: String,
+    cwds: Vec<String>,
+    answer: Rc<Short>,
+}
+
+/// The short scratch numbers of one session: its own last one, and every one its transcripts name.
+pub type Short = (Option<String>, Vec<String>);
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -109,6 +121,9 @@ pub struct Transcripts {
     kept_at: Option<i64>,
     listing: Option<Listing>,
     short: HashMap<String, ShortHit>,
+    /// Event mode only: the answer of each session asked since the stream last named a folder. A repeat look over the
+    /// same sessions is one hash and one lookup each, with no system call and no copy.
+    memo: HashMap<u64, Rc<Memoed>>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
@@ -132,6 +147,7 @@ impl Transcripts {
             kept_at: None,
             listing: None,
             short: HashMap::new(),
+            memo: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
             events: false,
@@ -147,11 +163,15 @@ impl Transcripts {
     pub fn attach_events(&mut self) {
         self.events = true;
         self.synced = false;
+        self.memo.clear();
     }
 
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
+            if !folders.is_empty() {
+                self.memo.clear();
+            }
             self.dirty
                 .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
         }
@@ -161,6 +181,7 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.memo.clear();
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -479,11 +500,37 @@ impl Transcripts {
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
     /// the session's own id, `all` every number any line of its transcripts names. Only what a file gained is read.
-    pub fn short_scratches_of(
-        &mut self,
-        id: &str,
-        cwds: &[String],
-    ) -> (Option<String>, Vec<String>) {
+    pub fn short_scratches_of(&mut self, id: &str, cwds: &[String]) -> Short {
+        (*self.short_scratches_shared(id, cwds)).clone()
+    }
+
+    /// `short_scratches_of` with the answer shared: in event mode, once the stream is whole, a session asked again
+    /// with no folder named since is answered from the kept answer (one hash, one lookup, no key string, no copy).
+    pub fn short_scratches_shared(&mut self, id: &str, cwds: &[String]) -> Rc<Short> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut h);
+        cwds.hash(&mut h);
+        let key = h.finish();
+        if let Some(m) = self.memo.get(&key) {
+            if m.id == id && m.cwds == cwds {
+                return m.answer.clone();
+            }
+        }
+        let answer = Rc::new(self.read_short_scratches(id, cwds));
+        if self.events && self.synced {
+            self.memo.insert(
+                key,
+                Rc::new(Memoed {
+                    id: id.to_string(),
+                    cwds: cwds.to_vec(),
+                    answer: answer.clone(),
+                }),
+            );
+        }
+        answer
+    }
+
+    fn read_short_scratches(&mut self, id: &str, cwds: &[String]) -> Short {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {

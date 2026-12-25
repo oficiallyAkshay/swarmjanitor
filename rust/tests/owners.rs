@@ -445,3 +445,41 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_repeat_ask_in_event_mode_is_answered_from_the_kept_answer_until_a_folder_is_named() {
+    let dir = temp("memo");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    let first = t.short_scratches_shared("s2", &[]);
+    assert_eq!(first.1, ["2"]);
+
+    // Same question, no event: the very same answer comes back, and the file is not touched (it is gone here).
+    let moved = hist.join("moved");
+    fs::rename(&hist, &moved).unwrap();
+    t.end_look();
+    let again = t.short_scratches_shared("s2", &[]);
+    assert!(std::rc::Rc::ptr_eq(&first, &again), "answer was not shared");
+    fs::rename(&moved, &hist).unwrap();
+
+    // A named folder drops the kept answers; lost events do too.
+    t.note_dirty(&[format!("{h}/a/")]);
+    t.end_look();
+    let after = t.short_scratches_shared("s2", &[]);
+    assert!(!std::rc::Rc::ptr_eq(&first, &after));
+    assert_eq!(after.1, ["2"]);
+    let kept = t.short_scratches_shared("s2", &[]);
+    assert!(std::rc::Rc::ptr_eq(&after, &kept));
+    t.events_lost();
+    assert!(!std::rc::Rc::ptr_eq(&kept, &t.short_scratches_shared("s2", &[])));
+
+    // Another question never takes a kept answer, and with no event stream nothing is kept.
+    assert_eq!(t.short_scratches_shared("s3", &[]).1, ["3"]);
+    let mut plain = Transcripts::new(h, None);
+    let a = plain.short_scratches_shared("s2", &[]);
+    assert!(!std::rc::Rc::ptr_eq(&a, &plain.short_scratches_shared("s2", &[])));
+}
