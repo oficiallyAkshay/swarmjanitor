@@ -916,7 +916,8 @@ export default {
 });
 
 test("run-now: a run started through the API is one normal pass: two starts at once make one, it removes the finished session's folder and leaves the one a process uses", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "run-now-"));
+	// A short folder: the API socket lives in it, and a unix socket path over about 100 characters cannot be opened on a Mac.
+	const dir = mkdtempSync("/tmp/rn-");
 	const rulesDir = join(dir, "rules");
 	mkdirSync(rulesDir);
 	writeFileSync(join(rulesDir, "session-scratch.mjs"), `export { default } from ${JSON.stringify(new URL("../src/rules/session-scratch.mjs", import.meta.url).href)};\n`);
@@ -957,5 +958,6 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 		await running;
 		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
 		else process.env.SWARMJANITOR_PROBE = saved;
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
