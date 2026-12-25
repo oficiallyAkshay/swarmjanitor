@@ -24,7 +24,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
@@ -400,14 +401,48 @@ function engineWalking(dir, { alive = isAlive, now = Date.now() } = {}) {
 	return Boolean(pid && alive(pid) && rec?.pid === pid && Number.isFinite(rec.walkSince) && now - rec.walkSince < WALK_HOLD_MS);
 }
 
+export const FAILS_BEFORE_ROLLBACK = 3;
+
+/** The dry start: loads the engine of `commit` from a copy of it in a temp folder, and returns the fault text or null. */
+function defaultDry(root, commit) {
+	const tmp = mkdtempSync(join(tmpdir(), "swarmjanitor-dry-"));
+	try {
+		const tar = join(tmp, "code.tar");
+		execFileSync("git", ["-C", root, "archive", "--format=tar", "-o", tar, commit], { stdio: "ignore" });
+		const code = join(tmp, "code");
+		mkdirSync(code);
+		execFileSync("tar", ["-xf", tar, "-C", code], { stdio: "ignore" });
+		execFileSync(process.execPath, [join(code, "bin", "swarmjanitor.mjs"), "load-check"], { stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+		return null;
+	} catch (e) {
+		return String(e.stderr || e.message).trim().split("\n").filter(Boolean).slice(-3).join(" | ") || "the engine did not load";
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
 /**
  * `swarmjanitor update [--auto]`. `root` is the installed copy (the folder that holds bin/). With `auto`, nothing runs
  * unless settings.json holds `"autoUpdate": true`. The engine restarts whenever the code it started from differs from
  * the installed copy, however the copy got there: this run, or another program's `git pull`; while a git checkout's
  * engine walks (engineWalking), it is left to restart itself once the walk ends, when its minute check sees the new commit.
+ * A new main is loaded in a dry start (`dry`) before the switch: when it fails the installed copy stays and the fault is
+ * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
+ * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, launchctl, uid, alive = isAlive, now = Date.now() }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	const stateFile = join(dir, "update.json");
+	const state = { ...readJson(stateFile).value };
+	const before0 = JSON.stringify(state);
+	const save = () => {
+		if (JSON.stringify(state) === before0) return;
+		try {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(stateFile, `${JSON.stringify(state)}\n`);
+		} catch {}
+	};
+	const early = [];
 	let moved = false;
 	let installed;
 	try {
@@ -416,27 +451,62 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			// squash merges have passed, still follows. A local edit that main changes stops the checkout and is named.
 			const before = git(["-C", root, "rev-parse", "HEAD"]).trim();
 			git(["-C", root, "fetch", "-q", "origin", "main"]);
-			installed = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
-			moved = installed !== before;
-			if (moved) git(["-C", root, "checkout", "-q", "-B", "main", installed]);
+			const candidate = git(["-C", root, "rev-parse", "FETCH_HEAD"]).trim();
+			installed = before;
+			if (candidate !== before && candidate !== state.bad && candidate !== state.rejected) {
+				const fault = dry(root, candidate);
+				if (fault) {
+					state.rejected = candidate;
+					early.push(`not installed ${candidate}: its engine does not load (${fault}); the installed copy keeps running`);
+				} else {
+					installed = candidate;
+					moved = true;
+					git(["-C", root, "checkout", "-q", "-B", "main", installed]);
+				}
+			}
 		} else installed = installedVersion(root);
 	} catch (e) {
 		return { changes: [], problems: [`update failed: ${e.message}`] };
 	}
+	const out = (r) => {
+		save();
+		return { changes: r.changes, problems: [...early, ...r.problems] };
+	};
 	const running = engineCode(dir, alive);
+	if (running === installed) {
+		state.good = installed;
+		state.fails = 0;
+	} else if (running === undefined && installed !== state.good) {
+		state.fails = (state.fails ?? 0) + 1;
+		if (state.fails >= FAILS_BEFORE_ROLLBACK && state.good && existsSync(join(root, ".git"))) {
+			const bad = installed;
+			try {
+				git(["-C", root, "checkout", "-q", "-B", "main", state.good]);
+			} catch (e) {
+				return out({ changes: [], problems: [`rollback to ${state.good} failed: ${e.message}`] });
+			}
+			state.bad = bad;
+			state.fails = 0;
+			const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
+			try {
+				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
+			} catch {}
+			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] });
+		}
+	}
 	const stale = running !== undefined && running !== installed;
 	if (!moved && !stale) {
 		// A copy set up before setup built the probe: build it once, else nothing to do.
-		if (existsSync(probeBuilt(root))) return { changes: [], problems: [] };
+		if (existsSync(probeBuilt(root))) return out({ changes: [], problems: [] });
 		const built = buildProbe(root, swift);
-		if (built.skipped) return { changes: [], problems: [] };
-		return built.error ? { changes: [], problems: [`probe not built: ${built.error}`] } : { changes: ["built the probe"], problems: [] };
+		if (built.skipped) return out({ changes: [], problems: [] });
+		return out(built.error ? { changes: [], problems: [`probe not built: ${built.error}`] } : { changes: ["built the probe"], problems: [] });
 	}
 	// The probe is built again from the installed code too: another program may have pulled its sources.
 	const problems = [];
 	const built = buildProbe(root, swift);
 	if (built.error) problems.push(`probe not rebuilt: ${built.error}`);
-	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return { changes: [`left the engine to restart on ${installed} once its walk ends`], problems };
+	if (existsSync(join(root, ".git")) && engineWalking(dir, { alive, now })) return out({ changes: [`left the engine to restart on ${installed} once its walk ends`], problems });
 	const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
 	try {
 		loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
@@ -444,5 +514,5 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 		// the engine job is not loaded: nothing to restart
 	}
 	const change = moved ? "updated the installed copy and restarted the engine" : `restarted the engine: it ran ${running ?? "unknown code"}, the installed copy is ${installed}`;
-	return { changes: [change], problems };
+	return out({ changes: [change], problems });
 }
