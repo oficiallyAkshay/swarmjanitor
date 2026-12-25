@@ -88,6 +88,24 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_cache_with(file, Some(None))
+}
+
+/// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
+/// the verdict lines (the bulk of a large file) are never read.
+pub fn read_head(file: &Path) -> Option<Cache> {
+    read_cache_with(file, None)
+}
+
+/// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
+/// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
+/// whole.
+pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
+    read_cache_with(file, Some(Some(dirs)))
+}
+
+/// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
+fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -102,11 +120,33 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
     }
     head.remove(0);
     let mut out = Verdicts::default();
+    let Some(want) = want else {
+        return Some(Cache {
+            head,
+            verdicts: out,
+        });
+    };
+    // A folder as it stands in a line: its key, quoted and escaped as Node writes it.
+    let keys: Option<Vec<String>> = want.map(|d| {
+        d.iter()
+            .map(|d| format!("{}:", Json::Str(d.clone()).render()))
+            .collect()
+    });
     for line in lines {
-        let Json::Obj(dirs) = parse(&line.ok()?)? else {
+        let line = line.ok()?;
+        if keys
+            .as_ref()
+            .is_some_and(|k| !k.iter().any(|k| line.contains(k.as_str())))
+        {
+            continue;
+        }
+        let Json::Obj(parts) = parse(&line)? else {
             return None;
         };
-        for (dir, names) in dirs {
+        for (dir, names) in parts {
+            if want.is_some_and(|d| !d.contains(&dir)) {
+                continue;
+            }
             let Json::Obj(names) = names else {
                 return None;
             };
@@ -159,6 +199,80 @@ fn split(path: &str) -> (&str, &str) {
     match path.rfind('/') {
         Some(i) => (&path[..i], &path[i + 1..]),
         None => ("\0", path),
+    }
+}
+
+/// Rewrites the cache file `from` into `to` a line at a time, keeping only the verdicts whose path `keep` accepts.
+/// The first line is kept as it was, and each verdict is carried over as it was read, so a field this port does not
+/// know stays. At most one input line and one output chunk are in memory, whatever the file holds. `to` is made
+/// through a temporary file and a rename, and may be `from`. Gives the number of verdicts kept, or `None` for a
+/// file that is no format 4 cache (nothing is written then).
+pub fn rewrite_cache(
+    from: &Path,
+    to: &Path,
+    keep: &mut dyn FnMut(&str) -> bool,
+) -> std::io::Result<Option<usize>> {
+    let Ok(file) = File::open(from) else {
+        return Ok(None);
+    };
+    let mut lines = BufReader::new(file).lines();
+    let Some(first) = lines.next().transpose()? else {
+        return Ok(None);
+    };
+    let is_format = matches!(parse(&first), Some(Json::Obj(h))
+        if h.first().is_some_and(|(k, v)| k == "format" && v.as_f64() == Some(FORMAT)));
+    if !is_format {
+        return Ok(None);
+    }
+    let tmp = to.with_file_name(format!("cache.json.tmp-{}", std::process::id()));
+    let done = (|| {
+        let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+        out.write_all(first.as_bytes())?;
+        let (mut kept, mut n) = (0, 0);
+        let mut part: Vec<(String, Json)> = Vec::new();
+        for line in lines {
+            let Some(Json::Obj(dirs)) = parse(&line?) else {
+                return Err(std::io::Error::other(
+                    "a line of the cache is not an object",
+                ));
+            };
+            for (dir, names) in dirs {
+                let Json::Obj(names) = names else {
+                    return Err(std::io::Error::other(
+                        "a folder of the cache is not an object",
+                    ));
+                };
+                let mut mine: Vec<(String, Json)> = Vec::new();
+                for (name, v) in names {
+                    if keep(&joined(&dir, &name)) {
+                        mine.push((name, v));
+                        kept += 1;
+                        n += 1;
+                        if n == CHUNK {
+                            part.push((dir.clone(), Json::Obj(std::mem::take(&mut mine))));
+                            let text = Json::Obj(std::mem::take(&mut part)).render();
+                            write!(out, "\n{text}")?;
+                            n = 0;
+                        }
+                    }
+                }
+                if !mine.is_empty() {
+                    part.push((dir, Json::Obj(mine)));
+                }
+            }
+        }
+        if !part.is_empty() {
+            write!(out, "\n{}", Json::Obj(part).render())?;
+        }
+        out.flush()?;
+        Ok(kept)
+    })();
+    match done {
+        Ok(kept) => fs::rename(&tmp, to).map(|_| Some(kept)),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
 }
 
@@ -218,13 +332,29 @@ pub struct Rewrite {
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
 pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+    rewrite_keeping_by(file, |p| found.contains(p))
+}
+
+/// As `rewrite_keeping`, with the keep decided by `keep` for each path, so a caller need not hold the paths themselves
+/// (the loop holds one 64-bit hash for each repository it found).
+pub fn rewrite_keeping_by(file: &Path, keep: impl Fn(&str) -> bool) -> Option<Rewrite> {
+    rewrite_keeping_with(file, keep, &Verdicts::default())
+}
+
+/// `rewrite_keeping_by`, and the verdicts in `added` are written too: one that the file already holds is replaced, and
+/// the others are written after the kept ones, `CHUNK` to a line. The file is still read a line at a time.
+pub fn rewrite_keeping_with(
+    file: &Path,
+    keep: impl Fn(&str) -> bool,
+    added: &Verdicts,
+) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, found);
+    let done = write_kept(&tmp, &head_line, lines, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -238,7 +368,8 @@ fn write_kept(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &HashSet<String>,
+    keep: &dyn Fn(&str) -> bool,
+    added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(
@@ -276,7 +407,12 @@ fn write_kept(
                 return None;
             };
             for (name, v) in names {
-                if !found.contains(&joined(&dir, &name)) {
+                let whole = joined(&dir, &name);
+                if added.contains(&whole) {
+                    // Replaced by the verdict this walk judged.
+                    continue;
+                }
+                if !keep(&whole) {
                     dropped += 1;
                     continue;
                 }
@@ -290,6 +426,19 @@ fn write_kept(
                     flush(&mut part, &mut n)?;
                 }
             }
+        }
+    }
+    for (path, hit) in added.iter() {
+        let (dir, name) = split(path);
+        let entry = (name.to_string(), json_of(hit));
+        match part.last_mut() {
+            Some((d, ns)) if d.as_str() == dir => ns.push(entry),
+            _ => part.push((dir.to_string(), vec![entry])),
+        }
+        kept += 1;
+        n += 1;
+        if n == CHUNK {
+            flush(&mut part, &mut n)?;
         }
     }
     flush(&mut part, &mut n)?;

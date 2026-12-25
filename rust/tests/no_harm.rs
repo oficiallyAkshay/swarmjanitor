@@ -11,7 +11,7 @@ const SPELL_SOURCE: &str = "spellfile.rs";
 /// The one other file that writes: it rewrites the Node engine's `cache.json` through a temporary file and a rename.
 const CACHE_SOURCE: &str = "cachefile.rs";
 /// What that file may name that every other file may not (it removes only its own temporary file).
-const CACHE_ALLOWED: &[&str] = &["fs::rename", "fs::remove", "remove_file"];
+const CACHE_ALLOWED: &[&str] = &["File::create", "fs::rename", "fs::remove", "remove_file"];
 /// What that file may name that every other file may not.
 const SPELL_ALLOWED: &[&str] = &["fs::write", "fs::rename", "fs::remove", "remove_file"];
 
@@ -47,13 +47,17 @@ const WRITING: &[&str] = &[
     "remove_file",
 ];
 const CACHE_WRITER: &str = "cachefile.rs";
+/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const LIST_WRITER: &str = "transcripts.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
 }
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
-    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    let writer = file
+        .file_name()
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
     FORBIDDEN
         .iter()
         .filter(|w| !(writer && WRITING.contains(w)))
@@ -162,8 +166,8 @@ fn the_cache_file_module_names_only_its_rename_and_its_own_temporary_file() {
         assert!(!text.contains(w), "{CACHE_SOURCE} names {w}");
     }
     // It removes only the temporary file it made, never a path it was given.
-    assert_eq!(text.matches("remove_file").count(), 1);
-    assert!(text.contains("remove_file(&tmp)"));
+    assert_eq!(text.matches("remove_file").count(), 2);
+    assert_eq!(text.matches("remove_file(&tmp)").count(), 2);
     // No other file calls the rewrite but the loop.
     for name in ["main.rs", "walk.rs", "slow.rs", "cache.rs", "judge.rs"] {
         let other = fs::read_to_string(src.join(name)).unwrap();
@@ -324,6 +328,6 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
     // The only removal is of that temporary copy.
-    assert_eq!(code.matches("remove_file").count(), 1);
-    assert!(code.contains("fs::remove_file(&tmp)"));
+    assert_eq!(code.matches("remove_file").count(), 2);
+    assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
 }
