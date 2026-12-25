@@ -139,7 +139,9 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: ownersbench process|command|desktop|headless|transcripts <passes> ...");
+            eprintln!(
+                "usage: ownersbench process|command|desktop|headless|transcripts <passes> ..."
+            );
             std::process::exit(2);
         }
     }
