@@ -35,6 +35,7 @@ mod imp {
             root.to_str().unwrap(),
             since,
             LATENCY_SECONDS,
+            false,
             Box::new(move |evs| {
                 c.events.fetch_add(evs.len() as u64, Ordering::Relaxed);
                 c.batches.fetch_add(1, Ordering::Relaxed);
@@ -77,6 +78,7 @@ mod imp {
             root.to_str().unwrap(),
             SINCE_NOW,
             LATENCY_SECONDS,
+            false,
             Box::new(move |evs| {
                 if let Ok(mut v) = d.lock() {
                     v.extend(evs.iter().map(|e| e.path.trim_end_matches('/').to_string()));
