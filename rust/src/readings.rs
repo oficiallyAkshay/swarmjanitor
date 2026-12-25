@@ -143,6 +143,10 @@ pub trait Source {
     fn pressure(&mut self) -> Option<Pressure>;
     fn cpu_pct(&mut self) -> Option<f64>;
     fn processes(&mut self) -> Vec<Process>;
+    /// How many processes there are. A source that can count without building the list overrides it.
+    fn process_count(&mut self) -> usize {
+        self.processes().len()
+    }
 }
 
 /// The kernel, read directly.
@@ -163,6 +167,9 @@ impl Source for Kernel {
     }
     fn processes(&mut self) -> Vec<Process> {
         processes()
+    }
+    fn process_count(&mut self) -> usize {
+        entries().len()
     }
 }
 
@@ -314,6 +321,41 @@ pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
+/// The command line in a raw `KERN_PROCARGS2` answer: a 4-byte argument count, the executable path, its padding of
+/// NULs, then the arguments, each ended by a NUL. The environment that follows is never read. `None` when the answer
+/// is too short or holds no argument.
+pub fn parse_procargs(buf: &[u8]) -> Option<String> {
+    let argc = i32::from_le_bytes(buf.get(..4)?.try_into().ok()?);
+    let rest = buf.get(4..)?;
+    let after_path = rest.iter().position(|&c| c == 0)?;
+    let rest = &rest[after_path..];
+    let start = rest.iter().position(|&c| c != 0)?;
+    let mut args = Vec::new();
+    for a in rest[start..].split(|&c| c == 0).take(argc.max(0) as usize) {
+        args.push(String::from_utf8_lossy(a).into_owned());
+    }
+    if args.is_empty() {
+        return None;
+    }
+    Some(args.join(" "))
+}
+
+/// Replaces the short name of each process the rule accepts with its full command line, read from the kernel with no
+/// program started. A process that cannot be read keeps its name. Returns how many were read.
+pub fn command_lines_where(procs: &mut [Process], rule: &dyn Fn(&Process) -> bool) -> usize {
+    let mut read = 0;
+    for p in procs.iter_mut().filter(|p| rule(p)) {
+        if let Some(line) = crate::sys::kern_procargs(p.pid)
+            .as_deref()
+            .and_then(parse_procargs)
+        {
+            p.command = line;
+            read += 1;
+        }
+    }
+    read
+}
+
 /// The candidate rule of the run loop: a process of the caller's own user whose parent is `launchd` (pid 1), which is
 /// what a finished session leaves behind. Never pid 0 or 1 themselves.
 pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
@@ -352,36 +394,12 @@ pub fn args_wanted(table: &[Process], rule: &dyn Fn(&Raw) -> bool) -> Vec<i32> {
     want.into_iter().collect()
 }
 
-/// The arguments in a `KERN_PROCARGS2` answer: an `argc` (4 bytes), the executable path, NUL padding, then `argc`
-/// NUL-ended arguments (the environment after them is not read). `None` when the answer is too short or cut.
-pub fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
-    let argc = u32::from_le_bytes(buf.get(..4)?.try_into().ok()?) as usize;
-    let rest = &buf[4..];
-    let exec_end = rest.iter().position(|&b| b == 0)?;
-    let rest = &rest[exec_end..];
-    let start = rest.iter().position(|&b| b != 0)?;
-    let mut out = Vec::new();
-    let mut parts = rest[start..].split(|&b| b == 0);
-    for _ in 0..argc {
-        out.push(String::from_utf8_lossy(parts.next()?).into_owned());
-    }
-    Some(out)
-}
-
-/// Full command lines for the candidates of `rule` and their ancestors only: `(pid, arguments)`. A process whose
+/// Full command lines for the candidates of `rule` and their ancestors only: `(pid, command line)`. A process whose
 /// arguments cannot be read (it ended, or it is not this user's) is left out.
-pub fn command_lines_where(
-    table: &[Process],
-    rule: &dyn Fn(&Raw) -> bool,
-) -> Vec<(i32, Vec<String>)> {
+pub fn command_lines_for(table: &[Process], rule: &dyn Fn(&Raw) -> bool) -> Vec<(i32, String)> {
     args_wanted(table, rule)
         .into_iter()
-        .filter_map(|pid| {
-            let args = crate::sys::proc_args(pid)
-                .as_deref()
-                .and_then(parse_procargs2)?;
-            Some((pid, args))
-        })
+        .filter_map(|pid| Some((pid, read_command_line(pid)?)))
         .collect()
 }
 
@@ -390,7 +408,7 @@ pub fn command_lines_where(
 /// follows the new candidates and not the candidates there are.
 #[derive(Default)]
 pub struct CommandLines {
-    kept: std::collections::HashMap<(i32, i64), Vec<String>>,
+    kept: std::collections::HashMap<(i32, i64), String>,
 }
 
 impl CommandLines {
@@ -400,8 +418,8 @@ impl CommandLines {
         &mut self,
         table: &[Process],
         rule: &dyn Fn(&Raw) -> bool,
-        read: &dyn Fn(i32) -> Option<Vec<String>>,
-    ) -> Vec<(i32, Vec<String>)> {
+        read: &dyn Fn(i32) -> Option<String>,
+    ) -> Vec<(i32, String)> {
         let started: std::collections::HashMap<i32, i64> =
             table.iter().map(|p| (p.pid, p.started_ms)).collect();
         self.kept
@@ -422,10 +440,10 @@ impl CommandLines {
 }
 
 /// The kernel's answer for one pid, parsed (`None` when it ended or is not this user's).
-pub fn read_command_line(pid: i32) -> Option<Vec<String>> {
-    crate::sys::proc_args(pid)
+pub fn read_command_line(pid: i32) -> Option<String> {
+    crate::sys::kern_procargs(pid)
         .as_deref()
-        .and_then(parse_procargs2)
+        .and_then(parse_procargs)
 }
 
 #[cfg(test)]
@@ -509,7 +527,7 @@ mod raw_tests {
         let asked = RefCell::new(Vec::new());
         let read = |pid: i32| {
             asked.borrow_mut().push(pid);
-            Some(vec![format!("p{pid}")])
+            Some(format!("p{pid}"))
         };
         let mut kept = CommandLines::default();
         let first = kept.lines_where(&table, &orphan_of(501), &read);
@@ -536,20 +554,22 @@ mod raw_tests {
     }
 
     #[test]
-    fn procargs2_gives_the_arguments_and_not_the_environment() {
-        let mut b = 3u32.to_le_bytes().to_vec();
-        b.extend(b"/bin/node\0\0\0");
-        b.extend(b"node\0--flag\0/scratch/x\0HOME=/h\0");
-        assert_eq!(
-            parse_procargs2(&b),
-            Some(vec![
-                "node".to_string(),
-                "--flag".to_string(),
-                "/scratch/x".to_string()
-            ])
-        );
-        // Cut short: fewer arguments than argc says.
-        assert_eq!(parse_procargs2(&b[..20]), None);
-        assert_eq!(parse_procargs2(&[1, 0]), None);
+    fn the_command_line_is_the_arguments_after_the_path_and_never_the_environment() {
+        let mut buf = 3i32.to_le_bytes().to_vec();
+        buf.extend(b"node-bin\0\0\0node\0run.js\0--x\0TERM=dumb\0");
+        assert_eq!(parse_procargs(&buf).as_deref(), Some("node run.js --x"));
+        assert_eq!(parse_procargs(&[1, 0]), None);
+        assert_eq!(parse_procargs(&0i32.to_le_bytes()), None);
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_read_keeps_its_name() {
+        let mut list = vec![Process {
+            pid: i32::MAX,
+            command: "node".into(),
+            ..Process::default()
+        }];
+        assert_eq!(command_lines_where(&mut list, &|_| true), 0);
+        assert_eq!(list[0].command, "node");
     }
 }
