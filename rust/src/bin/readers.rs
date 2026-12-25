@@ -39,7 +39,7 @@ fn main() {
     let t = Instant::now();
     let mut chosen = 0;
     for _ in 0..passes {
-        chosen = readings::processes_where(|e| e.uid == uid && e.ppid == 1).len();
+        chosen = readings::processes_where(&readings::orphan_of(uid)).len();
     }
     report(
         "table plus candidates",
