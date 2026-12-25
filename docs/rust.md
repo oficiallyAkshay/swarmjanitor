@@ -226,7 +226,7 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 - An owner command is started by `owners::command::run_command` (`ask_program`): the item's path as the last argument, the session id in `SWARMJANITOR_SESSION_ID`, a 10 second limit after which only that child is ended, and any failure keeps the item. It is the one file that starts a program or ends a process, and `rust/tests/no_harm.rs` allows only that file.
 - The crate has no SQLite crate. `Board::from_file` reads a board's records file read only through the system `libsqlite3`, loaded with `dlopen` when a board is read (`rust/src/sys/sqlite.rs`, all `unsafe` there), so a WAL file is read as SQLite reads it. A missing library, file or `runs` table keeps every item; a missing `tickets` table means no ticket is closed. A test build linked statically (musl) cannot load a library, so the board file test skips there and runs on the Mac.
 - The transcript history has about 20,000 folders. The list of folders is kept on disk (`Transcripts::new(history, Some(list file))`, one text line for each folder, a last line `end`; a list without it, or kept for another history folder, is not used). A folder whose time and inode have not changed is not opened again: `folders_read` counts the folders opened, and `rust/tests/owners.rs` shows a second look, and a new engine, opens none. This is the only file the crate writes besides its lock; it is its own cache.
-- Memory and CPU of these readers are **not measured** yet: no budget row exists for them, and the Linux build only proves the answers. Measure on the Mac before the engine wires them.
+- Memory and CPU of the process, board and transcripts readers are measured on a Mac in "Owner and process reads on a Mac" below; the command, headless and desktop readers are not measured yet. The transcripts reader misses the 5 MB bar.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 
@@ -361,3 +361,23 @@ The field offsets of `kinfo_proc` are declared by hand and checked against the l
 Measured on Linux (x86-64, musl build, rust 1.101, release profile; not a Mac number): a 90,000-verdict file of 3.0 MB with 30,000 kept (`found` held as 30,000 strings, read from a file before the rewrite) left the peak resident size (`VmHWM` in `/proc/self/status`) at 4,640 kB before and after the rewrite, so the rewrite added nothing above the test harness floor, and the resident size moved by 24 kB. Test `the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time` passes (`cargo test --locked --test slow_port`, 10 of 10; the `events` bin is macOS only, so it was set aside to build on Linux).
 
 The loop in `run.rs` now calls the rewrite after each walk with the repositories the walk found (a walk that found none leaves the file alone), and the `walk` log line carries `cacheKept` and `cacheDropped`. Not done: the "peak memory footprint" of the rewrite on a Mac with `/usr/bin/time -l` (the Mac number against the 5 MB bar) is not measured; this build had no Mac and no Rust toolchain, so the wiring and its test (`the_loop_walks_first_then_every_n_turns_and_logs_each_walk`) were written but not compiled or run here. `cargo fmt` and `cargo clippy --lib --test slow_port -- -D warnings` pass; the full `--all-targets` clippy was not run on Linux because the macOS-only `events` bin does not build there.
+
+## Owner and process reads on a Mac (OSS-5950)
+
+Program: `rust/src/bin/owners_pass.rs`, release profile. `owners_pass gen <root> 20000` makes a made-up transcript history of 20,000 folders (one line each, 20,201 folders with the levels above them); a made-up board records file of 5,000 runs and 600 tickets was made with `sqlite3`. `owners_pass process`, `board <root> 5000`, `transcripts <root>` and `kept <root>` each run one reader. Peak memory is read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU inside by `getrusage`. Apple silicon, macOS 26.4, 753 processes running, three runs each; the floor (a start that reads nothing) is 1.57 MB.
+
+| Reader | Peak memory | CPU |
+|---|---|---|
+| Process list (`processes_where`) and `ProcessOwner`, 400 asked | 2.33 MB (0.8 MB over the floor) | list 0.6 to 0.8 ms for every process, 1.2 to 1.4 ms for the candidate rule (the first call, cold); build 0.03 to 0.07 ms; 400 asks 0.05 to 0.11 ms |
+| Board reader: records file read through `libsqlite3`, `BoardOwner`, 400 asked | 3.51 to 3.54 MB (2.0 MB over the floor) | read 5.1 to 6.1 ms; build 2.9 to 3.1 ms; 400 asks 12.3 to 14.2 ms |
+| Transcripts, first look with nothing kept (20,201 folders) | 17.1 to 17.3 MB | 1,446 to 1,512 ms |
+| Transcripts, second look by the same engine (no folder opened) | same engine, no growth | 133 to 191 ms |
+| Transcripts, a new engine that loads the kept list (`kept`, alone) | 20.2 MB | 217 to 248 ms |
+
+Reading:
+
+- The process and board readers meet the 5 MB memory bar. The process reader is inside the 0.9 MB budget of "Process list and owners". The board reader's 2.0 MB is for 5,000 runs; the memory grows with the number of runs the board holds.
+- The transcripts reader does **not** meet the 5 MB bar: 17 MB with the list in memory and 20 MB when a new engine loads the kept list, for 20,000 folders (about 0.85 KB for each folder). Its repeat look costs 133 to 191 ms of CPU, which is not one hundredth of the Node engine's. The reader is not wired into the loop; it must hold fewer bytes for each folder (a print per folder and no names, as the walk cache does), or look only when a candidate asks, before the engine wires it.
+- The board reader costs about 32 ms of CPU for a look at 400 items, mostly the 400 asks (about 0.03 ms each, from `path_keys` and the folder name). Run once a minute that is 0.05 percent of a core, above the one-hundredth bar; it must run when the board file changes, or only for the candidates.
+- No rule registry is ported to Rust yet (the print of a walk's look takes the rules as JSON text), so no registry read exists to measure. The judge's own cost is the estimate in the budget table.
+- The command, headless and desktop readers start programs or read records that this machine's made-up data does not hold; they are not measured here.
