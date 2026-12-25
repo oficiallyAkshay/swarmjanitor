@@ -576,4 +576,68 @@ mod tests {
         assert!(lines[1].contains("\"level\":\"critical\""));
         assert!(lines[2].contains("\"level\":\"normal\""));
     }
+
+    struct NoAsk;
+    impl Judge for NoAsk {
+        fn begin(&mut self) {}
+        fn ask(&mut self, _: &str) -> Verdict {
+            Verdict::keep("asked")
+        }
+    }
+
+    /// One walk over a root with one repository whose cache entry is a look keep made under `kept_under`; the rules
+    /// print of the walk is `[[],0]`. Gives the `walk` line.
+    fn walk_with_look_keep(tag: &str, kept_under: &str) -> String {
+        let root = std::env::temp_dir().join(format!("sj-run-lk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("r1/.git")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let cache = root.join("cache.json");
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"r1\":0}}}}",
+                crate::json::Json::Str(r.clone()).render()
+            ),
+        )
+        .unwrap();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut rules = || "[[],0]".to_string();
+        let mut judge = NoAsk;
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            judge: Some(&mut judge),
+            transcripts: None,
+            look_rules: Some(&mut rules),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        text.lines()
+            .find(|l| l.contains("\"event\":\"walk\""))
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn the_walk_passes_its_rules_look_to_the_slow_pass() {
+        let own = crate::lookprint::look_print(true, true, Some("[[],0]"), false);
+        let same = walk_with_look_keep("same", &own);
+        assert!(
+            same.contains("\"cached\":1") && same.contains("\"checked\":0"),
+            "{same}"
+        );
+        let other = walk_with_look_keep("other", "not-this-look");
+        assert!(
+            other.contains("\"cached\":0") && other.contains("\"checked\":1"),
+            "{other}"
+        );
+    }
 }
