@@ -613,6 +613,10 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 
 On a dev Mac (Apple silicon, macOS 26.4), `cargo test --locked` in `rust/` on the merged main passes in full (62 library tests, 17 in `owners.rs`, 10 in `no_harm.rs`, 20 in `slow_port.rs`, 11 in `walk_port.rs`, and the rest of the suites; none failed), and `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` are clean. The repeat transcript look CPU on that Mac is the table above (a repeat pass over 500 sessions: Rust 7.1 to 8.4 ms, Node 11.8 ms; the one hundredth bar is not met).
 
+### Rust tests and the repeat look on a Mac, run again (2026-12-25)
+
+On a dev Mac (Apple silicon, macOS 26.4) `cargo test --locked --release` in `rust/` passes in full (83 library tests, 20 in `slow_port.rs`, 16 in `owners.rs`, and the rest of the suites; none failed), and `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` are clean. Repeat look, made-up history of 22,500 folders and sessions (`lookreads gensessions <root> 22500`), release build: `lookreads transcriptsfed <root> 5 bylist` costs 77 to 89 ms of CPU for each repeat look (two runs, three repeat looks each), with 22,500 folders trusted and no `lstat`; the first look costs about 4.1 to 4.2 s. Node, `node ops/transcript-look-bench.mjs <root> 6` on the same tree, costs 6.9 s of CPU in 6 passes (two runs), about 0.5 to 0.6 s for a repeat pass. Ratio Rust to Node for a repeat look: about 0.14 to 0.17, **not one hundredth** (that is about 5 ms). What is left is the work in memory of 22,500 questions in each look; only a look that answers the sessions the file stream named, and keeps the other answers, can go under the bar. Not measured: a real session store.
+
 ## The walk at 30,000 repositories: the cache read and the judge (OSS-6066, 2026-12-25)
 
 The cache read and the judge's own copies are cut; the 5 MB bar is still **not met** at 30,000 repositories.
