@@ -461,3 +461,39 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mentioned_keeps_names_only_up_to_a_cap_and_still_answers() {
+    let dir = temp("mention-cap");
+    let history = dir.join("history");
+    let folder = history.join("-work-project");
+    fs::create_dir_all(&folder).unwrap();
+    for t in 0..4 {
+        let mut body = String::new();
+        for k in 0..5000 {
+            body.push_str(&format!(
+                "{{\"cmd\":\"ls /tmp/mroot/dir{t}x{k:05}/sub\"}}\n"
+            ));
+        }
+        fs::write(folder.join(format!("t{t}.jsonl")), body).unwrap();
+    }
+    let roots = vec![("/tmp/mroot".to_string(), 1usize)];
+    let mut t = Transcripts::new(history.to_str().unwrap(), None);
+    for round in 0..2 {
+        assert!(
+            t.mentioned(&roots, &|_| false, "/tmp/mroot/dir3x04999", 0.0),
+            "round {round}"
+        );
+        assert!(
+            !t.mentioned(&roots, &|_| false, "/tmp/mroot/nosuch", 0.0),
+            "round {round}"
+        );
+        assert!(
+            t.mention_bytes() <= 512 * 1024,
+            "kept {} bytes",
+            t.mention_bytes()
+        );
+    }
+    assert!(t.mention_bytes() > 0);
+    let _ = fs::remove_dir_all(&dir);
+}

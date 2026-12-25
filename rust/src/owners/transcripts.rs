@@ -129,6 +129,9 @@ struct ShortHit {
     own: Option<String>,
 }
 
+/// What the names kept for transcripts may take in all; a transcript past it is read again for each question.
+const MENTION_CAP: usize = 512 * 1024;
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -478,6 +481,8 @@ pub struct Transcripts {
     fresh: bool,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
+    /// Bytes the kept `mentions` take, counted by name length plus a fixed cost for each name.
+    mention_bytes: usize,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
 }
@@ -491,8 +496,14 @@ impl Transcripts {
             fresh: false,
             short: HashMap::new(),
             mentions: HashMap::new(),
+            mention_bytes: 0,
             folders_read: 0,
         }
+    }
+
+    /// The bytes the kept names of transcripts take now (never more than `MENTION_CAP`).
+    pub fn mention_bytes(&self) -> usize {
+        self.mention_bytes
     }
 
     /// Ends the look, so the next one checks the folders again (and reads only the ones that changed).
@@ -704,10 +715,10 @@ impl Transcripts {
                     if mtime_ms(&md) < since || skip(&file) {
                         continue;
                     }
-                    match self.names_of(&file, md.len(), &key, roots) {
+                    match self.names_of(&file, md.len(), &key, roots, &want) {
                         None => return true,
-                        Some(names) if names.contains(&want) => return true,
-                        Some(_) => {}
+                        Some(true) => return true,
+                        Some(false) => {}
                     }
                 }
             }
@@ -717,36 +728,59 @@ impl Transcripts {
         true
     }
 
-    /// The names transcript `file`, of size `size`, holds under `roots`; `None` when it cannot be read.
+    /// Whether transcript `file`, of size `size`, names `want` under `roots`; `None` when it cannot be read. The names
+    /// are kept for the next question while they fit `MENTION_CAP`; past it the file is read again each time.
     fn names_of(
         &mut self,
         file: &str,
         size: u64,
         key: &str,
         roots: &[(String, usize)],
-    ) -> Option<&HashSet<String>> {
-        let mut hit = self
-            .mentions
-            .remove(file)
-            .filter(|h| h.key == key && h.at <= size);
-        if hit.as_ref().is_none_or(|h| h.at < size) {
-            let (from, mut found) = hit.map(|h| (h.at, h.names)).unwrap_or((0, HashSet::new()));
-            let at = read_lines(file, from, &mut |line| {
-                for (dir, depth) in roots {
-                    names_in(line, &short_root(dir), *depth, &mut found);
-                }
-            });
-            // Unreadable: unknown, so every name counts as taken.
-            hit = at.map(|at| MentionHit {
-                key: key.to_string(),
-                at,
-                names: found,
-            });
+        want: &str,
+    ) -> Option<bool> {
+        let mut hit = self.mentions.remove(file);
+        if let Some(h) = hit.take_if(|h| h.key != key || h.at > size) {
+            self.mention_bytes = self.mention_bytes.saturating_sub(cost(&h.names));
         }
-        let hit = hit?;
-        self.mentions.insert(file.to_string(), hit);
-        self.mentions.get(file).map(|h| &h.names)
+        if let Some(h) = &hit {
+            if h.at == size {
+                let found = h.names.contains(want);
+                self.mentions.insert(file.to_string(), hit.take()?);
+                return Some(found);
+            }
+        }
+        let (from, mut found) = match hit {
+            Some(h) => {
+                self.mention_bytes = self.mention_bytes.saturating_sub(cost(&h.names));
+                (h.at, h.names)
+            }
+            None => (0, HashSet::new()),
+        };
+        // Unreadable: unknown, so every name counts as taken.
+        let at = read_lines(file, from, &mut |line| {
+            for (dir, depth) in roots {
+                names_in(line, &short_root(dir), *depth, &mut found);
+            }
+        })?;
+        let answer = found.contains(want);
+        if self.mention_bytes + cost(&found) <= MENTION_CAP {
+            self.mention_bytes += cost(&found);
+            self.mentions.insert(
+                file.to_string(),
+                MentionHit {
+                    key: key.to_string(),
+                    at,
+                    names: found,
+                },
+            );
+        }
+        Some(answer)
     }
+}
+
+/// The bytes a kept set of names takes: each name, and about 48 bytes of set and string for it.
+fn cost(names: &HashSet<String>) -> usize {
+    names.iter().map(|n| n.len() + 48).sum()
 }
 
 fn now_ms() -> i64 {
