@@ -262,6 +262,7 @@ fn gen_cache(file: &Path, repos: usize) {
                 r % 9
             ));
         }
+        s.push('}');
     }
     fs::write(file, s).unwrap();
 }
@@ -300,6 +301,9 @@ fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
     let cut = dir.join("cut.json");
     fs::write(&cut, "{\"format\":4}\n{\"/w\":{\"a\":").unwrap();
     assert!(rewrite_keeping(&cut, &found).is_none());
-    assert_eq!(fs::read_to_string(&cut).unwrap(), "{\"format\":4}\n{\"/w\":{\"a\":");
+    assert_eq!(
+        fs::read_to_string(&cut).unwrap(),
+        "{\"format\":4}\n{\"/w\":{\"a\":"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
