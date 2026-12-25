@@ -171,13 +171,39 @@ fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, 
     (taken, h)
 }
 
+fn command_look(tag: &str, script: &str) -> (Taken, PathBuf) {
+    let settings = format!(r#"{{"ownerCommands":[["/bin/sh","-c","{script}","sh"]]}}"#);
+    look_with(tag, Some(&settings), None)
+}
+
 #[test]
-fn a_named_owner_command_is_never_run_and_keeps_every_folder() {
-    let (mut taken, h) = look_with("cmd", Some(r#"{"ownerCommands":[["/bin/true"]]}"#), None);
-    assert!(!taken.look.owners_readable);
+fn a_named_owner_command_is_one_more_reader_and_no_longer_keeps_every_folder() {
+    let (mut taken, h) = command_look("cmd-not-mine", "echo not mine");
+    assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(text(&v).contains("session records unreadable"), "{v:?}");
+    assert!(!text(&v).contains("session records unreadable"), "{v:?}");
     let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn an_owner_command_that_says_no_keeps_the_folder_for_its_owner() {
+    let (mut taken, h) = command_look("cmd-no", "echo no");
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(
+        matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
+        "{v:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn an_owner_command_that_fails_or_gives_no_answer_keeps_the_folder() {
+    for (tag, script) in [("cmd-fail", "exit 3"), ("cmd-junk", "echo maybe")] {
+        let (mut taken, h) = command_look(tag, script);
+        let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+        assert!(v.is_keep(), "{tag}: {v:?}");
+        let _ = fs::remove_dir_all(&h);
+    }
 }
 
 #[test]

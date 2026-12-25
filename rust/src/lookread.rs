@@ -1,20 +1,21 @@
 //! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
-//! owner. It only reads and starts no program; the verdict is logged, never acted on.
+//! owner. It only reads and starts no program except an owner command the settings name; the verdict is logged, never
+//! acted on.
 //!
 //! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
-//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
-//! folder. Not read here: the scratch-folder number of an item. The git
+//! list. Owner commands are asked last, as in the Node engine: one that fails or hangs keeps the item. Not read here: the scratch-folder number of an item. The git
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
 use crate::judge::{judge_with, Look};
 use crate::lookconf::{read_conf, LookConf};
 use crate::owners::board::{Board, BoardOwner};
+use crate::owners::command::ask_program;
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
-use crate::owners::{Answer, Item as OwnerItem};
+use crate::owners::{Answer, Item as OwnerItem, OwnerError};
 use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -103,6 +104,8 @@ pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
     boards: BoardOwner,
+    /// The owner commands the settings name, asked last, each started for each ask.
+    commands: Vec<Vec<String>>,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -121,9 +124,6 @@ impl Owners {
         alive: &dyn Fn(i32) -> bool,
         conf: &LookConf,
     ) -> Option<Owners> {
-        if conf.commands > 0 {
-            return None;
-        }
         let mut boards = Vec::new();
         for b in &conf.boards {
             boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
@@ -145,21 +145,38 @@ impl Owners {
             desktop,
             headless,
             boards: BoardOwner::new(&boards),
+            commands: conf.commands.clone(),
         })
     }
 
     /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
     pub fn ask(&mut self, path: &str) -> OwnerAnswer {
+        self.ask_with(path, &|argv, p| ask_program(argv, p, None))
+    }
+
+    /// `ask`, with `run` asking one owner command (its program and arguments, and the item's path). A command that
+    /// cannot answer leaves the owner unknown, so the judge keeps the item.
+    fn ask_with(
+        &mut self,
+        path: &str,
+        run: &dyn Fn(&[String], &str) -> Result<Answer, OwnerError>,
+    ) -> OwnerAnswer {
         let item = OwnerItem {
             path: path.to_string(),
             ..OwnerItem::default()
         };
         let mut over = false;
-        let answers = [
+        let mut answers = vec![
             self.desktop.ask(&item),
             self.headless.ask(&item),
             self.boards.ask(&item),
         ];
+        for argv in &self.commands {
+            match run(argv.as_slice(), path) {
+                Ok(a) => answers.push(a),
+                Err(_) => return OwnerAnswer::Unknown,
+            }
+        }
         for a in answers {
             match a {
                 Answer::No(why) => return OwnerAnswer::Mine { who: why },
