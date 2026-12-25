@@ -57,7 +57,21 @@ fn world(c: &Value) -> Vec<Process> {
 }
 
 fn look(c: &Value, procs: Vec<Process>) -> Look {
+    let mut tcp = std::collections::HashMap::new();
+    if let Some(Value::Obj(m)) = c.get("tcp") {
+        for (k, v) in m {
+            let flag = |n: &str| v.get(n).and_then(Value::num).unwrap_or(0.0) != 0.0;
+            tcp.insert(k.parse().unwrap(), (flag("listening"), flag("connected")));
+        }
+    }
+    let quiet = c.get("quietMinutes").and_then(Value::num).unwrap_or(0.0);
+    let quiet_ms = procs
+        .iter()
+        .map(|p| (p.pid, (quiet * MINUTE as f64) as i64))
+        .collect();
     Look {
+        tcp,
+        quiet_ms,
         procs: Some(procs),
         sessions_readable: true,
         user_id: Some(USER),
@@ -131,7 +145,7 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
 #[test]
 fn a_rule_not_ported_keeps_every_process_it_is_given() {
     let names = not_ported();
-    assert!(names.contains(&"idle-dev-server") && !names.contains(&"orphan-test-run"));
+    assert!(names.contains(&"idle-simulator") && !names.contains(&"orphan-test-run"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
         if PORTED.contains(&name) {

@@ -33,6 +33,7 @@ pub struct Rule {
     pub act: String,
     pub rebuildable: bool,
     pub grace_minutes: Option<f64>,
+    pub idle_minutes: Option<f64>,
 }
 
 /// Every rule of `src/facts.json`. A file that cannot be read gives no rule, and every item is then kept.
@@ -64,6 +65,10 @@ pub fn rules() -> &'static [Rule] {
                 grace_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("graceMinutes"))
+                    .and_then(Value::num),
+                idle_minutes: v
+                    .get("marks")
+                    .and_then(|m| m.get("idleMinutes"))
                     .and_then(Value::num),
             })
             .collect()
@@ -99,6 +104,10 @@ pub struct Look {
     pub claude_config_dir: Option<String>,
     /// The user's protected apps (`protected` of rules.json).
     pub user_apps: Vec<String>,
+    /// For each process: (listens on a TCP port, holds a live connection). A pid not here has unreadable ports.
+    pub tcp: std::collections::HashMap<i32, (bool, bool)>,
+    /// For each process: milliseconds its CPU time stayed below the activity mark. A pid not here counts as active.
+    pub quiet_ms: std::collections::HashMap<i32, i64>,
     /// Rules the user switched off.
     pub off: HashSet<String>,
 }
@@ -165,6 +174,15 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         Some(u) if u != p.uid => return Verdict::keep("a process of another user"),
         Some(_) => {}
     }
+    // The checks of one rule.
+    if rule_name == "idle-dev-server" {
+        match look.tcp.get(&p.pid) {
+            None => return Verdict::keep("its ports could not be read"),
+            Some((false, _)) => return Verdict::keep("it listens on no TCP port"),
+            Some((true, true)) => return Verdict::keep("a client is connected now"),
+            Some(_) => {}
+        }
+    }
     // 6: busy. A live owner keeps the process; a hot Mac pauses it, never ends it.
     if let Owner::Alive(why) = &owner {
         let hot = if look.cpu_hot {
@@ -185,6 +203,15 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     if let Some(g) = rule.grace_minutes {
         if look.now_ms - p.started_ms < (g * 60_000.0) as i64 {
             return Verdict::Keep(format!("started less than {} minutes ago", minutes(g)));
+        }
+    }
+    if rule_name == "idle-dev-server" {
+        let idle = rule.idle_minutes.unwrap_or(60.0);
+        if look.quiet_ms.get(&p.pid).copied().unwrap_or(0) < (idle * 60_000.0) as i64 {
+            return Verdict::Keep(format!(
+                "it served a request within {} minutes",
+                minutes(idle)
+            ));
         }
     }
     let why = match owner {

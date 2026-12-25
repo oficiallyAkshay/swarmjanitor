@@ -312,12 +312,34 @@ pub struct FindCtx {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `judge::NOT_PORTED`.
-pub const PORTED: [&str; 4] = [
+pub const PORTED: [&str; 5] = [
+    "idle-dev-server",
     "orphan-test-run",
     "gone-session-leftover",
     "unconnected-tool-server",
     "orphan-headless-browser",
 ];
+
+/// A development server by its shape: a serve word, started by a script host, a package runner or a local `.bin`.
+pub fn dev_server_shaped(command: &str) -> bool {
+    const WORDS: [&str; 6] = [
+        "dev",
+        "serve",
+        "start",
+        "preview",
+        "runserver",
+        "http.server",
+    ];
+    if !command.split(is_ws).any(|w| WORDS.contains(&w)) {
+        return false;
+    }
+    is_script_host(command)
+        || matches!(
+            program_of(command).as_str(),
+            "npm" | "pnpm" | "yarn" | "bun" | "deno" | "npx" | "uv" | "uvx"
+        )
+        || command.contains("/node_modules/.bin/")
+}
 
 /// The processes `rule` finds in the list, as the Node rule's `find` does; empty for a rule not ported.
 pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
@@ -343,6 +365,11 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
                 .cloned()
                 .collect::<Vec<_>>(),
         ),
+        "idle-dev-server" => procs
+            .iter()
+            .filter(|p| dev_server_shaped(&p.command))
+            .cloned()
+            .collect(),
         "orphan-headless-browser" => procs
             .iter()
             .filter(|p| headless_profile(&p.command, &ctx.temp_roots).is_some())
