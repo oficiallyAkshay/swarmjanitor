@@ -114,6 +114,24 @@ pub fn under(dir: &str) -> String {
     format!("{}/", dir.trim_end_matches('/'))
 }
 
+/// What every reader says of one item, as the Node judge folds them: one `No` is enough to keep it, else any `Yes`
+/// says the session is over, else it is not mine. `asks` are the readers (the board reader and each owner command
+/// from `settings.json`); a reader that cannot read its records gives an error, and the item is kept (`Err`).
+pub fn fold(
+    asks: &[&dyn Fn(&Item) -> Result<Answer, OwnerError>],
+    item: &Item,
+) -> Result<Answer, OwnerError> {
+    let mut over = None;
+    for ask in asks {
+        match ask(item)? {
+            Answer::No(why) => return Ok(Answer::No(why)),
+            Answer::Yes(why) => over = Some(why),
+            Answer::NotMine => {}
+        }
+    }
+    Ok(over.map_or(Answer::NotMine, Answer::Yes))
+}
+
 /// The owner of one process. The engine wires the readers in a later step; until then it knows nothing.
 pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
     OwnerAnswer::Unknown
@@ -293,6 +311,19 @@ pub fn chosen_pids(procs: &[Process], roots: &[i32]) -> Vec<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_no_keeps_and_a_failed_reader_keeps_every_item() {
+        let item = Item::default();
+        let yes = |_: &Item| Ok(Answer::yes());
+        let no = |_: &Item| Ok(Answer::no("live"));
+        let none = |_: &Item| Ok(Answer::NotMine);
+        let bad = |_: &Item| Err(OwnerError::new("unreadable"));
+        assert_eq!(fold(&[&none], &item), Ok(Answer::NotMine));
+        assert_eq!(fold(&[&none, &yes], &item), Ok(Answer::yes()));
+        assert_eq!(fold(&[&yes, &no], &item), Ok(Answer::no("live")));
+        assert!(fold(&[&yes, &bad], &item).is_err());
+    }
+
     use super::*;
 
     fn p(pid: i32, ppid: i32) -> Process {
