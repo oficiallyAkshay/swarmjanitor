@@ -455,10 +455,7 @@ fn a_folder_a_session_record_names_is_kept_by_the_judge_the_loop_calls() {
         format!("{{\"cwd\":\"{r}/g2\",\"sessionId\":\"s1\"}}\n"),
     )
     .unwrap();
-    let transcripts = Rc::new(RefCell::new(Transcripts::new(
-        hist.to_str().unwrap(),
-        None,
-    )));
+    let transcripts = Rc::new(RefCell::new(Transcripts::new(hist.to_str().unwrap(), None)));
     let roots = vec![(r.clone(), 1usize)];
     let t = transcripts.clone();
     let mut named = move |path: &str| t.borrow_mut().mentioned(&roots, &|_| false, path, 0.0);
