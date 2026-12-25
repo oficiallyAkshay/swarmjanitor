@@ -95,9 +95,9 @@ struct HotGraph: View {
                 .frame(height: 36)
                 .accessibilityLabel(bars.isEmpty ? "No hot times in this period" : "Hot times: \(bars.map { "\($0.kind) \($0.seconds) seconds" }.joined(separator: ", "))")
                 HStack {
-                    Text(bars.isEmpty ? "No hot times" : "Orange: memory. Blue: CPU.").font(.caption).foregroundStyle(.secondary)
+                    Text(bars.isEmpty ? "No hot times" : "Orange: memory. Blue: CPU.").font(.system(size: 11)).foregroundStyle(.secondary)
                     Spacer()
-                    Text("Start → now").font(.caption).foregroundStyle(.secondary)
+                    Text("Start → now").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
         }
