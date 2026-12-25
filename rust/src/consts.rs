@@ -21,6 +21,10 @@ pub const HEADLESS_PASS_EVERY_S: u64 = 36 * OWNER_PASS_MEASURED_S;
 pub const TRANSCRIPTS_PASS_EVERY_S: u64 = 3 * OWNER_PASS_MEASURED_S;
 /// Pass of the board-in-memory reader: 3 times the measured pass.
 pub const BOARD_PASS_EVERY_S: u64 = 3 * OWNER_PASS_MEASURED_S;
+/// The gap `Transcripts::limit_misses` is given when the loop calls the headless reader: one full look over every
+/// transcript for one path in each walk pass, not more (docs/rust.md, "Full-miss question"). A question inside the gap
+/// answers "named", which keeps the item.
+pub const FULL_MISS_GAP_S: u64 = WALK_EVERY_S;
 /// Memory bar of the whole engine at its highest, in bytes (docs/rust.md, 5 MB).
 pub const MEMORY_BAR_BYTES: u64 = 5 * 1024 * 1024;
 /// Memory bar of the idle binary, in bytes (2 MB).
