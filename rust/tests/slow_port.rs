@@ -161,7 +161,12 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 #[test]
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
-    let cache = root.join("cache.json");
+    // The cache lives beside the walked tree, as the state folder does: a rewrite inside the tree would change a
+    // folder time and make the next walk open that folder.
+    let state = std::env::temp_dir().join(format!("sj-rs-loop-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
     fs::copy(fixture(), &cache).unwrap();
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
@@ -204,6 +209,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     assert_eq!(after.lines().count(), 1, "{after}");
     assert!(read_verdicts(&cache).is_some_and(|v| v.is_empty()));
     let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
 }
 
 #[test]
