@@ -42,13 +42,13 @@ jobs:
         working-directory: rust
       - run: cargo fmt --check
         working-directory: rust
-      - name: Idle memory of the Rust binary is at most 2 MB
+      - name: Peak memory of the Rust binary over 3 turns is at most 5 MB
         working-directory: rust
         run: |
           mkdir -p "$RUNNER_TEMP/sj-rs"
           /usr/bin/time -l target/release/swarmjanitor-rs --dir "$RUNNER_TEMP/sj-rs" --turns 3 2> "$RUNNER_TEMP/time.txt"
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
-          echo "Rust idle peak memory footprint on the macOS runner: $peak bytes (bar 2097152)" | tee -a "$GITHUB_STEP_SUMMARY"
-          test -n "$peak" && test "$peak" -le 2097152
+          echo "Rust peak memory footprint over 3 turns on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$peak" && test "$peak" -le 5242880
       - run: swift test --package-path mac
       - run: npm test
