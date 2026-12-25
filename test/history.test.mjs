@@ -47,6 +47,7 @@ test("history-stats: the window holds only its days; each rule's passes, most at
 	const text = formatStats(s);
 	assert.match(text, /the last 7 days: 2 slow loop passes, 1 fast loop passes/);
 	assert.match(text, /^dead-copies: candidates found in 2 passes \(at most 4 at once\); folders that would go, a separate total: 1, last at /m);
+	assert.match(text, /^idle-runs: candidates found in 1 passes \(at most 2 at once\); processes it would act on, a separate total: 2, last at /m);
 	assert.equal(formatStats(historyStats([], { now: NOW })), "Swarm Janitor, the last 7 days: 0 slow loop passes, 0 fast loop passes with something to act on.\nNo history yet.\n");
 });
 
