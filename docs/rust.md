@@ -4,6 +4,7 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 
 **State of the evidence (2026-12-24).** The budget table is measured on the dev Mac (Rust 1.100.1, [mac.rs](rust-experiments/mac.rs)). Numbers marked Linux come from an earlier run on a Linux machine (musl, [walk.rs](rust-experiments/walk.rs)); a Linux number is a proxy and never a Mac number.
 **Linux test run (2026-12-25, Rust 1.101.0, target `x86_64-unknown-linux-musl`, linker `rust-lld`; no C linker on the machine).** `cargo test --locked`: all tests pass, including the cache, slow-pass and walk ports. `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing. A Linux result, not a Mac result.
+**Linux with no C compiler.** `rust/.cargo/config.toml` points the musl target at `rust-lld`, so run from `rust/`: `cargo test --locked --target x86_64-unknown-linux-musl <name>` (also `cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings`). Plain `cargo test` on Linux still needs `cc` (`error: linker \`cc\` not found`). The setting covers that target only, so Mac builds do not change. The `events` trial program is macOS only and prints a notice elsewhere.
 
 - **Source** means a link to the primary text.
 - **Estimate** means arithmetic, not a measurement; each is marked.

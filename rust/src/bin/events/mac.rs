@@ -135,7 +135,7 @@ fn touch(root: &Path, count: usize) {
     println!("touched {count} of {n} folders");
 }
 
-fn main() {
+pub fn main() {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("watch") => watch(
