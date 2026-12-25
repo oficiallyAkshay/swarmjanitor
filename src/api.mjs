@@ -2,8 +2,9 @@
  * src/api.mjs — the engine's read-only API for the dashboard, written in docs/api/openapi.json.
  *
  * JSON over HTTP on a local socket, `api.sock` in the settings folder (mode 0600: only this user opens it). No network
- * port. GET only. Every answer comes from what the engine already keeps (its own state, status.json, report.json,
- * history.jsonl); a read starts no walk and no process, and a file is read again only when its stat changed.
+ * port. Every read is a GET and comes from what the engine already keeps (its own state, status.json, report.json,
+ * history.jsonl); a read starts no walk and no process, and a file is read again only when its stat changed. The one
+ * action is `POST /v1/run`: it starts one normal pass (src/run-now.mjs) and answers at once.
  *
  * Every answer holds `apiVersion`, `cursor` and `changed`. A reader that sends `since=<the cursor it saw>` for the same
  * read gets `{ changed: false }` and nothing else while the data is the same. Lists take `limit` (1 to 200, 50 by
@@ -19,7 +20,7 @@ import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-export const API_VERSION = "1.2.0";
+export const API_VERSION = "1.3.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const HOUR_MS = 3_600_000;
@@ -34,6 +35,39 @@ const WHY = {
 	backstop: "no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days",
 	never: "protected, or not safe to touch: no rule clears it",
 	kept: "kept for now: its owner is alive or unread, it is in use, it holds unsaved work, or its rule is off",
+};
+
+/** The plain kind of each rule that clears folders, for a dashboard that shows what a run would do. A rule not listed is "other". */
+const PLAIN_KINDS = {
+	worktrees: ["worktrees", "Old worktrees and copies"],
+	"plain-copies": ["worktrees", "Old worktrees and copies"],
+	"session-scratch": ["leftovers", "Leftovers of finished sessions"],
+	"gone-session-leftover": ["leftovers", "Leftovers of finished sessions"],
+	"finished-board-runs": ["leftovers", "Leftovers of finished sessions"],
+	"listed-run-folders": ["leftovers", "Leftovers of finished sessions"],
+	"gone-job-app": ["leftovers", "Leftovers of finished sessions"],
+	"dev-caches": ["caches", "Caches and downloads that can be built again"],
+	"module-caches": ["caches", "Caches and downloads that can be built again"],
+	"uv-cache-entries": ["caches", "Caches and downloads that can be built again"],
+	"playwright-browsers": ["caches", "Caches and downloads that can be built again"],
+	"rebuildable-folders": ["caches", "Caches and downloads that can be built again"],
+	"idle-node-modules": ["caches", "Caches and downloads that can be built again"],
+	"chrome-copies": ["caches", "Caches and downloads that can be built again"],
+	"claude-vm-images": ["caches", "Caches and downloads that can be built again"],
+	"temp-entries": ["temp", "Temporary files"],
+	"private-tmp-folders": ["temp", "Temporary files"],
+	"no-rule-folder": ["temp", "Temporary files"],
+	"test-folders": ["tests", "Folders of finished test runs"],
+	"dead-test-runs": ["tests", "Folders of finished test runs"],
+	"orphan-test-run": ["tests", "Folders of finished test runs"],
+};
+const plainKind = (rule) => PLAIN_KINDS[rule] ?? ["other", "Other folders"];
+/** The periods of `counts`, newest window each: the last hour, the last 24 hours and the last 7 days. */
+const PERIODS = [["hour", HOUR_MS], ["day", 24 * HOUR_MS], ["week", 7 * 24 * HOUR_MS]];
+const RUN_ANSWERS = {
+	started: { status: 202, started: true, waits: false, message: "A pass started now." },
+	waits: { status: 202, started: false, waits: true, message: "The Mac is too hot for a pass: it waits and starts when the Mac is cool." },
+	running: { status: 409, started: false, waits: false, message: "A pass is running: nothing was started." },
 };
 
 class Refused extends Error {
@@ -78,9 +112,9 @@ const oneOf = (q, name, allowed, fallback) => {
 
 /**
  * The API over the settings folder `dir`. `state()` gives the engine's live state `{ version, commit, startedAt,
- * verdict, reading, self }`. `answer(path, query)` gives `{ status, body }`; `listen()` and `close()` run the socket.
+ * verdict, reading, self }`. `run()` starts a pass and gives "started", "waits" or "running". `answer(path, query)` gives `{ status, body }`; `listen()` and `close()` run the socket.
  */
-export function createApi({ dir, state, now = Date.now }) {
+export function createApi({ dir, state, run = null, now = Date.now }) {
 	const epoch = now();
 	const cursors = new Map();
 	let counter = 0;
@@ -178,6 +212,55 @@ export function createApi({ dir, state, now = Date.now }) {
 			const list = [...sums.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, s]) => ({ [by]: key, ...s }));
 			return { page: list, data: { by, hours } };
 		},
+		plan() {
+			const status = readJson(statusFile(dir));
+			const kinds = new Map();
+			for (const row of status?.rows ?? []) {
+				const things = row.counts?.clearable ?? 0;
+				if (!things) continue;
+				const [kind, label] = plainKind(row.kind);
+				const k = kinds.get(kind) ?? { kind, label, things: 0, bytes: 0, sized: 0 };
+				k.things += things;
+				k.bytes += num(row.bytes?.clearable) ?? 0;
+				k.sized += num(row.sized?.clearable) ?? 0;
+				kinds.set(kind, k);
+			}
+			const list = [...kinds.values()].sort((a, b) => (a.kind < b.kind ? -1 : 1));
+			const sum = (f) => list.reduce((n, k) => n + k[f], 0);
+			return { data: { madeAt: status?.at ?? null, things: sum("things"), bytes: sum("bytes"), sized: sum("sized"), kinds: list } };
+		},
+		counts() {
+			const status = readJson(statusFile(dir));
+			// An agent is a session an owner reader knew. It runs while a folder of it is kept for its live owner; it has stopped
+			// and is not cleared yet while none is and a folder of it still waits to go.
+			const sessions = new Map();
+			for (const row of status?.rows ?? []) {
+				if (row.session == null) continue;
+				const key = JSON.stringify([row.agent ?? null, row.session]);
+				const s = sessions.get(key) ?? { alive: 0, waiting: 0 };
+				s.alive += row.alive ?? 0;
+				s.waiting += (row.counts?.clearable ?? 0) + (row.counts?.backstop ?? 0);
+				sessions.set(key, s);
+			}
+			const agents = { running: 0, stopped: 0, walkedAt: status?.at ?? null };
+			for (const s of sessions.values()) {
+				if (s.alive > 0) agents.running++;
+				else if (s.waiting > 0) agents.stopped++;
+			}
+			const to = now();
+			const periods = PERIODS.map(([period, ms]) => ({ period, cleared: 0, steppedIn: 0, from: to - ms }));
+			for (const line of history()) {
+				const at = Date.parse(line.at);
+				const goes = Object.values(line.rules).reduce((n, v) => n + Math.max(0, Number(v?.goes) || 0), 0);
+				if (!(goes > 0)) continue;
+				for (const p of periods) {
+					if (at < p.from || at > to) continue;
+					p.cleared += goes;
+					p.steppedIn++;
+				}
+			}
+			return { data: { agents, periods: periods.map(({ from, ...p }) => p) } };
+		},
 		scorecard() {
 			// Every number comes from afterNumbers, the one the proof command `report --since` prints, so the two agree.
 			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
@@ -201,13 +284,13 @@ export function createApi({ dir, state, now = Date.now }) {
 			return { data: { since: Number.isFinite(saved?.dayFrom) ? new Date(saved.dayFrom).toISOString() : null, acts, total } };
 		},
 	};
-	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/scorecard": "scorecard" };
+	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/scorecard": "scorecard", "/v1/plan": "plan", "/v1/counts": "counts" };
 
 	function answer(path, q = new URLSearchParams()) {
 		try {
 			const name = ROUTES[path];
 			if (!name) throw new Refused(404, "not-found", "no such read");
-			const page = name === "state" || name === "totals" || name === "scorecard" ? null : pageOf(q);
+			const page = ["state", "totals", "scorecard", "plan", "counts"].includes(name) ? null : pageOf(q);
 			const r = reads[name](q);
 			// The cursor follows the whole data, never the page asked for, so a reader's `since` holds across pages.
 			const fingerprint = JSON.stringify([r.data, r.page ?? null]);
@@ -221,16 +304,25 @@ export function createApi({ dir, state, now = Date.now }) {
 		}
 	}
 
+	/** The action: starts one pass (or says why not) and answers at once. */
+	function start() {
+		if (!run) return { status: 501, body: { error: { code: "no-run", message: "this engine cannot start a pass" } } };
+		const result = run();
+		const { status, ...answer } = RUN_ANSWERS[result];
+		return { status, body: { apiVersion: API_VERSION, result, ...answer, at: new Date(now()).toISOString() } };
+	}
+
 	const server = createServer((req, res) => {
 		let out;
 		try {
 			const url = new URL(req.url, "http://local");
-			out = req.method === "GET" ? answer(url.pathname, url.searchParams) : { status: 405, body: { error: { code: "read-only", message: "reads only: GET" } } };
+			if (url.pathname === "/v1/run") out = req.method === "POST" ? start() : { status: 405, body: { error: { code: "post-only", message: "starts a pass: POST" } }, allow: "POST" };
+			else out = req.method === "GET" ? answer(url.pathname, url.searchParams) : { status: 405, body: { error: { code: "read-only", message: "reads only: GET" } }, allow: "GET" };
 		} catch (e) {
 			out = { status: 500, body: { error: { code: "failed", message: String(e?.message ?? e) } } };
 		}
 		const text = JSON.stringify(out.body);
-		res.writeHead(out.status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...(out.status === 405 && { allow: "GET" }) });
+		res.writeHead(out.status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...(out.status === 405 && { allow: out.allow ?? "GET" }) });
 		res.end(text);
 	});
 	server.keepAliveTimeout = 1000;

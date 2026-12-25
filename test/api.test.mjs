@@ -5,7 +5,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -95,7 +95,7 @@ test("api: a reader that asks for what changed since its last cursor gets nothin
 
 test("api: a missing file answers empty, never an error, and a read starts no walk", () => {
 	const api = createApi({ dir: folder(), state: () => ({}) });
-	for (const path of ["/v1/state", "/v1/space", "/v1/items", "/v1/history", "/v1/totals"]) assert.equal(api.answer(path).status, 200, path);
+	for (const path of ["/v1/state", "/v1/space", "/v1/items", "/v1/history", "/v1/totals", "/v1/plan", "/v1/counts"]) assert.equal(api.answer(path).status, 200, path);
 	assert.equal(api.answer("/v1/nope").status, 404);
 	assert.equal(api.answer("/v1/state").body.verdict, "cool");
 });
@@ -172,5 +172,106 @@ test("api: a reader that asks every 5 seconds adds under 2 MB of memory and unde
 		assert.ok(pct < 0.1, `CPU ${pct.toFixed(4)} percent of a core (${cpuMs.toFixed(0)} ms in ${Date.now() - t0} ms for 20 minutes of reads)`);
 	} finally {
 		await api.close();
+	}
+});
+
+/** A status with the owner counts the walk keeps: one session running, one stopped and waiting, one stopped and cleared. */
+function plantedAgents() {
+	const dir = folder();
+	const row = (agent, session, kind, counts, alive = 0, bytes = 0) => ({ agent, session, kind, counts: { clearable: 0, backstop: 0, never: 0, kept: 0, ...counts }, alive, bytes: { clearable: bytes, backstop: 0, never: 0, kept: 0 }, sized: { clearable: bytes ? counts.clearable : 0, backstop: 0, never: 0, kept: 0 }, clearable: [], backstop: [], never: [], kept: [] });
+	writeStatus(dir, [
+		row("desktop", "runs", "session-scratch", { kept: 2 }, 2),
+		row("desktop", "runs", "worktrees", { clearable: 1 }, 0, 700),
+		row("headless", "stopped", "session-scratch", { clearable: 2 }, 0, 300),
+		row("headless", "stopped-waiting", "temp-entries", { backstop: 1 }),
+		row("headless", "done", "session-scratch", { kept: 1 }),
+		row(null, null, "dev-caches", { clearable: 4 }, 0, 4000),
+		row(null, null, "odd-rule", { clearable: 1 }),
+	]);
+	const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+	const line = (minutesAgo, goes) => JSON.stringify({ at: at(minutesAgo), loop: "slow", rules: { worktrees: { candidates: 9, goes } } });
+	writeFileSync(join(dir, "history.jsonl"), [line(10, 3), line(30, 0), line(50, 2), line(60 * 5, 4), line(60 * 24 * 3, 1), line(60 * 24 * 30, 9)].join("\n") + "\n");
+	return dir;
+}
+
+test("api-plan: what a run would do now is the count, the space and the plain kinds of what the last walk let go, with the time of that walk", async () => {
+	const dir = plantedAgents();
+	const api = createApi({ dir, state: live });
+	const a = api.answer("/v1/plan").body;
+	assert.equal(a.things, 8);
+	assert.equal(a.bytes, 5000);
+	assert.deepEqual(a.kinds.map((k) => [k.kind, k.things, k.bytes]), [["caches", 4, 4000], ["leftovers", 2, 300], ["other", 1, 0], ["worktrees", 1, 700]]);
+	assert.ok(a.kinds.every((k) => k.label.length > 0));
+	assert.equal(a.madeAt, JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).at);
+	// It answers from the file: asking again changes nothing, and no walk starts.
+	assert.deepEqual(api.answer("/v1/plan", new URLSearchParams({ since: a.cursor })).body, { apiVersion: a.apiVersion, cursor: a.cursor, changed: false });
+	// With no walk yet it says so, never an error.
+	const none = createApi({ dir: folder(), state: live }).answer("/v1/plan");
+	assert.deepEqual([none.status, none.body.things, none.body.madeAt, none.body.kinds], [200, 0, null, []]);
+});
+
+test("api-counts: agents that run, agents that stopped and are not cleared yet, and things cleared and times it stepped in by period", async () => {
+	const dir = plantedAgents();
+	const api = createApi({ dir, state: live });
+	const a = api.answer("/v1/counts").body;
+	// "runs" has a folder kept for its live owner; "stopped" and "stopped-waiting" have something left to go; "done" has nothing waiting.
+	assert.deepEqual([a.agents.running, a.agents.stopped], [1, 2]);
+	assert.deepEqual(a.periods, [
+		{ period: "hour", cleared: 5, steppedIn: 2 },
+		{ period: "day", cleared: 9, steppedIn: 3 },
+		{ period: "week", cleared: 10, steppedIn: 4 },
+	]);
+	const none = createApi({ dir: folder(), state: live }).answer("/v1/counts").body;
+	assert.deepEqual([none.agents.running, none.agents.stopped, none.periods.map((p) => p.cleared)], [0, 0, [0, 0, 0]]);
+});
+
+test("api-run: the action starts one pass and says so; a second start says a pass runs; a hot Mac says it waits; a read is refused", async () => {
+	const answers = ["started", "running", "waits"];
+	const asked = [];
+	const api = createApi({ dir: folder(), state: live, run: () => (asked.push(1), answers.shift()) });
+	assert.equal(await api.listen(), true);
+	try {
+		const start = await get(api.file, "/v1/run", "POST");
+		assert.deepEqual([start.status, start.body.result, start.body.started, start.body.waits], [202, "started", true, false]);
+		const again = await get(api.file, "/v1/run", "POST");
+		assert.deepEqual([again.status, again.body.result, again.body.started], [409, "running", false]);
+		assert.match(again.body.message, /nothing was started/);
+		const hot = await get(api.file, "/v1/run", "POST");
+		assert.deepEqual([hot.status, hot.body.result, hot.body.started, hot.body.waits], [202, "waits", false, true]);
+		assert.match(hot.body.message, /too hot/);
+		// A read of the action starts nothing; a write to a read is refused as before.
+		assert.equal((await get(api.file, "/v1/run")).status, 405);
+		assert.equal((await get(api.file, "/v1/plan", "POST")).status, 405);
+		assert.equal(asked.length, 3);
+		// Each answer keeps the contract's own schema.
+		const doc = spec();
+		for (const r of [start, again, hot]) assert.deepEqual(check(doc.components.schemas.Run, r.body, doc), []);
+	} finally {
+		await api.close();
+	}
+	// An engine with no way to start a pass says so.
+	const bare = createApi({ dir: folder(), state: live });
+	await bare.listen();
+	try {
+		const none = await get(bare.file, "/v1/run", "POST");
+		assert.deepEqual([none.status, none.body.error.code], [501, "no-run"]);
+	} finally {
+		await bare.close();
+	}
+});
+
+test("api-run-contract: the action has an example for each answer, and the stand-in starts when asked", async () => {
+	const doc = spec();
+	assert.ok(doc.paths["/v1/run"].post && !doc.paths["/v1/run"].get);
+	const file = join(folder(), "s.sock");
+	const standin = createStandin({ file });
+	await standin.listen();
+	try {
+		const r = await get(file, "/v1/run", "POST");
+		assert.deepEqual([r.status, r.body], [202, doc.paths["/v1/run"].post.responses[202].content["application/json"].example]);
+		assert.equal((await get(file, "/v1/run")).status, 405);
+		assert.deepEqual(await runContract({ socket: file }), []);
+	} finally {
+		await standin.close();
 	}
 });
