@@ -392,3 +392,39 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_cold_folder_checked_lately_costs_no_stat_on_a_repeat_look() {
+    let dir = temp("cold");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.cold_age_ms = 5_000;
+    let _ = t.short_scratches_of("s1", &[]);
+    let first = t.folders_stat;
+    assert!(first >= 8, "the first look reads every folder: {first}");
+
+    // Every folder is new, so none is cold: a repeat look reads each one's time.
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.folders_stat, 2 * first, "live folders are read each look");
+
+    // Now every folder counts as cold and was checked a moment ago: no stat at all.
+    t.cold_age_ms = 0;
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.folders_stat, 2 * first, "a cold folder was read again");
+
+    // A new transcript in a cold folder shows once the recheck time has passed.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    let read = t.folders_read;
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.folders_read, read, "a cold folder was opened too soon");
+    t.cold_recheck_ms = 0;
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.folders_read, read + 1, "the changed folder was not read");
+}

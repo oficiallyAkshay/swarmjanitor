@@ -20,6 +20,10 @@ use std::path::Path;
 const DEPTH: usize = 3;
 /// The list is written again at most this often once it exists, and only when a folder changed.
 const KEEP_EVERY_MS: i64 = 60 * 60_000;
+/// A folder whose change time is older than this is cold: nothing has been added to it for a while.
+const COLD_AGE_MS: i64 = 60 * 60_000;
+/// A cold folder, once checked, is taken as unchanged for this long (a new transcript in it shows after this at most).
+const COLD_RECHECK_MS: i64 = 10 * 60_000;
 const HEADER: &str = "swarmjanitor-transcripts 1";
 const SEP: char = '\u{1f}';
 
@@ -38,6 +42,8 @@ struct Node {
     /// The change print: modified time (ns) and inode.
     ms: u64,
     ino: u64,
+    /// When this engine last checked the folder (ms); 0 when it was only loaded from the list.
+    seen: i64,
     subs: Vec<String>,
     kids: Vec<Option<Node>>,
     files: Vec<String>,
@@ -112,6 +118,12 @@ pub struct Transcripts {
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// The folders whose time was read (`stat`), in all. A cold folder checked lately costs none.
+    pub folders_stat: u64,
+    /// A folder untouched for this long (ms) is cold.
+    pub cold_age_ms: i64,
+    /// A cold folder is not read again for this long (ms) after a check.
+    pub cold_recheck_ms: i64,
 }
 
 impl Transcripts {
@@ -126,6 +138,9 @@ impl Transcripts {
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
+            folders_stat: 0,
+            cold_age_ms: COLD_AGE_MS,
+            cold_recheck_ms: COLD_RECHECK_MS,
         }
     }
 
@@ -199,6 +214,7 @@ impl Transcripts {
                     Node {
                         ms,
                         ino,
+                        seen: 0,
                         subs,
                         kids,
                         files,
@@ -297,16 +313,39 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
+        let now = now_ms();
+        // A cold folder checked lately is taken as it was: no stat. Its folders below decide for themselves.
+        if let Some(k) = known.as_ref() {
+            let cold = now - (k.ms / 1_000_000) as i64 > self.cold_age_ms;
+            if cold && k.seen > 0 && now - k.seen < self.cold_recheck_ms {
+                return known;
+            }
+        }
+        self.folders_stat += 1;
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
             return None;
         }
         let (ms, ino) = print_of(&md);
-        if let Some(k) = &known {
+        if let Some(mut k) = known {
             if k.ms == ms && k.ino == ino {
-                return known;
+                k.seen = now;
+                return Some(k);
             }
+            return self.reread(dir, Some(k), (ms, ino), depth, changed, now);
         }
+        self.reread(dir, None, (ms, ino), depth, changed, now)
+    }
+
+    fn reread(
+        &mut self,
+        dir: &Path,
+        known: Option<Node>,
+        (ms, ino): (u64, u64),
+        depth: usize,
+        changed: &mut bool,
+        now: i64,
+    ) -> Option<Node> {
         let ents = fs::read_dir(dir).ok()?;
         self.folders_read += 1;
         *changed = true;
@@ -336,6 +375,7 @@ impl Transcripts {
         Some(Node {
             ms,
             ino,
+            seen: now,
             subs,
             kids,
             files,
