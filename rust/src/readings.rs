@@ -365,50 +365,71 @@ pub fn command_line(raw: &[u8]) -> Option<String> {
     Some(out)
 }
 
-/// The size of the first `KERN_PROCARGS2` read; an answer that fills it is read again with the `kern.argmax` size.
-const ARGS_FIRST_READ: usize = 16 * 1024;
+/// The size of the first `KERN_PROCARGS2` read; an answer that fills it is read again with `ARGS_SECOND_READ`.
+const ARGS_FIRST_READ: usize = 4 * 1024;
+
+/// The size of the second read. The arguments come before the environment, so a read cut short in the environment still
+/// holds the command line; the `kern.argmax` size (1 MiB on a Mac) was filled by one process with a large environment
+/// and raised the idle peak of the engine past its 2 MB bar.
+const ARGS_SECOND_READ: usize = 32 * 1024;
 
 /// The full command lines already read, by pid and start time (the two name one process for good). A process that
 /// stays in the list is read once; one that has gone leaves the cache at the next pass.
 #[derive(Default)]
 pub struct CommandCache {
-    lines: std::collections::HashMap<(i32, i64), Option<String>>,
+    lines: std::collections::HashMap<(i32, i64), Option<Box<str>>>,
 }
 
 impl CommandCache {
-    /// Replaces the short name of each process given with its full command line, read with `KERN_PROCARGS2`. Only the
-    /// processes given are read, and only those not read before: the caller hands over the candidates, not the whole
-    /// list (a pass over ~800 processes costs 12 to 21 ms on a Mac; see `docs/rust.md`). A process that cannot be read
-    /// keeps its short name, and is not asked again. Gives how many were read this time.
-    pub fn fill(&mut self, procs: &mut [Process]) -> usize {
+    /// Reads the full command line of each process given that was not read before, with `KERN_PROCARGS2`, and keeps it
+    /// by pid and start time: the one copy of it, which `line` gives back. Only the processes given are read: the
+    /// caller hands over the candidates, not the whole list (a pass over ~800 processes costs 12 to 21 ms on a Mac;
+    /// see `docs/rust.md`). A process that cannot be read is not asked again; one that left the list is forgotten.
+    /// Gives how many were read this time.
+    pub fn read_new(&mut self, procs: &[Process]) -> usize {
         let mut seen = std::collections::HashSet::new();
         let mut small = vec![0u8; ARGS_FIRST_READ];
         let mut big = Vec::new();
         let mut read = 0;
-        for p in procs.iter_mut() {
+        for p in procs {
             let key = (p.pid, p.started_ms);
             seen.insert(key);
             if let std::collections::hash_map::Entry::Vacant(slot) = self.lines.entry(key) {
                 // The kernel touches every page of the buffer it is given, so the small one answers nearly all
-                // processes and the `kern.argmax` one is made only when an answer fills the small one.
+                // processes and the larger one is made only when an answer fills the small one.
                 let line = match crate::sys::proc_args(p.pid, &mut small) {
                     Some(n) if n < small.len() => command_line(&small[..n]),
                     Some(_) => {
                         if big.is_empty() {
-                            big = vec![0u8; crate::sys::arg_max()];
+                            big = vec![0u8; ARGS_SECOND_READ];
                         }
                         crate::sys::proc_args(p.pid, &mut big).and_then(|n| command_line(&big[..n]))
                     }
                     None => None,
                 };
                 read += usize::from(line.is_some());
-                slot.insert(line);
-            }
-            if let Some(Some(line)) = self.lines.get(&key) {
-                p.command = line.clone();
+                // Kept at its exact size: the string built by `command_line` carries the slack of its growth.
+                slot.insert(line.map(String::into_boxed_str));
             }
         }
         self.lines.retain(|k, _| seen.contains(k));
+        read
+    }
+
+    /// The full command line read for `p`, or `None` when it was not read or could not be.
+    pub fn line(&self, p: &Process) -> Option<&str> {
+        self.lines.get(&(p.pid, p.started_ms))?.as_deref()
+    }
+
+    /// `read_new`, then replaces the short name of each process given with its full command line (a second copy of
+    /// it, so the loop does not call this).
+    pub fn fill(&mut self, procs: &mut [Process]) -> usize {
+        let read = self.read_new(procs);
+        for p in procs.iter_mut() {
+            if let Some(line) = self.line(p) {
+                p.command = line.to_string();
+            }
+        }
         read
     }
 }
@@ -532,6 +553,11 @@ mod raw_tests {
             let mut again = processes_where(&|p| p.pid == me);
             assert_eq!(cache.fill(&mut again), 0, "read again");
             assert_eq!(again[0].command, first);
+            // The loop reads without a second copy: the list keeps the short name and the cache gives the line.
+            let list = processes_where(&|p| p.pid == me);
+            assert_eq!(cache.read_new(&list), 0);
+            assert_ne!(list[0].command, first);
+            assert_eq!(cache.line(&list[0]), Some(first.as_str()));
         }
     }
 

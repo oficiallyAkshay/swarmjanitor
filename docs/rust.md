@@ -497,6 +497,33 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, 2026-12-25, 398 candidates o
 
 Tests run: `cargo test --locked readings` (5 tests), `cargo test --locked --bin argsprobe` (1 test), `cargo test --locked --test no_harm` (10 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` pass.
 
+### The idle bar with the process job (OSS-5995)
+
+The `ci` job failed on the macOS runner: the idle engine (`swarmjanitor-rs --turns 3`, which runs the process job once) read 2,163,648 bytes against the 2,097,152 bar. Measured the same way on the dev Mac (2026-12-25, `/usr/bin/time -l`, "peak memory footprint", 363 candidates): 1,638,784 with no command line read, and 2,081,152 to 2,228,608 with the lines read and each held twice (in the cache and in the list the loop gets). Two changes: the cache keeps each line at its exact size (`Box<str>`), and the loop calls `CommandCache::read_new`, which keeps the one copy in the cache (`line` gives it back) and leaves the list with its short names; the reads are 4 KB then 32 KB, not 16 KB then `kern.argmax` (1 MiB), because the arguments come before the environment and a read cut short in the environment still holds them (one process with a large environment had filled the 1 MiB buffer). After: 1,966,464 to 2,032,000 bytes in six runs, CPU of the pass 9 to 16 ms (first pass). The bar is met, with about 65 KB to spare on this Mac at 363 candidates; the runner had 253. A command line longer than 32 KB with the second read is cut at the end of the read.
+
+
+Measured with most verdicts kept (2026-12-25, **Linux**, x86-64, musl release build, `cachekeep` of `rust/src/bin/cachekeep.rs`; the peak is `getrusage` maximum resident size, not a Mac "peak memory footprint", so it stands for no Mac number). A cache of 90,000 verdicts (45,000 repositories, 6,446,910 bytes, format 4) rewritten with the loop's found set holding 10, 50, 90 and 100 percent of the repositories, three runs each:
+
+| Found set | Verdicts kept | Peak resident (3 runs) | Found set loaded, no rewrite | Rewrite adds | CPU, read and write |
+|---|---|---|---|---|---|
+| 10 percent | 9,000 | 2.34 to 2.47 MB | 1.32 MB | about 1.1 MB | 105 to 121 ms |
+| 50 percent | 45,000 | 5.22 to 5.25 MB | 4.42 MB | about 0.8 MB | 141 to 165 ms |
+| 90 percent | 81,000 | 8.90 to 8.99 MB | 8.39 MB | about 0.6 MB | 200 to 206 ms |
+| 100 percent | 90,000 | 8.95 to 8.97 MB | 8.54 MB | about 0.4 MB | 209 to 225 ms |
+
+Reading: the kept verdicts are not held: `write_kept` keeps at most one chunk (1,000 verdicts) before it writes, so the rewrite adds 0.4 to 1.1 MB at every share, and the share kept lowers that figure a little. The peak rises with the found set (the `HashSet` of paths the loop hands in: about 8.4 MB for 90,000 paths), as the earlier 30,000-path measure showed; it does not rise with the kept verdicts. A keep-all rewrite returns the file byte for byte (`cmp` on the 100 percent file). The 5 MB bar holds for a found set under about 45,000 paths on Linux; the loop finds hundreds. The Mac numbers are in the next paragraph. Test: `a_rewrite_that_keeps_nine_verdicts_in_ten_keeps_each_one_and_no_line_passes_a_chunk` (`cargo test --locked --test slow_port`, 16 of 16 on Linux).
+
+Measured with most verdicts kept, on a Mac (2026-12-25, Apple silicon, macOS 26.4, release build, `/usr/bin/time -l`, "peak memory footprint"): the same shape of cache (45,000 repositories, 90,000 verdicts, format 4, 3,251,897 bytes, made by a script with the shape of `gen_cache` in `rust/tests/slow_port.rs`), rewritten by `cachekeep` with the found set at 10, 50, 90 and 100 percent of the repositories, three runs each. The fourth column is the same program given the found set and a file that is no cache, so it loads the set and rewrites nothing.
+
+| Found set | Verdicts kept | Peak footprint (3 runs) | Found set loaded, no rewrite | Rewrite adds | CPU, read and write |
+|---|---|---|---|---|---|
+| 10 percent | 9,000 | 4.11 to 4.16 MB | 2.92 MB | about 1.2 MB | 125 to 144 ms |
+| 50 percent | 45,000 | 8.00 to 8.18 MB | 6.91 MB | about 1.1 MB | 140 to 185 ms |
+| 90 percent | 81,000 | 12.98 to 13.06 MB | 11.80 MB | about 1.2 MB | 227 to 238 ms |
+| 100 percent | 90,000 | 13.04 to 13.27 MB | 12.12 MB | about 1.1 MB | 213 to 236 ms |
+
+Result: the kept verdicts are not held. The rewrite adds 1.1 to 1.2 MB at every share, so the peak rises with the found set (the paths the loop hands in), not with the verdicts kept. The 5 MB bar is met at 10 percent and missed from 50 percent, and every miss is the found set itself: 9,000 to 90,000 paths, where the loop finds hundreds (300 repositories peaked at 3.2 MB). A keep-all rewrite returns the file byte for byte (`cmp` on the 100 percent run). The Mac footprint is larger than the Linux resident size above for the same shares (13.3 against 9.0 MB at 100 percent), as the two numbers count different things.
+
 The loop's found set (`walk_once` in `rust/src/run.rs`) is now built by moving the strings of `CodeRepos::found` into the `HashSet`, where it cloned every path before: one copy of each of the 30,000 paths less alive while the cache is rewritten. Not measured: this was written on a Linux machine with no Rust toolchain, so no build, test or Mac peak-footprint number exists for it yet. The 5 MB bar at 30,000 repositories stays open until `/usr/bin/time -l` is read on a Mac (`cacherw` trial program, "peak memory footprint"); the walk tree (old and new copy alive during a pass) is the next part to shrink if the number is still over.
 
 ## The board file reader on a Mac (OSS-5499)
