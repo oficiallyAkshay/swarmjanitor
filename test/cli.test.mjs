@@ -110,3 +110,19 @@ test("cli-help-narrow: no help row passes 100 columns", () => {
 	assert.ok(rows.length >= 14, rows.join());
 	for (const row of rows) assert.ok(row.length <= 100, `${row.length} columns: ${row}`);
 });
+
+test("cli-help-aligned: every description starts in one column, a long usage puts it on the next line", () => {
+	const lines = runWith("help").stdout.split("\n").slice(2).filter(Boolean);
+	const col = 27;
+	for (const [i, line] of lines.entries()) {
+		if (/^ {27}\S/.test(line)) continue;
+		if (line[col - 1] === " " && line[col] !== " " && line.length > col) continue;
+		// A usage past the column has no description on its line; the next line holds it at the column.
+		assert.ok(/^ {27}\S/.test(lines[i + 1] ?? ""), `description of "${line}" is not at column ${col}`);
+	}
+	for (const name of ["report", "services"]) {
+		const at = lines.findIndex((l) => l.startsWith(`  ${name} `));
+		assert.match(lines[at + 1], /^ {27}\S/, name);
+	}
+	for (const name of ["run", "help", "metrics"]) assert.match(lines.find((l) => l.startsWith(`  ${name} `)), /^ {2}\S.{0,22} {1,}\S/, name);
+});
