@@ -88,6 +88,23 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_cache_with(file, Some(&|_| true))
+}
+
+/// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
+/// the verdict lines (the bulk of a large file) are never read.
+pub fn read_head(file: &Path) -> Option<Cache> {
+    read_cache_with(file, None)
+}
+
+/// The first line and the verdicts of the folders `want` says yes to (a parent folder as `cache.mjs` writes it). A
+/// verdict line is read and dropped one at a time, so the file is never held whole.
+pub fn read_cache_for(file: &Path, want: &dyn Fn(&str) -> bool) -> Option<Cache> {
+    read_cache_with(file, Some(want))
+}
+
+/// `want` of `None` stops after the first line.
+fn read_cache_with(file: &Path, want: Option<&dyn Fn(&str) -> bool>) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -102,11 +119,20 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
     }
     head.remove(0);
     let mut out = Verdicts::default();
+    let Some(want) = want else {
+        return Some(Cache {
+            head,
+            verdicts: out,
+        });
+    };
     for line in lines {
         let Json::Obj(dirs) = parse(&line.ok()?)? else {
             return None;
         };
         for (dir, names) in dirs {
+            if !want(&dir) {
+                continue;
+            }
             let Json::Obj(names) = names else {
                 return None;
             };
