@@ -233,6 +233,12 @@ CPU is still not at the bar, and the cause is the design, not the code: the repe
 
 Memory pressure: `pressure` (libdispatch memory pressure source) was started on this Mac and waited 6 seconds; the level read 1 (normal) and no event arrived, 7.2 ms CPU at start. A real warn or critical event was not seen, and none was forced: `memory_pressure -S` needs root and filling memory on a shared machine is a risk the owner has not approved. The engine's hot check (`kern.memorystatus_vm_pressure_level` through `sys::pressure_level`) is unit-tested only.
 
+### Owner marks and the judge's question list (preview, OSS-5001 remainder)
+
+- `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
+- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
+- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+
 ## A 400-process pass on a Mac (OSS-5570)
 
 Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it answers keep, as it has no rules yet) and logs one line. Run it as `pass400 <processes> <passes>`.
