@@ -199,7 +199,18 @@ fn walk_once<W: Write>(
             print: Box::new(move || crate::lookread::folder_print(&own)),
         }
     });
-    let spec = job.look.as_ref().filter(|_| owns);
+    // The print of a look the loop recorded keeps under is the one of the look its judge takes (owners and process
+    // list read, boot minute), never one made before the look: a keep is reused only under the look that decided it.
+    let spec_owned = job.look.as_ref().filter(|_| owns).map(|l| LookSpec {
+        print: job
+            .judge
+            .as_deref_mut()
+            .and_then(|j| j.look_print())
+            .unwrap_or_else(|| l.print.clone()),
+        rule: l.rule.clone(),
+        low: l.low,
+    });
+    let spec = spec_owned.as_ref();
     let print = match spec {
         Some(l) => Some(l.print.clone()),
         None if keep_list.is_empty() => None,
@@ -757,6 +768,66 @@ mod tests {
             .find(|l| l.contains("\"event\":\"walk\""))
             .unwrap_or_default()
             .to_string()
+    }
+
+    struct PrintJudge(String);
+    impl Judge for PrintJudge {
+        fn begin(&mut self) {}
+        fn ask(&mut self, _: &str) -> Verdict {
+            Verdict::keep("asked")
+        }
+        fn look_print(&mut self) -> Option<String> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn the_loop_that_owns_the_file_uses_the_print_of_the_look_the_judge_took() {
+        let root = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("r1/.git")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let cache = root.join("cache.json");
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"judge-print\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"r1\":0}}}}",
+                crate::json::Json::Str(r.clone()).render()
+            ),
+        )
+        .unwrap();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut judge = PrintJudge("judge-print".into());
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: Some(LookSpec {
+                print: "spec-made-without-a-look".into(),
+                rule: None,
+                low: false,
+            }),
+            owns_cache: true,
+            judge: Some(&mut judge),
+            transcripts: None,
+            look_rules: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let walk = text
+            .lines()
+            .find(|l| l.contains("\"event\":\"walk\""))
+            .unwrap_or_default();
+        assert!(
+            walk.contains("\"cached\":1") && walk.contains("\"checked\":0"),
+            "{walk}"
+        );
     }
 
     #[test]
