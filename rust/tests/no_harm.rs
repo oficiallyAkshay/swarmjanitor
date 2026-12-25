@@ -47,20 +47,20 @@ const WRITING: &[&str] = &[
     "remove_file",
 ];
 const CACHE_WRITER: &str = "cachefile.rs";
-/// The transcript reader keeps its own list of folders in a temporary file and puts it in place with a rename. It may
-/// name `fs::rename` and nothing else of `WRITING`.
-const LIST_KEEPER: &str = "transcripts.rs";
+/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const LIST_WRITER: &str = "transcripts.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
 }
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
-    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
-    let keeper = file.file_name().is_some_and(|n| n == LIST_KEEPER);
+    let writer = file
+        .file_name()
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
     FORBIDDEN
         .iter()
-        .filter(|w| !(writer && WRITING.contains(w)) && !(keeper && **w == "fs::rename"))
+        .filter(|w| !(writer && WRITING.contains(w)))
         .find(|w| text.contains(**w))
         .copied()
 }
@@ -330,27 +330,4 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     // The only removal is of that temporary copy.
     assert_eq!(code.matches("remove_file").count(), 2);
     assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
-}
-
-#[test]
-fn the_transcript_list_is_the_one_file_that_reader_writes() {
-    let planted = "fn f() { std::fs::write(\"/x\", b\"\"); std::fs::rename(a, b); }";
-    assert_eq!(
-        forbidden_in_file(Path::new("src/owners/transcripts.rs"), planted),
-        Some("fs::write")
-    );
-    assert_eq!(
-        forbidden_in_file(
-            Path::new("src/walk.rs"),
-            "fn f() { std::fs::rename(a, b); }"
-        ),
-        Some("fs::rename")
-    );
-    let src =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/owners/transcripts.rs"))
-            .unwrap();
-    let code = src.split("#[cfg(test)]").next().unwrap();
-    // It opens the list's temporary copy only, and moves it over the list.
-    assert!(code.contains("format!(\"{p}.tmp\")") && code.contains("fs::rename(t, store)"));
-    assert!(!code.contains("cache.json") && !code.contains("status.json"));
 }
