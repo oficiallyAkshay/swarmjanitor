@@ -13,6 +13,7 @@ import { jobPlist } from "../src/platform/darwin.mjs";
 import { claudeSettingsPath, hookCommand, keptPath, refreshEngineJob, refreshUpdateJob, retire, setup, update, WALK_HOLD_MS } from "../src/setup.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
+const dry = () => null;
 const NODE = "/opt/made-up/bin/node";
 const SCRIPT = "/opt/made-up/swarmjanitor/bin/swarmjanitor.mjs";
 const OLD_HOOK = "[ -x '/opt/old/node' ] && [ -f '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' ] && '/opt/old/node' '/opt/old/tp/scripts/claude-leftovers-cleanup.mjs' session-start; exit 0";
@@ -301,17 +302,17 @@ test("update-auto: does nothing while auto-update is off; pulls a checkout and r
 	const calls = [];
 	const git = fakeGit({ head: "c1", main: "c2" }, calls);
 	const launchctl = (args) => calls.push(`launchctl ${args.join(" ")}`);
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.deepEqual(calls, []);
 	write(join(dir, "settings.json"), { autoUpdate: true });
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes, ["updated the installed copy and restarted the engine"]);
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
 	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD", "git checkout -q -B main c2", "launchctl kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	// Already up to date: no checkout, no restart.
 	calls.length = 0;
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.deepEqual(calls, ["git rev-parse HEAD", "git fetch -q origin main", "git rev-parse FETCH_HEAD"]);
 	// Not a checkout (the package is private, so nothing is installed from npm): no copy to read is named.
-	const r = update({ dir, root: newHome(), launchctl, uid: 501 });
+	const r = update({ dir, root: newHome(), launchctl, uid: 501, dry });
 	assert.deepEqual(r.changes, []);
 	assert.match(r.problems[0], /^update failed: /);
 });
@@ -364,7 +365,7 @@ test("update-rebuilds-probe: a pulled checkout builds the probe again before the
 		c.swift(args);
 	};
 	const launchctl = () => order.push("restart");
-	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift, launchctl, uid: 501 }), { changes: ["updated the installed copy and restarted the engine"], problems: [] });
+	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift, launchctl, uid: 501, dry }), { changes: ["updated the installed copy and restarted the engine"], problems: [] });
 	assert.deepEqual(order, ["swift", "restart"]);
 });
 
@@ -375,8 +376,8 @@ test("update-builds-missing-probe: an up-to-date copy with no probe builds it on
 	mkdirSync(join(c.root, ".git"));
 	const git = fakeGit({ head: "c1", main: "c1" });
 	const launchctl = () => assert.fail("no restart");
-	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501 }), { changes: ["built the probe"], problems: [] });
-	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501, dry }), { changes: ["built the probe"], problems: [] });
+	assert.deepEqual(update({ dir, root: c.root, auto: true, git, swift: c.swift, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.equal(c.calls.length, 1);
 });
 
@@ -386,7 +387,7 @@ test("update-follows-main: a copy on a commit main does not hold (a squash-merge
 	const root = newHome();
 	mkdirSync(join(root, ".git"));
 	const state = { head: "branch-commit", main: "squashed" };
-	const r = update({ dir, root, auto: true, git: fakeGit(state), launchctl: () => {}, uid: 501 });
+	const r = update({ dir, root, auto: true, git: fakeGit(state), launchctl: () => {}, uid: 501, dry });
 	assert.deepEqual(r.changes, ["updated the installed copy and restarted the engine"]);
 	assert.equal(state.head, "squashed");
 });
@@ -407,20 +408,20 @@ test("update-restarts-stale-engine: a copy another program pulled restarts an en
 	const restarts = [];
 	const launchctl = (args) => restarts.push(args.join(" "));
 	runningOn(dir, "c1");
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: ["restarted the engine: it ran c1, the installed copy is c2"], problems: [] });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: ["restarted the engine: it ran c1, the installed copy is c2"], problems: [] });
 	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 	// The new engine names c2: nothing more to do.
 	runningOn(dir, "c2");
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.equal(restarts.length, 1);
 	// An engine from before this record (no engine.json) is restarted; so is one whose record names another process.
 	rmSync(join(dir, "engine.json"));
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes, ["restarted the engine: it ran unknown code, the installed copy is c2"]);
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["restarted the engine: it ran unknown code, the installed copy is c2"]);
 	write(join(dir, "engine.json"), { pid: process.pid + 1, code: "c2" });
-	assert.equal(update({ dir, root, auto: true, git, launchctl, uid: 501 }).changes.length, 1);
+	assert.equal(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes.length, 1);
 	// No engine runs (no live lock): launchd starts the installed code, nothing to restart.
 	write(join(dir, "engine.pid"), "999999999");
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501 }), { changes: [], problems: [] });
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
 	assert.equal(restarts.length, 3);
 });
 
@@ -435,10 +436,10 @@ test("update-waits-for-walk: a checkout's engine that walks is left to restart i
 	const now = Date.now();
 	runningOn(dir, "c1");
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - 60_000 });
-	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, now }).changes, ["left the engine to restart on c2 once its walk ends"]);
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now }).changes, ["left the engine to restart on c2 once its walk ends"]);
 	assert.deepEqual(restarts, []);
 	write(join(dir, "engine.json"), { pid: process.pid, code: "c1", walkSince: now - WALK_HOLD_MS });
-	update({ dir, root, auto: true, git, launchctl, uid: 501, now });
+	update({ dir, root, auto: true, git, launchctl, uid: 501, dry, now });
 	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
 });
 
@@ -523,4 +524,69 @@ test("engine-job-reload: the update run loads the engine job again when its file
 	write(join(dir, "settings.json"), { autoUpdate: false });
 	assert.deepEqual(await refreshEngineJob({ home, dir, auto: true, ...l }), { changes: [], problems: [] });
 	assert.equal(l.loaded.size, 0);
+});
+
+test("update-dry-start-refuses: a new main whose engine does not load is not installed, the old copy keeps running, and the fault is reported once", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	const calls = [];
+	const state = { head: "c1", main: "c2" };
+	const git = fakeGit(state, calls);
+	const dried = [];
+	const bad = (_root, commit) => (dried.push(commit), "SyntaxError: made-up import");
+	const launchctl = () => assert.fail("no restart");
+	runningOn(dir, "c1");
+	const first = update({ dir, root, auto: true, git, launchctl, uid: 501, dry: bad });
+	assert.deepEqual(first.changes, []);
+	assert.equal(first.problems.length, 1);
+	assert.match(first.problems[0], /^not installed c2: its engine does not load \(SyntaxError: made-up import\)/);
+	assert.equal(state.head, "c1");
+	assert.ok(!calls.some((c) => c.startsWith("git checkout")));
+	// The same commit is not tried again and not reported again.
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry: bad }), { changes: [], problems: [] });
+	assert.deepEqual(dried, ["c2"]);
+	// A later main is tried, and installs once it loads.
+	state.main = "c3";
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl: () => {}, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
+	assert.equal(state.head, "c3");
+});
+
+test("update-rolls-back: an engine that is down at three runs in a row sends the copy back to the last good commit, which is not taken again", () => {
+	const dir = newHome();
+	write(join(dir, "settings.json"), { autoUpdate: true });
+	const root = newHome();
+	mkdirSync(join(root, ".git"));
+	const state = { head: "c1", main: "c1" };
+	const git = fakeGit(state);
+	const restarts = [];
+	const launchctl = (args) => restarts.push(args.join(" "));
+	// c1 runs: it becomes the last good commit.
+	runningOn(dir, "c1");
+	update({ dir, root, auto: true, git, launchctl, uid: 501, dry });
+	// main moves to c2, which loads in the dry start but fails at every real start: no engine runs.
+	state.main = "c2";
+	rmSync(join(dir, "engine.pid"));
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }).changes, ["updated the installed copy and restarted the engine"]);
+	assert.equal(state.head, "c2");
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
+	assert.equal(state.head, "c2");
+	restarts.length = 0;
+	const r = update({ dir, root, auto: true, git, launchctl, uid: 501, dry });
+	assert.deepEqual(r.changes, ["went back to c1"]);
+	assert.match(r.problems[0], /failed to start 3 times in a row; went back to c1/);
+	assert.equal(state.head, "c1");
+	assert.deepEqual(restarts, ["kickstart -k gui/501/io.github.swarmjanitor.engine"]);
+	// The bad commit stays refused, silently; the engine runs c1 again.
+	runningOn(dir, "c1");
+	assert.deepEqual(update({ dir, root, auto: true, git, launchctl, uid: 501, dry }), { changes: [], problems: [] });
+	assert.equal(state.head, "c1");
+	assert.equal(restarts.length, 1);
+});
+
+test("update-dry-start-real: the load-check command of a real copy loads the engine and exits 0", () => {
+	const r = spawnSync(process.execPath, [BIN, "load-check"], { encoding: "utf8" });
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /loaded/);
 });

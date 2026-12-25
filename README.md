@@ -245,9 +245,8 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
 - **Paused and slowed work resumes when cool.** The list is kept in `~/.swarmjanitor/paused.json`, so a restart
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
-  removed folder grown back to half its size and at least 1 MB) is respawning, kept in
-  `~/.swarmjanitor/respawning.json`, and only named for a day. A cache a tool makes again small on its next run did
-  not come back: it goes again under pressure. A list an older engine wrote (bare names) is dropped.
+  removed folder that is there again), by any rule, is respawning, kept in
+  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
@@ -405,10 +404,10 @@ CI runs both on macOS, Swift first.
 ## The API for the dashboard
 
 The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
-1.1.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+1.2.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads only (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
-or by maker) and `/v1/totals` (the help so far today). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
+or by maker), `/v1/totals` (the help so far today) and `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number the engine does not record yet is null, never zero). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
 answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,
 `history.jsonl`): a read starts no walk. The files stay as they are for their readers. `swarmjanitor api-standin [<socket>]` serves the
 examples with no engine. `test/_lib/openapi.mjs` holds the contract tests, which run against any engine on a socket: a field added to an

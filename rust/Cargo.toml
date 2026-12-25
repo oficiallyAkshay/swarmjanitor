@@ -1,9 +1,16 @@
 [package]
-name = "janitor-trials"
+name = "swarmjanitor"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Trial programs that measure the Rust watcher design before it is built"
+description = "The Rust engine of Swarm Janitor, in preview: it reads and logs, and never ends a process or removes a folder"
+
+# No dependencies yet. docs/rust.md allows `libc` only, and only with a measured gain.
+[dependencies]
+
+[[bin]]
+name = "swarmjanitor-rs"
+path = "src/main.rs"
 
 [profile.release]
 opt-level = "s"

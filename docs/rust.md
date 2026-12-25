@@ -91,7 +91,7 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 ## Still owed
 
-1. A memory pressure event seen to arrive: still not seen (see the trial section; needs root to simulate).
+1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
 2. Meeting the CPU and memory bars with the folder-times walk: the trial measured 117 to 133 ms and 6.2 MB, so neither bar is met yet. Cadence stays as today (owner ruling in the trial section); the cadence call above is settled by that ruling.
 3. Judge and log measured once the engine has them.
 4. Licence read of `ripgrep`, `fd` and `ignore`.
@@ -169,5 +169,38 @@ Idle cost, measured after the program had waited: 0.01 s CPU in total, 1.4 MB re
 
 Event seen: no. `memory_pressure -S` (the system's own simulation) needs root on this Mac (`sysctl:
 kern.memorypressure_manual_trigger failed: Operation not permitted`) and no password-free sudo exists, so the
-event was neither simulated nor seen. The Mac was not pressed into real shortage. To finish: run `pressure`,
-then `sudo memory_pressure -S -l warn -s 3` once; the guide must say the event was simulated.
+event was neither simulated nor seen. The Mac was not pressed into real shortage. Owner ruling: no
+simulation is run with a password. The event stays unseen here; the side-by-side run records a real one when it
+happens.
+
+## The engine crate (`rust/`, preview)
+
+The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. It has no dependency, no thread and no runtime.
+
+Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
+
+Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
+
+## The disk walk and its cache in Rust (preview, OSS-5004)
+
+Ported from `src/slow.mjs`, `src/cache.mjs`, `src/worktrees-find.mjs`, `src/worktree-git.mjs` and `src/worktree-liveness.mjs`, plus `guardedGit` and `protectedBranches` of `src/judge.mjs`. It reads only. Where each part lives: `find.rs` (repository finder, scratch folders), `walk.rs` (folder-time cache and the walk that rests), `cache.rs` (when a cached keep answers without a look), `gitq.rs` (porcelain parse, guarded git arguments, protected branches), `liveness.rs` (live folders, lsof parse). The three constants the walk takes from the judge (`PROTECTED_BRANCHES`, `GIT_SAFE`, `GIT_POINTERS`) are in `consts.rs`, so the judge port reads the same values.
+
+- **Same candidates as Node.** `test/rust-walk-parity.test.mjs` builds a tree of 50,000 folders and `rust/tests/walk_port.rs` builds the same tree; each compares to `rust/tests/fixtures/walk-50k.json` (100 repositories, 320 plain folders).
+- **Rests while memory is hot.** `Pacer` waits before each folder while the hot flag is set, and rests `WALK_REST_MS` after each `SLICE_MS` of work, as `slowPass` does with `hold` and `pause`.
+- **Folder cache.** One record for each folder: name, time, end of subtree (18 bytes plus the name), no path kept. The first pass opens every folder; a repeat pass reads one `lstat` for each folder and opens none unless its time changed. Same caveat as above: a file written deeper down does not change a folder's time.
+
+Measured on Linux (musl, release build, a tree of 50,000 folders; a Linux number, not a Mac number), `rust/target/<target>/release/walkcpu <root>` against `walkDirs` of `src/walk.mjs` over the same tree (`process.cpuUsage`), two repeat passes each:
+
+| Walk | CPU, repeat pass with nothing changed | Peak memory |
+|---|---|---|
+| Node (`walkDirs`, reads every folder each time) | 239.5 ms and 206.4 ms | 63 MB |
+| Rust folder-time cache | 88.0 ms and 55.2 ms | 5.9 MB (cache itself 1.5 MB) |
+
+First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on this machine: it stats each folder as well as reading it. Not measured: a Mac run, `getattrlistbulk` (the pass still uses `read_dir`), and the CPU bar of one hundredth of Node.
+
+### The slow pass, the cache file and the loop (preview, OSS-5004, second part)
+
+- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
+- `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
+- `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
+- Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), `getattrlistbulk`, and a Mac measurement. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.

@@ -9,8 +9,8 @@ export default {
 	ctx: (root) => ({ devCacheDirs: [at(root, "finished-cache"), at(root, "kept-cache")], goModCacheDir: at(root, "no-go-mod"), goBin: null }),
 	look: () => lookNow({ lowSpace: true }),
 	async plant(root) {
-		const finished = folderWith(at(root, "finished-cache"));
-		const keep = folderWith(at(root, "kept-cache"));
+		const finished = folderWith(at(root, "finished-cache"), { bytes: 1_500_000 });
+		const keep = folderWith(at(root, "kept-cache"), { bytes: 1_500_000 });
 		await holdOpen(join(keep, "sub", "f"));
 		return { finished: { path: finished }, keep: { path: keep } };
 	},
