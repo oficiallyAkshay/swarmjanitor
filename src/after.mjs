@@ -80,7 +80,7 @@ export function cameBack(lines) {
 export function afterNumbers(lines, { from, to }) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	const { first, last } = span(lines, timeOf) ?? { first: Infinity, last: -Infinity };
-	const covers = ts.length > 0 && first < to && last >= from;
+	const covers = ts.length > 0 && first < to && last >= from && ts.some((t) => t >= from && t < to);
 	const partial = covers && first > from + SLACK_MS ? first : null;
 	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
@@ -150,7 +150,7 @@ export function afterNumbers(lines, { from, to }) {
 }
 
 const UNKNOWN = "unknown";
-const noHistory = (what, firstAt) => `No history exists yet: ${what} ${firstAt === null ? "has no entries" : `began ${stamp(firstAt)}`}.`;
+const noHistory = (what, firstAt, to) => firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : `No history exists yet: ${what} ${firstAt === null ? "has no entries" : `began ${stamp(firstAt)}`}.`;
 const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
 const known = (n, show = String) => (n === null || n === undefined ? UNKNOWN : show(n));
@@ -166,7 +166,7 @@ export function formatAfter(n, { mac = null } = {}) {
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
 		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
 	];
-	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt)].join("\n")}\n`;
+	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt, n.to)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
