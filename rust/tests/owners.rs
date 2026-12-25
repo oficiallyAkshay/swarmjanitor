@@ -296,7 +296,10 @@ fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
     assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
     t.end_look();
     assert!(t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
-    assert_eq!(t.full_looks, 1, "a question inside the gap made a full look");
+    assert_eq!(
+        t.full_looks, 1,
+        "a question inside the gap made a full look"
+    );
     // A named path is answered as before, and another path gets its own look.
     assert!(t.mentioned(&roots, &skip, "/work/root/alpha", 0.0));
     assert!(!t.mentioned(&roots, &skip, "/work/root/omega", 0.0));
@@ -486,4 +489,22 @@ fn the_full_miss_gap_is_one_walk_pass() {
         swarmjanitor::consts::FULL_MISS_GAP_S,
         swarmjanitor::consts::WALK_EVERY_S
     );
+}
+
+#[test]
+fn the_loop_reader_limits_full_misses_to_one_walk_pass() {
+    let dir = temp("loopgap");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let mut t = Transcripts::for_loop(h, None);
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    t.end_look();
+    assert!(
+        t.mentioned(&roots, &skip, "/work/root/zeta", 0.0),
+        "inside the gap the item is kept"
+    );
+    assert_eq!(t.full_looks, 1);
 }

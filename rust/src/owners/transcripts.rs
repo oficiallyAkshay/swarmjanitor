@@ -150,6 +150,17 @@ impl Transcripts {
         }
     }
 
+    /// The reader the engine loop builds: fed by the file event stream, and limited to one full look for a path that
+    /// no transcript names in each `FULL_MISS_GAP_S` (docs/rust.md, "Full-miss question").
+    pub fn for_loop(history_dir: &str, store: Option<&str>) -> Transcripts {
+        let mut t = Transcripts::new(history_dir, store);
+        t.attach_events();
+        t.limit_misses(std::time::Duration::from_secs(
+            crate::consts::FULL_MISS_GAP_S,
+        ));
+        t
+    }
+
     /// Limits how often `mentioned` makes a full look for one path that no transcript names: inside `gap` after
     /// such a look it answers "named" (the item is kept) and reads nothing. Never a removal on a stale answer.
     pub fn limit_misses(&mut self, gap: std::time::Duration) {
@@ -597,7 +608,8 @@ impl Transcripts {
                 }
             }
             if self.miss_gap.is_some() {
-                self.missed.insert(path.to_string(), std::time::Instant::now());
+                self.missed
+                    .insert(path.to_string(), std::time::Instant::now());
             }
             return false;
         }

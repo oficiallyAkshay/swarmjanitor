@@ -89,9 +89,7 @@ fn main() {
     let streaming = swarmjanitor::start_events(&watched);
     let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
-        let mut t = Transcripts::new(h, list.to_str());
-        t.attach_events();
-        t
+        Transcripts::for_loop(h, list.to_str())
     });
     let job = run::WalkJob {
         roots,
