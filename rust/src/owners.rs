@@ -39,7 +39,10 @@ pub fn lstart_ms(text: &str, utc_offset_s: i64) -> Option<i64> {
     let month = MONTHS.iter().position(|m| *m == w[1])? as i64 + 1;
     let day: i64 = w[2].parse().ok()?;
     let year: i64 = w[4].parse().ok()?;
-    let t: Vec<i64> = w[3].split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    let t: Vec<i64> = w[3]
+        .split(':')
+        .map(|x| x.parse().ok())
+        .collect::<Option<_>>()?;
     if t.len() != 3 {
         return None;
     }
@@ -127,7 +130,10 @@ pub fn parse_owners(text: &str, procs: &[Process], utc_offset_s: i64) -> Vec<(i3
             c.is_ascii_alphanumeric() || c == '_' || c == '-'
         });
         if claude.is_some() || session.is_some() {
-            let marks = SessionMarks { pid: claude, session };
+            let marks = SessionMarks {
+                pid: claude,
+                session,
+            };
             match out.iter_mut().find(|(k, _)| *k == pid) {
                 Some(slot) => slot.1 = marks,
                 None => out.push((pid, marks)),

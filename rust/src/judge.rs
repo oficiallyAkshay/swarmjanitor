@@ -27,7 +27,11 @@ pub struct Step {
 }
 
 const fn step(number: u8, name: &'static str, folder_only: bool) -> Step {
-    Step { number, name, folder_only }
+    Step {
+        number,
+        name,
+        folder_only,
+    }
 }
 
 /// The questions in the order they are asked, as in the Node judge. A rule's own checks (early ones before
@@ -72,7 +76,8 @@ fn protects(entry: &str, item: &Item) -> bool {
     }
     match item {
         Item::Folder(f, ..) => {
-            let within = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+            let within =
+                |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
             entry.starts_with('/') && (within(&f.path, entry) || within(entry, &f.path))
         }
         Item::Process(p, _) => p.command.contains(entry),
@@ -103,7 +108,12 @@ pub fn process_safe(pid: i32, uid: Option<u32>, my_uid: u32) -> Option<&'static 
 }
 
 /// Question 8: a thing that can be rebuilt is kept while there is no pressure and its owner is not known to be gone.
-pub fn rebuildable_keep(owner_over: bool, rebuildable: bool, pressure: bool, subject: Kind) -> Option<String> {
+pub fn rebuildable_keep(
+    owner_over: bool,
+    rebuildable: bool,
+    pressure: bool,
+    subject: Kind,
+) -> Option<String> {
     if owner_over || !rebuildable || pressure {
         return None;
     }

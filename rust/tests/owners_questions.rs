@@ -13,13 +13,21 @@ const T1: &str = "Thu Dec 25 10:00:05 2026";
 const T3: &str = "Thu Dec 25 12:00:00 2026";
 
 fn proc(pid: i32, command: &str, at: &str) -> Process {
-    Process { pid, command: command.into(), started_ms: lstart_ms(at, 0).unwrap(), ..Process::default() }
+    Process {
+        pid,
+        command: command.into(),
+        started_ms: lstart_ms(at, 0).unwrap(),
+        ..Process::default()
+    }
 }
 
 #[test]
 fn lstart_reads_a_known_date() {
     assert_eq!(lstart_ms("Thu Jan  1 00:00:00 1970", 0), Some(0));
-    assert_eq!(lstart_ms("Fri Dec  5 10:00:05 2026", 0), lstart_ms("Fri Dec 5 10:00:05 2026", 0));
+    assert_eq!(
+        lstart_ms("Fri Dec  5 10:00:05 2026", 0),
+        lstart_ms("Fri Dec 5 10:00:05 2026", 0)
+    );
     assert_eq!(lstart_ms("Thu Jan  1 01:00:00 1970", 3600), Some(0));
     assert_eq!(lstart_ms("garbage", 0), None);
 }
@@ -27,10 +35,22 @@ fn lstart_reads_a_known_date() {
 #[test]
 fn the_session_marks_are_read_from_the_environment_only() {
     let procs: Vec<Process> = (10..=16)
-        .map(|pid| proc(pid, if pid == 11 { "node --test CLAUDE_PID=5" } else { "node --test" }, T1))
+        .map(|pid| {
+            proc(
+                pid,
+                if pid == 11 {
+                    "node --test CLAUDE_PID=5"
+                } else {
+                    "node --test"
+                },
+                T1,
+            )
+        })
         .collect();
     let text = [
-        format!("   10 {T1}     node --test PATH=/bin CLAUDE_CODE_SESSION_ID=abc-1 CLAUDE_PID=42 X=1"),
+        format!(
+            "   10 {T1}     node --test PATH=/bin CLAUDE_CODE_SESSION_ID=abc-1 CLAUDE_PID=42 X=1"
+        ),
         format!("11 {T1} node --test CLAUDE_PID=5 PATH=/bin"),
         format!("12 {T1} node --test NOTE=see CLAUDE_PID=7 CLAUDE_PID=42"),
         format!("13 {T3} node --test CLAUDE_PID=42"),
@@ -43,9 +63,27 @@ fn the_session_marks_are_read_from_the_environment_only() {
     assert_eq!(
         out,
         vec![
-            (10, SessionMarks { pid: Some(42), session: Some("abc-1".into()) }),
-            (15, SessionMarks { pid: None, session: Some("xyz-2".into()) }),
-            (16, SessionMarks { pid: Some(5), session: None }),
+            (
+                10,
+                SessionMarks {
+                    pid: Some(42),
+                    session: Some("abc-1".into())
+                }
+            ),
+            (
+                15,
+                SessionMarks {
+                    pid: None,
+                    session: Some("xyz-2".into())
+                }
+            ),
+            (
+                16,
+                SessionMarks {
+                    pid: Some(5),
+                    session: None
+                }
+            ),
         ]
     );
 }
@@ -55,7 +93,20 @@ fn the_questions_are_asked_in_the_node_order() {
     let names: Vec<&str> = QUESTIONS.iter().map(|s| s.name).collect();
     assert_eq!(
         names,
-        ["owner readable", "owner alive", "changed lately", "in use", "unsaved work", "protected", "safe to touch", "busy", "idle", "rebuildable", "system flags", "remove"]
+        [
+            "owner readable",
+            "owner alive",
+            "changed lately",
+            "in use",
+            "unsaved work",
+            "protected",
+            "safe to touch",
+            "busy",
+            "idle",
+            "rebuildable",
+            "system flags",
+            "remove"
+        ]
     );
     assert_eq!(QUESTIONS[1].number, 2);
     assert_eq!(QUESTIONS[2].number, 7);
@@ -68,21 +119,51 @@ fn the_pure_questions_keep_as_the_node_judge_does() {
     assert!(owner_readable(OwnerKind::NoOwner, false).is_none());
     assert!(owner_readable(OwnerKind::Session, true).is_none());
 
-    let f = Item::Folder(Folder { path: "/a/b/c".into(), ..Folder::default() }, OwnerAnswer::Unknown, GitAnswer::Unknown);
+    let f = Item::Folder(
+        Folder {
+            path: "/a/b/c".into(),
+            ..Folder::default()
+        },
+        OwnerAnswer::Unknown,
+        GitAnswer::Unknown,
+    );
     assert!(protected(&f, None).is_some());
-    assert_eq!(protected(&f, Some(&list("/a/b")[..])).unwrap(), "it is protected (/a/b)");
+    assert_eq!(
+        protected(&f, Some(&list("/a/b")[..])).unwrap(),
+        "it is protected (/a/b)"
+    );
     assert_eq!(protected(&f, Some(&list("/a/bx")[..])), None);
-    assert_eq!(protected(&f, Some(&list("b")[..])), None, "a folder entry must be a path");
-    let p = Item::Process(Process { pid: 5, command: "tool --keep-me".into(), ..Process::default() }, OwnerAnswer::Unknown);
+    assert_eq!(
+        protected(&f, Some(&list("b")[..])),
+        None,
+        "a folder entry must be a path"
+    );
+    let p = Item::Process(
+        Process {
+            pid: 5,
+            command: "tool --keep-me".into(),
+            ..Process::default()
+        },
+        OwnerAnswer::Unknown,
+    );
     assert!(protected(&p, Some(&list("--keep-me")[..])).is_some());
 
     assert_eq!(process_safe(1, Some(1), 1), Some("a system process"));
     assert_eq!(process_safe(9, None, 1), Some("its user cannot be read"));
-    assert_eq!(process_safe(9, Some(2), 1), Some("a process of another user"));
+    assert_eq!(
+        process_safe(9, Some(2), 1),
+        Some("a process of another user")
+    );
     assert_eq!(process_safe(9, Some(1), 1), None);
 
-    assert_eq!(rebuildable_keep(false, true, false, Kind::Folder).unwrap(), "it can be rebuilt, and space is not low");
-    assert_eq!(rebuildable_keep(false, true, false, Kind::Process).unwrap(), "it can be rebuilt, and memory is not hot");
+    assert_eq!(
+        rebuildable_keep(false, true, false, Kind::Folder).unwrap(),
+        "it can be rebuilt, and space is not low"
+    );
+    assert_eq!(
+        rebuildable_keep(false, true, false, Kind::Process).unwrap(),
+        "it can be rebuilt, and memory is not hot"
+    );
     assert!(rebuildable_keep(true, true, false, Kind::Folder).is_none());
     assert!(rebuildable_keep(false, true, true, Kind::Folder).is_none());
 }
