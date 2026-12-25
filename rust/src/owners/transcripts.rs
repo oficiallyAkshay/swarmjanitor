@@ -640,7 +640,14 @@ pub struct Transcripts {
     dirty_files: HashSet<String>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
+    /// File event mode: the answer of `short_scratches_of` for each session, by its id, with the working folders it
+    /// was asked for. The stream drops an answer when it names a file called `<id>.jsonl`.
+    answers: HashMap<String, (Vec<String>, ShortAnswer)>,
+    /// The questions answered from `answers` with no read, in all.
+    pub answers_trusted: u64,
 }
+
+type ShortAnswer = (Option<String>, Vec<String>);
 
 impl Transcripts {
     pub fn new(history_dir: &str, store: Option<&str>) -> Transcripts {
@@ -668,6 +675,8 @@ impl Transcripts {
             fstats: HashMap::new(),
             dirty_files: HashSet::new(),
             files_trusted: 0,
+            answers: HashMap::new(),
+            answers_trusted: 0,
         }
     }
 
@@ -707,6 +716,11 @@ impl Transcripts {
     /// The file level stream named these files as written, made, removed or renamed since the last call.
     pub fn note_dirty_files(&mut self, files: &[String]) {
         if self.file_level {
+            for f in files {
+                if let Some(id) = f.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")) {
+                    self.answers.remove(id);
+                }
+            }
             self.dirty_files.extend(files.iter().cloned());
         }
     }
@@ -738,6 +752,7 @@ impl Transcripts {
         self.dirty.clear();
         self.fstats.clear();
         self.dirty_files.clear();
+        self.answers.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1188,6 +1203,23 @@ impl Transcripts {
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        if self.file_level {
+            if let Some((asked, answer)) = self.answers.get(id) {
+                if asked == cwds {
+                    self.answers_trusted += 1;
+                    return answer.clone();
+                }
+            }
+        }
+        let answer = self.short_scratches_read(id, cwds);
+        if self.file_level {
+            self.answers
+                .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+        }
+        answer
+    }
+
+    fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> ShortAnswer {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {

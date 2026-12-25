@@ -508,20 +508,24 @@ fn a_look_fed_by_file_events_sizes_only_the_files_the_stream_named() {
         ["1"],
         "not named: not seen"
     );
-    assert_eq!(t.files_trusted, 1);
+    assert_eq!(
+        t.answers_trusted, 1,
+        "an unnamed session is answered with no read"
+    );
+    assert_eq!(t.files_trusted, 0);
     t.note_dirty_files(std::slice::from_ref(&s1));
     t.end_look();
     assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
-    assert_eq!(t.files_trusted, 1, "a named file is sized again");
+    assert_eq!(t.answers_trusted, 1, "a named session is read again");
     t.end_look();
-    let _ = t.short_scratches_of("s1", &[]);
-    assert_eq!(t.files_trusted, 2, "a file is named once");
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(t.answers_trusted, 2, "and then answered with no read");
 
-    // Lost events: every file is sized again.
+    // Lost events: every session is read again.
     t.events_lost();
     t.end_look();
     let _ = t.short_scratches_of("s1", &[]);
-    assert_eq!(t.files_trusted, 2);
+    assert_eq!(t.answers_trusted, 2);
 
     // A reader fed by folders only never trusts a file, and ignores file names.
     let mut f = Transcripts::new(h, None);
