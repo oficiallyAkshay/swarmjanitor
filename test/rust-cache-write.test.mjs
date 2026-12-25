@@ -20,7 +20,12 @@ test("Node reads the cache file Rust wrote and finds every verdict Node had writ
 	assert.equal(keys(rust).length, 7);
 	for (const k of keys(rust)) {
 		const [a, b] = [rust.verdicts[k], node.verdicts[k]];
-		// `at` (when a keep was made) is not held by Rust and is written as 0.
-		assert.deepEqual(typeof a === "object" && !Array.isArray(a) ? { ...a, at: 0 } : a, typeof b === "object" && !Array.isArray(b) ? { ...b, at: 0 } : b, k);
+		// Rust leaves out `question: 0` (no question), which Node reads the same as a missing one.
+		const plain = (v) => {
+			if (typeof v !== "object" || Array.isArray(v)) return v;
+			const { question, ...rest } = v;
+			return question ? { ...rest, question } : rest;
+		};
+		assert.deepEqual(plain(a), plain(b), k);
 	}
 });

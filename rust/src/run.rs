@@ -1,10 +1,9 @@
 //! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
 //! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder, and the Node engine's `cache.json` is read a chunk at a time (only the verdicts of the repositories found are kept),
-//! never written.
+//! remove a folder, and the Node engine's `cache.json` is read, never written.
 
-use crate::cachefile::read_verdicts_where;
+use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -33,6 +32,14 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+}
+
+/// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
+/// accepts (it never builds the others) and logs one `processes` line. `read` gives the list; the caller passes
+/// `readings::processes_where` with the candidate rule, and a test passes a fixed list.
+pub struct ProcessJob<'a> {
+    pub every_turns: u64,
+    pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
 fn now_ms() -> i64 {
@@ -81,12 +88,10 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    // Only the verdicts of the repositories found are kept while the file is read, one chunk at a time.
-    let wanted: std::collections::HashSet<&str> = repos.found.iter().map(String::as_str).collect();
     let mut verdicts = job
         .cache_file
         .as_deref()
-        .and_then(|f| read_verdicts_where(f, |p| wanted.contains(p)))
+        .and_then(read_verdicts)
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
@@ -196,15 +201,17 @@ pub fn run_spells<W: Write>(
     job: Option<WalkJob>,
     spell: Option<SpellJob>,
 ) -> u64 {
-    run_reported(log, turns, wait, job, spell, None)
+    run_jobs(log, turns, wait, job, None, spell, None)
 }
 
-/// As `run_spells`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
-pub fn run_reported<W: Write>(
+/// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
+/// after each turn when it is given.
+pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
     mut job: Option<WalkJob>,
+    mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
 ) -> u64 {
@@ -230,6 +237,18 @@ pub fn run_reported<W: Write>(
                 walk_once(log, &mut walker, j, &mut report);
             } else {
                 events_once(log, &mut walker, j);
+            }
+        }
+        if let Some(p) = procs.as_mut() {
+            if done % p.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
+                let list = (p.read)();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("processes")),
+                    ("candidates", Value::Int(list.len() as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -265,6 +284,28 @@ pub fn run_reported<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_process_job_logs_the_candidates_every_its_turns() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let procs = ProcessJob {
+            every_turns: 2,
+            read: &mut read,
+        };
+        run_jobs(
+            &mut log,
+            Some(4),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
+        assert!(text.contains("\"candidates\":2"));
+    }
 
     #[test]
     fn the_empty_loop_logs_start_and_stop_and_counts_its_turns() {

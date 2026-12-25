@@ -9,13 +9,16 @@ use crate::consts::{AGING_MS, FAILED_MAX_MS};
 use std::collections::HashMap;
 
 /// A kept verdict of the item's own, as cached.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OwnKeep {
     pub keep: String,
     /// The judge's question number, 0 when the keep names none.
     pub question: u8,
     pub print: String,
     pub until: i64,
+    /// Every other field of the verdict as Node wrote it (`liftsAt`, `at`, ...): `(name, JSON text)`, written back as
+    /// it was read, so Node reuses the verdict as it was.
+    pub extra: Vec<(String, String)>,
 }
 
 /// A keep held for a while (a recent change, an open file, a failed check): `[look keep number, until, hold?]`.
@@ -173,6 +176,7 @@ impl Verdicts {
     pub fn len(&self) -> usize {
         self.map.len()
     }
+    /// Every path with its verdict, in no order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Hit)> {
         self.map.iter()
     }
@@ -183,4 +187,40 @@ impl Verdicts {
     pub fn retain_seen(&mut self, seen: &std::collections::HashSet<String>) {
         self.map.retain(|k, _| seen.contains(k));
     }
+}
+
+/// One look keep of the cache's first line (`keeps`): the verdict a walk's look decided, and the look and rule it holds
+/// for. `verdict` is kept as the text of its JSON, so it is written back as it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookKeep {
+    pub look: String,
+    pub rule: Option<String>,
+    pub verdict: String,
+    /// Found while space was low.
+    pub low: bool,
+}
+
+/// Port of `of` of `lookKeeps` in `src/slow.mjs`: the verdict a cached look keep gives for an item whose cached value is
+/// `hit` (a number, or a keep held for a while with its time), or `None` when it does not answer. It answers only under
+/// the walk's own `look` and for the item's `rule`, and a held one only before its `until`. A entry that was not whole
+/// is `None` in `keeps`, so every other number still names its own entry. When space is `low`, a keep found with room
+/// is asked again: that only costs a look and never keeps what Node would let go.
+pub fn look_answer<'a>(
+    keeps: &'a [Option<LookKeep>],
+    hit: &Hit,
+    rule: Option<&str>,
+    look: &str,
+    now: i64,
+    low: bool,
+) -> Option<&'a LookKeep> {
+    let number = match hit {
+        Hit::Look(n) => *n,
+        Hit::Held(h) if h.until > now => h.number,
+        _ => return None,
+    };
+    let k = keeps.get(number as usize)?.as_ref()?;
+    if k.look != look || k.rule.as_deref() != rule || (low && !k.low) {
+        return None;
+    }
+    Some(k)
 }
