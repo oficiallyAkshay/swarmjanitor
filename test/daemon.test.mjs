@@ -916,6 +916,8 @@ export default {
 });
 
 test("run-now: a run started through the API is one normal pass: two starts at once make one, it removes the finished session's folder and leaves the one a process uses", async () => {
+	// A loaded runner starts the engine and reads a real lsof slowly: wait up to 100 s (the suite allows 170 s a test).
+	const SLOW = 100_000;
 	// A short folder: the API socket lives in it, and a unix socket path over about 100 characters cannot be opened on a Mac.
 	const dir = mkdtempSync("/tmp/rn-");
 	const rulesDir = join(dir, "rules");
@@ -944,12 +946,12 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 		// A daemon that ends early is told at once, with its log, not as a timeout.
 		let died = null;
 		running.then(() => (died ??= new Error("the engine ended")), (e) => (died = e));
-		await waitFor(() => died || existsSync(join(dir, "api.sock"))).catch((e) => assert.fail(`${e.message}: ${JSON.stringify(lines).slice(0, 3000)}`));
+		await waitFor(() => died || existsSync(join(dir, "api.sock")), SLOW).catch((e) => assert.fail(`${e.message}: ${JSON.stringify(lines).slice(0, 3000)}`));
 		assert.ifError(died);
 		const starts = await Promise.all([get(join(dir, "api.sock"), "/v1/run", "POST"), get(join(dir, "api.sock"), "/v1/run", "POST")]);
 		assert.deepEqual(starts.map((r) => [r.status, r.body.result]).sort(), [[202, "started"], [409, "running"]]);
-		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "run-now"));
-		await waitFor(() => lines.some((o) => o.act?.act === "remove" && o.act.done)).catch((e) => assert.fail(`${e.message}: ${JSON.stringify(lines).slice(0, 3000)}`));
+		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "run-now"), SLOW);
+		await waitFor(() => lines.some((o) => o.act?.act === "remove" && o.act.done), SLOW).catch((e) => assert.fail(`${e.message}: ${JSON.stringify(lines).slice(0, 3000)}`));
 		const removed = lines.filter((o) => o.act?.act === "remove" && o.act.done);
 		assert.equal(removed.length, 1, JSON.stringify(removed));
 		assert.equal(removed[0].act.target, idleReal);
