@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--write-cache` (the loop takes its own look and writes `cache.json`), `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -13,9 +13,13 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots) = (None, None, Vec::new());
+    let (mut dir, mut turns, mut roots, mut write_cache) = (None, None, Vec::new(), false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--write-cache" {
+            write_cache = true;
+            continue;
+        }
         match (arg.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = Some(v),
             ("--turns", Some(v)) => match v.parse::<u64>() {
@@ -78,6 +82,27 @@ fn main() {
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
     let streaming = swarmjanitor::start_events(&roots);
+    // With `--write-cache` the loop takes its own look and writes `cache.json`; without it the Node engine owns the file.
+    let uid_now = uid;
+    let settings = dir.clone();
+    let records = home.as_deref().map(|h| format!("{h}/.claude/projects"));
+    let mut take_look = move || {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        swarmjanitor::look::take_look(&swarmjanitor::look::Readings {
+            now_ms,
+            idle_days: swarmjanitor::judge::DEFAULT_IDLE_DAYS,
+            low_space: false,
+            uid: uid_now,
+            procs: readings::processes_where(&|_| true),
+            read_paths: &swarmjanitor::proc_paths,
+            protected: swarmjanitor::look::user_protected(&settings),
+            owners_readable: records
+                .as_deref()
+                .is_some_and(|r| std::fs::read_dir(r).is_ok()),
+        })
+    };
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -86,6 +111,11 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        look: if write_cache {
+            Some(&mut take_look)
+        } else {
+            None
+        },
     };
     run::run_jobs(
         &mut log,

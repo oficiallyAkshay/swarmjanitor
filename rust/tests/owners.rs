@@ -392,3 +392,38 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+mod git_answer {
+    use std::process::{Command, Stdio};
+    use swarmjanitor::owners::command::git_checkout_answer;
+    use swarmjanitor::types::GitAnswer;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn git_says_dirty_unpushed_or_unknown_inside_a_checkout() {
+        let root = std::env::temp_dir().join(format!("sj-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        let p = root.to_str().unwrap();
+        assert_eq!(git_checkout_answer(p), GitAnswer::Clean);
+        std::fs::write(root.join("f"), "x").unwrap();
+        assert_eq!(git_checkout_answer(p), GitAnswer::Dirty);
+        git(&root, &["add", "f"]);
+        git(&root, &["commit", "-q", "-m", "m"]);
+        assert_eq!(git_checkout_answer(p), GitAnswer::Unpushed);
+        assert_eq!(git_checkout_answer("/no/such/folder"), GitAnswer::Unknown);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

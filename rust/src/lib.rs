@@ -21,6 +21,7 @@ pub mod judge;
 pub mod liveness;
 pub mod lock;
 pub mod log;
+pub mod look;
 pub mod lookprint;
 pub mod owners;
 pub mod readings;
@@ -36,5 +37,6 @@ pub mod types;
 pub mod walk;
 
 pub use sys::{
-    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty,
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, proc_paths, start_events,
+    take_dirty, PathsError, ProcPaths,
 };

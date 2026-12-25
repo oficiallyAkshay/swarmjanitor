@@ -284,6 +284,123 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
+/// What `proc_pidinfo` found for one process: its working folder and the paths of the files it has open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProcPaths {
+    pub cwd: Option<String>,
+    pub open: Vec<String>,
+}
+
+/// Why a process could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathsError {
+    /// The process ended before it was read: it holds nothing.
+    Gone,
+    /// The kernel refused (another user's process) or the answer was short: it may hold anything.
+    Refused,
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
+}
+
+/// The working folder and open files of one process, read with `proc_pidinfo` (`PROC_PIDVNODEPATHINFO`,
+/// `PROC_PIDLISTFDS`, `PROC_PIDFDVNODEPATHINFO`): no program is started. Only the files of vnode type are named.
+#[cfg(target_os = "macos")]
+pub fn proc_paths(pid: i32) -> Result<ProcPaths, PathsError> {
+    const PIDLISTFDS: i32 = 1;
+    const PIDFDVNODEPATHINFO: i32 = 2;
+    const PIDVNODEPATHINFO: i32 = 9;
+    const FDTYPE_VNODE: u32 = 1;
+    // `proc_vnodepathinfo` is two `vnode_info_path` of 1,176 bytes (152 of `vnode_info`, 1,024 of path): the working
+    // folder, then the root. `vnode_fdinfowithpath` is a 24-byte `proc_fileinfo` and one `vnode_info_path`.
+    const VIP: usize = 1176;
+    const PATH_AT: usize = 152;
+    fn cstr(b: &[u8]) -> Option<String> {
+        let n = b.iter().position(|&c| c == 0)?;
+        (n > 0).then(|| String::from_utf8_lossy(&b[..n]).into_owned())
+    }
+    fn fail() -> PathsError {
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(3) => PathsError::Gone,
+            _ => PathsError::Refused,
+        }
+    }
+    let mut cwd_buf = vec![0u8; 2 * VIP];
+    // SAFETY: the buffer is live and exactly the size passed.
+    let rc = unsafe {
+        proc_pidinfo(
+            pid,
+            PIDVNODEPATHINFO,
+            0,
+            cwd_buf.as_mut_ptr().cast(),
+            (2 * VIP) as i32,
+        )
+    };
+    if rc as usize != 2 * VIP {
+        return Err(fail());
+    }
+    let mut out = ProcPaths {
+        cwd: cstr(&cwd_buf[PATH_AT..VIP]),
+        open: Vec::new(),
+    };
+    // SAFETY: a null buffer of size 0 asks only for the size of the list.
+    let need = unsafe { proc_pidinfo(pid, PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need < 0 {
+        return Err(fail());
+    }
+    let mut fds = vec![0u8; need as usize + 8 * 16];
+    // SAFETY: the buffer is live and exactly the size passed.
+    let got = unsafe {
+        proc_pidinfo(
+            pid,
+            PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            fds.len() as i32,
+        )
+    };
+    if got < 0 {
+        return Err(fail());
+    }
+    let mut one = vec![0u8; 24 + VIP];
+    for rec in fds[..got as usize].chunks_exact(8) {
+        let fd = i32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+        let ty = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
+        if ty != FDTYPE_VNODE {
+            continue;
+        }
+        // SAFETY: the buffer is live and exactly the size passed.
+        let rc = unsafe {
+            proc_pidinfo(
+                pid,
+                PIDFDVNODEPATHINFO,
+                fd as u64,
+                one.as_mut_ptr().cast(),
+                one.len() as i32,
+            )
+        };
+        if rc as usize == one.len() {
+            if let Some(p) = cstr(&one[24 + PATH_AT..]) {
+                out.open.push(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_paths(_pid: i32) -> Result<ProcPaths, PathsError> {
+    Err(PathsError::Refused)
+}
+
 /// The user id of this process.
 #[cfg(target_os = "macos")]
 pub fn current_uid() -> u32 {
