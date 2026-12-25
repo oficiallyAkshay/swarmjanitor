@@ -3,7 +3,7 @@ import Testing
 @testable import SwarmJanitorCore
 
 @Suite struct DashboardTests {
-    func snapshot(scorecard: Data? = Dashboard.madeUpScorecard, plan: Data? = Dashboard.madeUpPlan, counts: Data? = Dashboard.madeUpCounts) -> Dashboard.Snapshot {
+    func snapshot(scorecard: Data? = ScorecardView.madeUp, plan: Data? = Dashboard.madeUpPlan, counts: Data? = Dashboard.madeUpCounts) -> Dashboard.Snapshot {
         Dashboard.readAll { path in
             switch path {
             case Dashboard.countsPath: return counts
@@ -20,7 +20,7 @@ import Testing
         #expect(counts.periods.map(\.period) == ["hour", "day", "week"])
         let plan = try JSONDecoder().decode(Plan.self, from: Dashboard.madeUpPlan)
         #expect(plan.things == 15 && plan.kinds.count == 2)
-        let card = try JSONDecoder().decode(Scorecard.self, from: Dashboard.madeUpScorecard)
+        let card = try JSONDecoder().decode(Scorecard.self, from: ScorecardView.madeUp)
         #expect(card.windows.map(\.window) == ["6h", "1d", "1w", "1mo"])
         let run = try JSONDecoder().decode(RunAnswer.self, from: Dashboard.madeUpRun)
         #expect(run.result == "started" && run.started)

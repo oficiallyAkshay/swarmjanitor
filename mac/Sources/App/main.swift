@@ -21,7 +21,11 @@ MainActor.assumeIsolated {
     let get: ApiTransport
     let post: ApiPoster
     if madeUp {
-        get = { path in Dashboard.madeUp(path) }
+        get = { path in
+            if path == ScorecardView.path { return ScorecardView.madeUp }
+            if path.hasPrefix("/v1/items?group="), let group = path.split(separator: "=").last { return ItemGroups.madeUp[String(group)] }
+            return Dashboard.madeUp(path)
+        }
         post = { path in path == Dashboard.runPath ? (202, Dashboard.madeUpRun) : nil }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }

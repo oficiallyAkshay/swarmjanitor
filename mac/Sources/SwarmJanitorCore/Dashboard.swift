@@ -59,20 +59,6 @@ public struct Plan: Decodable, Equatable, Sendable {
     public var kinds: [Kind]
 }
 
-public struct Scorecard: Decodable, Equatable, Sendable {
-    public struct Numbers: Decodable, Equatable, Sendable {
-        public var diskFreedBytes: Double?
-        public var memoryFreedMb: Double?
-        public var cpuFreed: Double?
-        public var stepIns: Int?
-    }
-    public struct Window: Decodable, Equatable, Sendable {
-        public var window: String
-        public var numbers: Numbers
-    }
-    public var windows: [Window]
-}
-
 public struct RunAnswer: Decodable, Equatable, Sendable {
     public var result: String
     public var started: Bool
@@ -243,15 +229,6 @@ public enum Dashboard {
     {"kind":"leftovers","label":"Leftovers of finished sessions","things":3,"bytes":200000000,"sized":3}]}
     """.utf8)
 
-    /// Four windows; CPU saved is null in every one, as the contract's example has it.
-    public static let madeUpScorecard: Data = {
-        func window(_ name: String, _ bytes: Int) -> String {
-            "{\"window\":\"\(name)\",\"from\":\"2026-12-23T10:00:00.000Z\",\"to\":\"2026-12-24T10:00:00.000Z\",\"numbers\":{\"right\":null,\"wrong\":null,\"missed\":null,\"unclassifiedGb\":null,\"diskFreedBytes\":\(bytes),\"memoryFreedMb\":512,\"cpuFreed\":null,\"ownMemoryMb\":55,\"ownCpuPct\":0.6,\"processesStopped\":2,\"stepIns\":5,\"hotTimes\":1},\"hot\":[]}"
-        }
-        let windows = [window("6h", 52428800), window("1d", 104857600), window("1w", 157286400), window("1mo", 209715200)]
-        return Data("{\"apiVersion\":\"1.3.0\",\"changed\":true,\"at\":\"2026-12-24T10:00:00.000Z\",\"cursor\":\"1798100000000-6\",\"windows\":[\(windows.joined(separator: ","))]}".utf8)
-    }()
-
     public static let madeUpRun = Data("""
     {"apiVersion":"1.3.0","result":"started","started":true,"waits":false,"message":"A pass started now.","at":"2026-12-24T10:00:00.000Z"}
     """.utf8)
@@ -262,7 +239,7 @@ public enum Dashboard {
         case statePath: return madeUpState
         case countsPath: return madeUpCounts
         case planPath: return madeUpPlan
-        case scorecardPath: return madeUpScorecard
+        case scorecardPath: return ScorecardView.madeUp
         default: return nil
         }
     }
