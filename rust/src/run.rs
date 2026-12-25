@@ -586,6 +586,8 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: None,
+            look: None,
+            owns_cache: false,
             judge: None,
             transcripts: None,
         };
