@@ -714,3 +714,34 @@ fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
     assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
     assert_eq!(fresh.folders_read, 0);
 }
+
+#[test]
+fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_it() {
+    let dir = temp("nameindex");
+    let hist = dir.join("history");
+    for n in 0..40 {
+        let d = hist.join(format!("p{n}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(format!("s{n}.jsonl")), format!("{{\"sessionId\":\"s{n}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/{n}/scratchpad\"}}\n")).unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    for n in 0..40 {
+        assert_eq!(
+            t.short_scratches_of(&format!("s{n}"), &[]).1,
+            [n.to_string()]
+        );
+    }
+    assert!(
+        t.chunks_walked <= 40,
+        "each question walked more than its own chunk: {}",
+        t.chunks_walked
+    );
+    assert!(t.short_scratches_of("nope", &[]).1.is_empty());
+
+    // A folder changes: the index is built again and the new name is found.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("p3/s99.jsonl"), "{\"sessionId\":\"s99\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/99/scratchpad\"}\n").unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s99", &[]).1, ["99"]);
+}

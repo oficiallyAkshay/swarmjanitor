@@ -294,6 +294,18 @@ struct Kept {
     spill: Option<Spill>,
     /// True when a chunk could not be spilled: the spilled chunks are lost and the walk is made again in memory.
     spill_failed: bool,
+    /// `(hash of a transcript name, chunk)` sorted, built by the first question that names a session only by its id;
+    /// dropped when a chunk changes. 8 bytes for each transcript.
+    index: Option<Vec<(u32, u32)>>,
+}
+
+/// FNV-1a folded to 32 bits; a collision only makes a look scan one more chunk.
+fn name_hash(name: &str) -> u32 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    (h ^ (h >> 32)) as u32
 }
 
 /// The first listing (no list kept) writes each chunk to a file of its own as it is made and keeps only where it lies,
@@ -340,6 +352,7 @@ impl Kept {
 
     /// Puts `new` in place of chunk `i` (`replace`), or in front of it.
     fn put(&mut self, i: usize, replace: bool, new: &[u8], files: u32) {
+        self.index = None;
         if self.spill.is_some() {
             if !replace && i == self.chunks.len() && self.spill_chunk(new, files) {
                 return;
@@ -362,6 +375,7 @@ impl Kept {
 
     /// Appends `new` to the spill file as the next chunk; `false` when it cannot be written.
     fn spill_chunk(&mut self, new: &[u8], files: u32) -> bool {
+        self.index = None;
         let Some(s) = self.spill.as_mut() else {
             return false;
         };
@@ -403,6 +417,7 @@ impl Kept {
 
     /// Reads the spilled chunks back into memory (the list could not be written from them).
     fn unspill(&mut self) {
+        self.index = None;
         let Some(s) = self.spill.take() else { return };
         let Ok(all) = fs::read(&s.path) else {
             self.chunks.clear();
@@ -423,7 +438,58 @@ impl Kept {
     }
 
     fn remove(&mut self, i: usize) {
+        self.index = None;
         self.chunks.remove(i);
+    }
+
+    /// The paths of every transcript called `target` (`<id>.jsonl`): one binary search and a walk of the chunks that
+    /// may hold it, not of every name.
+    fn find_named(&mut self, base: &str, target: &str, walked: &mut u64) -> Vec<String> {
+        if self.index.is_none() {
+            let mut idx: Vec<(u32, u32)> = Vec::new();
+            for i in 0..self.chunks.len() {
+                let mut path = base.to_string();
+                let mut ord = 0;
+                visit(
+                    &mut Rd::new(self.bytes(i)),
+                    &mut path,
+                    &mut ord,
+                    &mut |_, p, start| {
+                        idx.push((name_hash(&p[start..]), i as u32));
+                        false
+                    },
+                );
+            }
+            idx.sort_unstable();
+            idx.dedup();
+            self.index = Some(idx);
+        }
+        let h = name_hash(target);
+        let idx = self.index.as_deref().unwrap_or(&[]);
+        let from = idx.partition_point(|e| e.0 < h);
+        let mut found = Vec::new();
+        for e in idx[from..].iter().take_while(|e| e.0 == h) {
+            *walked += 1;
+            let mut path = base.to_string();
+            let mut ord = 0;
+            visit(
+                &mut Rd::new(self.bytes(e.1 as usize)),
+                &mut path,
+                &mut ord,
+                &mut |_, p, start| {
+                    if p[start..] == *target {
+                        found.push(p.to_string());
+                    }
+                    false
+                },
+            );
+        }
+        for name in &self.root_files {
+            if name == target {
+                found.push(format!("{base}{name}"));
+            }
+        }
+        found
     }
 
     /// Calls `f(ordinal, path, name start)` for each transcript, the same order every time.
@@ -563,6 +629,8 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The chunks walked to find a session's transcripts by its id, in all.
+    pub chunks_walked: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
     pub chunks_spilled: u64,
     /// File event mode: the stream names each transcript that was written, so a look trusts the kept time and size of
@@ -594,6 +662,7 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            chunks_walked: 0,
             chunks_spilled: 0,
             file_level: false,
             fstats: HashMap::new(),
@@ -1098,15 +1167,9 @@ impl Transcripts {
         }
         let target = format!("{id}.jsonl");
         self.list(now_ms());
-        let mut found = Vec::new();
+        let base = under(&self.history_dir);
         self.kept
-            .each_file(&under(&self.history_dir), &mut |_, path, start| {
-                if path[start..] == target {
-                    found.push(path.to_string());
-                }
-                false
-            });
-        found
+            .find_named(&base, &target, &mut self.chunks_walked)
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -1217,16 +1280,8 @@ impl Transcripts {
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
                 if stats[i].0.is_nan() {
-                    stats[i] = match stat_kept(
-                        *file_level,
-                        fstats,
-                        dirty_files,
-                        files_trusted,
-                        file,
-                    ) {
-                        Some(st) => st,
-                        None => (f64::NEG_INFINITY, 0),
-                    };
+                    stats[i] = stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
+                        .unwrap_or((f64::NEG_INFINITY, 0));
                 }
                 let (mtime, size) = stats[i];
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
