@@ -199,6 +199,21 @@ strings. `Walker::pass_with` hands each name to the caller as the walk finds it 
 and `events repeat` drops them. Measured again on the Mac (same tree, release build, ad-hoc signed, two runs): 3.56 and 3.57 MB
 after the cache fill, 3.60 and 3.62 MB after the rounds (the 40,001 folder cache itself is under 1 MB). Both are under the 5 MB bar.
 
+Measured on Linux (x86-64, 2 cores, musl release build linked with `rust-lld`, a tree of 40,000 folders made by `walk gen`;
+labelled Linux, it stands for no Mac number). `batchcpu <root> 100 6` fills the cache, then runs `Walker::pass_events` on 100
+folders spread over the tree and prints the CPU of each round. Node's `walkDirs` repeat pass over the same tree (`process.cpuUsage`,
+4 passes) cost 200 to 276 ms, so one hundredth of it is 2.0 to 2.8 ms.
+
+| 100-folder batch, Linux | CPU |
+|---|---|
+| Rust `pass_events`, 6 rounds (first round 0.73 ms, then 0.24 to 0.38 ms) | 0.24 to 0.73 ms |
+| Rust folder-times repeat pass, nothing changed (`walkcpu`) | 46 to 48 ms |
+| Node `walkDirs` repeat pass (the bar's base) | 200 to 276 ms |
+
+A 100-folder batch costs 0.1 to 0.35 percent of Node's repeat pass on Linux, under the one hundredth bar (2.0 to 2.8 ms) in every round.
+Each named folder costs one `lstat` and one `read_dir`, so 100 folders cost 2.4 to 7 microseconds each here and nothing when no
+folder is named. No engine code changed.
+
 ### Memory pressure event with no polling
 
 `pressure` registers a libdispatch memory pressure source (normal, warn, critical) and sleeps in the dispatch loop.
