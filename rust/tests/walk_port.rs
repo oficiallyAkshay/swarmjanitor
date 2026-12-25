@@ -450,3 +450,37 @@ fn the_top_names_of_a_repository_are_kept_while_its_remote_branch_is_unchanged()
     assert_eq!(asked.get(), 4);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_three_git_questions_are_asked_in_order_and_once_while_the_stamp_holds() {
+    let root = temp("topgit");
+    let repo = root.join("r");
+    let remotes = repo.join(".git/refs/remotes/origin");
+    fs::create_dir_all(&remotes).unwrap();
+    fs::write(remotes.join("HEAD"), "ref: refs/remotes/origin/main\n").unwrap();
+    fs::write(remotes.join("main"), "x").unwrap();
+    let mut memo = TopMemo::default();
+    let mut seen: Vec<String> = Vec::new();
+    // No symbolic ref: the newest remote ref is used, then its tree is listed.
+    let mut git = |a: &[&str]| {
+        seen.push(a[0].to_string());
+        match a[0] {
+            "symbolic-ref" => String::new(),
+            "for-each-ref" => "refs/remotes/o/dev".to_string(),
+            _ => {
+                assert_eq!(a[2], "refs/remotes/o/dev");
+                "src\nREADME.md".to_string()
+            }
+        }
+    };
+    let names = remote_top_names(&repo, &mut memo, &mut git);
+    assert_eq!(names, Some(vec!["src".to_string(), "README.md".to_string()]));
+    // Kept: git is not asked again.
+    assert_eq!(remote_top_names(&repo, &mut memo, &mut git), names);
+    assert_eq!(seen, ["symbolic-ref", "for-each-ref", "ls-tree"]);
+    // A git with no answer at all: no remote branch.
+    let other = root.join("o");
+    fs::create_dir_all(&other).unwrap();
+    assert_eq!(remote_top_names(&other, &mut TopMemo::default(), &mut |_| String::new()), None);
+    let _ = fs::remove_dir_all(&root);
+}

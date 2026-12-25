@@ -77,6 +77,50 @@ pub fn ask_command(
     command_answer(&out)
 }
 
+/// Runs one guarded git question in `repo` (`git -C <repo> <safe flags> <args>`, with the variables that point git at
+/// another repository left out) and gives what it printed, trimmed of its last newline. A git that does not start,
+/// fails or takes longer than `timeout` gives "" (as Node's `.catch(() => "")`: nothing is a copy of that repository).
+pub fn run_git(repo: &str, args: &[&str], timeout: Duration) -> String {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .args(crate::gitq::guarded_args(args))
+        .env_clear()
+        .envs(std::env::vars().filter(|(k, _)| !crate::gitq::is_git_pointer(k)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return String::new();
+    };
+    let Some(mut pipe) = child.stdout.take() else {
+        return String::new();
+    };
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = pipe.read_to_string(&mut out);
+        out
+    });
+    let start = Instant::now();
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s.success(),
+            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(2)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let out = reader.join().unwrap_or_default();
+    if ok {
+        out.trim_end_matches('\n').to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// Asks the command `argv` itself, with the 10 second limit.
 pub fn ask_program(argv: &[String], path: &str, id: Option<&str>) -> Result<Answer, OwnerError> {
     ask_command(&|p, i| run_command(argv, p, i, TIMEOUT), path, id)

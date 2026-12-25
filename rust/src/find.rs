@@ -161,6 +161,33 @@ impl TopMemo {
     }
 }
 
+/// The top-level names of `repo`'s remote default branch, asking git through `git` (one call for each question, with
+/// the arguments after `-C <repo>`) only when the memo does not hold them (`remoteTopNames` of
+/// `src/worktrees-find.mjs`). `None` when it has no remote branch, or git gave no answer.
+pub fn remote_top_names(
+    repo: &Path,
+    memo: &mut TopMemo,
+    git: &mut dyn FnMut(&[&str]) -> String,
+) -> Option<Vec<String>> {
+    memo.names(repo, &mut || {
+        let symbolic = git(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+        // Node asks the second question only when the first printed nothing.
+        let newest = if symbolic.trim().is_empty() {
+            git(&[
+                "for-each-ref",
+                "--count=1",
+                "--sort=-committerdate",
+                "--format=%(refname)",
+                "refs/remotes",
+            ])
+        } else {
+            String::new()
+        };
+        let r = remote_ref(&symbolic, &newest)?;
+        Some(parse_top_names(&git(&["ls-tree", "--name-only", &r])))
+    })
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {
