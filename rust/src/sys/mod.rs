@@ -85,3 +85,90 @@ pub fn pressure_level() -> Option<i32> {
 pub fn pressure_level() -> Option<i32> {
     None
 }
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+    fn proc_pidfdinfo(pid: i32, fd: i32, flavor: i32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+const PROC_PIDLISTFDS: i32 = 1;
+#[cfg(target_os = "macos")]
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+
+/// The raw descriptor list of a process (`proc_pidinfo`, `PROC_PIDLISTFDS`). `None` when the kernel refuses.
+#[cfg(target_os = "macos")]
+pub fn fd_list(pid: i32) -> Option<Vec<u8>> {
+    // SAFETY: a null buffer asks only for the byte count; no memory is written.
+    let need = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize + 64 * 8];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buf.as_mut_ptr().cast(), buf.len() as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw `socket_fdinfo` of one descriptor (`proc_pidfdinfo`, `PROC_PIDFDSOCKETINFO`).
+#[cfg(target_os = "macos")]
+pub fn socket_fdinfo(pid: i32, fd: i32) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe { proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, buf.as_mut_ptr().cast(), buf.len() as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw arguments block of a process (`sysctl kern.procargs2`).
+#[cfg(target_os = "macos")]
+pub fn procargs(pid: i32) -> Option<Vec<u8>> {
+    let mib = [1i32, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len: usize = 0;
+    // SAFETY: `mib` has 3 entries as passed; a null buffer asks only for the size.
+    let rc = unsafe { sysctl(mib.as_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is live with `len` bytes, and `len` is its size.
+    let rc = unsafe { sysctl(mib.as_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn sysctl(
+        name: *const i32,
+        namelen: u32,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fd_list(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn socket_fdinfo(_pid: i32, _fd: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
