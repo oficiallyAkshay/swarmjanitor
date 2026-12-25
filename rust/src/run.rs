@@ -4,7 +4,7 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_head, read_verdicts, rewrite_keeping};
+use crate::cachefile::{read_head, read_verdicts, rewrite_keeping_by};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -15,7 +15,7 @@ use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
-use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -89,6 +89,13 @@ pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>)
     now
 }
 
+/// A 64-bit hash of a path, for the set of repositories the walk found.
+fn path_hash(p: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    p.hash(&mut h);
+    h.finish()
+}
+
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
 fn walk_once<W: Write>(
@@ -143,7 +150,12 @@ fn walk_once<W: Write>(
         low: false,
         rule_of: &no_rule,
     });
-    let slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
+    let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
+    // The cached verdicts and the look's keeps are not needed again in this walk: freed before the rewrite reads the
+    // file a line at a time.
+    drop(verdicts);
+    drop(look);
+    drop(look_text);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -163,10 +175,17 @@ fn walk_once<W: Write>(
         }
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
+    // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
+    // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
+    let any_found = !repos.found.is_empty();
+    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    drop(repos);
+    drop(std::mem::take(&mut slow.asked));
+    found.sort_unstable();
+    found.dedup();
     let rewrite = match job.cache_file.as_deref() {
-        Some(file) if !repos.found.is_empty() => {
-            let found: HashSet<String> = repos.found.iter().cloned().collect();
-            rewrite_keeping(file, &found)
+        Some(file) if any_found => {
+            rewrite_keeping_by(file, |p| found.binary_search(&path_hash(p)).is_ok())
         }
         _ => None,
     };
