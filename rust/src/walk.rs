@@ -105,6 +105,8 @@ impl Tree {
 pub struct Pass {
     /// Folders new or with a changed time since the last pass, in walk order (the first pass names every folder).
     pub changed: Vec<String>,
+    /// How many folders were new or changed (`pass_with` leaves `changed` empty).
+    pub changed_count: usize,
     /// Folders the pass saw.
     pub folders: usize,
     /// Folders it opened with `read_dir`.
@@ -137,8 +139,44 @@ impl Walker {
         self.tree.len()
     }
 
-    /// One pass over `root` and everything under it (a link is no folder and is not followed).
+    /// The repeat pass fed by the file event stream: `dirty` holds the folders the stream named. Each one that is still
+    /// a folder is opened and named in `changed`; no other folder is read or stat. The cache is not changed, so the
+    /// full pass that runs as the fallback (a rescan request, a restart, the slow cadence) still sees the same times.
+    pub fn pass_events(&self, dirty: &[&str]) -> Pass {
+        let mut out = Pass {
+            folders: self.tree.len(),
+            ..Pass::default()
+        };
+        for d in dirty {
+            if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) {
+                let _ = fs::read_dir(d).map(|rd| rd.flatten().count());
+                out.changed.push((*d).to_string());
+                out.opened += 1;
+            }
+        }
+        out
+    }
+
+    /// One pass over `root` and everything under it (a link is no folder and is not followed). The changed folders are
+    /// collected in `Pass::changed`; the first pass names every folder, so a caller that holds a big tree uses
+    /// `pass_with` and takes each name as it comes.
     pub fn pass(&mut self, root: &str, pacer: &mut Pacer) -> Pass {
+        let mut changed = Vec::new();
+        let mut out = self.pass_with(root, pacer, &mut |p| {
+            changed.push(p.to_string_lossy().into_owned())
+        });
+        out.changed = changed;
+        out
+    }
+
+    /// As `pass`, but each changed folder goes to `on_changed` as it is found and `Pass::changed` stays empty, so a
+    /// first pass over a large tree does not hold one path string for each folder.
+    pub fn pass_with(
+        &mut self,
+        root: &str,
+        pacer: &mut Pacer,
+        on_changed: &mut dyn FnMut(&std::path::Path),
+    ) -> Pass {
         let mut fresh = Tree::default();
         let mut out = Pass::default();
         let old = std::mem::take(&mut self.tree);
@@ -148,11 +186,23 @@ impl Walker {
             None
         };
         let mut path = PathBuf::from(root);
-        visit(&old, &mut fresh, &mut path, root, old_root, pacer, &mut out);
+        let mut sink = Sink {
+            out: &mut out,
+            on_changed,
+        };
+        visit(
+            &old, &mut fresh, &mut path, root, old_root, pacer, &mut sink,
+        );
         out.folders = fresh.len();
         self.tree = fresh;
         out
     }
+}
+
+/// Where a pass reports: its counts, and the callback each changed folder goes to.
+struct Sink<'a> {
+    out: &'a mut Pass,
+    on_changed: &'a mut dyn FnMut(&std::path::Path),
 }
 
 fn visit(
@@ -162,7 +212,7 @@ fn visit(
     name: &str,
     old_idx: Option<usize>,
     pacer: &mut Pacer,
-    out: &mut Pass,
+    sink: &mut Sink,
 ) {
     pacer.before_folder();
     let Ok(meta) = fs::symlink_metadata(&*path) else {
@@ -180,22 +230,14 @@ fn visit(
         for c in old.children(o) {
             let child = String::from_utf8_lossy(old.name(c)).into_owned();
             path.push(&child);
-            visit(old, fresh, path, &child, Some(c), pacer, out);
+            visit(old, fresh, path, &child, Some(c), pacer, sink);
             path.pop();
         }
     } else {
-        out.changed.push(path.to_string_lossy().into_owned());
-        out.opened += 1;
-        let mut names: Vec<String> = Vec::new();
-        if let Ok(rd) = fs::read_dir(&*path) {
-            for e in rd.flatten() {
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    if let Some(n) = e.file_name().to_str() {
-                        names.push(n.to_string());
-                    }
-                }
-            }
-        }
+        (sink.on_changed)(path);
+        sink.out.changed_count += 1;
+        sink.out.opened += 1;
+        let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
         names.sort();
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
         for n in names {
@@ -204,7 +246,7 @@ fn visit(
                 .ok()
                 .map(|p| kids[p]);
             path.push(&n);
-            visit(old, fresh, path, &n, known, pacer, out);
+            visit(old, fresh, path, &n, known, pacer, sink);
             path.pop();
         }
     }
