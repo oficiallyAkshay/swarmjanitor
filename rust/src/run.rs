@@ -293,7 +293,15 @@ mod tests {
             every_turns: 2,
             read: &mut read,
         };
-        run_jobs(&mut log, Some(4), Duration::ZERO, None, Some(procs), None, None);
+        run_jobs(
+            &mut log,
+            Some(4),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+        );
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
