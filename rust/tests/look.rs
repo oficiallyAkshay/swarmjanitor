@@ -1,6 +1,8 @@
 //! The loop's own look: process, owner and git readings put together for the judge.
 
-use swarmjanitor::look::{git_of_dir, owner_in, take_look, verdict_of_process};
+use swarmjanitor::look::{
+    git_from_outputs, git_of_dir, owner_in, take_look, take_look_with, verdict_of_process, Readings,
+};
 use swarmjanitor::types::*;
 
 fn p(pid: i32, ppid: i32, uid: u32, cmd: &str) -> Process {
@@ -59,4 +61,32 @@ fn an_orphan_process_is_never_removed_with_no_protected_list_read() {
     let look = take_look(&list, 1_000, 501);
     // The protected list is not read, so the judge keeps.
     assert!(verdict_of_process(&list, &list[1], &look).is_keep());
+}
+
+#[test]
+fn readings_fill_the_look_and_an_unread_part_stays_none() {
+    let list = vec![p(1, 0, 0, "launchd"), p(50, 1, 501, "node")];
+    let reads = Readings {
+        owners_readable: true,
+        cwd_lsof: Some("p50\nn/work/a\n".into()),
+        protected: Some(vec!["/keep".into()]),
+        idle_days: 3,
+        ..Readings::default()
+    };
+    let look = take_look_with(&list, 5, 501, &reads);
+    assert!(look.owners_readable);
+    assert_eq!(look.cwds, Some(vec!["/work/a".to_string()]));
+    assert_eq!(look.open_paths, None);
+    assert_eq!(look.protected, Some(vec!["/keep".to_string()]));
+    assert_eq!(look.idle_days, 3);
+    assert!(!take_look_with(&[], 5, 501, &reads).read);
+}
+
+#[test]
+fn git_text_maps_to_an_answer_and_a_missing_text_is_unknown() {
+    assert_eq!(git_from_outputs(Some(" M a\n"), Some("")), GitAnswer::Dirty);
+    assert_eq!(git_from_outputs(Some(""), Some("abc one\n")), GitAnswer::Unpushed);
+    assert_eq!(git_from_outputs(Some("\n"), Some("\n")), GitAnswer::Clean);
+    assert_eq!(git_from_outputs(Some(""), None), GitAnswer::Unknown);
+    assert_eq!(git_from_outputs(None, Some("")), GitAnswer::Unknown);
 }
