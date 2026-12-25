@@ -331,6 +331,14 @@ Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured 
 
 On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long in wall time, so most touches landed while it ran and `opened` shows only 6 to 11 of the 100 named folders; the turn's cost is the copy of the known tree plus the named folders, and the 601-folder runs show every named folder opened. Peak memory footprint of the whole run on the 601-folder tree: 2.2 MB. A bug found by this run and fixed: the stream names real paths (`/private/tmp/...`), so a `--walk-root` given through a symlink (`/tmp/...`) matched no known folder and every turn opened 0 folders; `main` now resolves each root (`events::real_roots`) before the stream and the walk start.
 
+### The full-pass limit of the event queue, built and measured (OSS-5940)
+
+The limit is `events::MAX_DIRTY` (10,000 folders): past it, or on a dropped event, the queue gives `rescan` and the turn runs one full `Walker::pass` in place of `apply`. Built and run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25): `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` give nothing; `cargo test --locked --lib events` passes 5 tests, including the flood and the dropped event.
+
+CPU of a full pass, release build, 52,202 folders, `walk run <root> 4 0`: cold pass 3,678 ms; steady passes 226, 219, 218 and 229 ms (stat of every folder, none opened); peak memory footprint 6.6 MB. One hundredth of Node's repeat pass is about 27 ms, so one rescan turn does not meet the CPU bar: it costs about 8 times the bar. That holds only when rescans are rare.
+
+Forcing a real rescan did not work: a flood of 10,600 and of 12,000 new folders was named by the stream as 2 folders (it coalesces to the parent), so `rescan` stayed false and the `events` turn cost 642 and 848 ms for 8,407 and 12,002 opened folders (whole engine peak footprint 11.2 and 9.7 MB with 50,000 folders known). Only a kernel-dropped event reaches the limit, and none was seen or forced. So the rescan turn's CPU in the loop is the steady full pass above, not read from a `rescan:true` log line on a Mac.
+
 ### Owner marks and the judge's question list (preview, OSS-5001 remainder)
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
