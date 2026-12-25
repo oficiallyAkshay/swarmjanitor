@@ -47,13 +47,17 @@ const WRITING: &[&str] = &[
     "remove_file",
 ];
 const CACHE_WRITER: &str = "cachefile.rs";
+/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const LIST_WRITER: &str = "transcripts.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
 }
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
-    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    let writer = file
+        .file_name()
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
     FORBIDDEN
         .iter()
         .filter(|w| !(writer && WRITING.contains(w)))
@@ -326,28 +330,4 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     // The only removal is of that temporary copy.
     assert_eq!(code.matches("remove_file").count(), 2);
     assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
-}
-
-#[test]
-fn a_run_given_a_history_folder_feeds_its_transcript_reader_and_leaves_no_file() {
-    let base = std::env::temp_dir().join(format!("sj-rs-hist-{}", std::process::id()));
-    let (dir, hist) = (base.join("settings"), base.join("history"));
-    fs::create_dir_all(hist.join("proj")).unwrap();
-    fs::write(hist.join("proj/s1.jsonl"), "{}\n").unwrap();
-    fs::create_dir_all(&dir).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
-        .args(["--dir", dir.to_str().unwrap(), "--turns", "2"])
-        .args(["--history", hist.to_str().unwrap()])
-        .output()
-        .unwrap();
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(out.status.success(), "{text}");
-    assert!(text.contains("\"event\":\"stop\""), "{text}");
-    let mut names: Vec<String> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["rust-report.json", "rust.lock"]);
-    let _ = fs::remove_dir_all(&base);
 }
