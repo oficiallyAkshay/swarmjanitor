@@ -117,14 +117,21 @@ fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
 }
 
 /// One look at every made-up session: the short scratch name of each, as the transcript reader answers it.
-fn look_every_session(transcripts: &Rc<RefCell<Transcripts>>, n: usize) -> usize {
+///
+/// With `by_name` no working directory is given, so the reader cannot find the folder at once and lists the history
+/// (the look the file event stream changes); with it off, the folder is found from the working directory.
+fn look_every_session(transcripts: &Rc<RefCell<Transcripts>>, n: usize, by_name: bool) -> usize {
     let mut answered = 0;
     transcripts.borrow_mut().end_look();
     for i in 0..n {
-        let cwd = format!("/scratch/work/item-{i}");
+        let cwds = if by_name {
+            Vec::new()
+        } else {
+            vec![format!("/scratch/work/item-{i}")]
+        };
         let (own, all) = transcripts
             .borrow_mut()
-            .short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
+            .short_scratches_of(&format!("cli-{i:06}"), &cwds);
         answered += usize::from(own.is_some()) + all.len();
     }
     answered
@@ -349,7 +356,7 @@ fn main() {
         "transcripts-events" => {
             // The repeat look in event mode: one full look, then looks with no folder named by the stream.
             let Some(root) = args.get(2) else {
-                eprintln!("usage: lookreads transcripts-events <root> <passes>");
+                eprintln!("usage: lookreads transcripts-events <root> <passes> [off]");
                 std::process::exit(2);
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
@@ -361,14 +368,17 @@ fn main() {
                 &history,
                 Some(&format!("{root}/transcripts.list")),
             )));
-            transcripts.borrow_mut().attach_events();
+            let events = args.get(4).is_none_or(|a| a != "off");
+            if events {
+                transcripts.borrow_mut().attach_events();
+            }
             let start = cpu_ms();
-            let mut answered = look_every_session(&transcripts, n);
+            let mut answered = look_every_session(&transcripts, n, true);
             let first = cpu_ms() - start;
             let passes = arg(&args, 3);
             let again = cpu_ms();
             for _ in 0..passes {
-                answered += look_every_session(&transcripts, n);
+                answered += look_every_session(&transcripts, n, true);
             }
             let repeat = cpu_ms() - again;
             let (read, trusted) = {
@@ -441,12 +451,15 @@ mod tests {
         let root = std::fs::canonicalize(&root).unwrap();
         let root = root.to_str().unwrap().to_string();
         gen_sessions(&root, 6);
-        let transcripts = Rc::new(RefCell::new(Transcripts::new(&format!("{root}/history"), None)));
+        let transcripts = Rc::new(RefCell::new(Transcripts::new(
+            &format!("{root}/history"),
+            None,
+        )));
         transcripts.borrow_mut().attach_events();
-        let first = look_every_session(&transcripts, 6);
+        let first = look_every_session(&transcripts, 6, true);
         let opened = transcripts.borrow().folders_read;
         assert!(opened > 0);
-        assert_eq!(look_every_session(&transcripts, 6), first);
+        assert_eq!(look_every_session(&transcripts, 6, true), first);
         assert_eq!(transcripts.borrow().folders_read, opened);
         assert!(transcripts.borrow().folders_trusted > 0);
         std::fs::remove_dir_all(&root).unwrap();
