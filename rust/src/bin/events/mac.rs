@@ -1,134 +1,102 @@
-use std::ffi::{c_void, CString};
 use std::fs;
-use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use swarmjanitor::sys::fsevents::{Stream, MUST_SCAN_SUB_DIRS, SINCE_NOW};
+use swarmjanitor::walk::{Pacer, Walker};
 
-#[repr(C)]
-struct StreamContext {
-    version: isize,
-    info: *mut c_void,
-    retain: *const c_void,
-    release: *const c_void,
-    copy_description: *const c_void,
-}
-
-type Callback =
-    extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
-
-#[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
-    static kCFTypeArrayCallBacks: u8;
-    fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, enc: u32)
-        -> *const c_void;
-    fn CFArrayCreate(
-        alloc: *const c_void,
-        vals: *const *const c_void,
-        n: isize,
-        cb: *const u8,
-    ) -> *const c_void;
-}
-
-#[link(name = "CoreServices", kind = "framework")]
-extern "C" {
-    static _dispatch_main_q: u8;
-    fn FSEventStreamCreate(
-        alloc: *const c_void,
-        cb: Callback,
-        ctx: *mut StreamContext,
-        paths: *const c_void,
-        since: u64,
-        latency: f64,
-        flags: u32,
-    ) -> *mut c_void;
-    fn FSEventStreamSetDispatchQueue(stream: *mut c_void, queue: *const u8);
-    fn FSEventStreamStart(stream: *mut c_void) -> u8;
-    fn FSEventStreamGetLatestEventId(stream: *mut c_void) -> u64;
-    fn dispatch_main() -> !;
-}
-
-const UTF8: u32 = 0x0800_0100;
-const NO_DEFER: u32 = 0x02;
-const MUST_SCAN_SUB_DIRS: u32 = 0x01;
-const SINCE_NOW: u64 = u64::MAX;
 const LATENCY_SECONDS: f64 = 1.0;
 
-static EVENTS: AtomicU64 = AtomicU64::new(0);
-static BATCHES: AtomicU64 = AtomicU64::new(0);
-static RESCANS: AtomicU64 = AtomicU64::new(0);
-static LAST_ID: AtomicU64 = AtomicU64::new(0);
-
-extern "C" fn on_events(
-    _s: *const c_void,
-    _i: *mut c_void,
-    n: usize,
-    _paths: *mut c_void,
-    flags: *const u32,
-    ids: *const u64,
-) {
-    // SAFETY: the stream hands over n flags and n ids; the paths are folder paths the engine would mark dirty.
-    let (flags, ids) = unsafe {
-        (
-            std::slice::from_raw_parts(flags, n),
-            std::slice::from_raw_parts(ids, n),
-        )
-    };
-    EVENTS.fetch_add(n as u64, Ordering::Relaxed);
-    BATCHES.fetch_add(1, Ordering::Relaxed);
-    RESCANS.fetch_add(
-        flags
-            .iter()
-            .filter(|f| *f & MUST_SCAN_SUB_DIRS != 0)
-            .count() as u64,
-        Ordering::Relaxed,
-    );
-    LAST_ID.store(*ids.iter().max().unwrap_or(&0), Ordering::Relaxed);
+#[derive(Default)]
+struct Counts {
+    events: AtomicU64,
+    batches: AtomicU64,
+    rescans: AtomicU64,
 }
 
 fn watch(root: &Path, seconds: u64, since: u64) {
-    let c = CString::new(root.to_str().unwrap()).unwrap();
-    // SAFETY: plain CoreFoundation and FSEvents calls; the stream and its path array live for the whole process.
-    unsafe {
-        let s = CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8);
-        let arr = CFArrayCreate(std::ptr::null(), &s, 1, &kCFTypeArrayCallBacks);
-        let mut ctx = StreamContext {
-            version: 0,
-            info: std::ptr::null_mut(),
-            retain: std::ptr::null(),
-            release: std::ptr::null(),
-            copy_description: std::ptr::null(),
-        };
-        let stream = FSEventStreamCreate(
-            std::ptr::null(),
-            on_events,
-            &mut ctx,
-            arr,
-            since,
-            LATENCY_SECONDS,
-            NO_DEFER,
-        );
-        assert!(!stream.is_null());
-        FSEventStreamSetDispatchQueue(stream, &_dispatch_main_q);
-        assert!(FSEventStreamStart(stream) != 0);
-        let addr = stream as usize;
+    let counts = Arc::new(Counts::default());
+    let c = Arc::clone(&counts);
+    let c0 = swarmjanitor::cpu_ms();
+    let stream = Stream::start(
+        root.to_str().unwrap(),
+        since,
+        LATENCY_SECONDS,
+        Box::new(move |evs| {
+            c.events.fetch_add(evs.len() as u64, Ordering::Relaxed);
+            c.batches.fetch_add(1, Ordering::Relaxed);
+            let r = evs
+                .iter()
+                .filter(|e| e.flags & MUST_SCAN_SUB_DIRS != 0)
+                .count();
+            c.rescans.fetch_add(r as u64, Ordering::Relaxed);
+        }),
+    )
+    .expect("the stream starts");
+    std::thread::sleep(Duration::from_secs(seconds));
+    println!(
+        "watched {seconds} s: {} events in {} batches, {} rescans asked, last event id {}, cpu {:.1} ms, peak rss {:.2} MB",
+        counts.events.load(Ordering::Relaxed),
+        counts.batches.load(Ordering::Relaxed),
+        counts.rescans.load(Ordering::Relaxed),
+        stream.latest_id(),
+        swarmjanitor::cpu_ms() - c0,
+        swarmjanitor::peak_rss_bytes() as f64 / 1048576.0
+    );
+}
+
+/// The event-fed repeat pass, measured: one full pass to fill the cache (not counted), then each round the writer
+/// process adds files, and this process takes the stream's batches and runs `pass_named` on them.
+/// The full folder-times pass over the same tree is timed after, for the comparison.
+fn repeat(root: &Path, rounds: u64, settle_s: u64) {
+    let mut hot = || false;
+    let mut rest = || {};
+    let mut walker = Walker::new();
+    walker.pass_with(
+        root.to_str().unwrap(),
+        &mut Pacer::new(&mut hot, &mut rest),
+        &mut |_| {},
+    );
+    let after_fill = swarmjanitor::footprint_bytes();
+    let dirty: Arc<Mutex<Vec<String>>> = Arc::default();
+    let d = Arc::clone(&dirty);
+    let stream = Stream::start(
+        root.to_str().unwrap(),
+        SINCE_NOW,
+        LATENCY_SECONDS,
+        Box::new(move |evs| {
+            if let Ok(mut v) = d.lock() {
+                v.extend(evs.iter().map(|e| e.path.trim_end_matches('/').to_string()));
+            }
+        }),
+    )
+    .expect("the stream starts");
+    let (mut cpu, mut folders, mut opened) = (0.0, 0, 0);
+    for _ in 0..rounds {
+        std::thread::sleep(Duration::from_secs(settle_s));
+        let batch: Vec<String> = std::mem::take(&mut *dirty.lock().unwrap());
+        let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
         let c0 = swarmjanitor::cpu_ms();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(seconds));
-            let id = FSEventStreamGetLatestEventId(addr as *mut c_void);
-            println!(
-                "watched {seconds} s: {} events in {} batches, {} rescans asked, last event id {}, cpu {:.1} ms, peak rss {:.2} MB",
-                EVENTS.load(Ordering::Relaxed),
-                BATCHES.load(Ordering::Relaxed),
-                RESCANS.load(Ordering::Relaxed),
-                id.max(LAST_ID.load(Ordering::Relaxed)),
-                swarmjanitor::cpu_ms() - c0,
-                swarmjanitor::peak_rss_bytes() as f64 / 1048576.0
-            );
-            std::process::exit(0);
-        });
-        dispatch_main();
+        let p = walker.pass_named(&refs);
+        cpu += swarmjanitor::cpu_ms() - c0;
+        folders = p.folders;
+        opened += p.opened;
     }
+    let after_rounds = swarmjanitor::footprint_bytes();
+    drop(stream);
+    let c0 = swarmjanitor::cpu_ms();
+    let full = walker.pass(root.to_str().unwrap(), &mut Pacer::new(&mut hot, &mut rest));
+    let full_ms = swarmjanitor::cpu_ms() - c0;
+    println!(
+        "event-fed pass over {folders} known folders: {rounds} passes, {opened} folders opened, cpu {:.2} ms in total, {:.3} ms a pass; full folder-times repeat pass: {:.1} ms ({} opened); footprint (now, peak) after the cache fill {:?}, after the rounds {:?}",
+        cpu,
+        cpu / rounds as f64,
+        full_ms,
+        full.opened,
+        after_fill,
+        after_rounds
+    );
 }
 
 /// Folders of the tree, deepest levels first reached by a plain walk; only used by the writer.
@@ -165,32 +133,14 @@ fn main() {
             a[3].parse().unwrap(),
             a.get(4).map(|s| s.parse().unwrap()).unwrap_or(SINCE_NOW),
         ),
+        Some("repeat") => repeat(
+            Path::new(&a[2]),
+            a[3].parse().unwrap(),
+            a[4].parse().unwrap(),
+        ),
         Some("touch") => touch(Path::new(&a[2]), a[3].parse().unwrap()),
         _ => {
-            eprintln!("usage: events watch <root> <seconds> [since] | events touch <root> <count>")
+            eprintln!("usage: events watch <root> <seconds> [since] | events touch <root> <count> | events repeat <root> <rounds> <settle seconds>")
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_events_and_rescan_requests() {
-        let flags = [0u32, MUST_SCAN_SUB_DIRS, 0];
-        let ids = [7u64, 9, 8];
-        on_events(
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            3,
-            std::ptr::null_mut(),
-            flags.as_ptr(),
-            ids.as_ptr(),
-        );
-        assert_eq!(EVENTS.load(Ordering::Relaxed), 3);
-        assert_eq!(BATCHES.load(Ordering::Relaxed), 1);
-        assert_eq!(RESCANS.load(Ordering::Relaxed), 1);
-        assert_eq!(LAST_ID.load(Ordering::Relaxed), 9);
     }
 }

@@ -2,6 +2,8 @@
 //!
 //! events watch <root> <seconds> [since]   listen for that long, then print counts, CPU and peak memory;
 //!                                          [since] is an event id kept from an earlier run (replays what was missed)
+//! events repeat <root> <rounds> <settle s> the event-fed repeat pass: each round waits, then reads the folders the
+//!                                          stream named (run `touch` in another process meanwhile)
 //! events touch <root> <count>              add a file to <count> folders of the tree (run in another process, so
 //!                                          the writer's CPU is not counted as the watcher's)
 //!
