@@ -439,8 +439,9 @@ pub fn take_look_with(
     }
 }
 
-/// What changes when the folder at `path` is replaced or changed: its inode and times, as `folderPrint` of
-/// `src/act.mjs` writes them; `None` when it cannot be read or is no folder.
+/// What changes when the folder at `path` is replaced or changed: its times and inode, in the order `folderPrint` of
+/// `src/rules.mjs` writes them (`mtimeMs:ctimeMs:ino`), the print the cache holds for every folder the Node walk
+/// judged; `None` when it cannot be read or is no folder.
 pub fn folder_print(path: &str) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(path).ok()?;
@@ -450,9 +451,9 @@ pub fn folder_print(path: &str) -> Option<String> {
     let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
     Some(format!(
         "{}:{}:{}",
-        m.ino(),
         ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec())
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
     ))
 }
 
@@ -674,6 +675,15 @@ mod print_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = folder_print(dir.to_str().unwrap()).unwrap();
         assert_eq!(p.split(':').count(), 3);
+        // Node's rules print is `mtimeMs:ctimeMs:ino`, so the cache's own keeps are read back only in this order.
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&dir).unwrap();
+        let parts: Vec<&str> = p.split(':').collect();
+        assert_eq!(parts[2], m.ino().to_string());
+        assert_eq!(
+            parts[0].split('.').next().unwrap(),
+            (m.mtime() * 1000 + m.mtime_nsec() / 1_000_000).to_string()
+        );
         let f = dir.join("f");
         std::fs::write(&f, "x").unwrap();
         assert!(folder_print(f.to_str().unwrap()).is_none());

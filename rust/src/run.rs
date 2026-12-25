@@ -118,21 +118,10 @@ pub fn fast_pass(source: &mut dyn Source, reason: &str) -> String {
         .build()
 }
 
-/// What changes when a folder is replaced or changed: its inode and times, as `folderPrint` of `src/act.mjs` gives
-/// them (`ino:mtimeMs:ctimeMs`); `None` when it cannot be read or is not a folder.
+/// What changes when a folder is replaced or changed (`mtimeMs:ctimeMs:ino`, as Node's rules print it); `None` when it
+/// cannot be read or is not a folder.
 pub fn folder_print(path: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::symlink_metadata(path).ok()?;
-    if !m.is_dir() {
-        return None;
-    }
-    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
-    Some(format!(
-        "{}:{}:{}",
-        m.ino(),
-        ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec())
-    ))
+    crate::lookread::folder_print(path)
 }
 
 fn now_ms() -> i64 {
