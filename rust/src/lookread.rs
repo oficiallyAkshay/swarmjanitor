@@ -11,7 +11,7 @@ use crate::judge::{judge_with, Look};
 use crate::lookconf::{read_conf, LookConf};
 use crate::owners::{NamedOwners, OwnerPaths, OwnerSet};
 use crate::settings::{BoardSetting, OwnerSettings};
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Process, Verdict};
 use std::collections::HashSet;
 use std::fs;
 
@@ -165,6 +165,14 @@ impl Owners {
         self.set
             .look(&|pid| alive.contains(&pid))
             .owner_of_folder(&folder)
+    }
+
+    /// The combined answer for one process, its program path asked as the path, as the folder is.
+    pub fn ask_process(&mut self, process: &Process) -> OwnerAnswer {
+        let alive = &self.alive;
+        self.set
+            .look(&|pid| alive.contains(&pid))
+            .owner_of_process(process)
     }
 }
 
@@ -439,6 +447,15 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         ..Folder::default()
     };
     judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+}
+
+/// The verdict of the judge for one process, with the combined owner answer in place of `Unknown`.
+pub fn judge_process(taken: &mut Taken, process: &Process) -> Verdict {
+    let owner = taken
+        .owners
+        .as_mut()
+        .map_or(OwnerAnswer::Unknown, |o| o.ask_process(process));
+    judge_with(&Item::Process(process.clone(), owner), &taken.look)
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.

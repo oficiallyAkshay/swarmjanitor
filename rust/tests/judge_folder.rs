@@ -239,3 +239,29 @@ fn no_settings_make_the_plain_look_of_before() {
     assert_eq!(a.look.protected, b.look.protected);
     let _ = fs::remove_dir_all(&h);
 }
+
+#[test]
+fn a_process_of_an_open_session_is_kept_for_its_owner() {
+    use swarmjanitor::lookread::judge_process;
+    use swarmjanitor::types::Process;
+    let h = home("proc");
+    let paths = SessionPaths::under(h.to_str().unwrap());
+    let work = h.join("work/p");
+    fs::create_dir_all(&work).unwrap();
+    record(&paths, "s9", work.to_str().unwrap(), false);
+    let mut taken = take_look(&paths, &mut Kept::default(), 0, 0, 0, None);
+    // A Linux run cannot read processes, so the list is made known and empty.
+    taken.look.procs = Some(Vec::new());
+    let p = Process {
+        pid: 4242,
+        uid: 0,
+        command: format!("{}/bin/tool", work.to_str().unwrap()),
+        ..Process::default()
+    };
+    let v = judge_process(&mut taken, &p);
+    assert!(
+        matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
+        "{v:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}

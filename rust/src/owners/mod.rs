@@ -632,6 +632,16 @@ impl OwnerLook<'_> {
         self.set.named.ask_after(item, run, over)
     }
 
+    /// The combined owner of one process, its program path asked as the path.
+    pub fn owner_of_process(&mut self, process: &Process) -> OwnerAnswer {
+        let item = Item {
+            path: process.command.clone(),
+            pid: Some(process.pid),
+            ..Item::default()
+        };
+        self.ask(&item, &start)
+    }
+
     /// The combined owner of one folder.
     pub fn owner_of_folder(&mut self, folder: &Folder) -> OwnerAnswer {
         let item = Item {
