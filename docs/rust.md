@@ -269,6 +269,7 @@ Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured 
 | Tree | Named | `cpuMs` of the `events` turn | One hundredth of Node's repeat pass (2,676 ms) |
 |---|---|---|---|
 | 601 folders | 97 to 99 (opened 97 to 99) | 5, 8, 9, 10 (four runs) | about 27 ms: met |
+| 601 folders, re-run on the merged code (fresh tree) | 92 (opened 90) | 9 (one run; later runs on the same tree add no new file, so no folder time changes) | about 27 ms: met |
 | 40,401 folders | 100 | 8, 9, 8, 9 (four runs) | about 27 ms: met |
 
 On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long in wall time, so most touches landed while it ran and `opened` shows only 6 to 11 of the 100 named folders; the turn's cost is the copy of the known tree plus the named folders, and the 601-folder runs show every named folder opened. Peak memory footprint of the whole run on the 601-folder tree: 2.2 MB. A bug found by this run and fixed: the stream names real paths (`/private/tmp/...`), so a `--walk-root` given through a symlink (`/tmp/...`) matched no known folder and every turn opened 0 folders; `main` now resolves each root (`events::real_roots`) before the stream and the walk start.
