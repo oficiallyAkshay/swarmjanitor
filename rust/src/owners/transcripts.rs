@@ -146,6 +146,16 @@ impl Transcripts {
         self.primed = false;
     }
 
+    /// Starts the file event stream over the history folder (its own queue, beside the walk's) and feeds the reader from
+    /// it. False, and the reader keeps the stat of every folder, when no stream can start (another system than macOS).
+    pub fn watch_history(&mut self) -> bool {
+        if !crate::start_history_events(&self.history_dir) {
+            return false;
+        }
+        self.use_events(Box::new(crate::take_history_dirty));
+        true
+    }
+
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
     pub fn end_look(&mut self) {
         self.listing = None;

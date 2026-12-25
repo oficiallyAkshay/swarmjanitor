@@ -441,3 +441,13 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn watching_the_history_folder_needs_a_stream_of_the_system() {
+    let dir = std::env::temp_dir().join(format!("sj-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut t = Transcripts::new(dir.to_str().unwrap(), None);
+    // On macOS the stream starts and feeds the reader; elsewhere it cannot, and the reader stats every folder.
+    assert_eq!(t.watch_history(), cfg!(target_os = "macos"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
