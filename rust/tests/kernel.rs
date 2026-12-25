@@ -39,10 +39,10 @@ fn procargs_edge_cases_give_nothing() {
 
 fn socket_buf(family: i32, kind: i32, state: i32, port_net: u16) -> Vec<u8> {
     let mut b = vec![0u8; SOCKET_FDINFO_MIN + 8];
-    b[188..192].copy_from_slice(&family.to_ne_bytes());
-    b[264..268].copy_from_slice(&kind.to_ne_bytes());
-    b[276..280].copy_from_slice(&(port_net as i32).to_ne_bytes());
-    b[352..356].copy_from_slice(&state.to_ne_bytes());
+    b[184..188].copy_from_slice(&family.to_ne_bytes());
+    b[256..260].copy_from_slice(&kind.to_ne_bytes());
+    b[268..272].copy_from_slice(&(port_net as i32).to_ne_bytes());
+    b[344..348].copy_from_slice(&state.to_ne_bytes());
     b
 }
 

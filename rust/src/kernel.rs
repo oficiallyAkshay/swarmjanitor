@@ -89,9 +89,9 @@ pub fn parse_socket_fds(buf: &[u8]) -> Vec<i32> {
 }
 
 // Offsets inside `struct socket_fdinfo` (proc_fileinfo 24 bytes, then socket_info).
-const SI_FAMILY: usize = 188;
-const SI_KIND: usize = 264;
-const SI_UNION: usize = 272;
+const SI_FAMILY: usize = 184;
+const SI_KIND: usize = 256;
+const SI_UNION: usize = 264;
 const IN_LPORT: usize = SI_UNION + 4;
 const TCP_STATE: usize = SI_UNION + 80;
 /// Smallest buffer that holds every field read above.
