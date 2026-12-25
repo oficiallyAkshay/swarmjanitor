@@ -50,21 +50,45 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
-/// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
+/// The transcripts of one look: file `i`'s name is `text[ends[i - 1]..ends[i]]` (all names in one string) and
+/// `bases[dir_of[i]]` is its folder.
 #[derive(Default)]
 struct Listing {
     bases: Vec<String>,
-    names: Vec<String>,
+    text: String,
+    ends: Vec<u32>,
     dir_of: Vec<u32>,
-    by_name: Option<HashMap<String, Vec<u32>>>,
+    /// File indexes by the hash of the name; a hit is checked against the name.
+    by_name: Option<HashMap<u64, Vec<u32>>>,
     stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
 impl Listing {
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn name(&self, i: u32) -> &str {
+        let at = i as usize;
+        let from = if at == 0 {
+            0
+        } else {
+            self.ends[at - 1] as usize
+        };
+        &self.text[from..self.ends[at] as usize]
+    }
+
+    fn push(&mut self, name: &str, dir: u32) {
+        self.text.push_str(name);
+        self.ends.push(self.text.len() as u32);
+        self.dir_of.push(dir);
+    }
+
     fn file(&self, i: u32) -> String {
         format!(
             "{}{}",
-            self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
+            self.bases[self.dir_of[i as usize] as usize],
+            self.name(i)
         )
     }
 
@@ -85,13 +109,14 @@ fn mtime_ms(m: &fs::Metadata) -> f64 {
     m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
 }
 
-/// What a past look read of one transcript for short scratch numbers. `own` is the place of the session's own number in
-/// `all` (it is always one of them), so no number is kept twice.
+/// What a past look read of one transcript for short scratch numbers. `all` is the numbers joined by commas (one
+/// allocation, digits only), and `own` is the place of the session's own number in it (it is always one of them), so no
+/// number is kept twice.
 #[derive(Default, Clone)]
 struct ShortHit {
     at: u64,
     own: Option<u32>,
-    all: Box<[String]>,
+    all: Box<str>,
 }
 
 struct MentionHit {
@@ -371,8 +396,7 @@ impl Transcripts {
             l.bases.push(base.to_string());
             let at = (l.bases.len() - 1) as u32;
             for name in &node.files {
-                l.names.push(name.clone());
-                l.dir_of.push(at);
+                l.push(name, at);
             }
         }
         Some(node)
@@ -423,19 +447,24 @@ impl Transcripts {
         }
         let l = self.listing();
         if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
+            let mut m: HashMap<u64, Vec<u32>> = HashMap::new();
+            for i in 0..l.len() as u32 {
+                m.entry(hash_of(l.name(i))).or_default().push(i);
             }
             l.by_name = Some(m);
         }
+        let want = format!("{id}.jsonl");
         let found = l
             .by_name
             .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
+            .and_then(|m| m.get(&hash_of(&want)))
             .cloned()
             .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        found
+            .into_iter()
+            .filter(|&i| l.name(i) == want)
+            .map(|i| l.file(i))
+            .collect()
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -460,7 +489,12 @@ impl Transcripts {
                 .filter(|h| h.at <= size)
                 .unwrap_or_default();
             if hit.at < size {
-                let mut found: Vec<String> = hit.all.to_vec();
+                let mut found: Vec<String> = hit
+                    .all
+                    .split(',')
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect();
                 let mut last = hit.own;
                 let marker = format!("\"sessionId\":\"{id}\"");
                 let at = read_lines(&file, hit.at, &mut |line| {
@@ -481,19 +515,20 @@ impl Transcripts {
                 hit = ShortHit {
                     at: at.unwrap_or(0),
                     own: last,
-                    all: found.into(),
+                    all: found.join(",").into(),
                 };
                 if at.is_some() {
                     self.short.insert(id_key, hit.clone());
                 }
             }
-            for n in &hit.all {
-                if !all.contains(n) {
-                    all.push(n.clone());
+            let numbers: Vec<&str> = hit.all.split(',').filter(|n| !n.is_empty()).collect();
+            for n in &numbers {
+                if !all.iter().any(|a| a == n) {
+                    all.push((*n).to_string());
                 }
             }
             if let Some(p) = hit.own {
-                last_own = hit.all.get(p as usize).cloned();
+                last_own = numbers.get(p as usize).map(|n| (*n).to_string());
             }
         }
         (last_own, all)
@@ -526,7 +561,7 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
-            let count = self.listing().names.len() as u32;
+            let count = self.listing().len() as u32;
             for i in 0..count {
                 let l = self.listing();
                 let Some((mtime, size)) = l.stat(i) else {
