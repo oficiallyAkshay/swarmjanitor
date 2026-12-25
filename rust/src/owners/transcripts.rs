@@ -192,7 +192,12 @@ impl Transcripts {
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// With a file level stream, a listing is kept while the stream named no folder and lost nothing: the folders are
+    /// the same, and a file's time and size are asked of `stat_path`, not of the listing.
     pub fn end_look(&mut self) {
+        if self.file_level && self.synced && self.dirty.is_empty() && self.listing.is_some() {
+            return;
+        }
         self.listing = None;
     }
 

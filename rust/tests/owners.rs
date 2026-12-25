@@ -524,3 +524,32 @@ fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
     t.end_look();
     assert!(t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
 }
+
+#[test]
+fn a_file_fed_look_keeps_its_listing_until_the_stream_names_a_folder() {
+    let dir = temp("keeplist");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let (read, trusted) = (t.folders_read, t.folders_trusted);
+
+    // Nothing named: the listing stays, so no folder is even looked at.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!((t.folders_read, t.folders_trusted), (read, trusted));
+
+    // A new transcript in a new folder: the stream names the folder and the file, and the next look lists again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::create_dir_all(hist.join("a/c")).unwrap();
+    let file = hist.join("a/c/s9.jsonl");
+    fs::write(&file, "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    t.note_dirty_files(&[file.to_str().unwrap().to_string()]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
+    assert_eq!(t.folders_read, read + 1);
+}
