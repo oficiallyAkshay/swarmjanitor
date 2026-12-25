@@ -7,7 +7,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -115,6 +115,20 @@ test("owners: the loaded set asks board runs beside the desktop and headless rea
 		loadOwners({ headlessDir: root, historyDir: root, sessionsDir: join(root, "records"), registryPath: null, cache: openCache(join(root, "cache2")), alive: () => false }).map((o) => o.reader),
 		["desktop", "headless"],
 	);
+});
+
+test("headless: a session folder that cannot be listed gives no owners, so every item is kept", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "the folder stays readable" }, () => {
+	const root = mkdtempSync(join(tmpdir(), "owners-"));
+	const headlessDir = join(root, "sessions");
+	mkdirSync(headlessDir);
+	chmodSync(headlessDir, 0o000);
+	try {
+		const answers = newAnswers();
+		assert.equal(loadOwners({ headlessDir, historyDir: root, sessionsDir: join(root, "records"), registryPath: null, cache: openCache(join(root, "cache")), alive: () => false, answers }), null);
+		assert.deepEqual(answers.unreadable, ["headless"]);
+	} finally {
+		chmodSync(headlessDir, 0o700);
+	}
 });
 
 test("owners: each look lists the transcripts again, so one made after an engine's first walk still keeps the folder it names", { skip: process.platform === "win32" && "paths in transcripts are slashes" }, async () => {
