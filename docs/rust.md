@@ -658,3 +658,14 @@ Reading:
 - The real judge adds about 2 MB with no cache file (7.6 against 5.5): the look it takes once, and the judge's per-folder state. It adds 0.1 MB when a cache file answers every folder.
 - With the real home folder of the machine (about 10,600 project folders of sessions) the real judge peaks at 12 MB: the look it takes is the session records of that home, which is the owner reader's cost and does not depend on the number of repositories.
 - The bar is missed by 0.5 MB with no judge and by 1 to 3 MB with the real judge. The floor of an idle loop is 2 MB (1.95 MB measured), so about 3.5 MB comes from the folder pass over 60,001 folders and the packed found list. Next cut to try: find the repositories in the same pass as the tree, and measure again on a quiet Mac (the load average here was 7 or more).
+
+### The walk over all roots of the real cache, after the finders are keyed (2026-12-25)
+
+Measured on an Apple silicon Mac, release build (`cargo build --release --locked`), `swarmjanitor-rs --dir <copy> --turns 3` with a copy of the Node engine's `cache.json` (3,313 verdicts), so the live file is never rewritten, and a `--walk-root` for each of the 35 roots of the cache's `roots` list (all 35 exist). The Mac was not quiet (load average 6 to 7). The first pass finished in about 13 minutes of wall time; the earlier try over the roots stopped waiting at 10 minutes.
+
+`walk` line: `folders 236888, opened 236888, changed 236888, cacheVerdicts 3313, cacheKept 2611, cacheDropped 1305, candidates 639, cached 20, checked 619, differs 16, judged 619, wouldRemove 0, keptByJudge 619, recorded 0, cacheWritten false, cpuMs 35079`.
+
+- Cached is 20 of 639 candidates, up from 0 of 609 before the finders took the print. Of the 619 asked again, 16 have a stored verdict whose print differs; the other 603 were asked because the cache holds no verdict under this walk's key for them (inferred from the counts, not checked one by one). Why those hold none is not measured.
+- No removal: `wouldRemove 0`; the judge kept all 619.
+- CPU 35 s for 236,888 folders; the wall time is the walk's pacing under load, not work.
+- Not measured: why 16 prints differ, and why 603 candidates have no stored verdict.
