@@ -226,7 +226,7 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 - An owner command is started by `owners::command::run_command` (`ask_program`): the item's path as the last argument, the session id in `SWARMJANITOR_SESSION_ID`, a 10 second limit after which only that child is ended, and any failure keeps the item. It is the one file that starts a program or ends a process, and `rust/tests/no_harm.rs` allows only that file.
 - The crate has no SQLite crate. `Board::from_file` reads a board's records file read only through the system `libsqlite3`, loaded with `dlopen` when a board is read (`rust/src/sys/sqlite.rs`, all `unsafe` there), so a WAL file is read as SQLite reads it. A missing library, file or `runs` table keeps every item; a missing `tickets` table means no ticket is closed. A test build linked statically (musl) cannot load a library, so the board file test skips there and runs on the Mac.
 - The transcript history has about 20,000 folders. The list of folders is kept on disk (`Transcripts::new(history, Some(list file))`, one text line for each folder, a last line `end`; a list without it, or kept for another history folder, is not used). A folder whose time and inode have not changed is not opened again: `folders_read` counts the folders opened, and `rust/tests/owners.rs` shows a second look, and a new engine, opens none. This is the only file the crate writes besides its lock; it is its own cache.
-- Memory and CPU of these readers are **not measured** yet: no budget row exists for them, and the Linux build only proves the answers. Measure on the Mac before the engine wires them.
+- Memory and CPU of the process owner and the process list were measured on a Mac (section "The loop's look reads on a Mac" at the end). The transcript list, the board reader and the other owner readers are **not measured** yet: no budget row exists for them.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 
@@ -353,3 +353,26 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 r
 Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "Process list and owners" and far inside the 5 MB bar. The footprint of 100 passes is 0.1 MB above one pass, so the memory does not grow with the number of passes. The CPU is about 2 ms each pass, which is 0.2 percent of one core when a pass runs every second; that is about 70 times the one-hundredth bar of 0.003 percent. Nearly all of it is the 400 `proc_pid_rusage` calls (the list itself costs about 0.18 ms, as measured above), so a pass each second does not meet the CPU bar; a pass must run on a change or every few minutes, or read the footprint only for processes the judge asks about. The judge here has no rules, so its real cost is still an estimate (0.15 MB).
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
+
+## The loop's look reads on a Mac (OSS-5947)
+
+Program: `rust/src/bin/lookreads.rs`, release profile, ad-hoc signed. It measures one part for each run, so `/usr/bin/time -l` ("peak memory footprint") is that part's own peak: `lookreads procs <all|orphan> <passes>` (the process list through `processes_where`, the whole list or the candidate rule `orphan_of`), `owners <passes>` (`ProcessOwner` built from the whole list, then one `ask` for each process), `print <rules> <passes>` (`look_print` over a rules text of that many made-up rules), and `keeps <file> <passes>` (`read_cache` and `keeps()`) on a file made by `gen <file> <keeps> <verdicts>`. The CPU is user plus system of the whole process, read inside by `getrusage`, so it includes the start. Test: `the_made_up_cache_reads_back_with_its_keeps_and_verdicts` (`cargo test --locked --bin lookreads`).
+
+Measured on an Apple silicon Mac (macOS 26.4, 769 processes running, 2026-12-25), three runs each unless one value is shown, footprint in MB:
+
+| Read | Peak footprint | Over the floor | CPU |
+|---|---|---|---|
+| Floor (`lookreads floor`: start, read the footprint, end) | 1.57 | 0 | 10.5 to 11.2 ms to start |
+| Process list, candidate rule (389 built) | 2.18 | 0.61 | 11.5 to 12.3 ms in all; 100 passes 62.8 ms, so 0.5 ms for each pass |
+| Process list, whole (769 built) | 2.28 | 0.71 | 11.4 to 11.9 ms in all; 100 passes 63.4 ms, so 0.5 ms for each pass |
+| Owner map and 769 questions | 2.33 to 2.34 | 0.76 to 0.77 | 10.2 to 12.5 ms in all; 100 passes (76,900 questions) 29.3 ms, so 0.2 ms for each pass |
+| `look_print` over 40 rules (2,221 bytes) | 1.61 | 0.04 | 1,000 passes 46.4 ms, so 0.04 ms for each print |
+| Keeps in the first line of the cache: 2,000 keeps, no verdicts (139,236 bytes) | 2.72 to 2.74 | 1.15 to 1.17 | 15.5 to 16.1 ms in all, so about 5 ms for the read |
+| Same, with 90,000 made-up verdicts (8,060,368 bytes) | 38.9 | 37.3 | 234 to 269 ms in all |
+
+Reading:
+
+- The process list and the owner map fit the 0.9 MB budget of "Process list and owners" (0.6 to 0.8 over the floor). The candidate rule does not make the list cheaper in time here: the table is read once either way, and 389 of 769 entries are built against 769.
+- Memory does not meet the 5 MB bar when the cache file holds many verdicts: `read_cache` keeps every verdict, 38.9 MB for 90,000 on this file shape (the earlier 93.3 MB number was for a cache written by Node with longer verdicts). A look needs only the keeps of the first line, which cost 1.2 MB over the floor, so the loop must read that line and the verdicts of the repositories it found, not the whole file. That change is not built.
+- CPU: each read costs 0.04 to 0.5 ms. One hundredth of Node's steady CPU is about 0.03 ms each second. A look read once each pass (a pass runs every few minutes, not each second) costs well under that bar on average (about 1 ms of reads per pass is under 0.01 ms each second at a 2 minute pass); read each second, the process list alone is 0.5 ms, about 17 times the bar. The first read in a process costs 5 to 7 ms more than a later one (first owner lookups and page faults).
+- Not measured here: the transcript list, the board reader and the command, desktop and headless owner readers.
