@@ -406,4 +406,6 @@ Against the bars:
 
 Tests: `cargo test --locked --lib look` (4: a process question reads no file; a folder question reads only new or old processes; an unreadable part marks the look unreadable; the protected list), `run::tests::the_look_job_puts_the_candidates_to_the_judge_and_reads_no_file`, and `sys::procfiles::tests` (this process's own folder and a file it holds open, read by the real calls). Left open: the loop asks no folder question yet; when it does, the first question each 60 s costs 40 ms, and a change of process list that reads only the new processes needs the TTL to be the only refresh.
 
+Measured again on a Mac (Apple silicon, 756 processes, release build, 2026-12-25, three runs of `lookprobe <facts.json> 1`): peak 3.64, 3.65, 3.74 MB (`/usr/bin/time -l`); first folder question 36.9, 37.7, 41.3 ms of CPU (folder look 34.9 to 38.9; list 1.1 to 1.3; process question 0.9 to 1.1), 513 working folders, 4,722 open paths, 243 processes unreadable. The memory bar holds and the first-question CPU is the same as above: about ten times the 3 to 4 ms bar, set by the 4,700 `proc_pidfdinfo` calls.
+
 Not run: Linux (the program is macOS only). `lookprobe` has no test of its own; its reads are tested through `cargo test --locked --lib look`.
