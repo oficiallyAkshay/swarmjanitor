@@ -120,18 +120,45 @@ fn encode(name: &str, n: &Node, out: &mut Vec<u8>) {
     }
     out.extend_from_slice(&(n.files.len() as u32).to_le_bytes());
     for f in &n.files {
-        match uuid_of(f) {
-            Some(u) => {
-                out.push(0);
-                out.extend_from_slice(&u);
-            }
-            None => {
-                out.push(1);
-                out.extend_from_slice(&(f.len() as u16).to_le_bytes());
-                out.extend_from_slice(f.as_bytes());
-            }
+        push_file(out, f);
+    }
+}
+
+fn push_file(out: &mut Vec<u8>, f: &str) {
+    match uuid_of(f) {
+        Some(u) => {
+            out.push(0);
+            out.extend_from_slice(&u);
+        }
+        None => {
+            out.push(1);
+            out.extend_from_slice(&(f.len() as u16).to_le_bytes());
+            out.extend_from_slice(f.as_bytes());
         }
     }
+}
+
+/// `encode` of a folder with no folders below it, from the names alone; returns how many there are.
+fn encode_head<'a>(
+    name: &str,
+    print: (u64, u64),
+    files: impl Iterator<Item = &'a str>,
+    out: &mut Vec<u8>,
+) -> u32 {
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&print.0.to_le_bytes());
+    out.extend_from_slice(&print.1.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let count_at = out.len();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let mut n = 0u32;
+    for f in files {
+        push_file(out, f);
+        n += 1;
+    }
+    out[count_at..count_at + 4].copy_from_slice(&n.to_le_bytes());
+    n
 }
 
 struct Rd<'a> {
@@ -486,10 +513,13 @@ impl Transcripts {
         let Ok(file) = fs::File::open(store) else {
             return;
         };
-        // One line at a time, and one chunk at a time: the list is megabytes.
-        let mut lines = BufReader::new(file).lines().map_while(Result::ok);
-        let head_line = lines.next().unwrap_or_default();
-        let head: Vec<&str> = head_line.split('\t').collect();
+        // One line at a time, and one chunk at a time: the list is megabytes, and one line of it can be one megabyte.
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        let head: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
         if head.len() != 3 || head[0] != HEADER || head[1] != self.history_dir {
             return;
         }
@@ -499,33 +529,68 @@ impl Transcripts {
         let mut kept = Kept::default();
         let mut group: Vec<(String, Node)> = Vec::new();
         let mut complete = false;
-        for line in lines {
-            if line == "end" {
+        let names = |s: &str| {
+            s.split(SEP)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(n) if n > 0 => {}
+                _ => break,
+            }
+            let row = line.trim_end_matches('\n');
+            if row == "end" {
                 complete = true;
                 break;
             }
-            let f: Vec<&str> = line.split('\t').collect();
-            let print: Vec<&str> = f.get(1).copied().unwrap_or("").split(':').collect();
-            let (Some(rel), 4, 2) = (f.first(), f.len(), print.len()) else {
+            let mut f = row.splitn(4, '\t');
+            let (Some(rel), Some(print), Some(subs), Some(files)) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
                 return;
             };
-            let (Ok(ms), Ok(ino)) = (print[0].parse(), print[1].parse()) else {
+            let print: Vec<&str> = print.split(':').collect();
+            let (Ok(ms), Ok(ino), 2, false) = (
+                print[0].parse(),
+                print.get(1).unwrap_or(&"").parse(),
+                print.len(),
+                files.contains('\t'),
+            ) else {
                 return;
             };
-            let names = |s: &str| {
-                s.split(SEP)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            };
-            let depth = if rel.is_empty() {
-                0
-            } else {
-                rel.split('/').count()
-            };
+            if rel.is_empty() {
+                kept.root = Some((ms, ino));
+                kept.root_files = names(files);
+                continue;
+            }
+            if kept.root.is_none() {
+                return;
+            }
+            if !rel.contains('/') {
+                // A folder below the history folder is kept alone: its folders are chunks of their own. Its
+                // names go straight into the chunk (one such folder holds twenty thousand transcripts).
+                flush(&mut kept, &mut group);
+                let at = kept.data.len();
+                let n = encode_head(
+                    rel,
+                    (ms, ino),
+                    files.split(SEP).filter(|n| !n.is_empty()),
+                    &mut kept.data,
+                );
+                kept.chunks.push(Chunk {
+                    at: at as u32,
+                    len: (kept.data.len() - at) as u32,
+                    files: n,
+                });
+                continue;
+            }
+            let depth = rel.split('/').count();
             // A folder at the lowest level listed has no folders below it in the tree.
             let subs = if depth < DEPTH {
-                names(f[2])
+                names(subs)
             } else {
                 Vec::new()
             };
@@ -535,22 +600,15 @@ impl Transcripts {
                 ino,
                 subs,
                 kids,
-                files: names(f[3]),
+                files: names(files),
             };
-            if rel.is_empty() {
-                kept.root = Some((ms, ino));
-                kept.root_files = node.files;
-                continue;
-            }
-            if kept.root.is_none() {
-                return;
-            }
             let key = chunk_key(rel);
             if group.first().is_some_and(|(r, _)| chunk_key(r) != key) {
                 flush(&mut kept, &mut group);
             }
             group.push((rel.to_string(), node));
         }
+        drop(line);
         if !complete || kept.root.is_none() {
             return;
         }

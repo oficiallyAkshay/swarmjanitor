@@ -451,3 +451,23 @@ fn a_session_record_with_a_large_unrelated_value_is_cut_to_what_the_reader_needs
         DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t).is_err()
     );
 }
+
+#[test]
+fn transcripts_named_by_uuid_are_found_again_after_the_list_is_kept_and_loaded() {
+    let dir = temp("uuidnames");
+    let hist = dir.join("history");
+    let id = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+    for folder in ["p1/s1/sub", "p2"] {
+        fs::create_dir_all(hist.join(folder)).unwrap();
+    }
+    let line = format!("{{\"sessionId\":\"{id}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/5/scratchpad\"}}\n");
+    fs::write(hist.join("p1/s1/sub").join(format!("{id}.jsonl")), line).unwrap();
+    fs::write(hist.join("p2/Upper-Case.jsonl"), "{}\n").unwrap();
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let mut t = Transcripts::new(h, Some(store.to_str().unwrap()));
+    assert_eq!(t.short_scratches_of(id, &[]).1, ["5"]);
+    let mut fresh = Transcripts::new(h, Some(store.to_str().unwrap()));
+    assert_eq!(fresh.short_scratches_of(id, &[]).1, ["5"]);
+    assert_eq!(fresh.folders_read, 0, "the kept list was not used");
+}
