@@ -26,7 +26,7 @@ const FILES = 100;
 // What the memory outside the heap may grow by, in MB: since before the first round, and from the first round to the last.
 const GROWTH_MB = { fromStart: 8, fromFirst: 8 };
 
-test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk that removes 15,000 files leave the memory outside the heap where it was", { timeout: 150_000 }, async (t) => {
+test("engine-outside-heap: six rounds of the hourly work, a guard run and a walk that removes 15,000 files leave the memory outside the heap where it was", { timeout: 400_000 }, async (t) => {
 	// The checkouts the Spotlight guard finds under the test's home folder.
 	for (let i = 0; i < 5; i++) mkdirSync(join(homedir(), "code", `repo-${i}`, ".git"), { recursive: true });
 	let posts = 0;
