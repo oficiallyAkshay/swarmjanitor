@@ -315,15 +315,24 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
-                let readers = p
+                let mut set = p
                     .owners
                     .as_ref()
-                    .map(|paths| crate::owners::set::OwnerSet::load(paths, &list).loaded());
+                    .map(|paths| crate::owners::set::OwnerSet::load(paths, &list));
+                let readers = set.as_ref().map(|s| s.loaded());
+                let counts = set.as_mut().map(|s| s.count_processes(&list));
+                let c = |f: fn((usize, usize, usize, usize)) -> usize| {
+                    Value::Int(counts.map_or(-1, |c| f(c) as i64))
+                };
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
                     ("readers", Value::Int(readers.map_or(-1, |n| n as i64))),
+                    ("mine", c(|c| c.0)),
+                    ("over", c(|c| c.1)),
+                    ("notMine", c(|c| c.2)),
+                    ("unknown", c(|c| c.3)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }

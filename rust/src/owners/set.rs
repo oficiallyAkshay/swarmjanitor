@@ -113,6 +113,42 @@ impl OwnerSet {
         ask_readers(&mut readers, item)
     }
 
+    /// The owner of a process asked of every loaded reader in order: the desktop and headless session readers first,
+    /// then its parent process. A `not mine` of one reader no longer hides a firm answer of another.
+    pub fn of_process_all(&mut self, process: &Process) -> OwnerAnswer {
+        let item = Item {
+            path: process.command.clone(),
+            pid: Some(process.pid),
+            session_pid: Some(process.ppid),
+            ..Item::default()
+        };
+        let reader = self.process.take();
+        let mut ask = |i: &Item| reader.as_ref().map_or(Answer::NotMine, |r| r.ask(i));
+        let mut extra: Vec<Reader> = Vec::new();
+        if reader.is_some() {
+            let r: Reader = ("its parent process", &mut ask);
+            extra.push(r);
+        }
+        let answer = self.ask_with(&item, &mut extra);
+        drop(extra);
+        self.process = reader;
+        answer
+    }
+
+    /// Counts the answers for a process list: `(mine, over, not mine, unknown)`.
+    pub fn count_processes(&mut self, list: &[Process]) -> (usize, usize, usize, usize) {
+        let mut c = (0, 0, 0, 0);
+        for p in list {
+            match self.of_process_all(p) {
+                OwnerAnswer::Mine { .. } => c.0 += 1,
+                OwnerAnswer::Over { .. } => c.1 += 1,
+                OwnerAnswer::NotMine => c.2 += 1,
+                OwnerAnswer::Unknown => c.3 += 1,
+            }
+        }
+        c
+    }
+
     pub fn of_folder(&mut self, folder: &Folder) -> OwnerAnswer {
         let item = Item {
             path: folder.path.clone(),
@@ -209,6 +245,25 @@ mod tests {
             set.ask_with(&item, &mut []),
             OwnerAnswer::Mine { .. }
         ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_process_with_a_gone_parent_is_over_not_unknown_when_readers_load() {
+        let dir = temp("procs");
+        let history = dir.join("history");
+        fs::create_dir_all(&history).unwrap();
+        let paths = OwnerPaths {
+            history: history.to_str().map(str::to_string),
+            ..OwnerPaths::default()
+        };
+        let list = [proc(5, 77), proc(6, 1)];
+        let mut set = OwnerSet::load(&paths, &list);
+        let (mine, over, not_mine, unknown) = set.count_processes(&list);
+        assert_eq!((mine, over, unknown), (0, 1, 0));
+        assert_eq!(not_mine, 1);
+        let mut none = OwnerSet::load(&OwnerPaths::default(), &[]);
+        assert_eq!(none.count_processes(&list), (0, 0, 0, 2));
         let _ = fs::remove_dir_all(&dir);
     }
 
