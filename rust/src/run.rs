@@ -7,7 +7,7 @@
 use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::{find_code_repos, linked_worktrees};
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
@@ -110,7 +110,14 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
+    // Verdicts are keyed as Node keys them: by the real path of an item a rule finds (a linked worktree), never by a
+    // repository's own checkout.
+    let items: Vec<String> = repos
+        .found
+        .iter()
+        .flat_map(|r| linked_worktrees(r))
+        .collect();
+    let candidates = items.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
     });
@@ -137,7 +144,7 @@ fn walk_once<W: Write>(
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
-            let found: HashSet<String> = repos.found.iter().cloned().collect();
+            let found: HashSet<String> = items.iter().cloned().collect();
             rewrite_keeping(file, &found)
         }
         _ => None,

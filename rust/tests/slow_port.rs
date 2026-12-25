@@ -157,6 +157,16 @@ fn tree_with_repos(tag: &str) -> PathBuf {
         fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
         fs::create_dir_all(root.join(format!("g{g}/sub/deep"))).unwrap();
     }
+    // One linked worktree of g0 in its session folder: the only item the walk asks about, as Node keys verdicts by
+    // the worktrees a repository has and never by the checkout.
+    let wt = root.join("g0/.claude/worktrees/w1");
+    fs::create_dir_all(&wt).unwrap();
+    fs::create_dir_all(root.join("g0/.git/worktrees/w1")).unwrap();
+    fs::write(
+        root.join("g0/.git/worktrees/w1/gitdir"),
+        format!("{}/.git\n", wt.display()),
+    )
+    .unwrap();
     root
 }
 
@@ -191,7 +201,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     assert_eq!(walks.len(), 3);
     // The first walk reads every folder; the repeats open nothing, as nothing changed.
     assert!(
-        walks[0].contains("\"folders\":21") && walks[0].contains("\"opened\":21"),
+        walks[0].contains("\"folders\":26") && walks[0].contains("\"opened\":26"),
         "{}",
         walks[0]
     );
@@ -201,7 +211,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         walks[1]
     );
     assert!(walks[0].contains("\"cacheVerdicts\":7"));
-    assert!(walks[0].contains("\"candidates\":5"));
+    assert!(walks[0].contains("\"candidates\":1"), "{}", walks[0]);
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
     assert!(

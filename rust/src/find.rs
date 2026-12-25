@@ -126,3 +126,64 @@ pub fn scratch_candidates(root: &str) -> Vec<String> {
     }
     out
 }
+
+/// The linked worktrees of a repository, read from `.git/worktrees/<name>/gitdir` (each holds the path of the
+/// worktree's own `.git` file), with no program started. Node asks `git worktree list --porcelain` and judges the
+/// worktrees that sit in the repository's `.claude/worktrees` folder; so does this. The main checkout is never one.
+/// Paths are real paths, as Node keys its verdicts by them.
+pub fn linked_worktrees(repo: &str) -> Vec<String> {
+    let Ok(real_repo) = fs::canonicalize(repo) else {
+        return Vec::new();
+    };
+    let Ok(real_root) = fs::canonicalize(real_repo.join(".claude").join("worktrees")) else {
+        return Vec::new();
+    };
+    let Ok(rd) = fs::read_dir(real_repo.join(".git").join("worktrees")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ent in rd.flatten() {
+        let Ok(text) = fs::read_to_string(ent.path().join("gitdir")) else {
+            continue;
+        };
+        let Some(dir) = Path::new(text.trim_end()).parent() else {
+            continue;
+        };
+        let Ok(real) = fs::canonicalize(dir) else {
+            continue;
+        };
+        if real.parent() == Some(real_root.as_path()) && real != real_repo {
+            out.push(real.to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_worktree_in_the_session_folder_is_an_item_and_the_checkout_is_not() {
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("sj-keys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repoA");
+        let wt = repo.join(".claude/worktrees/w1");
+        let admin = repo.join(".git/worktrees/w1");
+        fs::create_dir_all(&wt).unwrap();
+        fs::create_dir_all(&admin).unwrap();
+        fs::write(admin.join("gitdir"), format!("{}/.git\n", wt.display())).unwrap();
+        // A worktree outside the session folder is not judged, as in Node.
+        let other = root.join("elsewhere");
+        let admin2 = repo.join(".git/worktrees/w2");
+        fs::create_dir_all(&other).unwrap();
+        fs::create_dir_all(&admin2).unwrap();
+        fs::write(admin2.join("gitdir"), format!("{}/.git\n", other.display())).unwrap();
+        let got = linked_worktrees(&repo.to_string_lossy());
+        assert_eq!(got, vec![wt.to_string_lossy().into_owned()]);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
