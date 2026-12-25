@@ -515,6 +515,11 @@ impl Transcripts {
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
         let key = format!("{id}\u{1}{}", cwds.join("\u{2}"));
+        if self.events && !self.synced {
+            // One whole look puts the reader in step with the stream, so this answer, and the ones after it, can be kept
+            // even when a working directory names the folder with no listing.
+            self.list(now_ms());
+        }
         if self.events && self.synced {
             if let Some(a) = self.answers.get(&key) {
                 self.answers_kept += 1;
@@ -526,7 +531,11 @@ impl Transcripts {
         if self.events && self.synced {
             let mut deps: Vec<String> = files
                 .iter()
-                .filter_map(|f| Path::new(f).parent().map(|d| d.to_string_lossy().into_owned()))
+                .filter_map(|f| {
+                    Path::new(f)
+                        .parent()
+                        .map(|d| d.to_string_lossy().into_owned())
+                })
                 .collect();
             if direct {
                 let h = self.history_dir.trim_end_matches('/');

@@ -483,3 +483,35 @@ fn a_repeat_question_in_event_mode_is_one_lookup_until_its_folder_is_named() {
     let _ = t.short_scratches_of("s2", &[]);
     assert_eq!(t.answers_kept, before);
 }
+
+#[test]
+fn a_question_that_names_its_folder_is_kept_too_in_event_mode() {
+    let dir = temp("kept-direct");
+    let hist = dir.join("history");
+    history(&hist);
+    // The session's own folder, named as Claude names it from the working directory.
+    let cwd = "/work/item-7";
+    let own = hist.join(swarmjanitor::owners::transcripts::claude_scratch_name(cwd));
+    fs::create_dir_all(&own).unwrap();
+    fs::write(
+        own.join("s7.jsonl"),
+        "{\"sessionId\":\"s7\",\"scratchpadDirectory\":\"/x/s/7/scratchpad\"}\n",
+    )
+    .unwrap();
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    let cwds = [cwd.to_string()];
+    assert_eq!(t.short_scratches_of("s7", &cwds).1, ["7"]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s7", &cwds).1, ["7"]);
+    assert_eq!(t.answers_kept, 1, "the repeat question is one lookup");
+
+    // The stream names the session's folder: the answer is read again.
+    t.note_dirty(&[own.to_str().unwrap().to_string()]);
+    t.end_look();
+    let before = t.answers_kept;
+    assert_eq!(t.short_scratches_of("s7", &cwds).1, ["7"]);
+    assert_eq!(t.answers_kept, before);
+}
