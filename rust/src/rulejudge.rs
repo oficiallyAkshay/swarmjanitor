@@ -93,7 +93,7 @@ pub fn not_ported() -> Vec<&'static str> {
     rules()
         .iter()
         .map(|r| r.name.as_str())
-        .filter(|n| !PORTED.contains(n))
+        .filter(|n| !PORTED.contains(n) && !crate::foldrules::FOLDER_PORTED.contains(n))
         .collect()
 }
 

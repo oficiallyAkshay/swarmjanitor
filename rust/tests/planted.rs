@@ -114,5 +114,43 @@ fn the_planted_finished_test_run_goes_and_the_live_one_is_kept() {
 fn every_rule_is_judged_by_a_ported_pair_or_named_as_not_ported_and_kept() {
     let ported = rules().iter().filter(|r| PORTED.contains(&r.name.as_str()));
     assert_eq!(ported.count(), PORTED.len());
-    assert_eq!(not_ported().len() + PORTED.len(), rules().len());
+    assert_eq!(
+        not_ported().len() + PORTED.len() + swarmjanitor::foldrules::FOLDER_PORTED.len(),
+        rules().len()
+    );
+}
+
+#[test]
+fn the_planted_finished_dev_cache_goes_and_the_one_a_process_holds_open_is_kept() {
+    use swarmjanitor::foldrules::{find_dev_caches, judge_dev_cache};
+    let root = std::env::temp_dir().join(format!("sj-planted-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (done, live) = (root.join("done"), root.join("live"));
+    for d in [&done, &live] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("f"), vec![b'x'; 1_500_000]).unwrap();
+    }
+    let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&root).unwrap());
+    let look = swarmjanitor::judge::Look {
+        read: true,
+        user_id: uid,
+        cwds: Some(Vec::new()),
+        open_paths: Some(vec![live.join("f").to_string_lossy().to_string()]),
+        procs: Some(Vec::new()),
+        low_space: true,
+        ..Default::default()
+    };
+    let dirs = vec![
+        done.to_string_lossy().to_string(),
+        live.to_string_lossy().to_string(),
+    ];
+    let found = find_dev_caches(&dirs, None, None, uid);
+    let verdicts: Vec<_> = found.iter().map(|c| judge_dev_cache(c, &look)).collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        matches!(verdicts[0], Verdict::Remove(_)),
+        "{:?}",
+        verdicts[0]
+    );
+    assert!(verdicts[1].is_keep(), "{:?}", verdicts[1]);
 }

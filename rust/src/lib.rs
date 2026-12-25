@@ -17,6 +17,7 @@ pub mod consts;
 pub mod deadruns;
 pub mod events;
 pub mod find;
+pub mod foldrules;
 pub mod gitq;
 pub mod json;
 pub mod jsonv;
