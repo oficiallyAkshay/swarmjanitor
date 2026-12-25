@@ -59,6 +59,25 @@ const PROC_FDINFO_SIZE: usize = 8;
 /// `struct socket_fdinfo` is 792 bytes (`proc_fileinfo` 24, `socket_info` 768).
 const SOCKET_FDINFO_MAX: usize = 1024;
 
+/// When the machine started (`kern.boottime`, a `struct timeval`), in ms since the epoch.
+pub fn boot_ms() -> Option<i64> {
+    let name = CString::new("kern.boottime").ok()?;
+    let mut tv = [0i64; 2];
+    let mut len = std::mem::size_of_val(&tv);
+    // SAFETY: `name` is a NUL-terminated string; `tv` is 16 bytes, the size of a `timeval` (8-byte seconds, then
+    // microseconds padded to 8), and `len` says so; no new value is set.
+    let rc = unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            tv.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null(),
+            0,
+        )
+    };
+    (rc == 0 && len == 16).then(|| tv[0] * 1000 + (tv[1] & 0xffff_ffff) / 1000)
+}
+
 /// The kernel's memory pressure level: 1 normal, 2 warn, 4 critical.
 pub fn pressure_level() -> Option<i32> {
     let name = CString::new("kern.memorystatus_vm_pressure_level").ok()?;

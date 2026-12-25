@@ -513,10 +513,18 @@ impl crate::run::Judge for Judging {
         self.begin();
         self.fresh = true;
         let look = &self.taken.as_ref()?.look;
+        // The rules print of Node: the folder rules with the user's `rules.json`, and the boot minute.
+        let user = self.dir.as_deref().and_then(|d| {
+            crate::lookconf::read_json(&d.join("rules.json"))
+                .ok()
+                .flatten()
+        });
+        let boot = crate::sys::boot_ms().map_or(0, crate::rules::boot_minute);
+        let rules = crate::rules::rules_print(user.as_ref(), boot);
         Some(crate::lookprint::look_print(
             look.owners_readable,
             look.procs.is_some(),
-            None,
+            Some(&rules),
             look.low_space,
         ))
     }
