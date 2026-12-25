@@ -34,7 +34,7 @@ const SCANNER_CALLS = [
 	["opens a file", /\b(FileManager|FileHandle|fopen|fdopen|NSData\(contentsOf|Data\(contentsOf|String\(contentsOf|contentsOfFile|InputStream)\b|(?<![.\w])open\(/],
 	["walks folders", /\b(contentsOfDirectory|enumerator|subpathsOfDirectory|opendir|readdir|fts_open|ftw|nftw|scandir|glob)\b/],
 	["lists processes", /\b(sysctl|proc_listpids|proc_pidinfo|proc_pidpath|runningApplications|kinfo_proc|task_info|libproc)\b/],
-	["starts a program", /\b(Process\(\)|NSTask|posix_spawn|popen|execv\w*|system)\(|\bProcess\(\)/],
+	["starts a program", /\b(Process\(\)|NSTask|posix_spawn|popen|execv\w*)\(|(?<![.\w])system\(|\bProcess\(\)/],
 ];
 export function scannerCalls(text) {
 	const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -46,6 +46,8 @@ test("the scan of the app source tells a scanner from a front end", () => {
 	assert.deepEqual(scannerCalls("FileManager.default.contentsOfDirectory(atPath: p)"), ["opens a file", "walks folders"]);
 	assert.deepEqual(scannerCalls("sysctl(&mib, 4, &buf, &n, nil, 0)"), ["lists processes"]);
 	assert.deepEqual(scannerCalls("let p = Process()"), ["starts a program"]);
+	assert.deepEqual(scannerCalls("system(\"ls\")"), ["starts a program"]);
+	assert.deepEqual(scannerCalls("Text(a).font(.system(size: 11))"), []);
 	assert.deepEqual(scannerCalls("// FileManager is never used\nlet fd = socket(AF_UNIX, SOCK_STREAM, 0)"), []);
 });
 
