@@ -547,3 +547,20 @@ Reading:
 - The asked list added about 2.5 MB (11.2 against 8.7 with a counting judge); it is cut.
 - The real judge still adds about 6.5 to 7.5 MB over the counting judge at 30,000 asks (8.7 to 15.9 and more). Removing the copy of the look for each folder cut about 1 MB of that; the rest is not found. It is a cost of the owner readers or the git and flag reads that grows with the number of folders asked, not of the look taken once. Not profiled.
 - The 5 MB bar is **not met** at 30,000 repositories: 9.6 MB with nothing cached and nothing judged. The floor is 1.57 MB, so 8 MB comes from the folder pass over 60,001 folders and the found list of 30,000 paths (each a `String`), not from the cache or the judge. Both are left for the next ticket.
+
+### The judge's 6.5 to 7.5 MB, found and cut (OSS-6066, 2026-12-25)
+
+The earlier reading said the real judge adds memory as folders are asked. It does not. A walk of 10 repositories with the real judge peaked at 9.6 MB, and one of 30,000 at 12.4 MB: the look the judge takes once is the cost, and 30,000 asks add about 0.1 MB. Phase marks inside `take_look_with` (`/usr/bin/time -l`, same Mac) put 6.4 MB in the desktop app reader: it parsed every session record (533 files, 988 KB the largest) into a tree of all its members, and the allocator kept the pages. `json::parse_members` now builds only the members the reader uses (paths, ids, archived flag, spawn marks) and steps over the rest, checking its shape. Tests: `only_the_named_members_are_built_and_the_rest_is_still_checked`, and the `owners` and `slow_port` suites unchanged.
+
+The folder pass and the found list: the walk keeps names in one arena without a length column, lists each folder's subfolders in one packed buffer (`sys::list_subfolders_packed`), and keeps the found paths packed with a sorted index (`packed.rs`) instead of 30,000 `String`s. No cache, no judge: 9.6 MB before, 4.70 and 4.74 MB now.
+
+Peak memory footprint, 30,000 made-up repositories (60,001 folders), release build, MB, two runs each, load average 7 to 9 (not a quiet Mac):
+
+| Case | Before (earlier today) | Now |
+|---|---|---|
+| No cache, no judge | 9.59, 9.62 | 4.70, 4.74 |
+| 30,000 kept verdicts, no judge | 10.49, 10.52 | 5.42, 5.41 |
+| No cache, real judge, 30,000 asked | 15.88, 16.30 | 6.59, 6.52 |
+| 30,000 kept verdicts, real judge (nothing asked, no look) | 9.99, 10.49 | 5.39, 5.41 |
+
+The 5 MB bar is met with no cache and no judge, and missed by 0.4 MB with the cache read (the 1,000 verdict line buffer and its map) and by 1.5 to 1.6 MB when the look is taken (about 1.8 MB above the floor: 1.3 MB for the process list, the rest for the owner readers). Repeat on a quiet Mac. Not cut here: the look's process list, and the cache line size (`CHUNK`).

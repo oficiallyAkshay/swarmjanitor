@@ -191,6 +191,44 @@ pub fn parse(text: &str) -> Option<Json> {
     (p.i == p.b.len()).then_some(v)
 }
 
+/// Reads one JSON object and builds only the members named in `wanted`; every other member is checked for shape and
+/// skipped, so a large record costs its text and not a tree of all of it. `None` for text that is not one whole
+/// object. Escapes inside a skipped string are skipped, not decoded.
+pub fn parse_members(text: &str, wanted: &[&str]) -> Option<Json> {
+    let mut p = P {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    p.eat(b'{')?;
+    let mut out = Vec::new();
+    p.ws();
+    if p.b.get(p.i) == Some(&b'}') {
+        p.i += 1;
+    } else {
+        loop {
+            p.ws();
+            let k = p.string()?;
+            p.eat(b':')?;
+            if wanted.contains(&k.as_str()) {
+                out.push((k, p.value(1)?));
+            } else {
+                p.skip(1)?;
+            }
+            p.ws();
+            match p.b.get(p.i)? {
+                b',' => p.i += 1,
+                b'}' => {
+                    p.i += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    p.ws();
+    (p.i == p.b.len()).then_some(Json::Obj(out))
+}
+
 /// Reads `{ "a": { "b": value, ... }, ... }` and gives `each` the two keys and the value of each inner member as it is
 /// read, with the value's own text as well, so no tree of the whole text is built: only one value is held at a time. `None` for text that is not that
 /// shape or is not whole JSON (members before the fault were already given).
@@ -268,6 +306,67 @@ impl P<'_> {
             self.i = end;
             v
         })
+    }
+
+    /// Steps over one value, checking its shape and building nothing.
+    fn skip(&mut self, depth: u32) -> Option<()> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        self.ws();
+        match *self.b.get(self.i)? {
+            open @ (b'{' | b'[') => {
+                let (close, keyed) = if open == b'{' {
+                    (b'}', true)
+                } else {
+                    (b']', false)
+                };
+                self.i += 1;
+                self.ws();
+                if self.b.get(self.i) == Some(&close) {
+                    self.i += 1;
+                    return Some(());
+                }
+                loop {
+                    if keyed {
+                        self.skip_string()?;
+                        self.eat(b':')?;
+                    }
+                    self.skip(depth + 1)?;
+                    self.ws();
+                    let c = *self.b.get(self.i)?;
+                    self.i += 1;
+                    if c == close {
+                        return Some(());
+                    }
+                    if c != b',' {
+                        return None;
+                    }
+                }
+            }
+            b'"' => self.skip_string(),
+            b't' => self.word("true", Json::Null).map(|_| ()),
+            b'f' => self.word("false", Json::Null).map(|_| ()),
+            b'n' => self.word("null", Json::Null).map(|_| ()),
+            _ => self.number().map(|_| ()),
+        }
+    }
+
+    fn skip_string(&mut self) -> Option<()> {
+        self.ws();
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        loop {
+            let c = *self.b.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => return Some(()),
+                b'\\' => self.i += 1,
+                _ => {}
+            }
+        }
     }
 
     fn value(&mut self, depth: u32) -> Option<Json> {
@@ -405,6 +504,30 @@ impl P<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_named_members_are_built_and_the_rest_is_still_checked() {
+        let text = r#"{"big":[1,{"x":"a\"b}"},[true,null,false]],"cwd":"/r","n":-2.5e3,"e":{},"isArchived":true}"#;
+        let v = parse_members(text, &["cwd", "isArchived"]).unwrap();
+        assert_eq!(
+            v,
+            Json::Obj(vec![
+                ("cwd".into(), Json::Str("/r".into())),
+                ("isArchived".into(), Json::Bool(true)),
+            ])
+        );
+        assert_eq!(parse_members("{}", &["cwd"]), Some(Json::Obj(vec![])));
+        for bad in [
+            r#"{"big":[1,}"#,
+            r#"{"big":[1] x}"#,
+            r#"{"a":1} 2"#,
+            r#"[1]"#,
+            r#"{"a":tru}"#,
+            r#"{"a":"open"#,
+        ] {
+            assert_eq!(parse_members(bad, &["cwd"]), None, "{bad}");
+        }
+    }
 
     #[test]
     fn reads_what_node_writes() {

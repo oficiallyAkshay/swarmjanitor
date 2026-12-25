@@ -13,7 +13,7 @@
 
 use super::transcripts::Transcripts;
 use super::{path_keys, under, Answer, Item, OwnerError};
-use crate::json::{parse, Json};
+use crate::json::{parse, parse_members, Json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -107,10 +107,23 @@ fn read_registry(path: &str) -> Result<Vec<String>, (&'static str, bool)> {
     Ok(entries)
 }
 
+const RECORD_KEYS: &[&str] = &[
+    "cwd",
+    "worktreePath",
+    "originCwd",
+    "sessionId",
+    "cliSessionId",
+    "isArchived",
+    "spawnedFrom",
+    "btwLoweredFrom",
+];
+
 fn cut_record(file: &str) -> Result<Record, OwnerError> {
     let text =
         fs::read_to_string(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
-    let r = parse(&text).ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
+    // Only the members the reader uses are built: a record holds a whole conversation's settings besides.
+    let r = parse_members(&text, RECORD_KEYS)
+        .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
     let text_of = |k: &str| {
         r.get(k)
             .and_then(Json::as_str)

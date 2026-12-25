@@ -149,9 +149,7 @@ fn walk_once<W: Write>(
     }
     // Packed and sorted once, and asked by search: no second copy of the list as a set, and no list of the paths still
     // to ask.
-    eprintln!("P walked {:?}", crate::footprint_bytes());
     let found = find_found(&job.roots);
-    eprintln!("P found {:?}", crate::footprint_bytes());
     let now = now_ms();
     let mut slow = SlowPass::default();
     let mut known = 0usize;
@@ -178,7 +176,6 @@ fn walk_once<W: Write>(
             judging.take(job, &mut slow, part);
         });
     }
-    eprintln!("P cacheread {:?}", crate::footprint_bytes());
     // The candidates no cache line named are asked, a slice at a time.
     let rest: Vec<usize> = (0..found.len()).filter(|i| !answered[*i]).collect();
     for slice in rest.chunks(CHUNK) {
@@ -199,7 +196,6 @@ fn walk_once<W: Write>(
         }
         _ => None,
     };
-    eprintln!("P rewrote {:?}", crate::footprint_bytes());
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     log.write(&[
         ("engine", Value::Str("rust")),
