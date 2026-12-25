@@ -341,6 +341,7 @@ fn main() {
             let streaming = swarmjanitor::start_events(std::slice::from_ref(&history));
             let mut t = Transcripts::new(&history, None);
             t.attach_events();
+            let t = std::rc::Rc::new(std::cell::RefCell::new(t));
             let mut events = || {
                 if streaming {
                     swarmjanitor::take_dirty()
@@ -363,16 +364,19 @@ fn main() {
                 roots: vec![],
                 every_turns: u64::MAX,
                 cache_file: None,
+                owns_cache: false,
+                look: None,
                 hot: &mut hot,
                 level: &mut level,
                 rest: &mut rest,
                 events: Some(&mut events),
                 judge: None,
-                transcripts: Some(&mut t),
+                transcripts: Some(t),
                 ask: Some(swarmjanitor::run::TranscriptAsk {
                     every_turns: 1,
                     ask: &mut ask,
                 }),
+                look_rules: None,
             };
             let mut log = swarmjanitor::log::Log::new(std::io::stdout());
             let turns = arg(&args, 3) as u64;
