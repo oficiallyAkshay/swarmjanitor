@@ -122,10 +122,7 @@ pub type Ask = dyn Fn(&Item) -> Result<Answer, OwnerError>;
 /// What every reader says of one item, as the Node judge folds them: one `No` is enough to keep it, else any `Yes`
 /// says the session is over, else it is not mine. `asks` are the readers (the board reader and each owner command
 /// from `settings.json`); a reader that cannot read its records gives an error, and the item is kept (`Err`).
-pub fn fold(
-    asks: &[&Ask],
-    item: &Item,
-) -> Result<Answer, OwnerError> {
+pub fn fold(asks: &[&Ask], item: &Item) -> Result<Answer, OwnerError> {
     let mut over = None;
     for ask in asks {
         match ask(item)? {
