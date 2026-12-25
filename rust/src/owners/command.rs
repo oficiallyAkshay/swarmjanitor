@@ -29,19 +29,22 @@ pub fn run_command(
     timeout: Duration,
 ) -> Result<String, String> {
     let (bin, args) = argv.split_first().ok_or("an owner command is empty")?;
-    let mut child = Command::new(bin)
-        .args(args)
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .arg(path)
-        .env("SWARMJANITOR_SESSION_ID", id)
+        .env("SWARMJANITOR_SESSION_ID", id);
+    finish(cmd, timeout, "an owner command")
+}
+
+/// Runs `cmd` with no input, within `timeout`, and gives what it printed; `what` names it in an error.
+fn finish(mut cmd: Command, timeout: Duration, what: &str) -> Result<String, String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "an owner command did not start".to_string())?;
-    let mut pipe = child
-        .stdout
-        .take()
-        .ok_or("an owner command has no output")?;
+        .map_err(|_| format!("{what} did not start"))?;
+    let mut pipe = child.stdout.take().ok_or(format!("{what} has no output"))?;
     let reader = std::thread::spawn(move || {
         let mut out = String::new();
         let _ = pipe.read_to_string(&mut out);
@@ -55,7 +58,7 @@ pub fn run_command(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("an owner command took too long".into());
+                return Err(format!("{what} took too long"));
             }
         }
     };
@@ -63,8 +66,19 @@ pub fn run_command(
     if status.success() {
         Ok(out)
     } else {
-        Err("an owner command failed".into())
+        Err(format!("{what} failed"))
     }
+}
+
+/// One read-only git run in `repo` (`-C repo`, then the guarded arguments, then `args`), with the variables that
+/// point git at another repository removed. Gives what it printed, or an error for a failure or a wait over 10 s.
+pub fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo).args(crate::gitq::guarded_args(args));
+    for name in crate::consts::GIT_POINTERS {
+        cmd.env_remove(name);
+    }
+    finish(cmd, TIMEOUT, "git")
 }
 
 /// Asks through `run`, which gets the item's path and session id and gives what the command printed, or a failure.

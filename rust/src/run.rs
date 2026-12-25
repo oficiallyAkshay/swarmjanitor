@@ -7,7 +7,7 @@
 use crate::cachefile::{read_verdicts, rewrite_keeping_by};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::{find_code_repos, plain_copy_keys};
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
@@ -149,6 +149,13 @@ fn walk_once<W: Write>(
     // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
     let any_found = !repos.found.is_empty();
     let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    // Node keys a plain copy of a known repository by its real path, so its verdict stays too.
+    if any_found && job.cache_file.is_some() {
+        let keys = plain_copy_keys(&repos.plain, &repos.found, &|r, a| {
+            crate::owners::command::run_git(r, a)
+        });
+        found.extend(keys.iter().map(|p| path_hash(p)));
+    }
     drop(repos);
     drop(std::mem::take(&mut slow.asked));
     found.sort_unstable();
