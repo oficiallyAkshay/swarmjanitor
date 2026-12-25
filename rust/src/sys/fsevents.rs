@@ -12,7 +12,6 @@ pub const SINCE_NOW: u64 = u64::MAX;
 
 const UTF8: u32 = 0x0800_0100;
 const NO_DEFER: u32 = 0x02;
-const FILE_EVENTS: u32 = 0x10;
 
 /// One folder the stream named.
 pub struct Event<'a> {
@@ -137,18 +136,6 @@ impl Stream {
     /// (the stream replays what happened meanwhile). `latency` is the seconds the stream waits to batch events.
     /// `handler` runs on a private queue, one batch at a time. `None` when the stream cannot start.
     pub fn start(root: &str, since: u64, latency: f64, handler: Handler) -> Option<Stream> {
-        Stream::start_with(root, since, latency, false, handler)
-    }
-
-    /// As `start`; with `files` the stream also names each file written to (flag `kFSEventStreamCreateFlagFileEvents`),
-    /// at the cost of more events.
-    pub fn start_with(
-        root: &str,
-        since: u64,
-        latency: f64,
-        files: bool,
-        handler: Handler,
-    ) -> Option<Stream> {
         let c = CString::new(root).ok()?;
         let info = Arc::into_raw(Arc::new(Mutex::new(handler))) as *mut c_void;
         let mut ctx = StreamContext {
@@ -171,11 +158,7 @@ impl Stream {
                 arr,
                 since,
                 latency,
-                if files {
-                    NO_DEFER | FILE_EVENTS
-                } else {
-                    NO_DEFER
-                },
+                NO_DEFER,
             );
             CFRelease(arr);
             CFRelease(s);
