@@ -360,6 +360,8 @@ pub struct FindCtx {
     pub temp_roots: Vec<String>,
     /// The boards the setting names; none keeps every job app.
     pub boards: Vec<crate::owners::board::Board>,
+    /// The process ids of the headless agent jobs the session files name.
+    pub headless_pids: Vec<i32>,
 }
 
 /// The file a process runs from: its program, or the script a script host runs. `None` when it is not an absolute path.
@@ -387,7 +389,7 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `judge::NOT_PORTED`.
-pub const PORTED: [&str; 7] = [
+pub const PORTED: [&str; 8] = [
     "gone-job-app",
     "idle-simulator",
     "idle-dev-server",
@@ -395,6 +397,7 @@ pub const PORTED: [&str; 7] = [
     "gone-session-leftover",
     "unconnected-tool-server",
     "orphan-headless-browser",
+    "quiet-headless-job",
 ];
 
 /// A development server by its shape: a serve word, started by a script host, a package runner or a local `.bin`.
@@ -471,6 +474,11 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
         "orphan-headless-browser" => procs
             .iter()
             .filter(|p| headless_profile(&p.command, &ctx.temp_roots).is_some())
+            .cloned()
+            .collect(),
+        "quiet-headless-job" => procs
+            .iter()
+            .filter(|p| ctx.headless_pids.contains(&p.pid))
             .cloned()
             .collect(),
         _ => Vec::new(),

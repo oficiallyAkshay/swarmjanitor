@@ -35,6 +35,7 @@ pub struct Rule {
     pub rebuildable: bool,
     pub grace_minutes: Option<f64>,
     pub idle_minutes: Option<f64>,
+    pub quiet_minutes: Option<f64>,
 }
 
 /// Every rule of `src/facts.json`. A file that cannot be read gives no rule, and every item is then kept.
@@ -70,6 +71,10 @@ pub fn rules() -> &'static [Rule] {
                 idle_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("idleMinutes"))
+                    .and_then(Value::num),
+                quiet_minutes: v
+                    .get("marks")
+                    .and_then(|m| m.get("quietMinutes"))
                     .and_then(Value::num),
             })
             .collect()
@@ -109,10 +114,19 @@ pub struct Look {
     pub tcp: std::collections::HashMap<i32, (bool, bool)>,
     /// For each process: milliseconds its CPU time stayed below the activity mark. A pid not here counts as active.
     pub quiet_ms: std::collections::HashMap<i32, i64>,
+    /// The headless agent jobs by process id (`owners::headless::jobs`); a pid not here is no headless job.
+    pub headless: std::collections::HashMap<i32, HeadlessJob>,
     /// The boards the setting names, with their run records.
     pub boards: Vec<crate::owners::board::Board>,
     /// Rules the user switched off.
     pub off: HashSet<String>,
+}
+
+/// A headless agent job: its working folder, and how long its transcript has been quiet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadlessJob {
+    pub cwd: Option<String>,
+    pub quiet_ms: i64,
 }
 
 fn minutes(m: f64) -> String {
@@ -203,6 +217,29 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             }
         }
     }
+    if rule_name == "quiet-headless-job" {
+        if !look.sessions_readable {
+            return Verdict::keep("its owner cannot be read: session records unreadable");
+        }
+        let Some(job) = look.headless.get(&p.pid) else {
+            return Verdict::keep("it is not a headless agent job");
+        };
+        if look.boards.is_empty() {
+            return Verdict::keep("no board is set, so a live board run cannot be ruled out");
+        }
+        let Some(cwd) = job.cwd.as_deref() else {
+            return Verdict::keep("its working folder is unknown");
+        };
+        let item = crate::owners::Item {
+            path: cwd.to_string(),
+            ..Default::default()
+        };
+        if let crate::owners::Answer::No(_) =
+            crate::owners::board::BoardOwner::new(&look.boards).ask(&item)
+        {
+            return Verdict::keep("its board run is live");
+        }
+    }
     // 6: busy. A live owner keeps the process; a hot Mac pauses it, never ends it.
     if let Owner::Alive(why) = &owner {
         let hot = if look.cpu_hot {
@@ -233,6 +270,13 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
                 "a session used it within {} minutes",
                 minutes(idle)
             ));
+        }
+    }
+    if rule_name == "quiet-headless-job" {
+        let quiet = rule.quiet_minutes.unwrap_or(30.0);
+        let ms = look.headless.get(&p.pid).map_or(0, |j| j.quiet_ms);
+        if ms < (quiet * 60_000.0) as i64 {
+            return Verdict::Keep(format!("it wrote output within {} minutes", minutes(quiet)));
         }
     }
     if rule_name == "idle-dev-server" {

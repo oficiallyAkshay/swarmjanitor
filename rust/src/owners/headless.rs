@@ -219,3 +219,66 @@ impl HeadlessOwner {
         }
     }
 }
+
+/// The headless agent jobs the session files in `dir` name, by process id, each with its session id and working
+/// folder: what `quiet-headless-job` finds. A file that cannot be read or parsed is skipped, so its job is kept; a
+/// folder that exists but cannot be listed is `None`, and the judge then keeps every job.
+pub fn jobs(dir: &str) -> Option<HashMap<i32, (String, Option<String>)>> {
+    let mut out = HashMap::new();
+    if !Path::new(dir).exists() {
+        return Some(out);
+    }
+    for e in fs::read_dir(dir).ok()?.flatten() {
+        let Ok(name) = e.file_name().into_string() else {
+            continue;
+        };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Some(r) = fs::read_to_string(e.path()).ok().and_then(|t| parse(&t)) else {
+            continue;
+        };
+        let (Some(pid), Some(id)) = (
+            r.get("pid").and_then(Json::as_int),
+            r.get("sessionId").and_then(Json::as_str),
+        ) else {
+            continue;
+        };
+        if !r
+            .get("entrypoint")
+            .and_then(Json::as_str)
+            .is_some_and(|e| e.starts_with("sdk"))
+        {
+            continue;
+        }
+        let cwd = r.get("cwd").and_then(Json::as_str).map(str::to_string);
+        out.insert(pid as i32, (id.to_string(), cwd));
+    }
+    Some(out)
+}
+
+/// How long a job has been quiet: since its last transcript write, or its start when it wrote none.
+pub fn quiet_ms(
+    history_dir: &str,
+    id: &str,
+    cwd: Option<&str>,
+    started_ms: i64,
+    now_ms: i64,
+) -> i64 {
+    let mtime = |p: String| {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64)
+    };
+    let wrote = cwd.map_or(0, |c| {
+        let folder = format!(
+            "{}/{}",
+            history_dir.trim_end_matches('/'),
+            super::transcripts::claude_scratch_name(c)
+        );
+        mtime(format!("{folder}/{id}.jsonl")).max(mtime(format!("{folder}/{id}")))
+    });
+    now_ms - started_ms.max(wrote)
+}

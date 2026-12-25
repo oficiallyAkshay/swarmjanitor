@@ -4,7 +4,7 @@
 use std::fs;
 
 use swarmjanitor::jsonv::{self, Value};
-use swarmjanitor::judge::{judge_process, not_ported, rule, Look};
+use swarmjanitor::judge::{judge_process, not_ported, rule, HeadlessJob, Look};
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
@@ -96,8 +96,27 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
             tickets: Vec::new(),
         })
         .collect();
+    let headless = c
+        .get("headless")
+        .map(Value::arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|h| {
+            let pid = h.get("pid").and_then(Value::num).unwrap() as i32;
+            let wrote = h.get("wroteMinutesAgo").and_then(Value::num).unwrap_or(0.0);
+            let started = procs
+                .iter()
+                .find(|p| p.pid == pid)
+                .map_or(0, |p| p.started_ms);
+            let now = c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64);
+            let quiet_ms = (now - started).min((wrote * MINUTE as f64) as i64);
+            let cwd = h.get("cwd").and_then(Value::str).map(str::to_string);
+            (pid, HeadlessJob { cwd, quiet_ms })
+        })
+        .collect();
     Look {
         boards,
+        headless,
         tcp,
         quiet_ms,
         procs: Some(procs),
@@ -124,6 +143,7 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
             scratch_root: Some("/var/scratch/claude-501".into()),
             temp_roots: vec!["/tmp".into()],
             boards: l.boards.clone(),
+            headless_pids: l.headless.keys().copied().collect(),
         };
         let found = find(name, &procs, &ctx);
         for e in c.get("expect").unwrap().arr() {
