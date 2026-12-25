@@ -526,3 +526,24 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 - Cause: both spend the repeat pass in system calls, a file existence check and a size read for each session, so the kept answer does not remove the cost. Rust is far smaller in memory (2 MB against 21 MB), but not in repeat CPU.
 - The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
 - Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
+
+## The walk at 30,000 repositories, cache read and judge (OSS-6066, 2026-12-25)
+
+Before, `walk_once` read the whole `cache.json` into one map (`read_verdicts`), collected the path of every asked folder (`SlowPass::asked`) and copied the found list into a set for the rewrite. Now `cachefile::each_chunk` hands over one cache line (at most 1,000 verdicts) at a time; the found list is sorted once and searched, with a flag for each path a line answered; the candidates no line named go through the slow pass 1,000 at a time; and each asked folder is judged as soon as it is asked (`run::Judged`). `lookread::judge_folder` lends the look the folder's flags instead of copying the whole look for each folder. A cache line that cannot be read ends the read: the lines before it answered, and the folders after it are asked again, which costs time and keeps what it kept before. Tests: `the_cache_is_read_a_line_at_a_time_and_none_for_a_file_that_is_no_cache` and `a_walk_answers_from_each_cache_line_and_judges_what_no_line_named` (`rust/tests/slow_port.rs`).
+
+Measured on a Mac (Apple M5, macOS 26.4, release build, `/usr/bin/time -l` "peak memory footprint", 2026-12-25). Not a quiet Mac: the load average was 5 to 8 during all runs, so read the numbers as an upper bound and repeat them on a quiet one. `rust/src/bin/walkmem.rs`: `walkmem gen <root> 30000 <cache>` makes 30,000 made-up repositories (60,001 folders) and a cache of 30,000 own kept verdicts (2.3 MB); `walkmem walk <root> <cache|-> <none|count|real>` runs one walk. The judge is absent (`none`), a counter (`count`), or the loop's own look (`real`, reading this Mac's session records and processes). Two runs of each, MB:
+
+| Case | Before | After |
+|---|---|---|
+| No cache, no judge (30,000 asked, none judged) | 11.16, 11.16 | 9.59, 9.62 |
+| 30,000 kept verdicts in the cache, no judge | 33.23, 33.24 | 10.49, 10.52 |
+| No cache, counting judge (30,000 asked and judged) | 11.16 | 8.67, 8.70 |
+| No cache, real judge (30,000 asked and judged) | 17.33, 17.53 | 15.88, 16.30 (17.04, 17.15 before the look copy was removed) |
+| 30,000 kept verdicts, real judge (nothing asked) | 33.19, 33.26 | 9.99, 10.49 |
+
+Reading:
+
+- The cache read added 22.0 MB at 30,000 kept verdicts (33.2 against 11.2); it now adds 0.9 MB (10.5 against 9.6). This part is cut.
+- The asked list added about 2.5 MB (11.2 against 8.7 with a counting judge); it is cut.
+- The real judge still adds about 6.5 to 7.5 MB over the counting judge at 30,000 asks (8.7 to 15.9 and more). Removing the copy of the look for each folder cut about 1 MB of that; the rest is not found. It is a cost of the owner readers or the git and flag reads that grows with the number of folders asked, not of the look taken once. Not profiled.
+- The 5 MB bar is **not met** at 30,000 repositories: 9.6 MB with nothing cached and nothing judged. The floor is 1.57 MB, so 8 MB comes from the folder pass over 60,001 folders and the found list of 30,000 paths (each a `String`), not from the cache or the judge. Both are left for the next ticket.

@@ -443,13 +443,19 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    let mut look = taken.look.clone();
-    look.system_flagged = flagged_in(path);
+    // The look is lent the folder's flags and given back as it was: a copy of it for each folder would copy every
+    // process, working folder and open file again, and the copies are what filled the memory over a long walk.
+    taken.look.system_flagged = flagged_in(path);
     let folder = Folder {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    let verdict = judge_with(
+        &Item::Folder(folder, owner, git_of_folder(path)),
+        &taken.look,
+    );
+    taken.look.system_flagged = Vec::new();
+    verdict
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
