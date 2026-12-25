@@ -80,6 +80,8 @@ Once a hour, and at a stop. Every value is a count or a time in whole numbers.
 | `spotlight_add_fails` | folders the Spotlight helper did not take |
 | `errors` | error lines |
 | `rss_mb_peak` | the engine's highest memory, in MB |
+| `acts_known` | acts done whose item has a known app (a yes or no only: never the app, its company, source, session or path) |
+| `acts_unknown` | acts done whose item has no known app |
 
 #### `$exception`
 
