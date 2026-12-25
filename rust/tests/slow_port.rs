@@ -81,6 +81,8 @@ fn an_own_keep_before_its_time_holds_without_a_look_and_the_rest_are_asked() {
     assert_eq!(out.cached, 3);
     assert_eq!(out.checked, 3);
     assert_eq!(out.asked.len(), 3);
+    // Two of the three asked had a verdict in the Node cache that this pass could not reuse; the new one had none.
+    assert_eq!(out.differs, 2);
     // Only the verdicts of the candidates held stay; the aged one moved its time.
     assert_eq!(verdicts.len(), 3);
     assert!(
@@ -99,7 +101,7 @@ fn an_own_keep_past_its_time_is_asked_when_its_print_changed_or_cannot_be_read()
         NOW,
         &mut pacer,
     );
-    assert_eq!((out.cached, out.checked), (0, 1));
+    assert_eq!((out.cached, out.checked, out.differs), (0, 1, 1));
     assert!(verdicts.is_empty());
     let mut verdicts = read_verdicts(&fixture()).unwrap();
     let out = slow_pass(vec![cand("/w/aged", None)], &mut verdicts, NOW, &mut pacer);
@@ -159,12 +161,15 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
     let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
         cache_file: Some(fixture()),
         hot: &mut hot,
+        level: &mut level,
         rest: &mut rest,
+        events: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -200,16 +205,46 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             asked <= 4
         };
         let mut rest = || rests += 1;
+        let mut level = || None;
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
+            level: &mut level,
             rest: &mut rest,
+            events: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
     }
     assert_eq!(rests, 4);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_loop_logs_a_pressure_change_when_one_arrives() {
+    let root = tree_with_repos("pressure");
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut readings = [1, 1, 2, 2].into_iter();
+    let mut level = || readings.next();
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(4), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"pressure\""))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("\"level\":\"warn\""));
     let _ = fs::remove_dir_all(&root);
 }
