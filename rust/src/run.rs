@@ -42,6 +42,16 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
+/// One owner reader as a job of the loop: every `every_turns` turns it runs `pass` (one look of the reader over its
+/// items; it gives how many it asked) and logs one `owners` line with the reader's `name`, the count and the CPU of
+/// the pass. The caller gives the pass from `consts.rs` (`DESKTOP_PASS_EVERY_S` and the others), so each reader runs
+/// at the pace that meets the CPU bar. The first pass runs at the first turn.
+pub struct OwnerJob<'a> {
+    pub name: &'static str,
+    pub every_turns: u64,
+    pub pass: &'a mut dyn FnMut() -> usize,
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -210,9 +220,24 @@ pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    report_file: Option<&Path>,
+) -> u64 {
+    run_all(log, turns, wait, job, procs, spell, Vec::new(), report_file)
+}
+
+/// As `run_jobs`, and one pass of each owner reader in `owners` at its own cadence.
+#[allow(clippy::too_many_arguments)]
+pub fn run_all<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
+    mut owners: Vec<OwnerJob>,
     report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
@@ -247,6 +272,19 @@ pub fn run_jobs<W: Write>(
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
+            }
+        }
+        for o in owners.iter_mut() {
+            if done % o.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
+                let asked = (o.pass)();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("owners")),
+                    ("reader", Value::Str(o.name)),
+                    ("asked", Value::Int(asked as i64)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
@@ -305,6 +343,38 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn each_owner_reader_runs_at_its_own_pass() {
+        let mut log = Log::new(Vec::new());
+        let (mut fast, mut slow) = (|| 3usize, || 1usize);
+        let owners = vec![
+            OwnerJob {
+                name: "desktop",
+                every_turns: 2,
+                pass: &mut fast,
+            },
+            OwnerJob {
+                name: "headless",
+                every_turns: 5,
+                pass: &mut slow,
+            },
+        ];
+        run_all(
+            &mut log,
+            Some(5),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            owners,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"reader\":\"desktop\"").count(), 3);
+        assert_eq!(text.matches("\"reader\":\"headless\"").count(), 1);
+        assert!(text.contains("\"asked\":3"));
     }
 
     #[test]

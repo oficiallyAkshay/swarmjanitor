@@ -239,7 +239,7 @@ At 500 sessions on a 2 minute pass, the desktop, headless, transcript and board-
 | Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
 | Board in memory | 6 minutes (`BOARD_PASS_EVERY_S`) |
 
-Cost: an answer can be as old as its pass, so a session that ends is cleared later. Undo: lower a constant. The loop does not call these passes yet, and the cut is not measured again on a Mac: run each reader at its new pass with `/usr/bin/time -l` on a Mac and write the number here before the engine wires the readers.
+Cost: an answer can be as old as its pass, so a session that ends is cleared later. Undo: lower a constant. The run loop now has `OwnerJob` (`run::run_all`): each reader runs at its own pass and logs one `owners` line with its CPU (a unit test on Linux proves the cadence; the engine's `main` does not pass the readers yet, as their inputs are not settled). The cut is not measured again on a Mac: run each reader at its new pass with `/usr/bin/time -l` on a Mac and write the number here before the engine wires the readers.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 
