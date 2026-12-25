@@ -249,3 +249,16 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     assert!(lines[0].contains("\"level\":\"warn\""));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn only_a_judged_own_keep_with_an_unchanged_print_is_recorded() {
+    use swarmjanitor::slow::record_judged;
+    use swarmjanitor::types::Verdict;
+    let mut verdicts = Verdicts::default();
+    let kept = (Verdict::Keep("protected".to_string()), 6u8);
+    assert!(record_judged(&mut verdicts, "/w/p", &kept, Some("a"), Some("a"), NOW));
+    assert!(!record_judged(&mut verdicts, "/w/q", &kept, Some("a"), Some("b"), NOW));
+    let removed = (Verdict::Remove("idle".to_string()), 0u8);
+    assert!(!record_judged(&mut verdicts, "/w/r", &removed, Some("a"), Some("a"), NOW));
+    assert_eq!(verdicts.len(), 1);
+}

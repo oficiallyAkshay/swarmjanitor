@@ -6,7 +6,8 @@
 //! The walk rests while memory is hot and after each slice, through the same `Pacer` as the disk walk.
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
-use crate::cache::{reuse_own, Hit, Reuse, Verdicts};
+use crate::cache::{own_keep_after_check, reuse_own, Hit, Reuse, Verdicts};
+use crate::types::Verdict;
 use crate::walk::Pacer;
 
 /// One item for the pass: its path and a reader of its print (what changes when the item changes). The reader is
@@ -63,4 +64,27 @@ pub fn slow_pass<'a>(
     }
     *verdicts = fresh;
     out
+}
+
+/// Records what the judge answered for an asked candidate, as `slowPass` does after the check: a keep that is of the
+/// item's own (see `own_keep_after_check`) is cached with the print read before the check, when the print read again
+/// after it is the same. A removal and every other keep are not cached. Gives true when a keep was recorded.
+pub fn record_judged(
+    verdicts: &mut Verdicts,
+    path: &str,
+    judged: &(Verdict, u8),
+    print_before: Option<&str>,
+    print_after: Option<&str>,
+    now: i64,
+) -> bool {
+    let (Verdict::Keep(why), question) = judged else {
+        return false;
+    };
+    match own_keep_after_check(path, why, *question, print_before, print_after, now) {
+        Some(own) => {
+            verdicts.put(path, Hit::Own(own));
+            true
+        }
+        None => false,
+    }
 }
