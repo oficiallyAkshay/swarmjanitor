@@ -179,6 +179,36 @@ test("hour-line: the engine writes its own CPU as a percent of one core once per
 	}
 });
 
+test("hour-restart: a restart keeps the hour mark, and the compare line comes once an hour has passed since the saved time", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "hour-restart-"));
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const marks = { ...MARKS, selfHourMs: 1500 };
+	const start = async (until) => {
+		const lines = [];
+		const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), marks, log: (o) => lines.push(o), guards });
+		try {
+			await waitFor(until(lines));
+		} finally {
+			process.emit("SIGTERM");
+		}
+		assert.equal(await running, 0, JSON.stringify(lines));
+		return lines;
+	};
+	const t0 = Date.now();
+	// First engine: stopped within the hour, so no compare line.
+	const first = await start((lines) => () => (lines.some((l) => l.start) && Date.now() - t0 > 700) || lines.some((l) => l.stop));
+	assert.equal(first.some((l) => l.compare), false);
+	const mark = readFileSync(join(dir, "cache.json"), "utf8").match(/"hourAt":(\d+)/)?.[1];
+	assert.ok(mark, "the hour mark is kept");
+	// Second engine: starts within the hour; its mark is the first one, and its hour line comes before a full hour of its own.
+	const t1 = Date.now();
+	const second = await start((lines) => () => lines.some((l) => l.compare) || lines.some((l) => l.stop));
+	assert.ok(second.some((l) => l.compare), JSON.stringify(second));
+	assert.ok(Date.now() - t1 < 1500, "less than an hour of the second engine's own");
+	assert.ok(Number(mark) <= t1);
+	assert.ok(Number(readFileSync(join(dir, "cache.json"), "utf8").match(/"hourAt":(\d+)/)[1]) > Number(mark));
+});
+
 test("canary-after-plant: a canary planted while a walk runs is judged only by a walk that starts after the plant", async () => {
 	const saved = process.env.SWARMJANITOR_PROBE;
 	const dir = mkdtempSync(join(tmpdir(), "canary-late-"));
