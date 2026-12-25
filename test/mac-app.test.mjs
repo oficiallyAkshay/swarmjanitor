@@ -40,3 +40,13 @@ test("a flag run shows no window and no prompt", () => {
 	assert.match(main, /AppFlags\.parse/);
 	assert.ok(main.indexOf("exit(") < main.indexOf("NSApplication"), "a request exits before the window code starts");
 });
+
+test("the window reads and starts only routes the API contract holds", () => {
+	const api = JSON.parse(readFileSync(new URL("../docs/api/openapi.json", import.meta.url), "utf8"));
+	const dash = read("Sources/SwarmJanitorCore/Dashboard.swift");
+	for (const [path, method] of [["/v1/state", "get"], ["/v1/counts", "get"], ["/v1/plan", "get"], ["/v1/scorecard", "get"], ["/v1/run", "post"]]) {
+		assert.ok(api.paths[path]?.[method], `${method} ${path} is in the contract`);
+		assert.ok(dash.includes(`"${path}"`), `the window uses ${path}`);
+	}
+	assert.match(dash, /not measured/);
+});

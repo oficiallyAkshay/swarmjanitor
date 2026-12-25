@@ -19,11 +19,14 @@ MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let get: ApiTransport
+    let post: ApiPoster
     if madeUp {
-        get = { path in path == Dashboard.statePath ? Dashboard.madeUpState : nil }
+        get = { path in Dashboard.madeUp(path) }
+        post = { path in path == Dashboard.runPath ? (202, Dashboard.madeUpRun) : nil }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
+        post = { path in UnixSocket.post(socket: socket, path) }
     }
-    let bar = MenuBar(get: get)
+    let bar = MenuBar(get: get, post: post)
     withExtendedLifetime(bar) { app.run() }
 }
