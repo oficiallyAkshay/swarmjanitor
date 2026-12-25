@@ -323,6 +323,56 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn a_repeat_look_measures_only_the_transcripts_the_stream_named() {
+    let dir = temp("files");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/app".to_string(), 1usize)];
+    let ask = |t: &mut Transcripts, name: &str| {
+        t.mentioned(&roots, &|_| false, &format!("/work/app/{name}"), 0.0)
+    };
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(!ask(&mut t, "alpha"));
+    let first = t.files_statted();
+    assert_eq!(first, 4, "the first look measures every transcript");
+
+    // Nothing named: the next look measures no file and reads no folder.
+    t.end_look();
+    assert!(!ask(&mut t, "alpha"));
+    assert_eq!(t.files_statted(), first);
+
+    // A transcript that grew and was named: only that file is measured again, and its new line is read.
+    let grown = hist.join("d/s3.jsonl");
+    let mut text = fs::read_to_string(&grown).unwrap();
+    text.push_str("{\"cwd\":\"/work/app/beta/src\"}\n");
+    fs::write(&grown, text).unwrap();
+    t.note_dirty_files(&[grown.to_str().unwrap().to_string()]);
+    t.end_look();
+    assert!(ask(&mut t, "beta"));
+    assert_eq!(t.files_statted(), first + 1);
+
+    // A new transcript is named through its folder: the listing is made again, and the files already measured are kept.
+    fs::write(hist.join("d/s7.jsonl"), "{\"cwd\":\"/work/app/gamma\"}\n").unwrap();
+    t.note_dirty(&[format!("{h}/d")]);
+    t.end_look();
+    assert!(ask(&mut t, "gamma"));
+    assert_eq!(
+        t.files_statted(),
+        first + 2,
+        "only the new file is measured"
+    );
+
+    // Lost events: every file is measured again.
+    t.events_lost();
+    t.end_look();
+    let _ = ask(&mut t, "alpha");
+    assert_eq!(t.files_statted(), first + 2 + 5);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");

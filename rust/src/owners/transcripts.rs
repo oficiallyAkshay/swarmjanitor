@@ -58,6 +58,12 @@ struct Listing {
     dir_of: Vec<u32>,
     by_name: Option<HashMap<String, Vec<u32>>>,
     stats: HashMap<u32, Option<(f64, u64)>>,
+    /// Stats of the look before, by file, for a listing made again: a file the stream did not name is not measured again.
+    carry: HashMap<String, (f64, u64)>,
+    /// The folders this listing holds.
+    folders: u64,
+    /// The files measured with `metadata`.
+    statted: u64,
 }
 
 impl Listing {
@@ -73,11 +79,46 @@ impl Listing {
         if let Some(st) = self.stats.get(&i) {
             return *st;
         }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
+        let file = self.file(i);
+        let st = match self.carry.remove(&file) {
+            Some(kept) => Some(kept),
+            None => {
+                self.statted += 1;
+                fs::metadata(&file).ok().map(|m| (mtime_ms(&m), m.len()))
+            }
+        };
         self.stats.insert(i, st);
         st
+    }
+
+    fn index(&mut self) -> &HashMap<String, Vec<u32>> {
+        if self.by_name.is_none() {
+            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
+            for (i, n) in self.names.iter().enumerate() {
+                m.entry(n.clone()).or_default().push(i as u32);
+            }
+            self.by_name = Some(m);
+        }
+        self.by_name.get_or_insert_with(HashMap::new)
+    }
+
+    /// Lets go of what was measured of `file` (a path), so the next question measures it again.
+    fn forget(&mut self, file: &str) {
+        let name = file.rsplit('/').next().unwrap_or(file).to_string();
+        let found: Vec<u32> = self.index().get(&name).cloned().unwrap_or_default();
+        for i in found {
+            if self.file(i) == file {
+                self.stats.remove(&i);
+            }
+        }
+    }
+
+    /// What was measured, by file.
+    fn measured(&self) -> HashMap<String, (f64, u64)> {
+        self.stats
+            .iter()
+            .filter_map(|(i, st)| st.map(|st| (self.file(*i), st)))
+            .collect()
     }
 }
 
@@ -120,6 +161,12 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// Transcripts the stream named as changed in place since the last look.
+    dirty_files: HashSet<String>,
+    /// The listing of the last look is kept: the next look uses it when the stream named no folder.
+    stale: bool,
+    /// Files measured by listings already let go.
+    statted_before: u64,
 }
 
 impl Transcripts {
@@ -138,6 +185,9 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            dirty_files: HashSet::new(),
+            stale: false,
+            statted_before: 0,
         }
     }
 
@@ -157,15 +207,34 @@ impl Transcripts {
         }
     }
 
-    /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
+    /// The stream named these transcripts as changed in place since the last call (the file level stream). Only
+    /// these are measured again by the next look; a file made or removed is named by its folder through `note_dirty`.
+    pub fn note_dirty_files(&mut self, files: &[String]) {
+        if self.events {
+            self.dirty_files.extend(files.iter().cloned());
+        }
+    }
+
+    /// The transcripts measured with `metadata`, in all.
+    pub fn files_statted(&self) -> u64 {
+        self.statted_before + self.listing.as_ref().map_or(0, |l| l.statted)
+    }
+
+    /// The stream lost events: the next look checks every folder and every file again, then goes back to trusting the stream.
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.dirty_files.clear();
     }
 
-    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// Ends the look. In event mode the listing is kept (and the files it measured): the next look uses it as it is
+    /// when the stream named no folder, else lists again, reading only the folders that changed.
     pub fn end_look(&mut self) {
-        self.listing = None;
+        if self.events && self.synced && self.listing.is_some() {
+            self.stale = true;
+        } else if let Some(old) = self.listing.take() {
+            self.statted_before += old.statted;
+        }
     }
 
     fn load_kept(&mut self) {
@@ -395,6 +464,7 @@ impl Transcripts {
         l: &mut Listing,
     ) -> Option<Node> {
         let mut node = self.read_folder(dir, known, depth, changed)?;
+        l.folders += 1;
         for k in 0..node.subs.len() {
             let sub = dir.join(&node.subs[k]);
             let sub_base = format!("{base}{}/", node.subs[k]);
@@ -414,12 +484,37 @@ impl Transcripts {
 
     /// The listing of this look, made once per look.
     fn list(&mut self, now: i64) {
-        if self.listing.is_some() {
-            return;
+        let mut carry = HashMap::new();
+        if let Some(l) = self.listing.as_mut() {
+            if !self.stale {
+                return;
+            }
+            self.stale = false;
+            if self.events && self.synced && self.dirty.is_empty() {
+                // The stream named no folder: the same folders, the same files, and only the named files measured again.
+                self.folders_trusted += l.folders;
+                for f in self.dirty_files.drain() {
+                    l.forget(&f);
+                }
+                return;
+            }
+            if let Some(old) = self.listing.take() {
+                self.statted_before += old.statted;
+                if self.events && self.synced {
+                    carry = old.measured();
+                    for f in self.dirty_files.iter() {
+                        carry.remove(f);
+                    }
+                }
+            }
         }
+        self.dirty_files.clear();
         self.load_kept();
         let dir = self.history_dir.clone();
-        let mut l = Listing::default();
+        let mut l = Listing {
+            carry,
+            ..Listing::default()
+        };
         let mut changed = false;
         let known = self.tree.take();
         self.tree = self.walk(
@@ -461,17 +556,9 @@ impl Transcripts {
             return direct;
         }
         let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
-            }
-            l.by_name = Some(m);
-        }
         let found = l
-            .by_name
-            .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
+            .index()
+            .get(&format!("{id}.jsonl"))
             .cloned()
             .unwrap_or_default();
         found.into_iter().map(|i| l.file(i)).collect()
