@@ -6,7 +6,9 @@
 //! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who
 //! hands the answer in (`command`, `board`); the preview never starts a program (`tests/no_harm.rs`).
 
+use crate::sys;
 use crate::types::{Folder, GitAnswer, OwnerAnswer, Process};
+use std::collections::HashMap;
 use std::fs;
 
 pub mod board;
@@ -127,6 +129,83 @@ pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
 /// What git says about one folder, read without starting a program.
 pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown
+}
+
+/// The one value of the environment entries `NAME=value` whose value `fits`, or `None` when there are none or two
+/// different ones.
+fn only<'a>(env: &[&'a str], name: &str, fits: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let mut found: Option<&str> = None;
+    for e in env {
+        if let Some(v) = e.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            if fits(v) {
+                match found {
+                    Some(f) if f != v => return None,
+                    _ => found = Some(v),
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The environment entries `NAME=value` in the raw `KERN_PROCARGS2` answer.
+fn environment(raw: &[u8]) -> Option<Vec<&str>> {
+    let argc = u32::from_ne_bytes(raw.get(..4)?.try_into().ok()?) as usize;
+    let mut texts = raw[4..].split(|&b| b == 0);
+    // The program path, then the empty texts that pad it, then `argc` arguments, then the environment.
+    texts.next()?;
+    Some(
+        texts
+            .skip_while(|t| t.is_empty())
+            .skip(argc)
+            .filter_map(|t| std::str::from_utf8(t).ok())
+            .collect(),
+    )
+}
+
+/// The label of the launchd job that runs a process, from `XPC_SERVICE_NAME` in its environment: launchd sets it to
+/// the job's label for the job and everything the job starts (`launchctl list` gives the same labels). `0` and
+/// empty mean no job; a label holds no space or control character.
+pub fn parse_job(raw: &[u8]) -> Option<String> {
+    let env = environment(raw)?;
+    let label = only(&env, "XPC_SERVICE_NAME", |v| {
+        v != "0" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
+    })?;
+    Some(label.to_string())
+}
+
+/// The job label of each process that has one, read from the kernel with no program started in place of
+/// `launchctl list`. A process of another owner is not readable and is left out.
+pub fn launchd_jobs(procs: &[Process]) -> HashMap<i32, String> {
+    procs
+        .iter()
+        .filter_map(|p| Some((p.pid, parse_job(&sys::pid_args(p.pid)?)?)))
+        .collect()
+}
+
+/// The marks in the raw `KERN_PROCARGS2` answer (`sys::pid_args`), or `None` when the process has neither.
+pub fn parse_marks(raw: &[u8]) -> Option<SessionMarks> {
+    let env = environment(raw)?;
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    let word = |v: &str| {
+        !v.is_empty()
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let pid = only(&env, "CLAUDE_PID", digits)
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|p| *p > 1);
+    let session = only(&env, "CLAUDE_CODE_SESSION_ID", word).map(str::to_string);
+    (pid.is_some() || session.is_some()).then_some(SessionMarks { pid, session })
+}
+
+/// The session marks of each process that has one, read from the kernel with no program started. A process of
+/// another owner is not readable and is left out, as `ps -E` shows an ordinary user only their own.
+pub fn session_marks(procs: &[Process]) -> HashMap<i32, SessionMarks> {
+    procs
+        .iter()
+        .filter_map(|p| Some((p.pid, parse_marks(&sys::pid_args(p.pid)?)?)))
+        .collect()
 }
 /// The session marks of one process: the Claude process number and the session id; either may be missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
