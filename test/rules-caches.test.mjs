@@ -242,6 +242,9 @@ function fill() {
 		rmSync(d, { recursive: true, force: true });
 		mkdirSync(join(d, "sub"), { recursive: true });
 		writeFileSync(join(d, "sub", "f"), "x".repeat(1_500_000));
+		// Idle: nothing in it changed for a day, so only the other checks decide.
+		const old = new Date(Date.now() - 86_400_000);
+		for (const p of [join(d, "sub", "f"), join(d, "sub"), d]) utimesSync(p, old, old);
 	}
 }
 
@@ -373,4 +376,21 @@ test("caches rules load with none refused and the judge kinds they run", async (
 	assert.deepEqual([chromeCopies, claudeVmImages, devCaches].map((r) => r.judge), ["chrome", "vm", "devCache"]);
 	useRules(null);
 	await useRegistry();
+});
+
+test("dev-caches: a cache whose newest file changed within the last hour is kept, an idle one still goes", async () => {
+	fill();
+	const soon = new Date(Date.now() - 10 * 60_000);
+	utimesSync(join(gh, "sub", "f"), soon, soon);
+	const v = await sweep(devCaches, devCtx, quietLook());
+	assert.equal(v.get(gh).keep, "a file in it changed within the last hour, or that could not be checked");
+	assert.ok(existsSync(join(gh, "sub", "f")));
+	assert.deepEqual([...v].filter(([, x]) => x.keep === undefined).map(([p]) => p), dirs.filter((d) => d !== gh));
+	// Idle for more than an hour: it goes.
+	const idle = new Date(Date.now() - 2 * 3_600_000);
+	utimesSync(join(gh, "sub", "f"), idle, idle);
+	utimesSync(join(gh, "sub"), idle, idle);
+	utimesSync(gh, idle, idle);
+	const again = await sweep(devCaches, devCtx, quietLook());
+	assert.equal(again.get(gh).act, "remove");
 });
