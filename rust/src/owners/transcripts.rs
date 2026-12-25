@@ -57,7 +57,6 @@ struct Listing {
     names: Vec<String>,
     dir_of: Vec<u32>,
     by_name: Option<HashMap<String, Vec<u32>>>,
-    stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
 impl Listing {
@@ -66,18 +65,6 @@ impl Listing {
             "{}{}",
             self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
         )
-    }
-
-    /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
-    fn stat(&mut self, i: u32) -> Option<(f64, u64)> {
-        if let Some(st) = self.stats.get(&i) {
-            return *st;
-        }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
-        self.stats.insert(i, st);
-        st
     }
 }
 
@@ -110,6 +97,13 @@ pub struct Transcripts {
     listing: Option<Listing>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
+    /// `(mtime in ms, size)` of each file as last stat-ed, `None` when it was gone.
+    stats: HashMap<String, Option<(f64, u64)>>,
+    /// True once the file level stream feeds `note_grown`: a file not named since its last stat keeps that stat.
+    fed: bool,
+    grown: HashSet<String>,
+    /// The files stat-ed, in all.
+    pub files_stat: u64,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
 }
@@ -125,8 +119,37 @@ impl Transcripts {
             listing: None,
             short: HashMap::new(),
             mentions: HashMap::new(),
+            stats: HashMap::new(),
+            fed: false,
+            grown: HashSet::new(),
+            files_stat: 0,
             folders_read: 0,
         }
+    }
+
+    /// What the file level stream named since the last call (`events::FileQueue::take`). After the first call only
+    /// these files are stat-ed again; with `rescan`, every file is.
+    pub fn note_grown(&mut self, files: Vec<String>, rescan: bool) {
+        self.fed = true;
+        if rescan {
+            self.stats.clear();
+            self.grown.clear();
+        }
+        self.grown.extend(files);
+    }
+
+    /// `(mtime in ms, size)` of `file`. When the stream feeds this, a file it did not name keeps its last stat.
+    fn stat_file(&mut self, file: &str) -> Option<(f64, u64)> {
+        if self.fed && !self.grown.contains(file) {
+            if let Some(st) = self.stats.get(file) {
+                return *st;
+            }
+        }
+        self.grown.remove(file);
+        self.files_stat += 1;
+        let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+        self.stats.insert(file.to_string(), st);
+        st
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -439,10 +462,9 @@ impl Transcripts {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
-            let Ok(md) = fs::metadata(&file) else {
+            let Some((_, size)) = self.stat_file(&file) else {
                 continue;
             };
-            let size = md.len();
             let mut hit = self
                 .short
                 .get(&file)
@@ -513,11 +535,10 @@ impl Transcripts {
                 .join("/");
             let count = self.listing().names.len() as u32;
             for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
+                let file = self.listing().file(i);
+                let Some((mtime, size)) = self.stat_file(&file) else {
                     continue;
                 };
-                let file = l.file(i);
                 if mtime < since || skip(&file) {
                     continue;
                 }

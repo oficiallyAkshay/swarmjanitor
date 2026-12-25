@@ -392,3 +392,37 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_look_after_the_stream_stats_only_the_files_it_named() {
+    let root = std::env::temp_dir().join(format!("sj-grown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let h = root.to_str().unwrap();
+    let mut files = Vec::new();
+    for i in 0..20 {
+        let d = root.join(format!("f{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("s.jsonl");
+        std::fs::write(&f, "{}\n").unwrap();
+        files.push(f.to_str().unwrap().to_string());
+    }
+    let mut t = Transcripts::new(h, None);
+    let roots = vec![(format!("{h}/f0"), 1usize)];
+    let skip = |_: &str| false;
+    t.note_grown(vec![], false);
+    let _ = t.mentioned(&roots, &skip, &format!("{h}/f0/x"), 0.0);
+    assert_eq!(t.files_stat, 20);
+    t.end_look();
+    let _ = t.mentioned(&roots, &skip, &format!("{h}/f0/x"), 0.0);
+    assert_eq!(t.files_stat, 20, "no file grew, so none is stat-ed");
+    std::fs::write(&files[3], "{}\n{}\n").unwrap();
+    t.note_grown(vec![files[3].clone()], false);
+    t.end_look();
+    let _ = t.mentioned(&roots, &skip, &format!("{h}/f0/x"), 0.0);
+    assert_eq!(t.files_stat, 21, "only the file that grew is stat-ed");
+    t.note_grown(vec![], true);
+    t.end_look();
+    let _ = t.mentioned(&roots, &skip, &format!("{h}/f0/x"), 0.0);
+    assert_eq!(t.files_stat, 41, "a rescan stats every file");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -326,10 +326,20 @@ pub fn start_events(roots: &[String]) -> bool {
     stream::start(roots)
 }
 
+/// The files the file level stream named since the last call; empty on a system with no stream.
+pub fn take_grown() -> crate::events::Grown {
+    stream::take_files()
+}
+
+/// Starts the file level stream over `root` (the transcript history). Once; false when it cannot start.
+pub fn start_file_events(root: &str) -> bool {
+    stream::start_files(root)
+}
+
 #[cfg(target_os = "macos")]
 mod stream {
     use super::fsevents::{Stream, SINCE_NOW};
-    use crate::events::{Dirty, Queue};
+    use crate::events::{Dirty, FileQueue, Grown, Queue};
     use std::sync::{Mutex, OnceLock};
 
     static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
@@ -338,6 +348,38 @@ mod stream {
     static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
 
     const LATENCY_SECONDS: f64 = 1.0;
+
+    static FILES: Mutex<Option<FileQueue>> = Mutex::new(None);
+    static FILE_STREAM: OnceLock<Option<Stream>> = OnceLock::new();
+
+    pub fn take_files() -> Grown {
+        FILES
+            .lock()
+            .ok()
+            .and_then(|mut q| q.as_mut().map(FileQueue::take))
+            .unwrap_or_default()
+    }
+
+    pub fn start_files(root: &str) -> bool {
+        FILE_STREAM
+            .get_or_init(|| {
+                Stream::start_with(
+                    root,
+                    SINCE_NOW,
+                    LATENCY_SECONDS,
+                    true,
+                    Box::new(|events| {
+                        if let Ok(mut q) = FILES.lock() {
+                            let q = q.get_or_insert_with(FileQueue::default);
+                            for e in events {
+                                q.push(e.path, e.flags);
+                            }
+                        }
+                    }),
+                )
+            })
+            .is_some()
+    }
 
     pub fn take() -> Dirty {
         QUEUE
@@ -382,6 +424,12 @@ mod stream {
         crate::events::Dirty::default()
     }
     pub fn start(_roots: &[String]) -> bool {
+        false
+    }
+    pub fn take_files() -> crate::events::Grown {
+        crate::events::Grown::default()
+    }
+    pub fn start_files(_root: &str) -> bool {
         false
     }
 }

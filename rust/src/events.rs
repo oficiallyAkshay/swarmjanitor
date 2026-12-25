@@ -66,9 +66,76 @@ impl Queue {
     }
 }
 
+/// File level flags (`kFSEventStreamEventFlagItem*`): the event names a file, and it was created, removed, renamed or
+/// written to.
+pub const ITEM_IS_FILE: u32 = 0x1_0000;
+pub const ITEM_CHANGED: u32 = 0x100 | 0x200 | 0x800 | 0x1000;
+
+/// The files the file level stream named since the last turn: the ones that may have grown, or are new or gone.
+/// A look stats only these; every other file keeps the size it had. Past `MAX_DIRTY` files, or on a dropped event,
+/// the queue asks for every file to be stat-ed again.
+#[derive(Debug, Default)]
+pub struct FileQueue {
+    files: BTreeSet<String>,
+    rescan: bool,
+}
+
+/// What `FileQueue::take` gives.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Grown {
+    pub files: Vec<String>,
+    pub rescan: bool,
+}
+
+impl FileQueue {
+    pub fn push(&mut self, path: &str, flags: u32) {
+        if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
+            self.rescan = true;
+        }
+        if self.rescan {
+            self.files.clear();
+        } else if flags & ITEM_IS_FILE != 0 && flags & ITEM_CHANGED != 0 {
+            if self.files.len() >= MAX_DIRTY {
+                self.rescan = true;
+                self.files.clear();
+            } else {
+                self.files.insert(path.to_string());
+            }
+        }
+    }
+
+    pub fn take(&mut self) -> Grown {
+        Grown {
+            files: std::mem::take(&mut self.files).into_iter().collect(),
+            rescan: std::mem::take(&mut self.rescan),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_queue_keeps_only_changed_files() {
+        let mut q = FileQueue::default();
+        q.push("/h/a/x.jsonl", ITEM_IS_FILE | 0x1000);
+        q.push("/h/a/x.jsonl", ITEM_IS_FILE | 0x1000);
+        q.push("/h/a", 0x1000); // a folder
+        q.push("/h/a/y.jsonl", ITEM_IS_FILE); // no change flag
+        let g = q.take();
+        assert_eq!(g.files, vec!["/h/a/x.jsonl"]);
+        assert!(!g.rescan);
+        assert_eq!(q.take(), Grown::default());
+        q.push("/h", MUST_SCAN_SUB_DIRS);
+        q.push("/h/a/x.jsonl", ITEM_IS_FILE | 0x1000);
+        assert!(q.take().rescan);
+        for i in 0..=MAX_DIRTY {
+            q.push(&format!("/h/{i}"), ITEM_IS_FILE | 0x100);
+        }
+        let g = q.take();
+        assert!(g.rescan && g.files.is_empty());
+    }
 
     #[test]
     fn roots_are_given_with_symlinks_resolved() {
