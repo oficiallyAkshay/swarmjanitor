@@ -21,6 +21,8 @@ Rust (run from `rust/`; run only the tests of the code you changed, by name):
 | Size | `ls -l target/release/<name>` (disk size is not memory) |
 | Memory | `/usr/bin/time -l target/release/<name> <args>` on a Mac, then read the "peak memory footprint" line; see docs/rust.md, "How to measure" |
 
+A change under `rust/` runs the Lint and Format commands before its commit, not only the named tests: CI fails a push at either one.
+
 The engine runs on macOS only. Linux can build and unit-test the pure parts; a number measured on Linux is labelled Linux and never stands for a Mac number.
 
 ## Rules
