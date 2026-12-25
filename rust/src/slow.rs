@@ -7,7 +7,8 @@
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
 use crate::cache::{
-    look_answer, own_keep_after_check, record_own_judged, reuse_own, Hit, LookKeep, Reuse, Verdicts,
+    look_answer, own_keep_after_check, record_judged as record_own_judged, reuse_own, Hit,
+    LookKeep, Reuse, Verdicts,
 };
 use crate::judge::judge_with;
 use crate::types::{Item, Verdict};

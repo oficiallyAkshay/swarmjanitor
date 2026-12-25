@@ -207,6 +207,9 @@ impl Verdicts {
     pub fn put(&mut self, path: &str, hit: Hit) {
         self.map.insert(path.to_string(), hit);
     }
+    pub fn contains(&self, path: &str) -> bool {
+        self.map.contains_key(path)
+    }
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -267,7 +270,7 @@ pub fn look_answer<'a>(
 /// is cached with its print and the time the print is next read. A removal is never cached (the item is asked again
 /// before anything acts), and neither is a keep that ends while the item stays the same, a keep that only says
 /// something could not be read, or an item whose print cannot be read. Gives whether a verdict was recorded.
-pub fn record_own_judged(
+pub fn record_judged(
     verdicts: &mut Verdicts,
     path: &str,
     verdict: &Verdict,
