@@ -585,9 +585,9 @@ A repeat pass over 500 sessions costs: Rust with the stream 284 ms, Rust with no
 | Passes | Rust, stream attached | Rust, no stream | Node |
 |---|---|---|---|
 | 1 | 62 ms, 2.6 MB | 140 ms, 2.6 MB | 654 ms |
-| 101 | 886 ms, 2.8 MB | 1,980 ms, 2.9 MB | 10,746 ms |
+| 101 | 886 ms, 2.8 MB | 1,960 ms, 2.9 MB | 10,746 ms |
 
-A repeat pass over 500 sessions costs: Rust with the stream 8.2 ms (was 284 ms), Rust with no stream 18.4 ms (was 297 ms), Node 101 ms.
+A repeat pass over 500 sessions costs: Rust with the stream 8.2 ms (was 284 ms), Rust with no stream 18.2 ms (was 297 ms), Node 101 ms.
 
 - The one hundredth bar (about 1.0 ms a pass) is **still not met**: the event-fed repeat look costs 8 percent of Node's CPU, 35 times less than before the index.
 - What is left, read from the times: system time (0.69 s of 0.89 s over 101 passes). Each look still takes `stat` of every transcript for its time and size (1,000 here). Trusting the stream for files, not only folders, would remove it.
