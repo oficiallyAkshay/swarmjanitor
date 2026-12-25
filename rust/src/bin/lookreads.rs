@@ -332,6 +332,50 @@ fn main() {
             }
             done(part, &format!("sessions {n} answered {answered}"));
         }
+        "transcriptloop" => {
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcriptloop <root> <turns>");
+                std::process::exit(2);
+            };
+            let history = format!("{root}/history");
+            let streaming = swarmjanitor::start_events(std::slice::from_ref(&history));
+            let mut t = Transcripts::new(&history, None);
+            let mut events = || {
+                if streaming {
+                    swarmjanitor::take_dirty()
+                } else {
+                    swarmjanitor::events::Dirty::default()
+                }
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let mut ask = |t: &mut Transcripts| {
+                (0..n)
+                    .map(|i| {
+                        let cwd = format!("/scratch/work/item-{i}");
+                        let (own, all) = t.short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
+                        usize::from(own.is_some()) + all.len()
+                    })
+                    .sum()
+            };
+            let mut job = swarmjanitor::run::TranscriptJob {
+                every_turns: 1,
+                history: &mut t,
+                events: &mut events,
+                ask: &mut ask,
+            };
+            let mut log = swarmjanitor::log::Log::new(std::io::stdout());
+            let turns = arg(&args, 3) as u64;
+            swarmjanitor::run::run_transcripts(
+                &mut log,
+                turns,
+                std::time::Duration::from_secs(1),
+                &mut job,
+            );
+            done(
+                "transcriptloop",
+                &format!("streaming {streaming} turns {turns}"),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -365,7 +409,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }

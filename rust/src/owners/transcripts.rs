@@ -112,6 +112,14 @@ pub struct Transcripts {
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// The folders the file event stream named since the last listing.
+    dirty: HashSet<String>,
+    /// True while the stream is running and no event was lost: a folder it did not name is not looked at again.
+    trusted: bool,
+    /// True when the caller has a file event stream (`feed_on`).
+    fed: bool,
+    /// The folders looked at (a `metadata` call each) to be listed, in all.
+    pub folders_stat: u64,
 }
 
 impl Transcripts {
@@ -126,7 +134,41 @@ impl Transcripts {
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
+            dirty: HashSet::new(),
+            trusted: false,
+            fed: false,
+            folders_stat: 0,
         }
+    }
+
+    /// Says a file event stream runs over the history folder. The next listing looks at every folder once; after it a
+    /// folder is looked at again only when `apply_events` named it.
+    pub fn feed_on(&mut self) {
+        self.fed = true;
+    }
+
+    /// Takes one batch of the stream: `folders` changed their entries, or `rescan` when events were lost (the next
+    /// listing then looks at every folder again). Gives how many of the folders lie under the history folder.
+    pub fn apply_events(&mut self, folders: &[String], rescan: bool) -> usize {
+        if rescan {
+            self.trusted = false;
+            self.dirty.clear();
+            self.listing = None;
+            return 0;
+        }
+        let root = self.history_dir.trim_end_matches('/').to_string();
+        let mut n = 0;
+        for f in folders {
+            let f = f.trim_end_matches('/');
+            if f == root || f.starts_with(&format!("{root}/")) {
+                self.dirty.insert(f.to_string());
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.listing = None;
+        }
+        n
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -297,6 +339,13 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
+        if self.trusted && known.is_some() {
+            let key = dir.to_string_lossy();
+            if !self.dirty.contains(key.trim_end_matches('/')) {
+                return known;
+            }
+        }
+        self.folders_stat += 1;
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
             return None;
@@ -388,6 +437,8 @@ impl Transcripts {
             &mut l,
         );
         self.keep(changed, now);
+        self.dirty.clear();
+        self.trusted = self.fed;
         self.listing = Some(l);
     }
 

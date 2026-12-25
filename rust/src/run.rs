@@ -36,6 +36,70 @@ pub struct WalkJob<'a> {
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
 }
 
+/// The transcript reader as a job of the loop. Each turn takes what the file event stream named (`events`) and feeds it
+/// to `history`; every `every_turns` turns the loop asks the reader one question through `ask` (it gives how many
+/// answers it got) and logs one `transcripts` line. A folder the stream did not name is not looked at again.
+pub struct TranscriptJob<'a> {
+    pub every_turns: u64,
+    pub history: &'a mut crate::owners::transcripts::Transcripts,
+    pub events: &'a mut dyn FnMut() -> Dirty,
+    pub ask: &'a mut dyn FnMut(&mut crate::owners::transcripts::Transcripts) -> usize,
+}
+
+/// One turn of the transcript job; `done` is the turn's number, counted from 0.
+pub fn transcript_turn<W: Write>(log: &mut Log<W>, job: &mut TranscriptJob, done: u64) {
+    let cpu0 = crate::cpu_ms();
+    let dirty = (job.events)();
+    let named = job.history.apply_events(&dirty.folders, dirty.rescan);
+    if !done.is_multiple_of(job.every_turns.max(1)) {
+        return;
+    }
+    let (stat0, read0) = (job.history.folders_stat, job.history.folders_read);
+    let answers = (job.ask)(job.history);
+    job.history.end_look();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("transcripts")),
+        ("named", Value::Int(named as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("answers", Value::Int(answers as i64)),
+        (
+            "stat",
+            Value::Int((job.history.folders_stat - stat0) as i64),
+        ),
+        (
+            "opened",
+            Value::Int((job.history.folders_read - read0) as i64),
+        ),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+}
+
+/// Runs `turns` turns of the transcript job alone, each `wait` long, and logs a start and a stop line.
+pub fn run_transcripts<W: Write>(
+    log: &mut Log<W>,
+    turns: u64,
+    wait: Duration,
+    job: &mut TranscriptJob,
+) {
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("start")),
+        ("version", Value::Str(VERSION)),
+        ("preview", Value::Bool(true)),
+    ]);
+    job.history.feed_on();
+    for done in 0..turns {
+        transcript_turn(log, job, done);
+        std::thread::sleep(wait);
+    }
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("stop")),
+        ("turns", Value::Int(turns as i64)),
+    ]);
+}
+
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
 /// accepts (it never builds the others) and logs one `processes` line. `read` gives the list; the caller passes
 /// `readings::processes_where` with the candidate rule, and a test passes a fixed list.
@@ -318,6 +382,73 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn a_loop_turn_asks_the_transcript_reader_and_looks_only_at_the_folders_the_stream_named() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-tr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b) = (root.join("-code-a"), root.join("-code-b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("s1.jsonl"), "{\"sessionId\":\"s1\"}\n").unwrap();
+        let h = root.to_str().unwrap().to_string();
+        let mut history = Transcripts::new(&h, None);
+        let (mut turn, bb) = (0, b.to_str().unwrap().to_string());
+
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                // Turn 2: a new transcript in `-code-b`, and the stream names it. Turn 3: lost events.
+                2 => {
+                    std::fs::write(std::path::Path::new(&bb).join("s2.jsonl"), "{}\n").unwrap();
+                    Dirty {
+                        folders: vec![bb.clone()],
+                        rescan: false,
+                    }
+                }
+                3 => Dirty {
+                    folders: vec![],
+                    rescan: true,
+                },
+                _ => Dirty::default(),
+            }
+        };
+        let mut ask = |t: &mut Transcripts| {
+            t.short_scratches_of("s1", &[]).1.len() + t.short_scratches_of("s2", &[]).1.len()
+        };
+        let mut job = TranscriptJob {
+            every_turns: 1,
+            history: &mut history,
+            events: &mut events,
+            ask: &mut ask,
+        };
+        let mut log = Log::new(Vec::new());
+        run_transcripts(&mut log, 4, Duration::ZERO, &mut job);
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"transcripts\""))
+            .collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        // Turn 1: the first look stats the root and both folders.
+        assert!(lines[0].contains("\"stat\":3"), "{}", lines[0]);
+        // Turn 2: only the folder the stream named is looked at, and the new file is seen.
+        assert!(
+            lines[1].contains("\"named\":1") && lines[1].contains("\"stat\":1"),
+            "{}",
+            lines[1]
+        );
+        // Turn 3: lost events, one full look of every folder.
+        assert!(
+            lines[2].contains("\"rescan\":true") && lines[2].contains("\"stat\":3"),
+            "{}",
+            lines[2]
+        );
+        // Turn 4: quiet, no folder looked at.
+        assert!(lines[3].contains("\"stat\":0"), "{}", lines[3]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
