@@ -110,6 +110,7 @@ Apple M5, macOS 26.4, release build, `rust/src/bin/readers.rs` (`readers 20`, th
 | Process table only | `sysctl KERN_PROC_ALL`, parsed; no footprint or path read (`readings::entries`) | 0.40 to 0.66 ms | 0.40 to 0.47 ms | 676 to 685 processes |
 | Table plus chosen candidates | the table, then footprint and path for the caller's own processes with parent 1 only (`readings::processes_where`) | 4.5 to 6.2 ms | 4.2 to 4.7 ms | 345 candidates |
 | Launchd jobs | `sysctl KERN_PROCARGS2` for each process, `XPC_SERVICE_NAME` read from the environment (`owners::launchd_jobs`) | 21.6 to 39.3 ms | 20.4 to 20.8 ms | 335 job pids |
+| Marks and jobs, chosen only | the two readers over `owners::chosen_processes` (the roots, their parents and children, picked by `chosen_pids` before any environment is read) | 0.41 ms | 0.41 ms | 6 chosen pids of 754 |
 | Peak memory footprint of all readers | | | | 2.49 to 2.62 MB (floor about 1.0 MB) |
 
 - The offsets are checked, not trusted: `rust/tests/listeners.rs` opens a real TCP listener, a real local listener and a connected pair, and compares the pids with `lsof`; it also starts a child with the two session marks set and reads them back. All three tests pass.
