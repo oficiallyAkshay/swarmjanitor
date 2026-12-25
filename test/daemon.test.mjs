@@ -949,7 +949,7 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 		const starts = await Promise.all([get(join(dir, "api.sock"), "/v1/run", "POST"), get(join(dir, "api.sock"), "/v1/run", "POST")]);
 		assert.deepEqual(starts.map((r) => [r.status, r.body.result]).sort(), [[202, "started"], [409, "running"]]);
 		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "run-now"));
-		await waitFor(() => lines.some((o) => o.act?.act === "remove" && o.act.done));
+		await waitFor(() => lines.some((o) => o.act?.act === "remove" && o.act.done)).catch((e) => assert.fail(`${e.message}: ${JSON.stringify(lines).slice(0, 3000)}`));
 		const removed = lines.filter((o) => o.act?.act === "remove" && o.act.done);
 		assert.equal(removed.length, 1, JSON.stringify(removed));
 		assert.equal(removed[0].act.target, idleReal);
