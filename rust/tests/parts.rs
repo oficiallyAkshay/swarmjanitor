@@ -21,8 +21,14 @@ fn folder() -> Folder {
 
 #[test]
 fn the_owner_part_without_a_body_knows_nothing() {
-    assert_eq!(owners::owner_of_process(&owners::NamedOwners::default(), &process()), OwnerAnswer::Unknown);
-    assert_eq!(owners::owner_of_folder(&owners::NamedOwners::default(), &folder()), OwnerAnswer::Unknown);
+    assert_eq!(
+        owners::owner_of_process(&owners::NamedOwners::default(), &process()),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owners::owner_of_folder(&owners::NamedOwners::default(), &folder()),
+        OwnerAnswer::Unknown
+    );
     assert_eq!(owners::git_of_folder(&folder()), GitAnswer::Unknown);
 }
 

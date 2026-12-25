@@ -59,10 +59,9 @@ pub fn read_owner_settings(text: &str) -> Option<OwnerSettings> {
         Some(Json::Arr(list)) => {
             for (i, c) in list.iter().enumerate() {
                 let argv: Option<Vec<String>> = match c {
-                    Json::Arr(a) if !a.is_empty() => a
-                        .iter()
-                        .map(|x| x.as_str().map(str::to_string))
-                        .collect(),
+                    Json::Arr(a) if !a.is_empty() => {
+                        a.iter().map(|x| x.as_str().map(str::to_string)).collect()
+                    }
                     _ => None,
                 };
                 match argv {
@@ -219,8 +218,14 @@ mod tests {
     fn a_setting_of_the_wrong_kind_or_text_that_is_not_json_is_refused() {
         let got = read_owner_settings(r#"{"boards":{},"ownerCommands":"x"}"#).unwrap();
         assert!(got.boards.is_empty() && got.owner_commands.is_empty());
-        assert_eq!(got.refused, vec!["boards: not a list", "ownerCommands: not a list"]);
-        assert_eq!(read_owner_settings("{").unwrap_or_default(), OwnerSettings::default());
+        assert_eq!(
+            got.refused,
+            vec!["boards: not a list", "ownerCommands: not a list"]
+        );
+        assert_eq!(
+            read_owner_settings("{").unwrap_or_default(),
+            OwnerSettings::default()
+        );
         assert_eq!(read_owner_settings("{}").unwrap(), OwnerSettings::default());
     }
 

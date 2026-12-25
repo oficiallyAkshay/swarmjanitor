@@ -489,7 +489,10 @@ fn the_named_owner_commands_answer_for_a_folder_and_a_process() {
         named.ask(&item, &says("not mine", "not mine")),
         OwnerAnswer::Unknown
     );
-    assert_eq!(named.ask(&item, &says("yes", "maybe")), OwnerAnswer::Unknown);
+    assert_eq!(
+        named.ask(&item, &says("yes", "maybe")),
+        OwnerAnswer::Unknown
+    );
     let fails = |_: &[String], _: &str, _: &str| -> Result<String, String> { Err("failed".into()) };
     assert_eq!(named.ask(&item, &fails), OwnerAnswer::Unknown);
     // The public functions start the program itself: a program that does not exist keeps the item.
