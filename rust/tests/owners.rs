@@ -278,9 +278,9 @@ fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let store = dir.join("kept.list");
     let mut t = Transcripts::new(h, Some(store.to_str().unwrap()));
     let _ = t.short_scratches_of("s1", &[]);
-    let kept = fs::read_to_string(&store).unwrap();
-    assert!(kept.ends_with("end\n"));
-    fs::write(&store, kept.trim_end_matches("end\n")).unwrap();
+    let kept = fs::read(&store).unwrap();
+    assert!(kept.ends_with(b"end\n"));
+    fs::write(&store, &kept[..kept.len() - 4]).unwrap();
     let mut cut = Transcripts::new(h, Some(store.to_str().unwrap()));
     let _ = cut.short_scratches_of("s1", &[]);
     assert!(cut.folders_read >= 8, "a list with no last line was used");

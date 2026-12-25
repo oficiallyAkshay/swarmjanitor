@@ -10,6 +10,7 @@
 //! every folder. A look that finds nothing changed reads no folder (`folders_read` counts the folders opened).
 
 use super::under;
+use crate::sys::mmap::Mapped;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -21,8 +22,6 @@ use std::path::Path;
 const DEPTH: usize = 3;
 /// The list is written again at most this often once it exists, and only when a folder changed.
 const KEEP_EVERY_MS: i64 = 60 * 60_000;
-const HEADER: &str = "swarmjanitor-transcripts 1";
-const SEP: char = '\u{1f}';
 
 /// The folder name Claude derives from a working directory.
 pub fn claude_scratch_name(p: &str) -> String {
@@ -136,29 +135,6 @@ fn push_file(out: &mut Vec<u8>, f: &str) {
             out.extend_from_slice(f.as_bytes());
         }
     }
-}
-
-/// `encode` of a folder with no folders below it, from the names alone; returns how many there are.
-fn encode_head<'a>(
-    name: &str,
-    print: (u64, u64),
-    files: impl Iterator<Item = &'a str>,
-    out: &mut Vec<u8>,
-) -> u32 {
-    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-    out.extend_from_slice(name.as_bytes());
-    out.extend_from_slice(&print.0.to_le_bytes());
-    out.extend_from_slice(&print.1.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    let count_at = out.len();
-    out.extend_from_slice(&0u32.to_le_bytes());
-    let mut n = 0u32;
-    for f in files {
-        push_file(out, f);
-        n += 1;
-    }
-    out[count_at..count_at + 4].copy_from_slice(&n.to_le_bytes());
-    n
 }
 
 struct Rd<'a> {
@@ -293,12 +269,13 @@ fn count_files(n: &Node) -> u32 {
     n.files.len() as u32 + n.kids.iter().flatten().map(count_files).sum::<u32>()
 }
 
-/// Where one chunk lies in `Kept::data`, and how many transcripts it holds.
-#[derive(Clone, Copy)]
+/// Where one chunk lies in the mapped list, or the bytes of it when it changed after the list was mapped, and how
+/// many transcripts it holds.
 struct Chunk {
     at: u32,
     len: u32,
     files: u32,
+    own: Option<Box<[u8]>>,
 }
 
 fn chunk_name(data: &[u8]) -> &str {
@@ -306,14 +283,14 @@ fn chunk_name(data: &[u8]) -> &str {
     std::str::from_utf8(&data[2..2 + n]).unwrap_or("")
 }
 
-/// The chunks, one after the other in one buffer: a buffer of its own for each chunk would sit between short lived
-/// strings in memory the system cannot take back.
+/// The chunks. After a look that loaded the list they lie in the mapped file (clean file pages, not charged to the
+/// footprint); a chunk that was read again lives in memory of its own until the list is written and mapped again.
 #[derive(Default)]
 struct Kept {
     root: Option<(u64, u64)>,
     root_files: Vec<String>,
     chunks: Vec<Chunk>,
-    data: Vec<u8>,
+    map: Option<Mapped>,
 }
 
 impl Kept {
@@ -322,8 +299,12 @@ impl Kept {
     }
 
     fn bytes(&self, i: usize) -> &[u8] {
-        let c = self.chunks[i];
-        &self.data[c.at as usize..(c.at + c.len) as usize]
+        let c = &self.chunks[i];
+        if let Some(own) = &c.own {
+            return own;
+        }
+        let map = self.map.as_ref().map_or(&[][..], Mapped::bytes);
+        &map[c.at as usize..(c.at + c.len) as usize]
     }
 
     fn name(&self, i: usize) -> &str {
@@ -340,29 +321,13 @@ impl Kept {
         !self.name(i).contains('/')
     }
 
-    fn shift(&mut self, from: usize, by: i64) {
-        for c in &mut self.chunks[from..] {
-            c.at = (c.at as i64 + by) as u32;
-        }
-    }
-
     /// Puts `new` in place of chunk `i` (`replace`), or in front of it.
     fn put(&mut self, i: usize, replace: bool, new: &[u8], files: u32) {
-        let at = self
-            .chunks
-            .get(i)
-            .map_or(self.data.len(), |c| c.at as usize);
-        let old = if replace {
-            self.chunks[i].len as usize
-        } else {
-            0
-        };
-        self.data.splice(at..at + old, new.iter().copied());
-        self.shift(i + usize::from(replace), new.len() as i64 - old as i64);
         let rec = Chunk {
-            at: at as u32,
+            at: 0,
             len: new.len() as u32,
             files,
+            own: Some(new.into()),
         };
         if replace {
             self.chunks[i] = rec;
@@ -372,9 +337,7 @@ impl Kept {
     }
 
     fn remove(&mut self, i: usize) {
-        let c = self.chunks.remove(i);
-        self.data.drain(c.at as usize..(c.at + c.len) as usize);
-        self.shift(i, -(c.len as i64));
+        self.chunks.remove(i);
     }
 
     /// Calls `f(ordinal, path, name start)` for each transcript, the same order every time.
@@ -400,49 +363,68 @@ impl Kept {
     }
 }
 
-/// The chunk a row belongs to: a folder below the history folder alone (its transcripts, no folders below it), or
-/// a folder two levels down with everything below it. A folder below the history folder can hold thousands of
-/// folders, and a chunk is read back to a tree whole.
-fn chunk_key(rel: &str) -> String {
-    rel.splitn(3, '/').take(2).collect::<Vec<_>>().join("/")
-}
+const LIST_MAGIC: &[u8; 8] = b"SJTLIST2";
+const LIST_END: &[u8; 4] = b"end\n";
 
-/// Turns the rows of one chunk (its folder first, its folders after it) into a chunk.
-fn flush(kept: &mut Kept, group: &mut Vec<(String, Node)>) {
-    let Some(key) = group.first().map(|(r, _)| chunk_key(r)) else {
-        return;
+/// The kept list a mapped file holds, and the time it was written; `None` when the file is not a whole list for
+/// `history_dir`. The chunks stay in the mapping: nothing of them is copied.
+fn parse_list(map: Mapped, history_dir: &str) -> Option<(Kept, i64)> {
+    let b = map.bytes();
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let s = b.get(at..at.checked_add(n)?)?;
+        at += n;
+        Some(s)
     };
-    let mut nodes: HashMap<String, Node> = group.drain(..).collect();
-    let mut rels: Vec<String> = nodes.keys().cloned().collect();
-    rels.sort_by_key(|r| std::cmp::Reverse(r.split('/').count()));
-    let mut top = None;
-    for rel in rels {
-        let Some(mut kid) = nodes.remove(&rel) else {
-            continue;
-        };
-        if rel == key {
-            if !key.contains('/') {
-                // The folder alone: the folders below it are chunks of their own.
-                kid.kids.iter_mut().for_each(|k| *k = None);
-            }
-            top = Some((rel, kid));
-        } else if let Some(i) = rel.rfind('/') {
-            if let Some(p) = nodes.get_mut(&rel[..i]) {
-                if let Some(k) = p.subs.iter().position(|s| *s == rel[i + 1..]) {
-                    p.kids[k] = Some(kid);
-                }
-            }
-        }
+    if take(8)? != LIST_MAGIC {
+        return None;
     }
-    if let Some((name, node)) = top {
-        let at = kept.data.len();
-        encode(&name, &node, &mut kept.data);
-        kept.chunks.push(Chunk {
-            at: at as u32,
-            len: (kept.data.len() - at) as u32,
-            files: count_files(&node),
+    let written = i64::from_le_bytes(take(8)?.try_into().ok()?);
+    let n = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
+    if take(n)? != history_dir.as_bytes() {
+        return None;
+    }
+    let ms = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    let ino = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    let mut root_files = Vec::new();
+    for _ in 0..u32::from_le_bytes(take(4)?.try_into().ok()?) {
+        let n = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
+        root_files.push(String::from_utf8(take(n)?.to_vec()).ok()?);
+    }
+    let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+    let table = take(count.checked_mul(8)?)?;
+    let mut chunks = Vec::with_capacity(count);
+    let mut start = 0u64;
+    for e in table.as_chunks::<8>().0 {
+        let len = u32::from_le_bytes(e[..4].try_into().ok()?);
+        let files = u32::from_le_bytes(e[4..].try_into().ok()?);
+        chunks.push(Chunk {
+            at: u32::try_from(start).ok()?,
+            len,
+            files,
+            own: None,
         });
+        start += u64::from(len);
     }
+    let data_at = at;
+    if data_at as u64 + start + LIST_END.len() as u64 != b.len() as u64
+        || &b[b.len() - LIST_END.len()..] != LIST_END
+    {
+        return None;
+    }
+    // The chunk offsets are relative to the start of the data.
+    for c in &mut chunks {
+        c.at += u32::try_from(data_at).ok()?;
+    }
+    Some((
+        Kept {
+            root: Some((ms, ino)),
+            root_files,
+            chunks,
+            map: Some(map),
+        },
+        written,
+    ))
 }
 
 /// What the kept chunk of a folder is after a look.
@@ -510,113 +492,12 @@ impl Transcripts {
         }
         self.loaded = true;
         let Some(store) = &self.store else { return };
-        let Ok(file) = fs::File::open(store) else {
+        let Some(map) = Mapped::open(store) else {
             return;
         };
-        // One line at a time, and one chunk at a time: the list is megabytes, and one line of it can be one megabyte.
-        // The packed list is under half the size of the file. Reserving it at once keeps a growing buffer from holding
-        // its old and its new copy together; pages never written are not charged to the process.
-        let reserve = file.metadata().map_or(0, |m| m.len() as usize / 2);
-        let mut reader = BufReader::with_capacity(16 * 1024, file);
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
-            return;
-        }
-        let head: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
-        if head.len() != 3 || head[0] != HEADER || head[1] != self.history_dir {
-            return;
-        }
-        let Ok(at) = head[2].parse::<i64>() else {
+        let Some((kept, at)) = parse_list(map, &self.history_dir) else {
             return;
         };
-        let mut kept = Kept::default();
-        kept.data.reserve_exact(reserve);
-        let mut group: Vec<(String, Node)> = Vec::new();
-        let mut complete = false;
-        let names = |s: &str| {
-            s.split(SEP)
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(n) if n > 0 => {}
-                _ => break,
-            }
-            let row = line.trim_end_matches('\n');
-            if row == "end" {
-                complete = true;
-                break;
-            }
-            let mut f = row.splitn(4, '\t');
-            let (Some(rel), Some(print), Some(subs), Some(files)) =
-                (f.next(), f.next(), f.next(), f.next())
-            else {
-                return;
-            };
-            let print: Vec<&str> = print.split(':').collect();
-            let (Ok(ms), Ok(ino), 2, false) = (
-                print[0].parse(),
-                print.get(1).unwrap_or(&"").parse(),
-                print.len(),
-                files.contains('\t'),
-            ) else {
-                return;
-            };
-            if rel.is_empty() {
-                kept.root = Some((ms, ino));
-                kept.root_files = names(files);
-                continue;
-            }
-            if kept.root.is_none() {
-                return;
-            }
-            if !rel.contains('/') {
-                // A folder below the history folder is kept alone: its folders are chunks of their own. Its
-                // names go straight into the chunk (one such folder holds twenty thousand transcripts).
-                flush(&mut kept, &mut group);
-                let at = kept.data.len();
-                let n = encode_head(
-                    rel,
-                    (ms, ino),
-                    files.split(SEP).filter(|n| !n.is_empty()),
-                    &mut kept.data,
-                );
-                kept.chunks.push(Chunk {
-                    at: at as u32,
-                    len: (kept.data.len() - at) as u32,
-                    files: n,
-                });
-                continue;
-            }
-            let depth = rel.split('/').count();
-            // A folder at the lowest level listed has no folders below it in the tree.
-            let subs = if depth < DEPTH {
-                names(subs)
-            } else {
-                Vec::new()
-            };
-            let kids = subs.iter().map(|_| None).collect();
-            let node = Node {
-                ms,
-                ino,
-                subs,
-                kids,
-                files: names(files),
-            };
-            let key = chunk_key(rel);
-            if group.first().is_some_and(|(r, _)| chunk_key(r) != key) {
-                flush(&mut kept, &mut group);
-            }
-            group.push((rel.to_string(), node));
-        }
-        drop(line);
-        if !complete || kept.root.is_none() {
-            return;
-        }
-        flush(&mut kept, &mut group);
         self.kept = kept;
         self.kept_at = Some(at);
     }
@@ -635,73 +516,69 @@ impl Transcripts {
         if self.kept.root.is_none() {
             return;
         }
-        // The list is this engine's own cache: written whole, and a list without its last line is not used.
-        let Ok(f) = fs::OpenOptions::new()
+        // The list is this engine's own cache. It is written to a file of its own and renamed over the list, never
+        // into the list itself: the list is mapped, and a mapped file that is cut short ends the process.
+        let temp = format!("{store}.new");
+        let written = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .open(&store)
-        else {
+            .open(&temp)
+            .ok()
+            .and_then(|f| {
+                let mut out = BufWriter::new(f);
+                self.write_list(&mut out, now)?;
+                out.flush().ok()
+            })
+            .is_some()
+            && fs::rename(&temp, &store).is_ok();
+        if !written {
+            let _ = fs::remove_file(&temp);
             return;
-        };
-        let mut out = BufWriter::new(f);
-        if self.write_rows(&mut out, now).is_none() {
-            drop(out);
-            let _ = fs::remove_file(&store);
+        }
+        // Map what was written and let go of the chunks held in memory.
+        if let Some((kept, at)) =
+            Mapped::open(&store).and_then(|m| parse_list(m, &self.history_dir))
+        {
+            self.kept = kept;
+            self.kept_at = Some(at);
         }
     }
 
-    fn write_rows(&self, out: &mut dyn Write, now: i64) -> Option<()> {
-        fn rows(rel: &str, node: &Node, out: &mut dyn Write) -> Option<()> {
-            let bad = |s: &str| s.contains(['\t', '\n', SEP]);
-            if node.subs.iter().any(|s| bad(s)) || node.files.iter().any(|s| bad(s)) {
-                return None;
-            }
-            let sep = SEP.to_string();
-            writeln!(
-                out,
-                "{rel}\t{}:{}\t{}\t{}",
-                node.ms,
-                node.ino,
-                node.subs.join(&sep),
-                node.files.join(&sep)
-            )
-            .ok()?;
-            for (k, sub) in node.subs.iter().enumerate() {
-                if let Some(kid) = &node.kids[k] {
-                    rows(&format!("{rel}/{sub}"), kid, out)?;
-                }
-            }
-            Some(())
-        }
+    /// The list file: `LIST_MAGIC`, the time it was written, the history folder, the print of the history folder, the
+    /// transcripts directly in it, then one entry (length, transcripts) for each chunk and the bytes of the chunks.
+    fn write_list(&self, out: &mut dyn Write, now: i64) -> Option<()> {
         let (ms, ino) = self.kept.root?;
-        writeln!(out, "{HEADER}\t{}\t{now}", self.history_dir).ok()?;
-        let names: Vec<&str> = (0..self.kept.chunks.len())
-            .map(|i| self.kept.name(i))
-            .collect();
-        if names.iter().any(|s| s.contains(['\t', '\n', SEP]))
-            || self
-                .kept
-                .root_files
-                .iter()
-                .any(|s| s.contains(['\t', '\n', SEP]))
-        {
-            return None;
-        }
-        let sep = SEP.to_string();
-        writeln!(
-            out,
-            "\t{ms}:{ino}\t{}\t{}",
-            names.join(&sep),
-            self.kept.root_files.join(&sep)
+        let w16 = |out: &mut dyn Write, n: usize| {
+            out.write_all(&u16::try_from(n).ok()?.to_le_bytes()).ok()
+        };
+        out.write_all(LIST_MAGIC).ok()?;
+        out.write_all(&now.to_le_bytes()).ok()?;
+        w16(out, self.history_dir.len())?;
+        out.write_all(self.history_dir.as_bytes()).ok()?;
+        out.write_all(&ms.to_le_bytes()).ok()?;
+        out.write_all(&ino.to_le_bytes()).ok()?;
+        out.write_all(
+            &u32::try_from(self.kept.root_files.len())
+                .ok()?
+                .to_le_bytes(),
         )
         .ok()?;
-        for i in 0..self.kept.chunks.len() {
-            let (name, node) = decode(&mut Rd::new(self.kept.bytes(i)));
-            rows(&name, &node, out)?;
+        for f in &self.kept.root_files {
+            w16(out, f.len())?;
+            out.write_all(f.as_bytes()).ok()?;
         }
-        writeln!(out, "end").ok()?;
-        out.flush().ok()
+        out.write_all(&u32::try_from(self.kept.chunks.len()).ok()?.to_le_bytes())
+            .ok()?;
+        for (i, c) in self.kept.chunks.iter().enumerate() {
+            out.write_all(&(self.kept.bytes(i).len() as u32).to_le_bytes())
+                .ok()?;
+            out.write_all(&c.files.to_le_bytes()).ok()?;
+        }
+        for i in 0..self.kept.chunks.len() {
+            out.write_all(self.kept.bytes(i)).ok()?;
+        }
+        out.write_all(LIST_END).ok()
     }
 
     /// The folder `dir` as it is now: `known` when its print still holds, else read again, keeping the folders below
