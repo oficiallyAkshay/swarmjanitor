@@ -451,6 +451,23 @@ pub fn take_look_with(
     }
 }
 
+/// What changes when the folder at `path` is replaced or changed: its inode and times, as `folderPrint` of
+/// `src/act.mjs` writes them; `None` when it cannot be read or is no folder.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        m.ino(),
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec())
+    ))
+}
+
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
 pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
     let owner = taken
@@ -475,6 +492,8 @@ pub struct Judging {
     dir: Option<std::path::PathBuf>,
     kept: Kept,
     taken: Option<Taken>,
+    /// The look was taken for its print: the next `begin` keeps it.
+    fresh: bool,
 }
 
 impl Judging {
@@ -491,6 +510,7 @@ impl Judging {
             dir,
             kept: Kept::default(),
             taken: None,
+            fresh: false,
         }
     }
 
@@ -503,7 +523,22 @@ impl Judging {
 }
 
 impl crate::run::Judge for Judging {
+    fn look_print(&mut self) -> Option<String> {
+        self.begin();
+        self.fresh = true;
+        let look = &self.taken.as_ref()?.look;
+        Some(crate::lookprint::look_print(
+            look.owners_readable,
+            look.procs.is_some(),
+            None,
+            look.low_space,
+        ))
+    }
+
     fn begin(&mut self) {
+        if std::mem::take(&mut self.fresh) {
+            return;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -515,6 +550,12 @@ impl crate::run::Judge for Judging {
                 protected: Some(Vec::new()),
                 ..LookConf::default()
             },
+        };
+        // The shipped protected list (`src/facts.json`) comes before the user's own.
+        let shipped = crate::lookconf::with_shipped(conf.protected.clone(), crate::lookconf::FACTS);
+        let conf = LookConf {
+            protected: shipped,
+            ..conf
         };
         self.taken = Some(take_look_with(
             &self.paths,
@@ -623,5 +664,23 @@ mod tests {
         let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
         assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
         assert_eq!(l.protected.is_some(), l.procs.is_some());
+    }
+}
+
+#[cfg(test)]
+mod print_tests {
+    use super::folder_print;
+
+    #[test]
+    fn a_folder_has_a_print_and_a_file_or_a_missing_path_has_none() {
+        let dir = std::env::temp_dir().join(format!("sj-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = folder_print(dir.to_str().unwrap()).unwrap();
+        assert_eq!(p.split(':').count(), 3);
+        let f = dir.join("f");
+        std::fs::write(&f, "x").unwrap();
+        assert!(folder_print(f.to_str().unwrap()).is_none());
+        assert!(folder_print("/no/such/path").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
