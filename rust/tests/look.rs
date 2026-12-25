@@ -37,9 +37,18 @@ fn the_owner_of_a_process_follows_its_parent() {
         p(50, 1, 501, "orphan"),
         p(60, 50, 501, "child"),
     ];
-    assert!(matches!(owner_in(&list, &list[1]), OwnerAnswer::Over { .. }));
-    assert!(matches!(owner_in(&list, &list[2]), OwnerAnswer::Mine { .. }));
-    assert_eq!(owner_in(&list, &p(99, 1, 501, "gone")), OwnerAnswer::NotMine);
+    assert!(matches!(
+        owner_in(&list, &list[1]),
+        OwnerAnswer::Over { .. }
+    ));
+    assert!(matches!(
+        owner_in(&list, &list[2]),
+        OwnerAnswer::Mine { .. }
+    ));
+    assert_eq!(
+        owner_in(&list, &p(99, 1, 501, "gone")),
+        OwnerAnswer::NotMine
+    );
 }
 
 #[test]
@@ -85,7 +94,10 @@ fn readings_fill_the_look_and_an_unread_part_stays_none() {
 #[test]
 fn git_text_maps_to_an_answer_and_a_missing_text_is_unknown() {
     assert_eq!(git_from_outputs(Some(" M a\n"), Some("")), GitAnswer::Dirty);
-    assert_eq!(git_from_outputs(Some(""), Some("abc one\n")), GitAnswer::Unpushed);
+    assert_eq!(
+        git_from_outputs(Some(""), Some("abc one\n")),
+        GitAnswer::Unpushed
+    );
     assert_eq!(git_from_outputs(Some("\n"), Some("\n")), GitAnswer::Clean);
     assert_eq!(git_from_outputs(Some(""), None), GitAnswer::Unknown);
     assert_eq!(git_from_outputs(None, Some("")), GitAnswer::Unknown);

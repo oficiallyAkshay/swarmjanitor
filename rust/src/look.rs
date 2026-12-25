@@ -116,5 +116,8 @@ pub fn git_of_dir(path: &str) -> GitAnswer {
 
 /// The verdict for one process of `procs` under `look`.
 pub fn verdict_of_process(procs: &[Process], process: &Process, look: &Look) -> Verdict {
-    judge_with(&Item::Process(process.clone(), owner_in(procs, process)), look)
+    judge_with(
+        &Item::Process(process.clone(), owner_in(procs, process)),
+        look,
+    )
 }
