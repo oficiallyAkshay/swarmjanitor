@@ -532,6 +532,27 @@ A repeat pass over 500 sessions costs 5.4 ms with the stream off and 5.3 ms with
 - 5 MB memory bar: met (2.1 MB).
 - Not measured: a real session store; the tree is synthetic.
 
+### The repeat transcript look answered from a kept result (2026-12-25)
+
+`Transcripts::short_scratches_of` keeps the answer it gave for each session while the event stream is attached (`answers`, keyed by session id and working folders). A repeat look returns the kept answer and makes no `exists`, `metadata` or folder call. `note_dirty` with any folder, and `events_lost`, drop every kept answer, so a change the stream names is read again; a change the stream does not name is not seen, as for the folder list. With no stream attached nothing is kept. Test: `a_repeat_answer_in_event_mode_is_kept_with_no_file_call_until_the_stream_names_a_folder` (`rust/tests/owners.rs`); the last step of the event-stream test now asks a session not yet kept, since a kept session no longer lists.
+
+Same Mac and tree (`lookreads gensessions <root> 500`, Apple silicon, macOS 26.4, release build), `/usr/bin/time -l`, `LOOKREADS_EVENTS=1` for events on. `cargo test --locked --lib --test owners --test owners_questions` pass (50, 10 and 4 tests), `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing.
+
+| Passes | Events | CPU in all | Peak memory footprint |
+|---|---|---|---|
+| 1 | off | 59.5 ms | 2.03 MB |
+| 101 | off | 921.6 ms | 2.18 MB |
+| 1 | on | 45.6 ms | 2.28 MB |
+| 101 | on | 124.9 ms | 2.36 MB |
+| 1,001 | on | 604.4 ms | 2.36 MB |
+
+A repeat pass over 500 sessions costs 8.6 ms with the stream off and 0.56 to 0.79 ms with it on (0.0011 to 0.0016 ms for each session), down from 5.3 ms.
+
+- 0.15 ms read as one session's repeat lookup: met, at about one hundredth of it.
+- 0.15 ms read as a whole repeat look over 500 sessions: **not met** (0.56 to 0.79 ms, 4 to 5 times the bar). No system call is left; the rest is the key string, the hash lookup and the copy of the kept answer for each session, and the made-up caller that builds the id and the folder name for each ask.
+- 5 MB memory bar: met (2.4 MB).
+- Not measured: a real session store (the tree is synthetic), and no loop turn asks this reader yet.
+
 ### Node on the same 500-session tree (2026-12-25)
 
 Same Mac, same tree (`lookreads gensessions <root> 500`), each run under `/usr/bin/time -l`. Node is `node ops/transcript-look-bench.mjs <root> <passes>`, which calls `shortScratchesOf` once for each session in each pass. Rust was run again beside it (`lookreads transcripts <root> <passes>`).

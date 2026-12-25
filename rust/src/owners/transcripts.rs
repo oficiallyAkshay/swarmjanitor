@@ -109,6 +109,8 @@ pub struct Transcripts {
     kept_at: Option<i64>,
     listing: Option<Listing>,
     short: HashMap<String, ShortHit>,
+    /// Event mode: the answer `short_scratches_of` gave for a session, kept until the stream names any folder.
+    answers: HashMap<String, (Option<String>, Vec<String>)>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
@@ -132,6 +134,7 @@ impl Transcripts {
             kept_at: None,
             listing: None,
             short: HashMap::new(),
+            answers: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
             events: false,
@@ -152,6 +155,9 @@ impl Transcripts {
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
+            if !folders.is_empty() {
+                self.answers.clear();
+            }
             self.dirty
                 .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
         }
@@ -161,6 +167,7 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.answers.clear();
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -484,6 +491,18 @@ impl Transcripts {
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        let key = self.events.then(|| format!("{id}\0{}", cwds.join("\0")));
+        if let Some(a) = key.as_ref().and_then(|k| self.answers.get(k)) {
+            return a.clone();
+        }
+        let answer = self.read_short_scratches(id, cwds);
+        if let Some(k) = key {
+            self.answers.insert(k, answer.clone());
+        }
+        answer
+    }
+
+    fn read_short_scratches(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {

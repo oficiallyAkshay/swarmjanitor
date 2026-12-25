@@ -318,7 +318,7 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
         "a look after lost events trusts none"
     );
     t.end_look();
-    let _ = t.short_scratches_of("s8", &[]);
+    let _ = t.short_scratches_of("s4", &[]);
     assert!(t.folders_trusted > trusted);
 }
 
@@ -444,4 +444,38 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_repeat_answer_in_event_mode_is_kept_with_no_file_call_until_the_stream_names_a_folder() {
+    let dir = temp("kept-answers");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let file = fs::read_dir(hist.join("a"))
+        .unwrap()
+        .flatten()
+        .flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .map(|f| f.path())
+        .find(|p| p.file_name().is_some_and(|n| n == "s2.jsonl"))
+        .expect("s2 transcript");
+    let before = fs::read_to_string(&file).unwrap();
+
+    // The file is gone, yet the kept answer stands: the repeat look made no file call.
+    fs::remove_file(&file).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+
+    // Any folder the stream names drops the kept answers; the look reads the files again.
+    t.note_dirty(&[format!("{h}/a")]);
+    t.end_look();
+    assert!(t.short_scratches_of("s2", &[]).1.is_empty());
+    fs::write(&file, before).unwrap();
+    t.events_lost();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
 }
