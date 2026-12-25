@@ -103,10 +103,13 @@ fn main() {
     let scratch_root = std::env::var("CLAUDE_CODE_TMPDIR")
         .unwrap_or_else(|_| "/private/tmp".into())
         + &format!("/claude-{uid}");
+    // The plain-copy finder reads each repository's remote default branch from its .git folder; no program starts.
+    let mut memo = swarmjanitor::gitobj::TopMemo::default();
+    let mut top = |repo: &str| memo.names(repo);
     let job = run::WalkJob {
         roots,
         scratch_root: Some(scratch_root),
-        top_names: None,
+        top_names: Some(&mut top),
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         hot: &mut hot,

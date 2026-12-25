@@ -142,7 +142,10 @@ pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) ->
 /// Every folder of `plain` that is no known repository and copies one (a folder that cannot be read is skipped),
 /// as the real path of the folder.
 pub fn plain_copies(plain: &[String], known: &[String], top: &mut TopNames) -> Vec<String> {
-    let known_real: HashSet<PathBuf> = known.iter().filter_map(|k| fs::canonicalize(k).ok()).collect();
+    let known_real: HashSet<PathBuf> = known
+        .iter()
+        .filter_map(|k| fs::canonicalize(k).ok())
+        .collect();
     let mut out = Vec::new();
     for dir in plain {
         let Ok(real) = fs::canonicalize(dir) else {

@@ -15,6 +15,7 @@ pub mod cachefile;
 pub mod consts;
 pub mod events;
 pub mod find;
+pub mod gitobj;
 pub mod gitq;
 pub mod json;
 pub mod judge;

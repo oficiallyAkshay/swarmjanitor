@@ -436,7 +436,12 @@ mod tests {
     fn the_walk_asks_about_the_scratch_folders_and_the_plain_copies_too() {
         let root = std::env::temp_dir().join(format!("sj-run-cands-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for d in ["code/copy", "code/repo/.git", "scratch/-w/s1", "scratch/s/7"] {
+        for d in [
+            "code/copy",
+            "code/repo/.git",
+            "scratch/-w/s1",
+            "scratch/s/7",
+        ] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         std::fs::write(root.join("code/copy/a.txt"), "").unwrap();
