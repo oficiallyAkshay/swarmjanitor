@@ -127,3 +127,7 @@ it at start and every hour: it loads a missing or unloaded job again, and logs a
 pass for 3 hours as the classes `error-tickets:NotLoaded`, `error-tickets:PassFailed` and `error-tickets:Stale`. Each
 goes to PostHog like any other class, so the loop files its ticket, or the class stays unticketed where the
 maintainer's proof check counts it. A Mac with no `errorTickets` runs no part of this.
+
+## Checking `hot_changes` against the system
+
+`node ops/pressure-compare.mjs sample --out <file> --hours 6` runs on a Mac and writes one line each second of memory pressure and CPU, read by its own `sysctl` and `ps` calls. `node ops/pressure-compare.mjs compare --samples <file> --log <engine log>` counts the hot spells in the samples by the engine's rule and the verdict lines the engine logged over the same hours, and says whether the two counts differ.
