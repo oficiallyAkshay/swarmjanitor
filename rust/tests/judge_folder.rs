@@ -290,7 +290,10 @@ fn the_folder_turn_reads_the_real_look_and_owner_for_the_folders_a_walk_asked() 
         .lines()
         .find(|l| l.contains("\"event\":\"folders\""))
         .expect(&out);
-    assert!(line.contains("\"asked\":1") && line.contains("\"keeps\":1"), "{line}");
+    assert!(
+        line.contains("\"asked\":1") && line.contains("\"keeps\":1"),
+        "{line}"
+    );
     let mine = judging.borrow_mut().owner_of(work.to_str().unwrap());
     assert!(matches!(mine, OwnerAnswer::Mine { .. }), "{mine:?}");
     let _ = fs::remove_dir_all(&h);

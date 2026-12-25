@@ -156,6 +156,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
+    keep_asked: bool,
 ) -> Vec<String> {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -206,7 +207,10 @@ fn walk_once<W: Write>(
     let any_found = !repos.found.is_empty();
     let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
     drop(repos);
-    drop(std::mem::take(&mut slow.asked));
+    // The asked list is kept only for the loop's folder turn, which judges those folders after this walk.
+    if !keep_asked {
+        drop(std::mem::take(&mut slow.asked));
+    }
     found.sort_unstable();
     found.dedup();
     let rewrite = match job.cache_file.as_deref() {
@@ -332,6 +336,7 @@ pub fn run_spells<W: Write>(
 
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given. With `folder_job`, the folders each walk asked about get the full folder questions.
+#[allow(clippy::too_many_arguments)]
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
@@ -361,7 +366,7 @@ pub fn run_jobs<W: Write>(
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                let asked = walk_once(log, &mut walker, j, &mut report);
+                let asked = walk_once(log, &mut walker, j, &mut report, folder_job.is_some());
                 if let Some(fj) = folder_job.as_mut() {
                     folders_once(log, fj, &asked, &mut report);
                 }
@@ -490,7 +495,10 @@ mod tests {
             .lines()
             .find(|l| l.contains("\"event\":\"folders\""))
             .expect(&text);
-        assert!(line.contains("\"asked\":1") && line.contains("\"keeps\":1"), "{line}");
+        assert!(
+            line.contains("\"asked\":1") && line.contains("\"keeps\":1"),
+            "{line}"
+        );
         assert!(line.contains("\"wouldRemove\":0"));
         assert_eq!(asked_owner, 1);
         let _ = std::fs::remove_dir_all(&root);
