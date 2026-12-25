@@ -105,6 +105,7 @@ import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
+import { compareMeter } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -743,8 +744,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => probe?.cpuMs(), 10_000);
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
 	helperTimer.unref();
+	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
+	const compare = compareMeter();
+	let startedPrograms = 0;
+	const sampleNode = async () => {
+		const total = (await probe?.cpuMs()) ?? null;
+		const own = ownCpuMs();
+		compare.sample("node", { own: { mb: process.memoryUsage.rss() / 1048576, cpuMs: own }, programs: { mb: probe?.helperMb() ?? 0, cpuMs: total == null ? 0 : Math.max(0, total - own), started: startedPrograms } });
+	};
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {
