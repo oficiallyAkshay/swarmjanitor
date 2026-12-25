@@ -514,6 +514,24 @@ A repeat pass (nothing changed) costs (890.0 - 54.1) / 100 = 8.4 ms for all 500 
 - Bar read as the cost of one session's repeat lookup (0.15 ms): met, at about one ninth of it.
 - Bar read as the cost of a whole repeat look over every session: not met for 500 sessions (8.4 ms against 0.15 ms). The cost is mostly system time (0.67 s of 0.88 s): each repeat lookup still finds the session's transcript files and reads their size, it does not answer from a kept result alone. Not measured: Node's number on the same tree, so the "one hundredth of Node" ratio is not stated here; and a real session store.
 
+### The repeat transcript look with the event stream attached (2026-12-25)
+
+Same Mac and tree as above, release build; `LOOKREADS_EVENTS=1` makes `lookreads transcripts` call `attach_events` first (no folder is named dirty, so a repeat look trusts every folder). `cargo test --locked --lib --test owners --test owners_questions` pass (50, 9 and 4 tests), `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing.
+
+| Passes | Events | CPU in all | Peak memory footprint |
+|---|---|---|---|
+| 1 | off | 49.6 ms | 2.05 MB |
+| 101 | off | 585.4 ms | 2.15 MB |
+| 1 | on | 56.4 ms | 2.06 MB |
+| 101 | on | 584.7 ms | 2.11 MB |
+
+A repeat pass over 500 sessions costs 5.4 ms with the stream off and 5.3 ms with it on, which is 0.011 ms for each session either way.
+
+- 0.15 ms read as one session's repeat lookup: met, at about one fourteenth of it.
+- 0.15 ms read as a whole repeat look over 500 sessions: not met (5.3 ms). The stream saves nothing here because `short_scratches_of` still calls `exists` and `metadata` on each session's transcript file for every lookup; only the folder listing is skipped.
+- 5 MB memory bar: met (2.1 MB).
+- Not measured: a real session store; the tree is synthetic.
+
 ### Node on the same 500-session tree (2026-12-25)
 
 Same Mac, same tree (`lookreads gensessions <root> 500`), each run under `/usr/bin/time -l`. Node is `node ops/transcript-look-bench.mjs <root> <passes>`, which calls `shortScratchesOf` once for each session in each pass. Rust was run again beside it (`lookreads transcripts <root> <passes>`).
