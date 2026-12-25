@@ -109,6 +109,8 @@ pub struct Look {
     pub tcp: std::collections::HashMap<i32, (bool, bool)>,
     /// For each process: milliseconds its CPU time stayed below the activity mark. A pid not here counts as active.
     pub quiet_ms: std::collections::HashMap<i32, i64>,
+    /// The boards the setting names, with their run records.
+    pub boards: Vec<crate::owners::board::Board>,
     /// Rules the user switched off.
     pub off: HashSet<String>,
 }
@@ -182,6 +184,23 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             Some((false, _)) => return Verdict::keep("it listens on no TCP port"),
             Some((true, true)) => return Verdict::keep("a client is connected now"),
             Some(_) => {}
+        }
+    }
+    if rule_name == "gone-job-app" {
+        if look.boards.is_empty() {
+            return Verdict::keep("no board is set, so a live board run cannot be ruled out");
+        }
+        let from = crate::shapes::runs_from(&p.command).unwrap_or_default();
+        let item = crate::owners::Item {
+            path: from,
+            ..Default::default()
+        };
+        match crate::owners::board::BoardOwner::new(&look.boards).ask(&item) {
+            crate::owners::Answer::Yes(_) => {}
+            crate::owners::Answer::No(why) => return Verdict::Keep(why),
+            crate::owners::Answer::NotMine => {
+                return Verdict::keep("no board run names its folder")
+            }
         }
     }
     // 6: busy. A live owner keeps the process; a hot Mac pauses it, never ends it.

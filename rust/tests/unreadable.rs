@@ -138,3 +138,17 @@ fn an_item_with_nothing_known_is_kept() {
     ))
     .is_keep());
 }
+
+#[test]
+fn a_job_app_with_no_board_records_is_a_keep() {
+    let app = Process {
+        pid: 60,
+        ppid: 1,
+        uid: 501,
+        started_ms: 0,
+        command: "/var/jobs/board/wt/proj/T-1-10/dist/proof-app".into(),
+        ..Process::default()
+    };
+    let got = judge_process("gone-job-app", &app, &readable());
+    assert!(got.is_keep(), "{got:?}");
+}

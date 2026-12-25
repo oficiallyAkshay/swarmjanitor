@@ -358,10 +358,37 @@ pub fn simulator_used(procs: &[Process], root: &Process) -> bool {
 pub struct FindCtx {
     pub scratch_root: Option<String>,
     pub temp_roots: Vec<String>,
+    /// The boards the setting names; none keeps every job app.
+    pub boards: Vec<crate::owners::board::Board>,
+}
+
+/// The file a process runs from: its program, or the script a script host runs. `None` when it is not an absolute path.
+pub fn runs_from(command: &str) -> Option<String> {
+    if command.trim().is_empty() {
+        return None;
+    }
+    let parts = split_exe(command);
+    let file = if is_script_host(command) {
+        parts.get(1)
+    } else {
+        parts.first()
+    }?;
+    file.starts_with('/').then(|| file.clone())
+}
+
+/// True when `file` sits strictly inside the run worktrees of one of `boards`.
+fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
+    let keys = crate::owners::path_keys(file);
+    boards.iter().any(|b| {
+        crate::owners::path_keys(&b.worktrees)
+            .iter()
+            .any(|root| keys.iter().any(|k| crate::owners::is_inside(k, root)))
+    })
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `judge::NOT_PORTED`.
-pub const PORTED: [&str; 6] = [
+pub const PORTED: [&str; 7] = [
+    "gone-job-app",
     "idle-simulator",
     "idle-dev-server",
     "orphan-test-run",
@@ -415,6 +442,20 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
                 .cloned()
                 .collect::<Vec<_>>(),
         ),
+        "gone-job-app" => {
+            if ctx.boards.is_empty() {
+                return Vec::new();
+            }
+            roots(
+                &procs
+                    .iter()
+                    .filter(|p| {
+                        runs_from(&p.command).is_some_and(|f| in_job_folder(&f, &ctx.boards))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        }
         "idle-simulator" => roots(
             &procs
                 .iter()

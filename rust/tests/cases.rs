@@ -5,6 +5,7 @@ use std::fs;
 
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::{judge_process, not_ported, rule, Look};
+use swarmjanitor::owners::board::Board;
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
 
@@ -69,7 +70,34 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
         .iter()
         .map(|p| (p.pid, (quiet * MINUTE as f64) as i64))
         .collect();
+    let boards = c
+        .get("boards")
+        .map(Value::arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|b| Board {
+            worktrees: b.get("worktrees").and_then(Value::str).unwrap_or("").into(),
+            work: None,
+            runs: b
+                .get("runs")
+                .map(Value::arr)
+                .unwrap_or(&[])
+                .iter()
+                .map(|r| {
+                    (
+                        r.get("id").and_then(Value::str).unwrap_or("").to_string(),
+                        r.get("state")
+                            .and_then(Value::str)
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                })
+                .collect(),
+            tickets: Vec::new(),
+        })
+        .collect();
     Look {
+        boards,
         tcp,
         quiet_ms,
         procs: Some(procs),
@@ -95,6 +123,7 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
         let ctx = FindCtx {
             scratch_root: Some("/var/scratch/claude-501".into()),
             temp_roots: vec!["/tmp".into()],
+            boards: l.boards.clone(),
         };
         let found = find(name, &procs, &ctx);
         for e in c.get("expect").unwrap().arr() {
@@ -139,7 +168,7 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
             .collect();
         assert_eq!(left, want, "{id}: the processes the rule leaves");
     }
-    assert!(ran >= 11, "the cases ran: {ran}");
+    assert!(ran >= 14, "the cases ran: {ran}");
 }
 
 #[test]
