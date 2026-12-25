@@ -289,6 +289,10 @@ fn main() {
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let transcripts = made_transcripts(root);
+            // `events` as the fourth argument: event mode, so a repeat question is answered from the kept answer.
+            if args.get(4).map(String::as_str) == Some("events") {
+                transcripts.borrow_mut().attach_events();
+            }
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
