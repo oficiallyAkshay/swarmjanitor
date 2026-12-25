@@ -436,6 +436,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: None,
+            judge: None,
             transcripts: None,
         };
         let mut asked_owner = 0;
