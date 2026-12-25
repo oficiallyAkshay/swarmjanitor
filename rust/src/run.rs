@@ -39,7 +39,8 @@ pub struct WalkJob<'a> {
     pub judge: Option<&'a mut dyn Judge>,
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
-    pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
+    pub transcripts:
+        Option<std::rc::Rc<std::cell::RefCell<crate::owners::transcripts::Transcripts>>>,
 }
 
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
@@ -198,7 +199,8 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
     if dirty.folders.is_empty() && !dirty.rescan {
         return;
     }
-    if let Some(t) = job.transcripts.as_mut() {
+    if let Some(t) = job.transcripts.as_ref() {
+        let mut t = t.borrow_mut();
         if dirty.rescan {
             t.events_lost();
         } else {
@@ -537,8 +539,9 @@ mod tests {
         let r = root.to_str().unwrap().to_string();
         let mut t = Transcripts::new(&r, None);
         t.attach_events();
-        assert!(t.short_scratches_of("s1", &[]).1.is_empty());
-        let first = t.folders_read;
+        let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+        assert!(t.borrow_mut().short_scratches_of("s1", &[]).1.is_empty());
+        let first = t.borrow().folders_read;
         let (mut hot, mut rest, mut level) = (|| false, || (), || None);
         let mut turn = 0;
         let rr = r.clone();
@@ -565,14 +568,14 @@ mod tests {
             level: &mut level,
             events: Some(&mut events),
             judge: None,
-            transcripts: Some(&mut t),
+            transcripts: Some(t.clone()),
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
-        t.end_look();
-        let _ = t.short_scratches_of("s2", &[]);
+        t.borrow_mut().end_look();
+        let _ = t.borrow_mut().short_scratches_of("s2", &[]);
         assert_eq!(
-            t.folders_read,
+            t.borrow().folders_read,
             first + 1,
             "only the folder the stream named is read"
         );
