@@ -42,6 +42,24 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
+/// Reads the boards and owner commands of `settings.json` in `dir` and logs one `owners` line with their counts and
+/// the parts refused. Gives the set the judge asks for owners; a missing or unreadable file gives the empty set, as
+/// in Node (the last good settings hold, and there is none yet).
+pub fn read_owners<W: Write>(log: &mut Log<W>, dir: &Path) -> crate::settings::OwnerSettings {
+    let set = std::fs::read_to_string(dir.join("settings.json"))
+        .ok()
+        .and_then(|t| crate::settings::parse_owner_settings(&t))
+        .unwrap_or_default();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("owners")),
+        ("boards", Value::Int(set.boards.len() as i64)),
+        ("commands", Value::Int(set.commands.len() as i64)),
+        ("refused", Value::Int(set.refused.len() as i64)),
+    ]);
+    set
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -305,6 +323,24 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn boards_and_owner_commands_in_settings_json_are_read_as_owners() {
+        let dir = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"boards":[{"db":"/b/x.db","worktrees":"/b/wt"},{"db":"rel"}],"ownerCommands":[["/bin/ask","--x"]]}"#,
+        )
+        .unwrap();
+        let mut log = Log::new(Vec::new());
+        let set = read_owners(&mut log, &dir);
+        assert_eq!((set.boards.len(), set.commands.len(), set.refused.len()), (1, 1, 1));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert!(text.contains("\"boards\":1,\"commands\":1,\"refused\":1"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
