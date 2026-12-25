@@ -115,6 +115,7 @@ fn main() {
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
     // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
     let mut look_rules = || "[[],0]".to_string();
+    let reader = transcripts.clone();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
@@ -132,13 +133,26 @@ fn main() {
         transcripts,
         look_rules: Some(&mut look_rules),
     };
-    run::run_jobs(
+    // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
+    let mut history_events = || swarmjanitor::take_history_dirty();
+    let mut refresh = || reader.as_ref().map_or(0, |t| t.borrow_mut().refresh());
+    let tjob = match history.as_deref() {
+        Some(h) if reader.is_some() && swarmjanitor::start_history_events(h) => {
+            Some(run::TranscriptJob {
+                events: &mut history_events,
+                refresh: &mut refresh,
+            })
+        }
+        _ => None,
+    };
+    run::run_all(
         &mut log,
         turns,
         wait,
         Some(job),
         Some(procs),
         Some(spell),
+        tjob,
         Some(&report),
         Some(watching),
     );

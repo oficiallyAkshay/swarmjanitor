@@ -8,6 +8,8 @@
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
 //!   transcripts <passes> <history dir> <list file> <since ms ago>
+//!   transcriptsevents <passes> <history dir> <list file> <named>   event mode: one full look, then `passes`
+//!                                            repeat looks (`refresh`) each with `named` folders named as changed
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -137,6 +139,34 @@ fn main() {
                 extra += &format!(" pass{p}_cpu_ms {spent:.1} folders_read {}", t.folders_read);
                 t.end_look();
             }
+        }
+        "transcriptsevents" => {
+            let named: usize = arg(5).parse().unwrap_or(1);
+            let mut t = Transcripts::new(&arg(3), Some(&arg(4)));
+            t.attach_events();
+            let c0 = cpu_ms();
+            let first = t.refresh();
+            extra += &format!(" full_look_cpu_ms {:.1} opened {first}", cpu_ms() - c0);
+            let folders: Vec<String> = std::fs::read_dir(arg(3))
+                .map(|d| {
+                    d.flatten()
+                        .map(|e| e.path().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for _ in 0..passes {
+                let named_now: Vec<String> = folders.iter().take(named).cloned().collect();
+                t.note_dirty(&named_now);
+                let c1 = cpu_ms();
+                let opened = t.refresh();
+                ask_ms += cpu_ms() - c1;
+                asked += 1;
+                yes += opened as usize;
+            }
+            extra += &format!(
+                " folders_read {} trusted {}",
+                t.folders_read, t.folders_trusted
+            );
         }
         _ => {
             eprintln!(
