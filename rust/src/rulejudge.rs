@@ -125,6 +125,10 @@ pub struct Look {
     pub off: HashSet<String>,
     /// The user's never-touch list holds patterns this part cannot match (no regex): such a list keeps the item.
     pub never_touch_set: bool,
+    /// The session marks of each process (`dead-test-runs`); `None` when they could not be read.
+    pub marks: Option<std::collections::HashMap<i32, crate::owners::SessionMarks>>,
+    /// The pids of launchd's jobs; `None` when they could not be read.
+    pub launchd_pids: Option<HashSet<i32>>,
 }
 
 /// A headless agent job: its working folder, and how long its transcript has been quiet.
@@ -219,6 +223,20 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         let idle = rule.idle_minutes.unwrap_or(10.0);
         if look.now_ms - p.started_ms < (idle * 60_000.0) as i64 {
             return Verdict::Keep(format!("started less than {} minutes ago", minutes(idle)));
+        }
+    }
+    if rule_name == "dead-test-runs" {
+        let (Some(marks), Some(launchd)) = (look.marks.as_ref(), look.launchd_pids.as_ref()) else {
+            return Verdict::keep("its session marks cannot be read");
+        };
+        let w = crate::deadruns::Proof {
+            procs,
+            marks,
+            launchd,
+            never_touch_set: look.never_touch_set,
+        };
+        if let Some(why) = crate::deadruns::proof(p, &w) {
+            return Verdict::keep(why);
         }
     }
     if rule_name == "idle-dev-server" {

@@ -5,6 +5,7 @@ use std::fs;
 
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::owners::board::Board;
+use swarmjanitor::owners::SessionMarks;
 use swarmjanitor::rulejudge::{judge_process, not_ported, rule, HeadlessJob, Look};
 use swarmjanitor::shapes::{find, FindCtx, OpenFile, PORTED};
 use swarmjanitor::types::{Process, Verdict};
@@ -89,6 +90,24 @@ fn open_files(c: &Value) -> Option<std::collections::HashMap<i32, Vec<OpenFile>>
     )
 }
 
+/// The recorded session marks of each process.
+fn marks(c: &Value) -> std::collections::HashMap<i32, SessionMarks> {
+    let Some(Value::Obj(m)) = c.get("owners") else {
+        return Default::default();
+    };
+    m.iter()
+        .map(|(k, v)| {
+            (
+                k.parse().unwrap(),
+                SessionMarks {
+                    pid: v.get("pid").and_then(Value::num).map(|n| n as i32),
+                    session: v.get("session").and_then(Value::str).map(str::to_string),
+                },
+            )
+        })
+        .collect()
+}
+
 fn look(c: &Value, procs: Vec<Process>) -> Look {
     let mut tcp = std::collections::HashMap::new();
     if let Some(Value::Obj(m)) = c.get("tcp") {
@@ -152,6 +171,8 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
         tcp,
         quiet_ms,
         procs: Some(procs),
+        marks: Some(marks(c)),
+        launchd_pids: Some(Default::default()),
         sessions_readable: true,
         mem_long: c.get("memSpell").and_then(Value::bool).unwrap_or(false),
         user_id: Some(USER),
@@ -182,6 +203,9 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
             idle_minutes: 10.0,
             open_files: open_files(c),
             never_touch_set: false,
+            mem_hot: heat(c, "memHot"),
+            marks: l.marks.clone(),
+            launchd_pids: l.launchd_pids.clone(),
         };
         let found = find(name, &procs, &ctx);
         for e in c.get("expect").unwrap().arr() {
@@ -232,7 +256,7 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
 #[test]
 fn a_rule_not_ported_keeps_every_process_it_is_given() {
     let names = not_ported();
-    assert!(names.contains(&"dead-test-runs") && !names.contains(&"idle-simulator"));
+    assert!(names.contains(&"lower-bulk-work") && !names.contains(&"dead-test-runs"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
         if PORTED.contains(&name) {

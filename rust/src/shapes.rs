@@ -371,6 +371,12 @@ pub struct FindCtx {
     pub open_files: Option<std::collections::HashMap<i32, Vec<OpenFile>>>,
     /// True when the user's never-touch list holds patterns; this part cannot match them, so it finds nothing.
     pub never_touch_set: bool,
+    /// Memory is hot (not CPU): `dead-test-runs` goes only then.
+    pub mem_hot: bool,
+    /// The session marks of each process; `None` when they could not be read.
+    pub marks: Option<std::collections::HashMap<i32, crate::owners::SessionMarks>>,
+    /// The pids of launchd's jobs; `None` when they could not be read.
+    pub launchd_pids: Option<std::collections::HashSet<i32>>,
 }
 
 /// One open file of a process, as `lsof -F pftdn` names it.
@@ -406,7 +412,8 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `rulejudge::not_ported`.
-pub const PORTED: [&str; 9] = [
+pub const PORTED: [&str; 10] = [
+    "dead-test-runs",
     "idle-tool-servers",
     "gone-job-app",
     "idle-simulator",
@@ -495,6 +502,13 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
             .cloned()
             .collect(),
         "idle-tool-servers" => idle_tool_servers(procs, ctx),
+        "dead-test-runs" => crate::deadruns::find(
+            procs,
+            ctx.mem_hot,
+            ctx.marks.as_ref(),
+            ctx.launchd_pids.as_ref(),
+            ctx.never_touch_set,
+        ),
         "quiet-headless-job" => procs
             .iter()
             .filter(|p| ctx.headless_pids.contains(&p.pid))
