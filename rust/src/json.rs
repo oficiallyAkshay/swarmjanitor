@@ -27,6 +27,29 @@ impl Json {
             _ => None,
         }
     }
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Json::Num(n) if n.fract() == 0.0 && n.abs() < 9e15 => Some(*n as i64),
+            _ => None,
+        }
+    }
+
+    pub fn is_true(&self) -> bool {
+        matches!(self, Json::Bool(true))
+    }
+
+    pub fn is_object(&self) -> bool {
+        matches!(self, Json::Obj(_))
+    }
+
+    /// The values of an object, in file order; empty for anything else.
+    pub fn values(&self) -> Vec<&Json> {
+        match self {
+            Json::Obj(o) => o.iter().map(|(_, v)| v).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Json::Num(n) => Some(*n),
