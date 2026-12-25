@@ -13,14 +13,10 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { WINDOW_DAYS, duration, formatBefore, least, most, readLog, span } from "./before.mjs";
+import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
 
-const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
-const GIB = 1024 ** 3;
 const MB = 1048576;
-// A log whose first line is this much after the window start covers only part of the window.
-const SLACK_MS = 3_600_000;
 // Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
 const BACK_MS = 10 * 60_000;
 
@@ -34,7 +30,7 @@ function spellNumbers(spells, { from, to }) {
 	const secs = spells
 		.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) }))
 		.filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.start < to && s.end >= from)
-		.map((s) => Math.round((Math.min(s.end, to) - Math.max(s.start, from)) / 1000));
+		.map((s) => clipSeconds(s.start, s.end, from, to));
 	return { count: secs.length, longestSec: secs.length ? most(secs) : null };
 }
 
@@ -45,7 +41,7 @@ export function spellPoints(lines, kind, { from, to }) {
 		.filter(Boolean)
 		.map((s) => ({ kind, start: s.start, end: s.end, s: Date.parse(s.start), e: Date.parse(s.end) }))
 		.filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.s < to && p.e >= from)
-		.map((p) => ({ kind, start: p.start, end: p.end, seconds: Math.round((Math.min(p.e, to) - Math.max(p.s, from)) / 1000), at: p.s }));
+		.map((p) => ({ kind, start: p.start, end: p.end, seconds: clipSeconds(p.s, p.e, from, to), at: p.s }));
 }
 
 const median = (xs) => {
@@ -78,14 +74,15 @@ export function cameBack(lines) {
  * `partial` is the log's first time when it starts after the window does.
  */
 export function afterNumbers(lines, { from, to }) {
-	const ts = lines.map(timeOf).filter(Number.isFinite);
-	const { first, last } = span(lines, timeOf) ?? { first: Infinity, last: -Infinity };
-	const covers = ts.length > 0 && first < to && last >= from && ts.some((t) => t >= from && t < to);
-	const partial = covers && first > from + SLACK_MS ? first : null;
-	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const logSpan = span(lines, timeOf);
+	const { first, last } = logSpan ?? { first: Infinity, last: -Infinity };
+	// A line inside the window can only exist when the span reaches into it, so the span alone decides.
+	const covers = first < to && last >= from && lines.some((l) => timeOf(l) >= from && timeOf(l) < to);
+	const partial = covers && startsLate(first, from) ? first : null;
+	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
-	const hours = new Set(ts.filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
+	const hours = new Set(lines.map(timeOf).filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
 	const coveredDays = Math.round((hours.size / 24) * 10) / 10;
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
@@ -149,12 +146,7 @@ export function afterNumbers(lines, { from, to }) {
 	};
 }
 
-const UNKNOWN = "unknown";
-const noHistory = (what, firstAt, to) => firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : `No history exists yet: ${what} ${firstAt === null ? "has no entries" : `began ${stamp(firstAt)}`}.`;
-const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
-const known = (n, show = String) => (n === null || n === undefined ? UNKNOWN : show(n));
-const spellsLine = (s) => (s === null ? UNKNOWN : s.count === 0 ? "0" : `${s.count}, longest ${duration(s.longestSec)}`);
+const noHistory = (what, firstAt, to) => (firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : noHistoryLine(what, firstAt));
 
 /** The after numbers as text, one number a line, in the order of the before report. */
 export function formatAfter(n, { mac = null } = {}) {
