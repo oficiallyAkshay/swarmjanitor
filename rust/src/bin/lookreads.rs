@@ -4,7 +4,8 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
+//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`).
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -176,6 +177,19 @@ fn main() {
                 };
             }
             done("procs", &format!("{} built {n}", args[2]));
+        }
+        "files" => {
+            let (mut cwds, mut open, mut unreadable) = (0, 0, false);
+            for _ in 0..arg(&args, 2) {
+                let got = swarmjanitor::lookread::read_processes(current_uid());
+                cwds = got.cwds.map_or(0, |c| c.len());
+                open = got.open_paths.map_or(0, |o| o.len());
+                unreadable = got.unreadable_may_be_in;
+            }
+            done(
+                "files",
+                &format!("cwds {cwds} open {open} unreadable {unreadable}"),
+            );
         }
         "owners" => {
             let list = processes_where(&|_| true);
