@@ -9,17 +9,18 @@ use std::path::Path;
 
 use crate::judge::{in_use, Look};
 use crate::rulejudge::rule;
-use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 use crate::types::Verdict;
+use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 6] = [
+pub const FOLDER_PORTED: [&str; 7] = [
     "dev-caches",
     "claude-vm-images",
     "uv-cache-entries",
     "chrome-copies",
     "test-folders",
     "closed-ticket-folders",
+    "playwright-browsers",
 ];
 
 /// The least a developer cache must hold to be worth removing (`RELIEF.backMinBytes`).
@@ -448,7 +449,11 @@ pub fn find_closed_ticket_folders(works: &[String]) -> Vec<String> {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         names.sort();
-        out.extend(names.into_iter().map(|n| format!("{}/{n}", root.to_string_lossy())));
+        out.extend(
+            names
+                .into_iter()
+                .map(|n| format!("{}/{n}", root.to_string_lossy())),
+        );
     }
     out
 }
@@ -466,7 +471,9 @@ pub fn judge_closed_ticket_folder(
         return keep("the look could not be read, so the judge leaves the item alone");
     }
     match owner {
-        OwnerAnswer::Unknown => return keep("its owner cannot be read: session records unreadable"),
+        OwnerAnswer::Unknown => {
+            return keep("its owner cannot be read: session records unreadable")
+        }
         OwnerAnswer::Mine { who } => return Verdict::Keep(format!("its owner is alive: {who}")),
         OwnerAnswer::NotMine => return keep("no ticket board owns it, so it stays"),
         OwnerAnswer::Over { .. } => {}
@@ -484,4 +491,144 @@ pub fn judge_closed_ticket_folder(
         return keep(w);
     }
     gone("closed-ticket-folders")
+}
+
+/// One browser build (`<name>-<revision>`) found in the Playwright browsers folder, with the builds an installed
+/// playwright needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaywrightBuild {
+    pub path: String,
+    pub name: String,
+    pub needed: std::collections::BTreeSet<String>,
+}
+
+/// The builds one `browsers.json` names, as (prefix, `<prefix>-<revision>`). `None` when the file exists and cannot be
+/// read (`addBrowsers` gives false); `Some(None)` when it does not exist.
+type Named = Vec<(String, String)>;
+fn read_browsers(file: &str) -> Option<Option<Named>> {
+    if !Path::new(file).exists() {
+        return Some(None);
+    }
+    let text = fs::read_to_string(file).ok()?;
+    let v = crate::jsonv::parse(&text)?;
+    let crate::jsonv::Value::Arr(list) = v.get("browsers")? else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for b in list {
+        let prefix = b.get("name")?.str()?.replace('-', "_");
+        let rev = match b.get("revision")? {
+            crate::jsonv::Value::Str(s) => s.clone(),
+            crate::jsonv::Value::Num(n) if n.fract() == 0.0 => format!("{}", *n as i64),
+            _ => return None,
+        };
+        out.push((prefix.clone(), format!("{prefix}-{rev}")));
+    }
+    Some(Some(out))
+}
+
+/// `find` of playwright-browsers: the builds in the browsers folder whose family an installed playwright names. The
+/// installed playwrights are the folders the `.links` files name and `repo_folders` (each visited repository's
+/// `node_modules/playwright-core`). With none found, or one whose `browsers.json` cannot be read, nothing is found:
+/// what is needed is not known.
+pub fn find_playwright_builds(root: Option<&str>, repo_folders: &[String]) -> Vec<PlaywrightBuild> {
+    let Some(root) = root.filter(|r| Path::new(r).exists()) else {
+        return Vec::new();
+    };
+    let Ok(real) = fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let real_s = real.to_string_lossy().to_string();
+    // One link file that cannot be read drops every link, as in Node.
+    let links: Vec<String> = fs::read_dir(real.join(".links"))
+        .ok()
+        .and_then(|rd| {
+            let mut names: Vec<String> = rd
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+                .iter()
+                .map(|n| {
+                    fs::read_to_string(real.join(".links").join(n))
+                        .ok()
+                        .map(|t| t.trim().to_string())
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    let folders = links
+        .into_iter()
+        .filter(|p| Path::new(p).exists())
+        .chain(repo_folders.iter().cloned());
+    let mut needed = std::collections::BTreeSet::new();
+    let mut named = std::collections::BTreeSet::new();
+    let mut found = 0;
+    for f in folders {
+        match read_browsers(&format!("{f}/browsers.json")) {
+            None => return Vec::new(),
+            Some(None) => {}
+            Some(Some(list)) => {
+                for (p, n) in list {
+                    named.insert(p);
+                    needed.insert(n);
+                }
+                found += 1;
+            }
+        }
+    }
+    if found == 0 {
+        return Vec::new();
+    }
+    let Ok(rd) = fs::read_dir(&real) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .filter(|n| {
+            n.rsplit_once('-').is_some_and(|(p, rev)| {
+                !p.is_empty()
+                    && p.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+                    && !rev.is_empty()
+                    && rev.bytes().all(|c| c.is_ascii_digit())
+                    && named.contains(p)
+            })
+        })
+        .map(|n| PlaywrightBuild {
+            path: format!("{real_s}/{n}"),
+            name: n,
+            needed: needed.clone(),
+        })
+        .collect()
+}
+
+/// playwright-browsers: a plain folder, open files known, not needed by an installed playwright, nothing open inside.
+pub fn judge_playwright_build(b: &PlaywrightBuild, look: &Look) -> Verdict {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    if let Some(w) = not_plain_folder(&b.path) {
+        return keep(w);
+    }
+    let Some(open) = look.open_paths.as_ref() else {
+        return keep(OPEN_FILES_FAILED);
+    };
+    if b.needed.contains(&b.name) {
+        return keep("needed by an installed playwright");
+    }
+    if open.iter().any(|p| crate::liveness::within(p, &b.path)) {
+        return keep("in use");
+    }
+    if let Some(w) = unreadable_inside(look) {
+        return keep(w);
+    }
+    gone("playwright-browsers")
 }

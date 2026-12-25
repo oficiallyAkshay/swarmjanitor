@@ -6,17 +6,18 @@ use std::fs;
 use std::path::PathBuf;
 
 use swarmjanitor::foldrules::{
-    find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_test_folders, find_uv_entries, find_vm_images,
-    judge_chrome_copy, judge_closed_ticket_folder, judge_dev_cache, judge_test_folder, judge_uv_entry, judge_vm_image,
-    FOLDER_PORTED,
+    find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_playwright_builds,
+    find_test_folders, find_uv_entries, find_vm_images, judge_chrome_copy,
+    judge_closed_ticket_folder, judge_dev_cache, judge_playwright_build, judge_test_folder,
+    judge_uv_entry, judge_vm_image, FOLDER_PORTED,
 };
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::Look;
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::{Answer, Item};
-use swarmjanitor::types::{GitAnswer, OwnerAnswer};
 use swarmjanitor::rulejudge::rule;
 use swarmjanitor::types::Verdict;
+use swarmjanitor::types::{GitAnswer, OwnerAnswer};
 
 fn cases() -> Vec<Value> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases");
@@ -56,7 +57,10 @@ fn plant(root: &std::path::Path, tree: &[Value], now_ms: i64) {
             Some("file") => {
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
                 let n = e.get("bytes").and_then(Value::num).unwrap_or(1.0) as usize;
-                fs::write(&p, vec![b'x'; n]).unwrap();
+                match e.get("content").and_then(Value::str) {
+                    Some(c) => fs::write(&p, fill(c, &rs)).unwrap(),
+                    None => fs::write(&p, vec![b'x'; n]).unwrap(),
+                }
             }
             Some("link") => {
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -233,6 +237,15 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                     (p, v)
                 })
                 .collect()
+        } else if name == "playwright-browsers" {
+            let root = ctx
+                .and_then(|x| x.get("playwrightRoot"))
+                .and_then(Value::str)
+                .map(|s| fill(s, &rs));
+            find_playwright_builds(root.as_deref(), &[])
+                .iter()
+                .map(|b| (b.path.clone(), judge_playwright_build(b, &l)))
+                .collect()
         } else if name == "test-folders" {
             let listed = c
                 .get("marks")
@@ -408,8 +421,14 @@ fn each_state_that_cannot_be_read_keeps_a_chrome_copy_and_a_test_folder() {
         procs: Some(Vec::new()),
         ..Look::default()
     };
-    assert!(matches!(judge_chrome_copy(&path, &good), Verdict::Remove(_)));
-    assert!(matches!(judge_test_folder(&test, &good), Verdict::Remove(_)));
+    assert!(matches!(
+        judge_chrome_copy(&path, &good),
+        Verdict::Remove(_)
+    ));
+    assert!(matches!(
+        judge_test_folder(&test, &good),
+        Verdict::Remove(_)
+    ));
     for (what, l) in [
         (
             "no look",
@@ -434,7 +453,10 @@ fn each_state_that_cannot_be_read_keeps_a_chrome_copy_and_a_test_folder() {
         ),
     ] {
         assert!(judge_chrome_copy(&path, &l).is_keep(), "{what}: chrome");
-        assert!(judge_test_folder(&test, &l).is_keep(), "{what}: test folder");
+        assert!(
+            judge_test_folder(&test, &l).is_keep(),
+            "{what}: test folder"
+        );
     }
     let unreadable = Look {
         unreadable_may_be_in: true,
@@ -484,9 +506,7 @@ fn each_state_that_cannot_be_read_keeps_a_closed_ticket_folder() {
         procs: Some(Vec::new()),
         ..Look::default()
     };
-    let over = OwnerAnswer::Over {
-        who: String::new(),
-    };
+    let over = OwnerAnswer::Over { who: String::new() };
     let go = |o: &OwnerAnswer, g: GitAnswer, l: &Look| judge_closed_ticket_folder(&path, o, g, l);
     let is_keep = |v: Verdict| matches!(v, Verdict::Keep(_));
     assert!(matches!(
@@ -516,5 +536,88 @@ fn each_state_that_cannot_be_read_keeps_a_closed_ticket_folder() {
     ] {
         assert!(is_keep(go(&over, GitAnswer::Clean, &l)));
     }
+    let _ = fs::remove_dir_all(&r);
+}
+
+#[test]
+fn each_state_that_cannot_be_read_keeps_a_playwright_build() {
+    let r = root("unreadable3");
+    let pw = r.join("pw");
+    let core = r.join("core");
+    fs::create_dir_all(pw.join(".links")).unwrap();
+    fs::create_dir_all(pw.join("chromium-1100")).unwrap();
+    fs::write(pw.join("chromium-1100/f"), b"x").unwrap();
+    fs::create_dir_all(&core).unwrap();
+    fs::write(
+        core.join("browsers.json"),
+        br#"{"browsers":[{"name":"chromium","revision":"1200"}]}"#,
+    )
+    .unwrap();
+    fs::write(pw.join(".links/a"), core.to_string_lossy().as_bytes()).unwrap();
+    let root_s = pw.to_string_lossy().to_string();
+    let found = find_playwright_builds(Some(&root_s), &[]);
+    assert_eq!(found.len(), 1);
+    let b = &found[0];
+    let good = Look {
+        read: true,
+        user_id: uid(),
+        open_paths: Some(Vec::new()),
+        ..Look::default()
+    };
+    assert!(matches!(
+        judge_playwright_build(b, &good),
+        Verdict::Remove(_)
+    ));
+    for (what, l) in [
+        (
+            "no look",
+            Look {
+                read: false,
+                ..good.clone()
+            },
+        ),
+        (
+            "no open files",
+            Look {
+                open_paths: None,
+                ..good.clone()
+            },
+        ),
+        (
+            "a process that could not be read",
+            Look {
+                unreadable_may_be_in: true,
+                ..good.clone()
+            },
+        ),
+    ] {
+        assert!(
+            matches!(judge_playwright_build(b, &l), Verdict::Keep(_)),
+            "{what} keeps"
+        );
+    }
+    // no installed playwright found, one that cannot be read, a missing root: nothing is found
+    fs::write(core.join("browsers.json"), b"{not json").unwrap();
+    assert!(
+        find_playwright_builds(Some(&root_s), &[]).is_empty(),
+        "unreadable browsers.json"
+    );
+    fs::remove_file(core.join("browsers.json")).unwrap();
+    assert!(
+        find_playwright_builds(Some(&root_s), &[]).is_empty(),
+        "no playwright found"
+    );
+    assert!(find_playwright_builds(Some("/nonexistent"), &[]).is_empty());
+    assert!(find_playwright_builds(None, &[]).is_empty());
+    // a build that became a link is kept
+    let link = Look { ..good.clone() };
+    let swapped = r.join("sw");
+    std::os::unix::fs::symlink(&core, &swapped).unwrap();
+    let mut b2 = b.clone();
+    b2.path = swapped.to_string_lossy().to_string();
+    assert!(matches!(
+        judge_playwright_build(&b2, &link),
+        Verdict::Keep(_)
+    ));
     let _ = fs::remove_dir_all(&r);
 }
