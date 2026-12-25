@@ -271,14 +271,16 @@ pub fn run_jobs<W: Write>(
                 let mut listed = 0i64;
                 if let Some(j) = p.judge.as_mut() {
                     let refs = (j.lines)();
+                    let owners: Vec<_> = list
+                        .iter()
+                        .map(|c| crate::owners::owner_in_list(&refs, c.pid))
+                        .collect();
                     listed = refs.len() as i64;
                     let look =
                         crate::protect::process_look(refs, j.home.as_deref(), j.uid, now_ms());
-                    for c in &list {
+                    for (c, owner) in list.iter().zip(owners) {
                         let c = crate::protect::with_line(c, look.procs.as_deref().unwrap_or(&[]));
-                        // No session owner is read for a process yet: `Unknown`, which the judge never ends.
-                        let item =
-                            crate::types::Item::Process(c, crate::types::OwnerAnswer::Unknown);
+                        let item = crate::types::Item::Process(c, owner);
                         if crate::judge::judge_with(&item, &look).is_keep() {
                             kept += 1;
                         } else {

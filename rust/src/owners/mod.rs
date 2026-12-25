@@ -114,6 +114,33 @@ pub fn under(dir: &str) -> String {
     format!("{}/", dir.trim_end_matches('/'))
 }
 
+/// The owner of one process, read from the process list alone: its parent runs (`Mine`), or its parent is gone
+/// (`Over`). A process absent from the list is `NotMine`. No session record is read, so a session pid is not known.
+pub fn owner_in_list(list: &[crate::types::ProcRef], pid: i32) -> OwnerAnswer {
+    let procs: Vec<Process> = list
+        .iter()
+        .map(|r| Process {
+            pid: r.pid,
+            ppid: r.ppid,
+            uid: r.uid,
+            ..Process::default()
+        })
+        .collect();
+    let item = Item {
+        pid: Some(pid),
+        ..Item::default()
+    };
+    match process::ProcessOwner::new(&procs).ask(&item) {
+        Answer::Yes(_) => OwnerAnswer::Over {
+            who: "its parent process".into(),
+        },
+        Answer::No(_) => OwnerAnswer::Mine {
+            who: "its parent process".into(),
+        },
+        Answer::NotMine => OwnerAnswer::NotMine,
+    }
+}
+
 /// The owner of one process. The engine wires the readers in a later step; until then it knows nothing.
 pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
     OwnerAnswer::Unknown
@@ -316,5 +343,29 @@ mod tests {
     fn a_parent_loop_ends() {
         let procs = [p(5, 6), p(6, 5)];
         assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
+    }
+}
+
+#[cfg(test)]
+mod owner_in_list_tests {
+    use super::*;
+    use crate::types::ProcRef;
+
+    fn r(pid: i32, ppid: i32) -> ProcRef {
+        ProcRef {
+            pid,
+            ppid,
+            uid: 7,
+            command: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_process_is_over_when_its_parent_is_gone_and_mine_when_it_runs() {
+        let list = [r(20, 1), r(21, 20), r(40, 99)];
+        assert!(matches!(owner_in_list(&list, 21), OwnerAnswer::Mine { .. }));
+        assert!(matches!(owner_in_list(&list, 20), OwnerAnswer::Over { .. }));
+        assert!(matches!(owner_in_list(&list, 40), OwnerAnswer::Over { .. }));
+        assert_eq!(owner_in_list(&list, 5), OwnerAnswer::NotMine);
     }
 }
