@@ -4,7 +4,7 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `repeat <root> <passes> <plain|stream> <cwd|listing>`, `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -332,6 +332,74 @@ fn main() {
             }
             done(part, &format!("sessions {n} answered {answered}"));
         }
+        "repeat" => {
+            // `repeat <root> <passes> <plain|stream> <cwd|listing>`: the first look, then `passes` repeat looks with
+            // nothing changed. The CPU of the repeat looks alone is the difference of two `getrusage` readings.
+            let (Some(root), Some(mode), Some(ask)) = (args.get(2), args.get(4), args.get(5))
+            else {
+                eprintln!("usage: lookreads repeat <root> <passes> <plain|stream> <cwd|listing>");
+                std::process::exit(2);
+            };
+            let stream = mode == "stream";
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let history = std::fs::canonicalize(format!("{root}/history"))
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_string))
+                .expect("history");
+            let transcripts = Rc::new(RefCell::new(Transcripts::new(&history, None)));
+            if stream {
+                transcripts.borrow_mut().attach_events();
+                assert!(swarmjanitor::sys::start_events(std::slice::from_ref(
+                    &history
+                )));
+            }
+            let look = |t: &Rc<RefCell<Transcripts>>| {
+                if stream {
+                    let dirty = swarmjanitor::sys::take_dirty();
+                    if dirty.rescan {
+                        t.borrow_mut().events_lost();
+                    } else {
+                        t.borrow_mut().note_dirty(&dirty.folders);
+                    }
+                }
+                t.borrow_mut().end_look();
+                let mut answered = 0;
+                for i in 0..n {
+                    let cwds = if ask == "cwd" {
+                        vec![format!("/scratch/work/item-{i}")]
+                    } else {
+                        Vec::new()
+                    };
+                    let (own, all) = t
+                        .borrow_mut()
+                        .short_scratches_of(&format!("cli-{i:06}"), &cwds);
+                    answered += usize::from(own.is_some()) + all.len();
+                }
+                answered
+            };
+            let start = cpu_ms();
+            let mut answered = look(&transcripts);
+            let first = cpu_ms() - start;
+            // Let the stream settle: it was started just before the first look.
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            let again = cpu_ms();
+            for _ in 0..arg(&args, 3) {
+                answered += look(&transcripts);
+            }
+            let repeat = cpu_ms() - again;
+            let (read, trusted) = {
+                let t = transcripts.borrow();
+                (t.folders_read, t.folders_trusted)
+            };
+            done(
+                "repeat",
+                &format!(
+                    "mode {mode} ask {ask} sessions {n} answered {answered} first_look_ms {first:.2} repeat_looks {} repeat_ms {repeat:.2} per_look_ms {:.3} folders_read {read} folders_trusted {trusted}",
+                    arg(&args, 3),
+                    repeat / arg(&args, 3) as f64
+                ),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -395,6 +463,11 @@ mod tests {
         let (own, all) = transcripts
             .borrow_mut()
             .short_scratches_of("cli-000002", &["/scratch/work/item-2".to_string()]);
+        assert_eq!((own.as_deref(), all.len()), (Some("1002"), 1));
+        // `repeat ... listing` asks with no working folder: the listing finds the same transcript by its name.
+        let (own, all) = transcripts
+            .borrow_mut()
+            .short_scratches_of("cli-000002", &[]);
         assert_eq!((own.as_deref(), all.len()), (Some("1002"), 1));
         let mut cache = DesktopCache::default();
         let mut desktop = DesktopOwner::new(
