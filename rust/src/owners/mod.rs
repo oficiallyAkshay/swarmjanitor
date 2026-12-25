@@ -14,6 +14,7 @@ pub mod command;
 pub mod desktop;
 pub mod headless;
 pub mod process;
+pub mod set;
 pub mod transcripts;
 
 /// What one owner reader says of one item.
@@ -114,7 +115,7 @@ pub fn under(dir: &str) -> String {
     format!("{}/", dir.trim_end_matches('/'))
 }
 
-/// The owner of one process. The engine wires the readers in a later step; until then it knows nothing.
+/// The owner of one process when no reader is loaded: nothing can be said. The loop asks `set::OwnerSet` instead.
 pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
@@ -146,7 +147,7 @@ pub fn ask_readers(readers: &mut [Reader], item: &Item) -> OwnerAnswer {
     }
 }
 
-/// The owner of one folder.
+/// The owner of one folder when no reader is loaded. The loop asks `set::OwnerSet` instead.
 pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
