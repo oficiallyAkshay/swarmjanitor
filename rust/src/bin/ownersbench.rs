@@ -156,6 +156,7 @@ fn main() {
                 &history,
                 SINCE_NOW,
                 1.0,
+                false,
                 Box::new(move |evs| {
                     let mut q = q.lock().unwrap();
                     for e in evs {
