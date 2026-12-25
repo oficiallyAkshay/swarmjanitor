@@ -4,7 +4,7 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 
 **State of the evidence (2026-12-24).** The budget table is measured on the dev Mac (Rust 1.100.1, [mac.rs](rust-experiments/mac.rs)). Numbers marked Linux come from an earlier run on a Linux machine (musl, [walk.rs](rust-experiments/walk.rs)); a Linux number is a proxy and never a Mac number.
 **Linux test run (2026-12-25, Rust 1.101.0, target `x86_64-unknown-linux-musl`, linker `rust-lld`; no C linker on the machine).** `cargo test --locked`: all tests pass, including the cache, slow-pass and walk ports. `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing. A Linux result, not a Mac result.
-**Loop look (2026-12-25, Linux musl).** The loop look code (`loop_look.rs`, the `sys` readers of working folders and open files) builds, passes its tests, and passes `cargo fmt --check`. Clippy with `-D warnings` is clean on the library apart from dead-code notes for four macOS-only constants, which are silenced off macOS. The `events` binary needs FSEvents and does not build on Linux, so Linux test runs move it aside. Peak memory and CPU of the loop look on a Mac are **not yet measured**.
+**Loop look (2026-12-25, Linux musl).** The loop look code (`loop_look.rs`, the `sys` readers of working folders and open files) builds, passes its tests, and passes `cargo fmt --check`. Clippy with `-D warnings` is clean on the library apart from dead-code notes for four macOS-only constants, which are silenced off macOS. The `events` binary needs FSEvents and does not build on Linux, so Linux test runs move it aside. Peak memory and CPU of the loop look on a Mac are measured in "The loop's own look" below (3.2 MB footprint, 13 to 36 ms for each look).
 
 - **Source** means a link to the primary text.
 - **Estimate** means arithmetic, not a measurement; each is marked.
@@ -365,6 +365,17 @@ The protected list is `src/facts.json`, the file the Node engine reads, compiled
 
 - Tests: `loop_look` unit tests (fixed readers), `sys` unit tests (a captured-shape fd list, the path read), `slow_port.rs` (the loop judges five candidates and removes nothing).
 - Not run: this change was written on a Linux machine with no Rust toolchain, so `cargo test`, `clippy` and `fmt` did not run here; the Mac-only readers are not exercised. No Mac measurement of the look's memory or CPU exists yet; the budget stays the estimate above (judge 0.15 MB, process list 0.9 MB). Reading the folders and files of every own process is the new cost and is the first thing to measure with `/usr/bin/time -l`.
+
+### Mac measurement of the loop look (2026-12-25)
+
+`lookcost [passes]` (`rust/src/bin/lookcost.rs`, a read-only trial program) takes the loop's look through the same readers `main` uses. Dev Mac, Apple silicon, release profile, 795 to 800 processes, `/usr/bin/time -l` ("peak memory footprint"), `cpu_ms` from the program itself.
+
+| Run | Peak memory footprint | CPU of each look |
+|---|---|---|
+| 1 look, three runs | 3.16, 3.18, 3.18 MB | 12.5, 25.8, 34.8 ms |
+| 50 looks in one program | 3.70 MB | 34 to 36 ms |
+
+Reading: the look holds about 2 MB over the 1.2 MB floor, inside the 5 MB bar but above the 1.05 MB estimate (process list 0.9 MB, judge 0.15 MB): the working folder and the open files of about 800 own processes are the new cost. Fifty looks add 0.5 MB, so it grows a little with repeats. CPU: the loop takes one look for each walk, a walk every 900 s (`WALK_EVERY_S`), so 25 ms is about 0.003 percent of one core, at the one-hundredth bar and no better; a shorter walk interval or a look for each turn would miss it. Tests on the Mac: `cargo test --locked --lib --test slow_port --test judge_port` pass; `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` are clean.
 
 ### Rewriting `cache.json` a chunk at a time (preview, OSS-5814)
 
