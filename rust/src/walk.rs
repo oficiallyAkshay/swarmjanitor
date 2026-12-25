@@ -96,7 +96,6 @@ impl<T: Copy> Col<T> {
 #[derive(Debug, Default)]
 struct Tree {
     name_off: Col<u32>,
-    name_len: Col<u16>,
     end: Col<u32>,
     mtime: Col<i64>,
     names: Vec<Vec<u8>>,
@@ -106,26 +105,34 @@ impl Tree {
     fn push(&mut self, name: &str, mtime: i64) -> usize {
         let i = self.mtime.len;
         let b = name.as_bytes();
-        // A name longer than a u16 cannot occur in a path component; the root is cut and is never compared.
-        let len = b.len().min(u16::MAX as usize);
-        if self.names.last().is_none_or(|l| l.len() + len > NAME_BLOCK) {
+        if self
+            .names
+            .last()
+            .is_none_or(|l| l.len() + b.len() > NAME_BLOCK)
+        {
             self.names.push(Vec::with_capacity(NAME_BLOCK));
         }
         let at = (self.names.len() - 1) * NAME_BLOCK + self.names.last().map_or(0, |l| l.len());
         if let Some(l) = self.names.last_mut() {
-            l.extend_from_slice(&b[..len]);
+            l.extend_from_slice(b);
         }
         self.name_off.push(at as u32);
-        self.name_len.push(len as u16);
         self.end.push(0);
         self.mtime.push(mtime);
         i
     }
 
     fn name(&self, i: usize) -> &[u8] {
+        // Names lie end to end inside a block, so a name ends where the next one in the same block begins,
+        // or at the end of its block.
         let o = self.name_off.get(i) as usize;
-        let n = self.name_len.get(i) as usize;
-        &self.names[o / NAME_BLOCK][o % NAME_BLOCK..o % NAME_BLOCK + n]
+        let blk = o / NAME_BLOCK;
+        let to = if i + 1 < self.len() && self.name_off.get(i + 1) as usize / NAME_BLOCK == blk {
+            self.name_off.get(i + 1) as usize % NAME_BLOCK
+        } else {
+            self.names[blk].len()
+        };
+        &self.names[blk][o % NAME_BLOCK..to]
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
@@ -145,7 +152,6 @@ impl Tree {
     /// Gives back the unused tail of the last block of each column once a tree is built.
     fn shrink(&mut self) {
         self.name_off.shrink();
-        self.name_len.shrink();
         self.end.shrink();
         self.mtime.shrink();
         if let Some(l) = self.names.last_mut() {
@@ -158,7 +164,6 @@ impl Tree {
     fn bytes(&self) -> usize {
         self.names.iter().map(|b| b.capacity()).sum::<usize>()
             + self.name_off.bytes()
-            + self.name_len.bytes()
             + self.end.bytes()
             + self.mtime.bytes()
     }
@@ -405,16 +410,16 @@ fn visit(
         (sink.on_changed)(path);
         sink.out.changed_count += 1;
         sink.out.opened += 1;
-        let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
+        let mut names = crate::sys::list_subfolders_packed(path).unwrap_or_default();
         names.sort();
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
-        for n in names {
+        for n in names.sorted() {
             let known = kids
                 .binary_search_by(|&k| old.name(k).cmp(n.as_bytes()))
                 .ok()
                 .map(|p| kids[p]);
-            path.push(&n);
-            visit(k, fresh, path, &n, known, pacer, sink);
+            path.push(n);
+            visit(k, fresh, path, n, known, pacer, sink);
             path.pop();
         }
     }

@@ -10,6 +10,7 @@ use swarmjanitor::consts::{
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::readings::Kernel;
 use swarmjanitor::{readings, run, settings};
 
 fn main() {
@@ -56,6 +57,10 @@ fn main() {
         read: &mut read,
     };
     let report = dir.join(REPORT_FILE);
+    let mut kernel = Kernel::default();
+    let watching = run::WatchJob {
+        source: &mut kernel,
+    };
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
         dir: dir.clone(),
@@ -70,6 +75,7 @@ fn main() {
             Some(procs),
             Some(spell),
             Some(&report),
+            Some(watching),
         );
         return;
     }
@@ -87,11 +93,12 @@ fn main() {
         .and_then(|h| h.to_str().map(str::to_string));
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
-    let streaming = swarmjanitor::start_events(&watched);
+    let file_roots: Vec<String> = history.iter().cloned().collect();
+    let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
-        let mut t = Transcripts::new(h, list.to_str());
-        t.attach_events();
+        let mut t = Transcripts::for_loop(h, list.to_str());
+        t.attach_file_events();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
@@ -129,6 +136,7 @@ fn main() {
         Some(procs),
         Some(spell),
         Some(&report),
+        Some(watching),
     );
 }
 
