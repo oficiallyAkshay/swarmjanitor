@@ -1,6 +1,8 @@
 //! Shared measuring helpers for the trial programs: CPU and memory read from the kernel.
 
 pub mod sqlite;
+#[cfg(target_os = "macos")]
+pub mod fsevents;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
