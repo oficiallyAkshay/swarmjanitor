@@ -206,3 +206,37 @@ test("after-came-back: a process or folder that comes back within a day takes it
 	assert.equal(n.freedBytes, 6 * GIB);
 	assert.equal(n.ended, 5);
 });
+
+test("after-full-log: afterNumbers reads 200,000 log lines without a stack overflow", () => {
+	const t0 = Date.parse("2026-12-01T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 200_000; i++) lines.push({ at: new Date(t0 + i * 3000).toISOString(), disk: { lowestBytes: 1e9 } });
+	const n = afterNumbers(lines, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.covered, true);
+	assert.ok(n.coveredDays > 0 && n.coveredDays <= 7, String(n.coveredDays));
+});
+
+test("after-short-log: a 2-minute log states its hours and prints the numbers, not no-history", () => {
+	const t0 = Date.parse("2026-12-04T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 120; i++) lines.push({ at: new Date(t0 + i * 1000).toISOString(), disk: { lowestBytes: 5 * GIB } });
+	const n = afterNumbers(lines, { from: Date.parse("2026-12-01T00:00:00Z"), to: Date.parse("2026-12-08T00:00:00Z") });
+	assert.equal(n.covered, true);
+	const text = formatAfter(n);
+	assert.match(text, /Engine log covers: 1 hour of 7 days/);
+	assert.doesNotMatch(text, /No history/);
+	assert.match(text, /Lowest free disk: 5\.0 GB|Lowest free disk: 5 GB|Lowest free disk: (?!unknown)/);
+	assert.match(text, /Note: the engine log starts/);
+});
+
+test("after-full-log: self and spell lines are read from a long log (most is a loop)", () => {
+	const t0 = Date.parse("2026-12-01T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 200_000; i++) {
+		const at = new Date(t0 + i * 3000).toISOString();
+		lines.push(i % 2 ? { at, self: { rssMb: 50 + (i % 7), heapMb: 10, cpuPct: 0.1, peakMb: 60 + (i % 9) } } : { at, memorySpell: { start: new Date(t0 + i * 3000 - (i % 100) * 1000).toISOString(), end: at, sec: i % 100, peak: "warn", freedMb: 0, handSteps: [] } });
+	}
+	const n = afterNumbers(lines, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.self.peakMb, 68);
+	assert.equal(n.memory.longestSec, 98);
+});
