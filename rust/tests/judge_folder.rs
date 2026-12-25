@@ -127,6 +127,10 @@ impl Judge for Fake {
         self.0.push(path.to_string());
         Verdict::Remove("test".into())
     }
+    fn ask_process(&mut self, p: &swarmjanitor::types::Process) -> Verdict {
+        self.0.push(format!("pid {}", p.pid));
+        Verdict::Remove("test".into())
+    }
 }
 
 #[test]
@@ -264,4 +268,55 @@ fn a_process_of_an_open_session_is_kept_for_its_owner() {
         "{v:?}"
     );
     let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn the_process_job_judges_each_candidate_with_the_judge_of_the_walk() {
+    use swarmjanitor::run::{run_jobs, ProcessJob};
+    use swarmjanitor::types::Process;
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let mut fake = Fake(Vec::new());
+    let mut read = || {
+        vec![
+            Process {
+                pid: 7,
+                ..Process::default()
+            },
+            Process {
+                pid: 8,
+                ..Process::default()
+            },
+        ]
+    };
+    let job = WalkJob {
+        roots: Vec::new(),
+        every_turns: 1,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut fake),
+        transcripts: None,
+    };
+    let procs = ProcessJob {
+        every_turns: 1,
+        read: &mut read,
+    };
+    let mut log = Log::new(Vec::new());
+    run_jobs(
+        &mut log,
+        Some(1),
+        Duration::ZERO,
+        Some(job),
+        Some(procs),
+        None,
+        None,
+    );
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    assert!(
+        text.contains("\"judged\":2") && text.contains("\"wouldRemove\":2"),
+        "{text}"
+    );
+    assert!(fake.0.contains(&"pid 7".to_string()) && fake.0.contains(&"pid 8".to_string()));
 }

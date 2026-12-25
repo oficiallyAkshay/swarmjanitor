@@ -47,6 +47,8 @@ pub struct WalkJob<'a> {
 pub trait Judge {
     fn begin(&mut self);
     fn ask(&mut self, path: &str) -> Verdict;
+    /// The verdict for one process, judged against the look `begin` took.
+    fn ask_process(&mut self, process: &crate::types::Process) -> Verdict;
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -294,10 +296,26 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
+                // The candidates judged against one look taken now, with the combined owner answer. Nothing is
+                // acted on: the counts go in the line.
+                let (mut judged, mut would_remove) = (0i64, 0i64);
+                if let Some(j) = job.as_mut().and_then(|j| j.judge.as_deref_mut()) {
+                    if !list.is_empty() {
+                        j.begin();
+                        for process in &list {
+                            judged += 1;
+                            if matches!(j.ask_process(process), Verdict::Remove(_)) {
+                                would_remove += 1;
+                            }
+                        }
+                    }
+                }
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
+                    ("judged", Value::Int(judged)),
+                    ("wouldRemove", Value::Int(would_remove)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }

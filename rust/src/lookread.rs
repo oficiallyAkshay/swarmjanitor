@@ -528,6 +528,13 @@ impl crate::run::Judge for Judging {
             )),
         }
     }
+
+    fn ask_process(&mut self, process: &Process) -> Verdict {
+        match self.taken.as_mut() {
+            Some(t) => judge_process(t, process),
+            None => crate::judge::judge(&Item::Process(process.clone(), OwnerAnswer::Unknown)),
+        }
+    }
 }
 
 #[cfg(test)]
