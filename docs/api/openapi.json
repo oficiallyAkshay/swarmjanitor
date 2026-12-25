@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Swarm Janitor engine API",
-    "version": "1.2.0",
-    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a size is only what the engine's walk already measured, so `sized` may be under `counts`. `maker` in the history is the rule that found the item. `scorecard` gives each number of the proof for the last 6 hours, a day, a week and a month, each worked out as `swarmjanitor report --since` works it out, and the hot times as points over time. A number the engine does not record yet is null (not measured), never zero. `cleared` gives one line for each thing cleared or left alone: when, how much space and memory, and what kind, app, source, company, agent, session and rule it belongs to; a field the engine does not know is null, and the dashboard shows it as unknown, never hides it. `disk` is the free disk over time for the timeline. An engine with no history yet answers an empty list."
+    "version": "1.3.0",
+    "description": "JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). The reads are GET and start no walk; the one action, POST /v1/run, starts one normal pass and nothing else. Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a size is only what the engine's walk already measured, so `sized` may be under `counts`. `maker` in the history is the rule that found the item. `scorecard` gives each number of the proof for the last 6 hours, a day, a week and a month, each worked out as `swarmjanitor report --since` works it out, and the hot times as points over time. A number the engine does not record yet is null (not measured), never zero. `plan` is what a run would do now, from the last walk's own sizes and counts. `counts` gives agents that run and agents that stopped and are not cleared yet (from the last walk), and things cleared and times the engine stepped in over the last hour, day and week (from the history). `cleared` gives one line for each thing cleared or left alone: when, how much space and memory, and what kind, app, source, company, agent, session and rule it belongs to; a field the engine does not know is null, and the dashboard shows it as unknown, never hides it. `disk` is the free disk over time for the timeline."
   },
   "paths": {
     "/v1/state": {
@@ -37,7 +37,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-1",
@@ -150,7 +150,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-2",
@@ -292,7 +292,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-3",
@@ -410,7 +410,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-4",
@@ -479,7 +479,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-5",
@@ -551,7 +551,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-6",
@@ -688,6 +688,224 @@
         }
       }
     },
+    "/v1/plan": {
+      "get": {
+        "operationId": "getPlan",
+        "summary": "What a run would do now: how many things, how much space, in plain kinds, and the time the answer was made. It comes from the last walk; it starts no walk.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Plan"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.3.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-6",
+                  "madeAt": "2026-12-24T09:50:00.000Z",
+                  "things": 15,
+                  "bytes": 4200000000,
+                  "sized": 15,
+                  "kinds": [
+                    {
+                      "kind": "caches",
+                      "label": "Caches and downloads that can be built again",
+                      "things": 12,
+                      "bytes": 4000000000,
+                      "sized": 12
+                    },
+                    {
+                      "kind": "leftovers",
+                      "label": "Leftovers of finished sessions",
+                      "things": 3,
+                      "bytes": 200000000,
+                      "sized": 3
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/counts": {
+      "get": {
+        "operationId": "getCounts",
+        "summary": "The counts a window shows: agents that run, agents that stopped and are not cleared yet, and things cleared and times it stepped in, for the last hour, day and week.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/WindowCounts"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.3.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-7",
+                  "agents": {
+                    "running": 3,
+                    "stopped": 2,
+                    "walkedAt": "2026-12-24T09:50:00.000Z"
+                  },
+                  "periods": [
+                    {
+                      "period": "hour",
+                      "cleared": 4,
+                      "steppedIn": 1
+                    },
+                    {
+                      "period": "day",
+                      "cleared": 31,
+                      "steppedIn": 6
+                    },
+                    {
+                      "period": "week",
+                      "cleared": 212,
+                      "steppedIn": 40
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/run": {
+      "post": {
+        "operationId": "startRun",
+        "summary": "Starts one normal pass now. It uses the same rules and checks as every other pass and removes no check. A second start while a pass runs starts nothing and says so; while the Mac is too hot for a pass it says that it waits, and the pass starts when the Mac is cool.",
+        "responses": {
+          "202": {
+            "description": "A pass started, or it waits for the Mac to cool (`waits` is true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                },
+                "example": {
+                  "apiVersion": "1.3.0",
+                  "result": "started",
+                  "started": true,
+                  "waits": false,
+                  "message": "A pass started now.",
+                  "at": "2026-12-24T10:00:00.000Z"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A pass is already running: nothing was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                },
+                "example": {
+                  "apiVersion": "1.3.0",
+                  "result": "running",
+                  "started": false,
+                  "waits": false,
+                  "message": "A pass is running: nothing was started.",
+                  "at": "2026-12-24T10:00:00.000Z"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "This engine cannot start a pass.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "no-run",
+                    "message": "this engine cannot start a pass"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/cleared": {
       "get": {
         "operationId": "getCleared",
@@ -755,7 +973,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.2.0",
+                  "apiVersion": "1.3.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-7",
@@ -1600,6 +1818,191 @@
                 }
               }
             }
+          }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "madeAt",
+          "things",
+          "bytes",
+          "sized",
+          "kinds"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "madeAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "things": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "sized": {
+            "type": "integer"
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "label",
+                "things",
+                "bytes",
+                "sized"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "things": {
+                  "type": "integer"
+                },
+                "bytes": {
+                  "type": "number"
+                },
+                "sized": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "WindowCounts": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "agents",
+          "periods"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "agents": {
+            "type": "object",
+            "required": [
+              "running",
+              "stopped",
+              "walkedAt"
+            ],
+            "properties": {
+              "running": {
+                "type": "integer"
+              },
+              "stopped": {
+                "type": "integer"
+              },
+              "walkedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "period",
+                "cleared",
+                "steppedIn"
+              ],
+              "properties": {
+                "period": {
+                  "enum": [
+                    "hour",
+                    "day",
+                    "week"
+                  ]
+                },
+                "cleared": {
+                  "type": "integer"
+                },
+                "steppedIn": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Run": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "result",
+          "started",
+          "waits",
+          "message",
+          "at"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "started",
+              "waits",
+              "running"
+            ]
+          },
+          "started": {
+            "type": "boolean"
+          },
+          "waits": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
           }
         }
       },

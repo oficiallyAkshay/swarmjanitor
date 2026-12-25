@@ -21,8 +21,11 @@ MainActor.assumeIsolated {
     let get: ApiTransport
     if madeUp {
         get = { path in
-            if path == Dashboard.statePath { return Dashboard.madeUpState }
-            return path.hasPrefix(Distribution.clearedPath) ? Distribution.madeUpCleared : nil
+            switch path {
+            case Dashboard.statePath: return Dashboard.madeUpState
+            case ScorecardView.path: return ScorecardView.madeUp
+            default: return path.hasPrefix(Distribution.clearedPath) ? Distribution.madeUpCleared : nil
+            }
         }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
