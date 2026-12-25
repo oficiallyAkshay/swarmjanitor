@@ -105,6 +105,7 @@ import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
+import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -743,8 +744,18 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => probe?.cpuMs(), 10_000);
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
 	helperTimer.unref();
+	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
+	const compare = compareMeter();
+	const starts = countStarts();
+	const sampleNode = async () => {
+		const total = (await probe?.cpuMs()) ?? null;
+		const own = ownCpuMs();
+		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
+		const preview = readRustReport(dir);
+		if (preview) compare.sample("rust", rustSample(preview), preview);
+	};
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {
@@ -779,6 +790,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				const line = await hour();
 				if (line && !stopped) log({ selfHour: line });
 				self.hour();
+				await sampleNode().catch(() => {});
+				const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+				if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
 				const claimed = claims.line();
@@ -796,6 +810,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		clearInterval(timer);
 		clearInterval(hourTimer);
 		clearInterval(helperTimer);
+		starts.stop();
 		probe?.stop();
 		done();
 	}
