@@ -1,12 +1,12 @@
 //! Measures how the loop keys the repositories it finds against the Node engine's `cache.json`:
-//! `keycheck <cache.json> <root>...` finds the repositories under the roots as the loop does, then counts how many have
+//! `keycheck <cache.json> <root>...` finds the repositories under the roots as the loop does and takes their linked worktrees as its candidates, then counts how many have
 //! a verdict under the same path, by kind of verdict, and prints a sample of the paths with none. Reads only. Trial
 //! program: it is not the engine.
 
 use std::path::Path;
 use swarmjanitor::cache::Hit;
 use swarmjanitor::cachefile::read_verdicts;
-use swarmjanitor::find::find_code_repos;
+use swarmjanitor::find::{find_code_repos, linked_worktrees};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -19,9 +19,10 @@ fn main() {
         std::process::exit(1);
     };
     let repos = find_code_repos(&args[2..]);
+    let candidates = linked_worktrees(&repos.found);
     let (mut own, mut held, mut look, mut none) = (0, 0, 0, 0);
     let mut missing = Vec::new();
-    for p in &repos.found {
+    for p in &candidates {
         match verdicts.get_mut(p) {
             Some(Hit::Own(_)) => own += 1,
             Some(Hit::Held(_)) => held += 1,
@@ -34,7 +35,7 @@ fn main() {
     }
     println!(
         "found {} verdicts {} own {own} held {held} look {look} none {none}",
-        repos.found.len(),
+        candidates.len(),
         verdicts.len()
     );
     for p in missing.iter().take(5) {

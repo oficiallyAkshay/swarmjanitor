@@ -119,6 +119,7 @@ fn main() {
         judge: Some(&mut judging),
         transcripts,
         look_rules: Some(&mut look_rules),
+        scratch_root: Some(run::scratch_root()),
     };
     run::run_jobs(
         &mut log,

@@ -52,6 +52,8 @@ pub struct WalkJob<'a> {
     /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
     /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
     pub look_rules: Option<&'a mut dyn FnMut() -> String>,
+    /// The folder that holds the session scratch folders, which the walk judges beside the linked worktrees; `None` has none.
+    pub scratch_root: Option<String>,
 }
 
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
@@ -107,6 +109,15 @@ pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>)
     now
 }
 
+/// The folder that holds the session scratch folders, as the Node engine's `scratchRoot` names it on a Mac.
+pub fn scratch_root() -> String {
+    let base = std::env::var("CLAUDE_CODE_TMPDIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/private/tmp".to_string());
+    format!("{base}/claude-{}", crate::sys::current_uid())
+}
+
 /// A 64-bit hash of a path, for the set of repositories the walk found.
 fn path_hash(p: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -152,7 +163,13 @@ fn walk_once<W: Write>(
     };
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| {
+    // The Node engine never judges a repository's main checkout: its candidates are the linked worktrees git lists for
+    // each repository and the session scratch folders (plain copies need git's answer and are not found here yet).
+    let mut folders_to_judge = crate::find::linked_worktrees(&repos.found);
+    if let Some(root) = job.scratch_root.as_deref() {
+        folders_to_judge.extend(crate::find::scratch_candidates(root));
+    }
+    let candidates = folders_to_judge.iter().map(|p| {
         let own = p.clone();
         Candidate {
             path: p.clone(),
@@ -246,8 +263,9 @@ fn walk_once<W: Write>(
     // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
     // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
     let any_found = !repos.found.is_empty();
-    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    let mut found: Vec<u64> = folders_to_judge.iter().map(|p| path_hash(p)).collect();
     drop(repos);
+    drop(folders_to_judge);
     drop(std::mem::take(&mut slow.asked));
     found.sort_unstable();
     found.dedup();
@@ -583,6 +601,7 @@ mod tests {
             judge: None,
             transcripts: None,
             look_rules: None,
+            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -638,6 +657,7 @@ mod tests {
             judge: None,
             transcripts: Some(t.clone()),
             look_rules: None,
+            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -680,13 +700,19 @@ mod tests {
     fn walk_with_look_keep(tag: &str, kept_under: &str) -> String {
         let root = std::env::temp_dir().join(format!("sj-run-lk-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("r1/.git")).unwrap();
+        std::fs::create_dir_all(root.join("r1/.git/worktrees/w1")).unwrap();
+        std::fs::create_dir_all(root.join("w1")).unwrap();
         let r = root.to_str().unwrap().to_string();
+        std::fs::write(
+            root.join("r1/.git/worktrees/w1/gitdir"),
+            format!("{r}/w1/.git\n"),
+        )
+        .unwrap();
         let cache = root.join("cache.json");
         std::fs::write(
             &cache,
             format!(
-                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"r1\":0}}}}",
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"w1\":0}}}}",
                 crate::json::Json::Str(r.clone()).render()
             ),
         )
@@ -707,6 +733,7 @@ mod tests {
             judge: Some(&mut judge),
             transcripts: None,
             look_rules: Some(&mut rules),
+            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
