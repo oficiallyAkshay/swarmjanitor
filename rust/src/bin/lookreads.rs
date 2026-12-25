@@ -282,13 +282,16 @@ fn main() {
             gen_sessions(root, arg(&args, 3));
             println!("gensessions {}", arg(&args, 3));
         }
-        "transcripts" | "desktop" | "headless" => {
+        "transcripts" | "desktop" | "headless" | "mentions" | "mentions-events" => {
             let Some(root) = args.get(2) else {
                 eprintln!("usage: lookreads {part} <root> <passes>");
                 std::process::exit(2);
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let transcripts = made_transcripts(root);
+            if part == "mentions-events" {
+                transcripts.borrow_mut().attach_events();
+            }
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
@@ -302,6 +305,19 @@ fn main() {
                                 .borrow_mut()
                                 .short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
                             answered += usize::from(own.is_some()) + all.len();
+                        }
+                    }
+                    "mentions" | "mentions-events" => {
+                        // The repeat look asked of every item: no event names a folder, so the events mode trusts all.
+                        let roots = [("/scratch/work".to_string(), 1)];
+                        for i in 0..n {
+                            let path = format!("/scratch/work/item-{i}");
+                            answered += usize::from(transcripts.borrow_mut().mentioned(
+                                &roots,
+                                &|_| false,
+                                &path,
+                                0.0,
+                            ));
                         }
                     }
                     "desktop" => {
