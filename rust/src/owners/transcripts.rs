@@ -110,8 +110,14 @@ pub struct Transcripts {
     listing: Option<Listing>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
+    /// The least time between two full looks that find nothing for one path; `None` asks every time.
+    miss_gap: Option<std::time::Duration>,
+    /// When each path last had a full look that found no transcript naming it.
+    missed: HashMap<String, std::time::Instant>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// The full looks over every transcript that `mentioned` has made.
+    pub full_looks: u64,
 }
 
 impl Transcripts {
@@ -125,8 +131,17 @@ impl Transcripts {
             listing: None,
             short: HashMap::new(),
             mentions: HashMap::new(),
+            miss_gap: None,
+            missed: HashMap::new(),
             folders_read: 0,
+            full_looks: 0,
         }
+    }
+
+    /// Limits how often `mentioned` makes a full look for one path that no transcript names: inside `gap` after
+    /// such a look it answers "named" (the item is kept) and reads nothing. Never a removal on a stale answer.
+    pub fn limit_misses(&mut self, gap: std::time::Duration) {
+        self.miss_gap = Some(gap);
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -494,6 +509,11 @@ impl Transcripts {
         path: &str,
         since: f64,
     ) -> bool {
+        if let (Some(gap), Some(at)) = (self.miss_gap, self.missed.get(path)) {
+            if at.elapsed() < gap {
+                return true;
+            }
+        }
         let key = roots
             .iter()
             .map(|(d, n)| format!("{}:{n}", short_root(d)))
@@ -512,6 +532,7 @@ impl Transcripts {
                 .collect::<Vec<_>>()
                 .join("/");
             let count = self.listing().names.len() as u32;
+            self.full_looks += 1;
             for i in 0..count {
                 let l = self.listing();
                 let Some((mtime, size)) = l.stat(i) else {
@@ -526,6 +547,9 @@ impl Transcripts {
                     Some(names) if names.contains(&want) => return true,
                     Some(_) => {}
                 }
+            }
+            if self.miss_gap.is_some() {
+                self.missed.insert(path.to_string(), std::time::Instant::now());
             }
             return false;
         }

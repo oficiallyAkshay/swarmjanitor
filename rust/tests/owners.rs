@@ -270,6 +270,40 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
+    let dir = temp("missgap");
+    let hist = dir.join("history");
+    history(&hist);
+    fs::write(
+        hist.join("d/s3.jsonl"),
+        "{\"cwd\":\"/work/root/alpha/src\"}\n",
+    )
+    .unwrap();
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+
+    // No limit: every question over a path nobody names looks at every transcript.
+    let mut open = Transcripts::new(h, None);
+    assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    open.end_look();
+    assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(open.full_looks, 2);
+
+    // A gap: the second question inside it reads nothing and keeps the item.
+    let mut t = Transcripts::new(h, None);
+    t.limit_misses(std::time::Duration::from_secs(3600));
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(t.full_looks, 1, "a question inside the gap made a full look");
+    // A named path is answered as before, and another path gets its own look.
+    assert!(t.mentioned(&roots, &skip, "/work/root/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &skip, "/work/root/omega", 0.0));
+    assert_eq!(t.full_looks, 3);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
