@@ -126,3 +126,55 @@ pub fn scratch_candidates(root: &str) -> Vec<String> {
     }
     out
 }
+
+/// A known repository, with git's answer for the top-level names of its remote default branch (`None` when it has no
+/// remote branch or git failed: nothing is a copy of it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownRepo {
+    pub real: String,
+    pub top_names: Option<Vec<String>>,
+}
+
+/// A folder with no `.git` that copies a known repository: its real path and the index of that repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlainCopy {
+    pub path: String,
+    pub repo: usize,
+}
+
+/// The first known repository whose remote top-level names are all in `names`. A copy with changed files is still
+/// found, and judged. A repository with an empty or unknown list is never copied.
+pub fn copy_of(names: &HashSet<String>, repos: &[KnownRepo]) -> Option<usize> {
+    repos.iter().position(|r| {
+        r.top_names
+            .as_ref()
+            .is_some_and(|top| !top.is_empty() && top.iter().all(|n| names.contains(n)))
+    })
+}
+
+/// Every folder of `plain` that copies a known repository, as loop candidates. Port of `plainCopies`: a folder that
+/// cannot be resolved or listed is skipped, and so is one that is a known repository itself.
+pub fn plain_copies(plain: &[String], repos: &[KnownRepo]) -> Vec<PlainCopy> {
+    let known: HashSet<&str> = repos.iter().map(|r| r.real.as_str()).collect();
+    let mut out = Vec::new();
+    for dir in plain {
+        let Ok(real) = fs::canonicalize(dir) else {
+            continue;
+        };
+        let real = real.to_string_lossy().into_owned();
+        if known.contains(real.as_str()) {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&real) else {
+            continue;
+        };
+        let names: HashSet<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .collect();
+        if let Some(repo) = copy_of(&names, repos) {
+            out.push(PlainCopy { path: real, repo });
+        }
+    }
+    out
+}

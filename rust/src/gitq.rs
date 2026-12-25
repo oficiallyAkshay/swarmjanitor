@@ -68,3 +68,51 @@ pub fn guarded_args(args: &[&str]) -> Vec<String> {
 pub fn is_git_pointer(name: &str) -> bool {
     GIT_POINTERS.contains(&name)
 }
+
+/// The git questions that give the top-level names of a repository's remote default branch, in the order Node asks
+/// them (`remoteTopNames` in `src/worktrees-find.mjs`). Each is the argument list after the guarded flags.
+pub fn top_ref_args(repo: &str) -> [Vec<String>; 2] {
+    let c = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    [
+        c(&["-C", repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]),
+        c(&[
+            "-C",
+            repo,
+            "for-each-ref",
+            "--count=1",
+            "--sort=-committerdate",
+            "--format=%(refname)",
+            "refs/remotes",
+        ]),
+    ]
+}
+
+/// The arguments that list the top-level names of `git_ref`.
+pub fn top_names_args(repo: &str, git_ref: &str) -> Vec<String> {
+    ["-C", repo, "ls-tree", "--name-only", git_ref]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// The ref to read: the answer of the first question when it is not empty, else the second's. `None` when both are
+/// empty (no remote branch, or git failed): nothing is then a copy of the repository.
+pub fn pick_top_ref(symbolic: &str, newest: &str) -> Option<String> {
+    let s = symbolic.trim();
+    let n = newest.trim();
+    if !s.is_empty() {
+        Some(s.to_string())
+    } else if !n.is_empty() {
+        Some(n.to_string())
+    } else {
+        None
+    }
+}
+
+/// The names of `git ls-tree --name-only`, one a line, empty lines dropped.
+pub fn parse_top_names(text: &str) -> Vec<String> {
+    text.split('\n')
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
