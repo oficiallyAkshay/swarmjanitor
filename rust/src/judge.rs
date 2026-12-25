@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use crate::json::{self, Value};
+use crate::jsonv::{self, Value};
 use crate::protected::{self, Entry};
 use crate::shapes::PORTED;
 use crate::types::{GitAnswer, Item, Kind, OwnerAnswer, Process, Verdict};
@@ -40,7 +40,7 @@ pub struct Rule {
 pub fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        let Some(Value::Obj(map)) = json::parse(FACTS)
+        let Some(Value::Obj(map)) = jsonv::parse(FACTS)
             .as_ref()
             .and_then(|f| f.get("rules").cloned())
         else {

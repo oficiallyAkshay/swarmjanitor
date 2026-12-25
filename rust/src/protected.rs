@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::json::{self, Value};
+use crate::jsonv::{self, Value};
 use crate::shapes::split_exe;
 use crate::types::Process;
 
@@ -72,7 +72,7 @@ fn entry_of(v: &Value) -> Entry {
 pub fn default_list() -> &'static [Entry] {
     static LIST: OnceLock<Vec<Entry>> = OnceLock::new();
     LIST.get_or_init(
-        || match json::parse(FACTS).as_ref().and_then(|f| f.get("protected")) {
+        || match jsonv::parse(FACTS).as_ref().and_then(|f| f.get("protected")) {
             Some(Value::Arr(a)) if !a.is_empty() => a.iter().map(entry_of).collect(),
             _ => vec![Entry {
                 name: "an unreadable protected list".into(),
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn an_entry_the_port_cannot_read_protects_everything() {
-        let v = json::parse(r#"{"name":"odd","command":"a.*b"}"#).unwrap();
+        let v = jsonv::parse(r#"{"name":"odd","command":"a.*b"}"#).unwrap();
         let list = [entry_of(&v)];
         assert_eq!(
             protected_by(&p(7, 1, "anything"), &[], &list, "/h").as_deref(),

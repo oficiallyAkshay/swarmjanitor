@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use swarmjanitor::json::{self, Value};
+use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::{judge_process, not_ported, rule, Look};
 use swarmjanitor::shapes::{find, FindCtx, PORTED};
 use swarmjanitor::types::{Process, Verdict};
@@ -23,7 +23,7 @@ fn cases() -> Vec<Value> {
     files
         .iter()
         .flat_map(|f| {
-            json::parse(&fs::read_to_string(f).expect("read"))
+            jsonv::parse(&fs::read_to_string(f).expect("read"))
                 .expect("valid json")
                 .arr()
                 .to_vec()

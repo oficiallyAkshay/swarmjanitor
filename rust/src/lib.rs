@@ -10,9 +10,15 @@
 
 #![deny(unsafe_code)]
 
+pub mod cache;
+pub mod cachefile;
 pub mod consts;
+pub mod find;
+pub mod gitq;
 pub mod json;
+pub mod jsonv;
 pub mod judge;
+pub mod liveness;
 pub mod lock;
 pub mod log;
 pub mod owners;
@@ -21,9 +27,10 @@ pub mod readings;
 pub mod run;
 pub mod settings;
 pub mod shapes;
+pub mod slow;
 #[allow(unsafe_code)]
 pub mod sys;
 pub mod types;
 pub mod walk;
 
-pub use sys::{cpu_ms, peak_rss_bytes};
+pub use sys::{cpu_ms, peak_rss_bytes, pressure_level};
