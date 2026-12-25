@@ -470,7 +470,7 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         let line = text
             .lines()
-            .find(|l| l.contains("\"folders\""))
+            .find(|l| l.contains("\"event\":\"folders\""))
             .expect(&text);
         assert!(line.contains("\"asked\":1") && line.contains("\"keeps\":1"), "{line}");
         assert!(line.contains("\"wouldRemove\":0"));
