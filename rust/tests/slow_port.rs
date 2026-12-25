@@ -360,6 +360,32 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn the_walk_line_carries_the_look_the_loop_took() {
+    let root = tree_with_repos("look");
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    assert!(walk.contains("\"lookRead\":true"), "{walk}");
+    // Only a Mac lists processes; elsewhere the look has no list and every part is unknown (-1), which keeps.
+    let listed = cfg!(target_os = "macos");
+    assert_eq!(!walk.contains("\"lookProcs\":-1"), listed, "{walk}");
+    assert_eq!(!walk.contains("\"lookCwds\":-1"), listed, "{walk}");
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn gen_cache(file: &Path, repos: usize) {
     let mut s = String::from("{\"format\":4,\"seen\":{\"x\":1},\"note\":\"head stays\"}");
     for start in (0..repos).step_by(500) {

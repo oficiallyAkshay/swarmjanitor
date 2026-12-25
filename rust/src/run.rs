@@ -115,6 +115,10 @@ fn walk_once<W: Write>(
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
+    // One look for the walk: the judge reads it for what it keeps. The session records are not wired here yet, so the
+    // look says they cannot be read and the judge keeps what needs them; the line shows what the look held (-1: unread).
+    let look = crate::look::take_look(crate::judge::DEFAULT_IDLE_DAYS, false, false);
+    let count = |n: Option<usize>| n.map_or(-1, |n| n as i64);
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
@@ -128,6 +132,27 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
+        ("lookRead", Value::Bool(look.is_some())),
+        (
+            "lookCwds",
+            Value::Int(count(
+                look.as_ref().and_then(|l| l.cwds.as_ref()).map(Vec::len),
+            )),
+        ),
+        (
+            "lookOpen",
+            Value::Int(count(
+                look.as_ref()
+                    .and_then(|l| l.open_paths.as_ref())
+                    .map(Vec::len),
+            )),
+        ),
+        (
+            "lookProcs",
+            Value::Int(count(
+                look.as_ref().and_then(|l| l.procs.as_ref()).map(Vec::len),
+            )),
+        ),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
