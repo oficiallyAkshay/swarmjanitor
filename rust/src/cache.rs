@@ -6,6 +6,7 @@
 //! next read (`until`). Until then nothing of the item is read; after it the keep holds on while the print matches.
 
 use crate::consts::{AGING_MS, FAILED_MAX_MS};
+use crate::json::Json;
 use crate::types::Verdict;
 use std::collections::HashMap;
 
@@ -157,6 +158,38 @@ pub fn reuse_own(
     }
 }
 
+/// Port of the own-keep branch of `slowPass` that records a keep after the item was judged: a keep that is not
+/// transient, not a passing one and not held for a while is cached with the print read before the check, when the
+/// print read again after it is the same (the item did not change meanwhile). Gives `None` when the keep is not
+/// cached as an own keep (the held and look keeps need the walk's look, which this port does not have yet).
+pub fn own_keep_after_check(
+    path: &str,
+    keep: &str,
+    question: u8,
+    print_before: Option<&str>,
+    print_after: Option<&str>,
+    now: i64,
+) -> Option<OwnKeep> {
+    if look_keep(keep)
+        || while_keep(keep, question)
+        || transient_keep(keep)
+        || passing_keep(question)
+    {
+        return None;
+    }
+    let print = print_before?;
+    if print_after? != print {
+        return None;
+    }
+    Some(OwnKeep {
+        keep: keep.to_string(),
+        question,
+        print: print.to_string(),
+        extra: vec![("at".to_string(), now.to_string())],
+        until: aging_until(path, now, AGING_MS),
+    })
+}
+
 /// The verdicts of one run, by path. After a whole walk only the paths it saw stay (`retain_seen`), so the cache
 /// never outgrows one walk's keeps.
 #[derive(Debug, Default)]
@@ -186,6 +219,10 @@ impl Verdicts {
     }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+    /// Every verdict, to be changed in place (the look keep numbers are renumbered after a walk).
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut Hit)> {
+        self.map.iter_mut()
     }
     /// After a whole walk: drop every verdict of a path the walk did not see.
     pub fn retain_seen(&mut self, seen: &std::collections::HashSet<String>) {
@@ -260,4 +297,176 @@ pub fn record_judged(
         }),
     );
     true
+}
+
+/// The look keeps of the cache's first line as a list that grows: the entries are kept as Node wrote them (a field
+/// this port does not know, such as `sooner`, is written back), and `add` gives the number of a keep, adding it when
+/// it is new, as `lookKeeps` of `src/slow.mjs` does.
+#[derive(Debug, Default)]
+pub struct LookKeeps {
+    list: Vec<Json>,
+    index: HashMap<String, u32>,
+}
+
+fn keep_id(e: &Json) -> Option<String> {
+    let rule = e.get("rule").map_or("null".to_string(), Json::render);
+    Some(format!(
+        "{}\0{rule}\0{}\0{}\0{}",
+        e.get("look")?.as_str()?,
+        e.get("verdict")?.render(),
+        e.get("low").and_then(Json::as_bool).unwrap_or(false),
+        e.get("sooner").map_or(0.0, |s| s.as_f64().unwrap_or(0.0))
+    ))
+}
+
+impl LookKeeps {
+    /// The entries of the `keeps` field of the first line; anything else is no list.
+    pub fn from_head(head: &[(String, Json)]) -> LookKeeps {
+        let list = match head.iter().find(|(k, _)| k == "keeps") {
+            Some((_, Json::Arr(a))) => a.clone(),
+            _ => Vec::new(),
+        };
+        let mut index = HashMap::new();
+        for (n, e) in list.iter().enumerate() {
+            if let Some(id) = keep_id(e) {
+                index.entry(id).or_insert(n as u32);
+            }
+        }
+        LookKeeps { list, index }
+    }
+
+    /// The number of the keep `{ look, rule, verdict, low? }`: the entry that is the same, else a new one.
+    pub fn add(&mut self, look: &str, rule: Option<&str>, verdict: &Json, low: bool) -> u32 {
+        let mut e = vec![
+            ("look".to_string(), Json::Str(look.to_string())),
+            (
+                "rule".to_string(),
+                rule.map_or(Json::Null, |r| Json::Str(r.to_string())),
+            ),
+            ("verdict".to_string(), verdict.clone()),
+        ];
+        if low {
+            e.push(("low".to_string(), Json::Bool(true)));
+        }
+        let e = Json::Obj(e);
+        let Some(id) = keep_id(&e) else { return 0 };
+        if let Some(n) = self.index.get(&id) {
+            return *n;
+        }
+        self.list.push(e);
+        let n = (self.list.len() - 1) as u32;
+        self.index.insert(id, n);
+        n
+    }
+
+    /// After a whole walk: only the entries the verdicts name stay, numbered again in the order they are first named.
+    pub fn compact(&mut self, verdicts: &mut Verdicts) {
+        let mut order: Vec<u32> = Vec::new();
+        let mut seen: HashMap<u32, u32> = HashMap::new();
+        let mut number = |n: u32| {
+            *seen.entry(n).or_insert_with(|| {
+                order.push(n);
+                (order.len() - 1) as u32
+            })
+        };
+        for (_, hit) in verdicts.iter_mut() {
+            match hit {
+                Hit::Look(n) => *n = number(*n),
+                Hit::Held(h) => h.number = number(h.number),
+                Hit::Own(_) => {}
+            }
+        }
+        let old = std::mem::take(&mut self.list);
+        self.list = order
+            .iter()
+            .filter_map(|n| old.get(*n as usize).cloned())
+            .collect();
+        self.index.clear();
+        for (n, e) in self.list.iter().enumerate() {
+            if let Some(id) = keep_id(e) {
+                self.index.entry(id).or_insert(n as u32);
+            }
+        }
+    }
+
+    /// The `keeps` field for the first line.
+    pub fn to_json(&self) -> Json {
+        Json::Arr(self.list.clone())
+    }
+}
+
+/// The walk's look as the cache records it: its print, whether space is low, and the rule the candidates are found by.
+pub struct LookNote<'a> {
+    pub look: &'a str,
+    pub rule: Option<&'a str>,
+    pub low: bool,
+}
+
+/// Port of the look branches of `slowPass`: a keep that only says the look could not read something is cached as the
+/// number of its look keep; a keep that ends while the item stays the same (in use, a recent change) is cached as
+/// `[number, until]`, held until its aging time. (A failed check and `liftsAt` are not in this port.) Gives whether a
+/// verdict was recorded.
+pub fn record_look_judged(
+    verdicts: &mut Verdicts,
+    keeps: &mut LookKeeps,
+    path: &str,
+    judged: &(Verdict, u8),
+    note: &LookNote,
+    now: i64,
+) -> bool {
+    let (Verdict::Keep(why), question) = judged else {
+        return false;
+    };
+    let verdict = Json::Obj(
+        std::iter::once(("keep".to_string(), Json::Str(why.clone())))
+            .chain((*question > 0).then(|| ("question".to_string(), Json::Num(*question as f64))))
+            .collect(),
+    );
+    if look_keep(why) {
+        let n = keeps.add(note.look, note.rule, &verdict, note.low);
+        verdicts.put(path, Hit::Look(n));
+        return true;
+    }
+    if while_keep(why, *question) {
+        if *question != 7 && transient_keep(why) {
+            return false;
+        }
+        let n = keeps.add(note.look, note.rule, &verdict, note.low);
+        let until = aging_until(path, now, AGING_MS);
+        verdicts.put(
+            path,
+            Hit::Held(HeldKeep {
+                number: n,
+                until,
+                hold: None,
+            }),
+        );
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod own_keep_tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_keep_is_cached_with_its_print_and_an_aging_time() {
+        let k = own_keep_after_check("/a/b", "protected", 6, Some("p"), Some("p"), 1000).unwrap();
+        assert_eq!(
+            (k.print.as_str(), k.extra.clone()),
+            ("p", vec![("at".to_string(), "1000".to_string())])
+        );
+        assert_eq!(k.until, aging_until("/a/b", 1000, AGING_MS));
+    }
+
+    #[test]
+    fn a_changed_print_a_missing_print_or_a_transient_keep_is_not_cached() {
+        assert!(own_keep_after_check("/a", "protected", 6, Some("p"), Some("q"), 0).is_none());
+        assert!(own_keep_after_check("/a", "protected", 6, None, None, 0).is_none());
+        assert!(own_keep_after_check("/a", "ps failed", 6, Some("p"), Some("p"), 0).is_none());
+        let same = (Some("p"), Some("p"));
+        assert!(own_keep_after_check("/a", "its owner is alive", 2, same.0, same.1, 0).is_none());
+        assert!(own_keep_after_check("/a", "changed too recently", 4, same.0, same.1, 0).is_none());
+    }
 }

@@ -9,12 +9,14 @@ import { refusal } from "../src/platform/index.mjs";
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const no = refusal();
 // The one table of commands: `help` prints from it, and a test checks every dispatched command has a row.
+// Usage column width in help: a usage longer than it prints alone, and its description follows on the next line at the column.
+const HELP_USAGE_WIDTH = 24;
 const COMMANDS = [
 	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
-	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a new copy with it)" },
+	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a copy)" },
 	{ name: "session-end", usage: "session-end --pid <pid>", description: "tell the engine a session is ending" },
 	{ name: "metrics", usage: "metrics [on|off]", description: "show or set the anonymous metrics" },
-	{ name: "report", usage: "report --before | --since <date> [--from <date>] [--to <date>] [--json]", description: "print the numbers for a window, from the logs (--from and --to for --before; --to and --json for --since)" },
+	{ name: "report", usage: "report --before|--since <date> [--from|--to <date>] [--json]", description: "print the numbers for a window" },
 	{ name: "stats", usage: "stats [--days <n>]", description: "print what each rule found in the last days" },
 	{ name: "explain", usage: "explain <pid or folder>", description: "print the rule, owner and verdict for one thing" },
 	{ name: "preview", usage: "preview", description: "list what a run would do, and do nothing" },
@@ -90,7 +92,10 @@ if (no) {
 	if (window.error) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
-	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+	} else {
+		const numbers = beforeNumbers(readOldLogs(homedir()), window);
+		process.stdout.write(args.includes("--json") ? `${JSON.stringify(numbers)}\n` : formatBefore(numbers));
+	}
 } else if (command === "stats") {
 	const { formatStats, historyStats, readHistory } = await import("../src/history.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
@@ -175,7 +180,7 @@ if (no) {
 } else if (first === "--version") {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else if (command === "help") {
-	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => `  ${c.usage.padEnd(Math.max(...COMMANDS.map((x) => x.usage.length)))} ${c.description}`).join("\n")}\n`);
+	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => (c.usage.length > HELP_USAGE_WIDTH ? `  ${c.usage}\n  ${"".padEnd(HELP_USAGE_WIDTH)} ${c.description}` : `  ${c.usage.padEnd(HELP_USAGE_WIDTH)} ${c.description}`)).join("\n")}\n`);
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\nRun "swarmjanitor help" to list the commands.\n`);
 } else {
