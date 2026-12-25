@@ -17,6 +17,23 @@ pub struct CodeRepos {
     pub refused: Vec<String>,
 }
 
+/// What changes when a folder changes, as the Node engine's `folderPrint` writes it: `mtimeMs:ctimeMs:ino`, the times
+/// in milliseconds as a number with a fraction. `None` when it cannot be read or is no folder (never cached).
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, n: i64| s as f64 * 1000.0 + n as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
+    ))
+}
+
 /// The names of the folders in `dir` (a link is no folder), `[]` when it cannot be read. Order is the system's.
 fn subfolders(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(rd) = fs::read_dir(dir) else {

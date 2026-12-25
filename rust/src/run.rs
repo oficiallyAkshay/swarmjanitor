@@ -7,7 +7,7 @@
 use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::{find_code_repos, folder_print};
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
@@ -113,7 +113,7 @@ fn walk_once<W: Write>(
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
         path: p.clone(),
-        print: Box::new(|| None),
+        print: Box::new(move || folder_print(p)),
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);

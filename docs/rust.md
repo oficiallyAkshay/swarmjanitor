@@ -537,3 +537,15 @@ Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --dir <copy> -
 - So keying the finders did not yet make the real cache answer: the finder reaches 2 of the 16 repositories the Node engine knows, and for those 2 the print the Rust walk takes does not match the stored one (the walk's candidates carry no print in `run.rs`, `print: Box::new(|| None)`).
 - A first try over all 38 roots of the cache did not finish its first pass in 10 minutes (the walk waits and rests under load), so it gave no number.
 - Not measured: cached against the real cache over all roots; why 14 of 16 repositories are not found.
+
+### The walk after the finders take a print (2026-12-25)
+
+The walk now gives each repository it finds the print the Node engine writes: the folder's change and status times in milliseconds and its inode (`folder_print` in `find.rs`). Before, the print was empty, so no stored verdict could match. Every one of 130 stored prints of repositories on this Mac equals what the Node formula gives for the folder now (130 of 130), so the format is the same.
+
+Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --dir <copy> --turns 3` with a copy of the Node engine's `cache.json` (3,011 verdicts), so the live file is never rewritten. Roots: five folders that hold repositories (a clones folder, a developer folder and three worktree folders), 6,881 folders.
+
+`walk` line: `folders 6881, candidates 9, cached 8, checked 1, differs 1, judged 1, wouldRemove 0, keptByJudge 1, cpuMs 3962`.
+
+- Cached is 8 of 9 candidates (the walk before the print: 0 of 2 on another set of five roots, so the two counts do not compare one to one).
+- The one that differs was asked again and kept by the judge. Why its print does not match is not measured.
+- Not measured: cached over all 38 roots of the cache. The first try did not finish in 10 minutes, and this run did not repeat it.
