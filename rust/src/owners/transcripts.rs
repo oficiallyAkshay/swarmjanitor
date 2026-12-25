@@ -981,18 +981,26 @@ impl Transcripts {
         let named = if trusted { self.named_projects() } else { None };
         if kept.root == Some(print) && !(trusted && named.is_none()) {
             let mut i = 0;
+            if matches!(&named, Some(n) if n.is_empty()) {
+                // The stream named no folder: every chunk is trusted with no `lstat`, no name read and no copy.
+                self.folders_trusted += kept.chunks.len() as u64;
+                i = kept.chunks.len();
+            }
             while i < kept.chunks.len() {
-                let p = kept.project_of(i).to_string();
-                match &named {
-                    Some(n) if !n.contains(&p) => {
-                        // The stream did not name this folder: its chunks are trusted with no `lstat`.
-                        while i < kept.chunks.len() && kept.project_of(i) == p {
-                            i += 1;
-                            self.folders_trusted += 1;
-                        }
+                if let Some(n) = &named {
+                    let mut j = i;
+                    while j < kept.chunks.len() && !n.contains(kept.project_of(j)) {
+                        j += 1;
                     }
-                    _ => self.project(root, &p, &mut kept, &mut i, &mut changed),
+                    // The stream did not name these folders: their chunks are trusted with no `lstat`.
+                    self.folders_trusted += (j - i) as u64;
+                    i = j;
+                    if i >= kept.chunks.len() {
+                        break;
+                    }
                 }
+                let p = kept.project_of(i).to_string();
+                self.project(root, &p, &mut kept, &mut i, &mut changed);
             }
         } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
             if !kept.finish_spill() {
