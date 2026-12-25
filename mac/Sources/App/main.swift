@@ -21,11 +21,11 @@ MainActor.assumeIsolated {
     let get: ApiTransport
     if madeUp {
         get = { path in
-            switch path {
-            case Dashboard.statePath: return Dashboard.madeUpState
-            case ScorecardView.path: return ScorecardView.madeUp
-            default: return path.hasPrefix(Distribution.clearedPath) ? Distribution.madeUpCleared : nil
-            }
+            if path == Dashboard.statePath { return Dashboard.madeUpState }
+            if path == ScorecardView.path { return ScorecardView.madeUp }
+            if let group = ItemGroups.madeUp.keys.first(where: { path == ItemGroups.path($0) }) { return ItemGroups.madeUp[group] }
+            if path.hasPrefix(Distribution.clearedPath) { return Distribution.madeUpCleared }
+            return SpaceBy.allCases.first { path.hasPrefix("/v1/space?by=\($0.rawValue)&") }.map(SpaceView.madeUp)
         }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
