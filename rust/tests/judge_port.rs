@@ -48,7 +48,7 @@ fn look() -> Look {
 
 fn why(v: &Verdict) -> &str {
     match v {
-        Verdict::Keep(w) | Verdict::Remove(w) => w,
+        Verdict::Keep(w) | Verdict::Remove(w) | Verdict::Pause(w) => w,
     }
 }
 

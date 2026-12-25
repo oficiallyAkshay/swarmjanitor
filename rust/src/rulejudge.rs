@@ -330,3 +330,4 @@ pub fn judge_folder(
             "rule {rule_name} is not ported to Rust yet, so the folder stays"
         )),
     }
+}
