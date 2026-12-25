@@ -316,3 +316,16 @@ Reading:
 - **What this means for the 5 MB bar.** The bar is stated for the engine's process. The `ps` child is a second process, so its 4.3 MB does not add to the engine's footprint, but it is memory the Mac holds for that walk, and the bar was not tested against a sum. The way that keeps the bar plainly is the one the budget table already picked: read owners with `sysctl` and `proc_pid_rusage`, and start no `ps` ("Never start `ps` or `top`" in the table above). A live `ps` reader in the Rust run loop gives that up.
 
 Command: `sh .proof/psmeasure.sh`, which runs each of the two commands five times under `/usr/bin/time -l` (the script is the three-line loop shown by the commands above; it is not committed).
+
+### The cheaper owners read, and the footprint of `ps` (OSS-5809, second measure)
+
+Same Mac, 754 processes running, five runs each under `/usr/bin/time -l`, which reads CPU in 10 ms steps: `ps -Eww -p <pids> -o pid=,lstart=,command=`, the read `readOwners` makes when given pids.
+
+| Pids named | CPU (user plus system) | Wall | Peak resident size | Output |
+|---|---|---|---|---|
+| 20 (the judge's pids) | under 10 ms in every run | 10 to 20 ms | 2.3 MB | 1.6 KB |
+| 400 | 70 to 80 ms | 80 to 100 ms | 3.5 to 3.6 MB | 170 KB |
+| all (`-Eaxww`, the first table) | 160 to 190 ms | 170 to 310 ms | 4.1 to 4.3 MB | 670 KB |
+
+- **CPU: the cheaper read can meet the bar, only for a short list.** One hundredth of Node's repeat pass is about 27 ms. Naming the judge's 20 pids stays under the 10 ms the clock resolves, and the foreground run for 400 pids is also under 10 ms, so a walk with a short judge list is under the bar. Naming 400 pids costs 70 to 80 ms, about three times the bar: the cost follows the number of processes read, not the flag.
+- **Memory: the peak footprint of `ps` is still not readable.** `/bin/ps` is setuid root, `sudo` here asks for a password, and `/usr/bin/time -l` prints no "peak memory footprint" line for it. An ad-hoc signed copy without the setuid bit starts but prints nothing (0 bytes of output), so it cannot be measured on the same work. Maximum resident size stays the only figure: 2.3 MB for 20 pids, 3.5 to 3.6 MB for 400, an upper bound for the footprint. A footprint line needs a run as root, which this session cannot make.
