@@ -13,6 +13,9 @@ pub struct Process {
     pub footprint_kb: u64,
     /// CPU time so far, user plus system, in milliseconds.
     pub cpu_ms: u64,
+    /// Stopped by a signal (job control), as `ps` shows `T`.
+    pub stopped: bool,
+    /// The program's path; the arguments are not read.
     pub command: String,
 }
 
