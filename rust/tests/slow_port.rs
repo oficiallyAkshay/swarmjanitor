@@ -180,6 +180,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        judge: None,
         transcripts: None,
         owner_commands: Vec::new(),
     };
@@ -237,6 +238,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
+            judge: None,
             transcripts: None,
             owner_commands: Vec::new(),
         };
@@ -353,6 +355,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        judge: None,
         transcripts: None,
         owner_commands: Vec::new(),
     };
