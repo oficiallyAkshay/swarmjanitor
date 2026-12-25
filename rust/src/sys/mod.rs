@@ -89,8 +89,6 @@ pub fn pressure_level() -> Option<i32> {
     None
 }
 
-#[cfg(target_os = "macos")]
-pub mod fsevents;
 /// The names of the folders directly under `path`, read with `getattrlistbulk` on a Mac (many entries for each call,
 /// 8 KB buffer, no per-entry stat) and with `read_dir` on any other system. A link is no folder. `None` when the
 /// folder cannot be opened.
