@@ -4,10 +4,10 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{PROCESS_LIST_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
-use swarmjanitor::{run, settings};
+use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
@@ -43,8 +43,15 @@ fn main() {
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
     let wait = Duration::from_millis(WATCH_MS);
+    let uid = swarmjanitor::current_uid();
+    let rule = readings::orphan_of(uid);
+    let mut read = || readings::processes_where(&rule);
+    let procs = run::ProcessJob {
+        every_turns: PROCESS_LIST_EVERY_S,
+        read: &mut read,
+    };
     if roots.is_empty() {
-        run::run(&mut log, turns, wait);
+        run::run_jobs(&mut log, turns, wait, None, Some(procs));
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -57,7 +64,7 @@ fn main() {
         hot: &mut hot,
         rest: &mut rest,
     };
-    run::run_with(&mut log, turns, wait, Some(job));
+    run::run_jobs(&mut log, turns, wait, Some(job), Some(procs));
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {

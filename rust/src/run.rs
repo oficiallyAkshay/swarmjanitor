@@ -25,6 +25,14 @@ pub struct WalkJob<'a> {
     pub rest: &'a mut dyn FnMut(),
 }
 
+/// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
+/// accepts (it never builds the others) and logs one `processes` line. `read` gives the list; the caller passes
+/// `readings::processes_where` with the candidate rule, and a test passes a fixed list.
+pub struct ProcessJob<'a> {
+    pub every_turns: u64,
+    pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -83,7 +91,18 @@ pub fn run_with<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+) -> u64 {
+    run_jobs(log, turns, wait, job, None)
+}
+
+/// As `run_with`, and the process list job when `procs` is given.
+pub fn run_jobs<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
+    mut procs: Option<ProcessJob>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -97,6 +116,18 @@ pub fn run_with<W: Write>(
         if let Some(j) = job.as_mut() {
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j);
+            }
+        }
+        if let Some(p) = procs.as_mut() {
+            if done % p.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
+                let list = (p.read)();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("processes")),
+                    ("candidates", Value::Int(list.len() as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
             }
         }
         std::thread::sleep(wait);
@@ -113,6 +144,20 @@ pub fn run_with<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_process_job_logs_the_candidates_every_its_turns() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let procs = ProcessJob {
+            every_turns: 2,
+            read: &mut read,
+        };
+        run_jobs(&mut log, Some(4), Duration::ZERO, None, Some(procs));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
+        assert!(text.contains("\"candidates\":2"));
+    }
 
     #[test]
     fn the_empty_loop_logs_start_and_stop_and_counts_its_turns() {

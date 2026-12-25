@@ -30,4 +30,4 @@ pub mod sys;
 pub mod types;
 pub mod walk;
 
-pub use sys::{cpu_ms, peak_rss_bytes, pressure_level};
+pub use sys::{cpu_ms, current_uid, peak_rss_bytes, pressure_level};
