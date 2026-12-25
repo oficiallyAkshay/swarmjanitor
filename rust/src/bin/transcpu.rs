@@ -1,6 +1,6 @@
 //! Measures the repeat look of the transcript reader: `transcpu <history> [events]` runs a first look and three repeat
-//! looks and prints the CPU time, the folders stat and the folders opened of each. With `events` a file event stream
-//! runs over the history and feeds each look, so a folder no event named costs no stat (macOS only). Trial program: it
+//! looks and prints the CPU time, the chunks trusted and the folders opened of each. With `events` a file event stream
+//! runs over the history and feeds each look, so a chunk no event named costs no stat (macOS only). Trial program: it
 //! reads only (it is not the engine).
 
 use std::time::Instant;
@@ -36,8 +36,8 @@ fn main() {
         let _ = t.short_scratches_of("none", &[]);
         t.end_look();
         println!(
-            "{name}: folders_stat {} folders_read {} cpu_ms {:.1} wall_ms {:.1}",
-            t.folders_stat,
+            "{name}: folders_trusted {} folders_read {} cpu_ms {:.1} wall_ms {:.1}",
+            t.folders_trusted,
             t.folders_read,
             cpu_ms() - c0,
             t0.elapsed().as_secs_f64() * 1000.0
