@@ -57,8 +57,14 @@ fn the_rules_print_and_boot_minute_equal_what_node_prints() {
         },
     ];
     // Node: lookPrint({owners:[],procs:[]}, [rulesPrint, 28888000], low)
-    assert_eq!(look_print_rules(true, true, &rules, 28_888_000, false), "fcHw9vc5Y_IC");
-    assert_eq!(look_print_rules(true, true, &rules, 28_888_000, true), "qP-wHJiUOefv");
+    assert_eq!(
+        look_print_rules(true, true, &rules, 28_888_000, false),
+        "fcHw9vc5Y_IC"
+    );
+    assert_eq!(
+        look_print_rules(true, true, &rules, 28_888_000, true),
+        "qP-wHJiUOefv"
+    );
     // Date.now() - uptime*1000, in ten-minute units, rounded as Math.round does
     assert_eq!(boot_minute(1_798_000_000_000, 86_400.0), 2_996_523);
 }
