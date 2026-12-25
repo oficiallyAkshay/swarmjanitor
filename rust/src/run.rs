@@ -15,7 +15,7 @@ use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -57,6 +57,9 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
+/// How long a keep of the judge is reused, in milliseconds (one hour, four walks).
+const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -92,6 +95,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
+    kept_at: &mut HashMap<String, i64>,
 ) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -121,16 +125,31 @@ fn walk_once<W: Write>(
     report.differs += slow.differs as u64;
     // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
-    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    // A keep is the safe answer, so one taken less than `KEEP_REUSE_MS` ago is reused; a folder with no fresh keep
+    // needs the look, which is taken once, and only then.
+    let (mut judged, mut would_remove, mut kept_by_judge, mut reused) = (0i64, 0i64, 0i64, 0i64);
+    kept_at.retain(|_, at| now - *at < KEEP_REUSE_MS);
     if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
-        j.begin();
+        let mut begun = false;
         for path in &slow.asked {
+            judged += 1;
+            if kept_at.contains_key(path) {
+                reused += 1;
+                kept_by_judge += 1;
+                continue;
+            }
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
             pacer.before_folder();
-            judged += 1;
+            if !begun {
+                j.begin();
+                begun = true;
+            }
             match j.ask(path) {
                 Verdict::Remove(_) => would_remove += 1,
-                Verdict::Keep(_) => kept_by_judge += 1,
+                Verdict::Keep(_) => {
+                    kept_by_judge += 1;
+                    kept_at.insert(path.clone(), now);
+                }
             }
         }
     }
@@ -159,6 +178,7 @@ fn walk_once<W: Write>(
         ("judged", Value::Int(judged)),
         ("wouldRemove", Value::Int(would_remove)),
         ("keptByJudge", Value::Int(kept_by_judge)),
+        ("reused", Value::Int(reused)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -281,11 +301,12 @@ pub fn run_jobs<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    let mut kept_at: HashMap<String, i64> = HashMap::new();
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j, &mut report);
+                walk_once(log, &mut walker, j, &mut report, &mut kept_at);
             } else {
                 events_once(log, &mut walker, j);
             }

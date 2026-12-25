@@ -216,3 +216,40 @@ fn no_settings_make_the_plain_look_of_before() {
     assert_eq!(a.look.protected, b.look.protected);
     let _ = fs::remove_dir_all(&h);
 }
+
+struct Keeper(Vec<String>);
+impl Judge for Keeper {
+    fn begin(&mut self) {
+        self.0.push("begin".into());
+    }
+    fn ask(&mut self, path: &str) -> Verdict {
+        self.0.push(path.to_string());
+        Verdict::keep("test")
+    }
+}
+
+#[test]
+fn a_keep_is_reused_at_the_next_walk_and_takes_no_new_look() {
+    let root = home("reuse");
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let mut fake = Keeper(Vec::new());
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 1,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut fake),
+        transcripts: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(2), Duration::ZERO, Some(job));
+    let out = String::from_utf8(log.into_inner()).unwrap();
+    assert_eq!(fake.0.len(), 2, "one look and one ask in all: {:?}", fake.0);
+    assert_eq!(out.matches("\"reused\":1").count(), 1, "{out}");
+    assert_eq!(out.matches("\"keptByJudge\":1").count(), 2, "{out}");
+    let _ = fs::remove_dir_all(&root);
+}
