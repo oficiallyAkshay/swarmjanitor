@@ -363,3 +363,21 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
     assert_eq!(v.len(), 1);
     assert!(v.get_mut("/a").is_some() && v.get_mut("/b").is_none());
 }
+
+#[test]
+fn a_sink_pass_hands_over_each_changed_folder_and_keeps_none() {
+    let root = temp("sink");
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::create_dir_all(root.join("c")).unwrap();
+    let (mut hot, mut rest) = (|| false, || {});
+    let mut w = Walker::new();
+    let r = root.to_str().unwrap();
+    let mut seen: Vec<String> = Vec::new();
+    let p = w.pass_sink(r, &mut calm(&mut hot, &mut rest), &mut |f| {
+        seen.push(f.to_string())
+    });
+    assert_eq!((p.folders, p.opened, p.changed.len()), (4, 4, 0));
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0], r);
+    fs::remove_dir_all(&root).unwrap();
+}

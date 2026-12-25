@@ -155,8 +155,19 @@ impl Walker {
         out
     }
 
-    /// One pass over `root` and everything under it (a link is no folder and is not followed).
+    /// One pass over `root` and everything under it (a link is no folder and is not followed). The changed folders are
+    /// collected in `Pass::changed`; the first pass names every folder, so a caller that holds a big tree uses
+    /// `pass_sink` and takes each name as it comes.
     pub fn pass(&mut self, root: &str, pacer: &mut Pacer) -> Pass {
+        let mut names: Vec<String> = Vec::new();
+        let mut out = self.pass_sink(root, pacer, &mut |p| names.push(p.to_string()));
+        out.changed = names;
+        out
+    }
+
+    /// As `pass`, but each changed folder is handed to `sink` as the walk finds it and none is kept: the 40,000 path
+    /// strings of a first pass held a large part of the 6.8 MB footprint (docs/rust.md, OSS-5608). `Pass::changed` is empty.
+    pub fn pass_sink(&mut self, root: &str, pacer: &mut Pacer, sink: &mut dyn FnMut(&str)) -> Pass {
         let mut fresh = Tree::default();
         let mut out = Pass::default();
         let old = std::mem::take(&mut self.tree);
@@ -166,13 +177,16 @@ impl Walker {
             None
         };
         let mut path = PathBuf::from(root);
-        visit(&old, &mut fresh, &mut path, root, old_root, pacer, &mut out);
+        visit(
+            &old, &mut fresh, &mut path, root, old_root, pacer, &mut out, sink,
+        );
         out.folders = fresh.len();
         self.tree = fresh;
         out
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit(
     old: &Tree,
     fresh: &mut Tree,
@@ -181,6 +195,7 @@ fn visit(
     old_idx: Option<usize>,
     pacer: &mut Pacer,
     out: &mut Pass,
+    sink: &mut dyn FnMut(&str),
 ) {
     pacer.before_folder();
     let Ok(meta) = fs::symlink_metadata(&*path) else {
@@ -198,11 +213,11 @@ fn visit(
         for c in old.children(o) {
             let child = String::from_utf8_lossy(old.name(c)).into_owned();
             path.push(&child);
-            visit(old, fresh, path, &child, Some(c), pacer, out);
+            visit(old, fresh, path, &child, Some(c), pacer, out, sink);
             path.pop();
         }
     } else {
-        out.changed.push(path.to_string_lossy().into_owned());
+        sink(&path.to_string_lossy());
         out.opened += 1;
         let mut names: Vec<String> = Vec::new();
         if let Ok(rd) = fs::read_dir(&*path) {
@@ -222,7 +237,7 @@ fn visit(
                 .ok()
                 .map(|p| kids[p]);
             path.push(&n);
-            visit(old, fresh, path, &n, known, pacer, out);
+            visit(old, fresh, path, &n, known, pacer, out, sink);
             path.pop();
         }
     }

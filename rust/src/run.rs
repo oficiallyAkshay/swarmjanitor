@@ -45,10 +45,9 @@ fn walk_once<W: Write>(
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-        let pass = walker.pass(root, &mut pacer);
+        let pass = walker.pass_sink(root, &mut pacer, &mut |_| changed += 1);
         folders += pass.folders;
         opened += pass.opened;
-        changed += pass.changed.len();
     }
     let repos = find_code_repos(&job.roots);
     let mut verdicts = job

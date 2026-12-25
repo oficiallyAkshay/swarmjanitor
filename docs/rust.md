@@ -187,10 +187,11 @@ The CPU bar (at most one hundredth of Node's CPU for the repeat pass) is met: 5.
 folder-times pass the event-fed pass is about 50 times cheaper, not 240 times: the earlier table counted only the stream's
 batch, and each named folder still costs an `lstat` and a `read_dir` (about 70 microseconds). A pass with no event costs nothing.
 
-The memory bar is not met by this process. Physical footprint after the cache fill (the first full pass, which holds 40,001
-folders and leaves the allocator's pages behind) is 6.78 MB; the five event-fed rounds add 0.16 MB (peak 7.01 MB). The stream
-itself is small; the first full pass sets the number. Cutting that transient (a smaller read buffer, `getattrlistbulk`, or
-freeing between slices) is owed.
+The memory bar is met by this process after the fix. Before it, the physical footprint after the cache fill (the first full
+pass over 40,001 folders) was 6.78 MB: the pass collected the path of every folder it named into `Pass::changed`, 40,000
+strings. `Walker::pass_sink` hands each name to the caller as the walk finds it and keeps none; the engine's walk counts them
+and `events repeat` drops them. Measured again on the Mac (same tree, release build, ad-hoc signed, two runs): 3.56 and 3.57 MB
+after the cache fill, 3.60 and 3.62 MB after the rounds (the 40,001 folder cache itself is under 1 MB). Both are under the 5 MB bar.
 
 ### Memory pressure event with no polling
 

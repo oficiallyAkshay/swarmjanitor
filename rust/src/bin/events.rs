@@ -63,7 +63,11 @@ fn repeat(root: &Path, rounds: u64, settle_s: u64) {
     let mut hot = || false;
     let mut rest = || {};
     let mut walker = Walker::new();
-    walker.pass(root.to_str().unwrap(), &mut Pacer::new(&mut hot, &mut rest));
+    walker.pass_sink(
+        root.to_str().unwrap(),
+        &mut Pacer::new(&mut hot, &mut rest),
+        &mut |_| {},
+    );
     let after_fill = swarmjanitor::footprint_bytes();
     let dirty: Arc<Mutex<Vec<String>>> = Arc::default();
     let d = Arc::clone(&dirty);
