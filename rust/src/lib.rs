@@ -33,7 +33,6 @@ pub mod report;
 pub mod rules;
 pub mod run;
 pub mod settings;
-pub mod shipped;
 pub mod slow;
 pub mod spell;
 pub mod spellfile;
@@ -43,6 +42,5 @@ pub mod types;
 pub mod walk;
 
 pub use sys::{
-    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, proc_paths, start_events,
-    take_dirty, PathsError, ProcPaths,
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty,
 };

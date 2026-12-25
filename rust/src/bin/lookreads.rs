@@ -1,5 +1,5 @@
 //! Measures the reads of the loop's look on a Mac, one part for each run so `/usr/bin/time -l` gives that part's peak:
-//! `lookreads floor`, `lookreads procs <all|orphan> <passes>`, `lookreads paths <passes>` (`proc_pidinfo` for each of the caller's candidates), `lookreads owners <passes>`,
+//! `lookreads floor`, `lookreads procs <all|orphan> <passes>`, `lookreads owners <passes>`,
 //! `lookreads print <rules> <passes>`, `lookreads gen <file> <keeps> <verdicts>`, `lookreads keeps <file> <passes>`,
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
@@ -176,30 +176,6 @@ fn main() {
                 };
             }
             done("procs", &format!("{} built {n}", args[2]));
-        }
-        "paths" => {
-            let list = processes_where(&orphan_of(current_uid()));
-            let (mut ok, mut gone, mut refused, mut open) = (0, 0, 0, 0);
-            for _ in 0..arg(&args, 2) {
-                (ok, gone, refused, open) = (0, 0, 0, 0);
-                for p in &list {
-                    match swarmjanitor::proc_paths(p.pid) {
-                        Ok(r) => {
-                            ok += 1;
-                            open += r.open.len();
-                        }
-                        Err(swarmjanitor::PathsError::Gone) => gone += 1,
-                        Err(swarmjanitor::PathsError::Refused) => refused += 1,
-                    }
-                }
-            }
-            done(
-                "paths",
-                &format!(
-                    "processes {} read {ok} gone {gone} refused {refused} open_files {open}",
-                    list.len()
-                ),
-            );
         }
         "owners" => {
             let list = processes_where(&|_| true);

@@ -43,10 +43,6 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
-    /// The loop's own look (`look::take_look`), taken once for each walk. With it, the repositories the slow pass
-    /// had to ask about are judged and their cacheable keeps are written to `cache_file`. `None` leaves the file
-    /// to the Node engine, which owns it until the Rust engine replaces it.
-    pub look: Option<&'a mut dyn FnMut() -> crate::judge::Look>,
     /// The judge for the folders the slow pass asks about; `None` leaves them asked and not judged.
     pub judge: Option<&'a mut dyn Judge>,
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
@@ -235,16 +231,6 @@ fn walk_once<W: Write>(
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
-    let wrote = match (job.look.as_mut(), job.cache_file.as_deref()) {
-        (Some(take), Some(file)) if !repos.found.is_empty() => {
-            judge_and_write(file, &slow.asked, verdicts, &take(), now)
-        }
-        _ => {
-            // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
-            drop(verdicts);
-            None
-        }
-    };
     // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
     let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own) =
@@ -345,41 +331,6 @@ fn walk_once<W: Write>(
         ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
-}
-
-/// Judges the folders the slow pass asked about under `look`, and writes `cache.json` with the verdicts that may be
-/// cached (`look::verdict_hit`) beside the ones the pass kept. The head line is kept as it was read. A file that cannot
-/// be read is left as it is.
-fn judge_and_write(
-    file: &Path,
-    asked: &[String],
-    mut verdicts: crate::cache::Verdicts,
-    look: &crate::judge::Look,
-    now: i64,
-) -> Option<crate::cachefile::Rewrite> {
-    let head = crate::cachefile::read_cache(file)?.head;
-    let mut dropped = 0;
-    for path in asked {
-        let mtime_ms = std::fs::metadata(path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as i64);
-        let folder = crate::types::Folder {
-            path: path.clone(),
-            mtime_ms,
-            ..Default::default()
-        };
-        let verdict = crate::look::judge_folder(folder, look);
-        match crate::look::verdict_hit(path, &verdict, mtime_ms.to_string(), now) {
-            Some(hit) => verdicts.put(path, hit),
-            None => dropped += 1,
-        }
-    }
-    let kept = verdicts.len();
-    let cache = crate::cachefile::Cache { head, verdicts };
-    crate::cachefile::write_cache(file, &cache).ok()?;
-    Some(crate::cachefile::Rewrite { kept, dropped })
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -636,8 +587,6 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            look: None,
-
             judge: None,
             transcripts: None,
             look_rules: None,
@@ -693,8 +642,6 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            look: None,
-
             judge: None,
             transcripts: Some(t.clone()),
             look_rules: None,

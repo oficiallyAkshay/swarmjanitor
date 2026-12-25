@@ -182,8 +182,6 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-
         judge: None,
         transcripts: None,
         look_rules: None,
@@ -244,8 +242,6 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
-            look: None,
-
             judge: None,
             transcripts: None,
             look_rules: None,
@@ -365,8 +361,6 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-
         judge: None,
         transcripts: None,
         look_rules: None,
@@ -486,67 +480,6 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn the_loop_with_its_own_look_writes_the_keeps_it_judged_into_cache_json() {
-    let root = tree_with_repos("ownlook");
-    let state = std::env::temp_dir().join(format!("sj-rs-ownlook-state-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&state);
-    fs::create_dir_all(&state).unwrap();
-    let cache = state.join("cache.json");
-    fs::write(&cache, "{\"format\":4,\"note\":\"head stays\"}").unwrap();
-    let protected = root.join("g1").to_string_lossy().into_owned();
-    // A real checkout with nothing changed and no commit: git says clean, and the protected list then keeps it.
-    fs::remove_dir_all(root.join("g1/.git")).unwrap();
-    let init = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(root.join("g1"))
-        .status()
-        .unwrap();
-    assert!(init.success());
-    let mut take = || swarmjanitor::judge::Look {
-        read: true,
-        now_ms: 4_000_000_000_000,
-        idle_days: 7,
-        owners_readable: true,
-        cwds: Some(vec![]),
-        open_paths: Some(vec![]),
-        procs: Some(vec![]),
-        protected: Some(vec![protected.clone()]),
-        ..Default::default()
-    };
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut level = || None;
-    let job = WalkJob {
-        roots: vec![root.to_string_lossy().into_owned()],
-        every_turns: 100,
-        cache_file: Some(cache.clone()),
-        hot: &mut hot,
-        level: &mut level,
-        rest: &mut rest,
-        events: None,
-        look: Some(&mut take),
-        judge: None,
-        transcripts: None,
-    };
-    let mut log = Log::new(Vec::new());
-    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
-    let written = read_cache(&cache).unwrap();
-    // The protected checkout's keep is cached; the other four hold an empty `.git`, git cannot answer, so none is.
-    assert_eq!(written.verdicts.len(), 1);
-    match written.verdicts.iter().next().unwrap() {
-        (p, Hit::Own(o)) => {
-            assert_eq!(p, &protected);
-            assert_eq!(o.question, 5);
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(fs::read_to_string(&cache)
-        .unwrap()
-        .starts_with("{\"format\":4,\"note\":\"head stays\""));
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&state);
 }
 
 #[test]

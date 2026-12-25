@@ -17,10 +17,6 @@ fn main() {
     let (mut dir, mut turns, mut roots, mut own_cache) = (None, None, Vec::new(), false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--write-cache" {
-            write_cache = true;
-            continue;
-        }
         match (arg.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = Some(v),
             ("--turns", Some(v)) => match v.parse::<u64>() {
@@ -99,29 +95,6 @@ fn main() {
             list.to_str(),
         )))
     });
-    // With `--write-cache` the loop takes its own look and writes `cache.json`; without it the Node engine owns the file.
-    let uid_now = uid;
-    let home_text = home.clone().unwrap_or_default();
-    let settings = dir.clone();
-    let records = home.as_deref().map(|h| format!("{h}/.claude/projects"));
-    let mut take_look = move || {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        swarmjanitor::look::take_look(&swarmjanitor::look::Readings {
-            now_ms,
-            idle_days: swarmjanitor::judge::DEFAULT_IDLE_DAYS,
-            low_space: false,
-            uid: uid_now,
-            procs: readings::processes_where(&|_| true),
-            read_paths: &swarmjanitor::proc_paths,
-            protected: swarmjanitor::look::user_protected(&settings),
-            home: home_text.clone(),
-            owners_readable: records
-                .as_deref()
-                .is_some_and(|r| std::fs::read_dir(r).is_ok()),
-        })
-    };
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
     let mut judging = swarmjanitor::lookread::Judging::new(
         swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
@@ -145,12 +118,6 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        look: if write_cache {
-            Some(&mut take_look)
-        } else {
-            None
-        },
-
         judge: Some(&mut judging),
         transcripts,
         look_rules: Some(&mut look_rules),

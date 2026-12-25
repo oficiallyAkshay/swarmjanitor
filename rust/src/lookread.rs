@@ -432,7 +432,6 @@ pub fn take_look_with(
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
             protected: conf.protected.clone(),
-            home: paths.home.clone(),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
