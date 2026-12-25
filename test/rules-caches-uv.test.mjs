@@ -145,7 +145,8 @@ test("uv-held-entry-is-a-keep: the find reports no error while uv holds the lock
 	const fx = cacheFixture();
 	const logged = [];
 	const finders = folderFinders(registry.current(), { ctx: fx.ctx(), look: () => fx.look(), log: (o) => logged.push(o) });
-	const items = (await Promise.all(finders.map((f) => f()))).flat().filter((i) => i.rule === "uv-cache-entries");
+	// A finder gives its items one at a time (an iterable), as the walk reads them.
+	const items = (await Promise.all(finders.map(async (f) => Array.from(await f())))).flat().filter((i) => i.rule === "uv-cache-entries");
 	assert.equal(items.length, 4);
 	const checks = new Map();
 	for (const i of items) checks.set(i.path, await i.check());
