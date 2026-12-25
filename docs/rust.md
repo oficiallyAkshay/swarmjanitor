@@ -610,3 +610,14 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
 
 Note on the merge with main (OSS-5994, 2026-12-25): main's loop now holds the found repositories as a sorted list of path hashes and rewrites the cache by them, and it reads the whole cache through `read_verdicts` again; the `read_verdicts_of` read and the single-copy `found` set described in the OSS-5994 sections above were taken out of `run.rs` in the merge, and `read_verdicts_of` stays in `cachefile.rs` as a tested read with no caller in the loop. The footprint tables above were measured before the merge and are not a measurement of the merged build; the quiet-Mac figure of the merged build is not read here (no Rust toolchain on the machine that resolved the merge).
+
+### The loop's look at 3,000 repositories on the current build (OSS-5994, 2026-12-25)
+
+Same method and generator as above (`ops/footprint-tree.mjs`, 3,000 repositories, 90,000-verdict `cache.json`), `swarmjanitor-rs --turns 3`, release build of the merged main, "peak memory footprint" of `/usr/bin/time -l`, Apple silicon Mac. The Mac was not quiet: load averages ran 7 to 11 on 10 cores, so this is a busy-Mac number again, not the quiet-Mac number the ticket asks for. The runs of each row differ by up to 1.2 MB.
+
+| Run | Peak footprint |
+|---|---|
+| With the cache file | 43.5, 43.6, 44.7 MB |
+| Settings folder with no cache file | 8.4, 11.0 MB |
+
+Result: the 5 MB bar is not met on the current build at 3,000 repositories. The 4.3 MB of the quiet-Mac section above was taken before the loop took the judge's look; with it, the walk alone holds 8 to 11 MB, and the cache file adds about 33 MB more. Open: the quiet-Mac reading itself (no Mac was quiet during this run), and the cost of the judge and of the cache read.
