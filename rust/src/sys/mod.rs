@@ -299,6 +299,35 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
+/// The raw `KERN_PROCARGS2` answer for one process (`sysctl kern.procargs2`): its `argc`, executable path, arguments
+/// and environment. `None` when the process ended or is not readable by this user, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_args(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len = 256 * 1024usize; // ARG_MAX is 1 MiB; most lines are short, so one call with this size answers
+    let mut buf = vec![0u8; len];
+    // SAFETY: `mib` has three entries; `buf` is `len` bytes and live, and the kernel sets `len` to what it wrote.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0).then(|| {
+        buf.truncate(len);
+        buf
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_args(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+
 /// The user id of this process.
 #[cfg(target_os = "macos")]
 pub fn current_uid() -> u32 {

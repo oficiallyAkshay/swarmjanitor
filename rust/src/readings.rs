@@ -91,6 +91,71 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
     move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
+/// The pids whose full command line is worth reading: the processes the rule accepts and every ancestor of one, found
+/// by following parent pids inside the table. Nothing else is read, so the cost follows the candidates (a few) and not
+/// the process count (hundreds). Sorted, each pid once.
+pub fn args_wanted(table: &[Process], rule: &dyn Fn(&Raw) -> bool) -> Vec<i32> {
+    let ppid_of: std::collections::HashMap<i32, i32> =
+        table.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut want = std::collections::BTreeSet::new();
+    for p in table {
+        let raw = Raw {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            comm: p.command.as_bytes(),
+        };
+        if !rule(&raw) {
+            continue;
+        }
+        let mut pid = p.pid;
+        // The hop count stops a loop in a table that changed while it was read.
+        for _ in 0..64 {
+            if pid <= 1 || !want.insert(pid) {
+                break;
+            }
+            match ppid_of.get(&pid) {
+                Some(&up) => pid = up,
+                None => break,
+            }
+        }
+    }
+    want.into_iter().collect()
+}
+
+/// The arguments in a `KERN_PROCARGS2` answer: an `argc` (4 bytes), the executable path, NUL padding, then `argc`
+/// NUL-ended arguments (the environment after them is not read). `None` when the answer is too short or cut.
+pub fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
+    let argc = u32::from_le_bytes(buf.get(..4)?.try_into().ok()?) as usize;
+    let rest = &buf[4..];
+    let exec_end = rest.iter().position(|&b| b == 0)?;
+    let rest = &rest[exec_end..];
+    let start = rest.iter().position(|&b| b != 0)?;
+    let mut out = Vec::new();
+    let mut parts = rest[start..].split(|&b| b == 0);
+    for _ in 0..argc {
+        out.push(String::from_utf8_lossy(parts.next()?).into_owned());
+    }
+    Some(out)
+}
+
+/// Full command lines for the candidates of `rule` and their ancestors only: `(pid, arguments)`. A process whose
+/// arguments cannot be read (it ended, or it is not this user's) is left out.
+pub fn command_lines_where(
+    table: &[Process],
+    rule: &dyn Fn(&Raw) -> bool,
+) -> Vec<(i32, Vec<String>)> {
+    args_wanted(table, rule)
+        .into_iter()
+        .filter_map(|pid| {
+            let args = crate::sys::proc_args(pid)
+                .as_deref()
+                .and_then(parse_procargs2)?;
+            Some((pid, args))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +196,61 @@ mod tests {
         } else {
             assert!(got.is_empty());
         }
+    }
+
+    fn proc(pid: i32, ppid: i32, uid: u32) -> Process {
+        Process {
+            pid,
+            ppid,
+            uid,
+            ..Process::default()
+        }
+    }
+
+    #[test]
+    fn only_candidates_and_their_ancestors_have_their_arguments_read() {
+        // 100 (mine, orphan) <- 50 <- 20 <- 1; 300 is mine with a running parent 200 (not a candidate); 400 is another user's orphan.
+        let table = vec![
+            proc(1, 0, 0),
+            proc(20, 1, 501),
+            proc(50, 20, 501),
+            proc(100, 1, 501),
+            proc(200, 20, 501),
+            proc(300, 200, 501),
+            proc(400, 1, 0),
+        ];
+        // Candidates: the caller's processes whose parent is launchd: 20 and 100.
+        assert_eq!(args_wanted(&table, &orphan_of(501)), vec![20, 100]);
+        // A rule that accepts 300 pulls in 200 and 20 only.
+        assert_eq!(
+            args_wanted(&table, &|p: &Raw| p.pid == 300),
+            vec![20, 200, 300]
+        );
+        // Nothing accepted, nothing read.
+        assert!(args_wanted(&table, &|_: &Raw| false).is_empty());
+    }
+
+    #[test]
+    fn a_parent_loop_ends() {
+        let table = vec![proc(10, 11, 501), proc(11, 10, 501)];
+        assert_eq!(args_wanted(&table, &|p: &Raw| p.pid == 10), vec![10, 11]);
+    }
+
+    #[test]
+    fn procargs2_gives_the_arguments_and_not_the_environment() {
+        let mut b = 3u32.to_le_bytes().to_vec();
+        b.extend(b"/bin/node\0\0\0");
+        b.extend(b"node\0--flag\0/scratch/x\0HOME=/h\0");
+        assert_eq!(
+            parse_procargs2(&b),
+            Some(vec![
+                "node".to_string(),
+                "--flag".to_string(),
+                "/scratch/x".to_string()
+            ])
+        );
+        // Cut short: fewer arguments than argc says.
+        assert_eq!(parse_procargs2(&b[..20]), None);
+        assert_eq!(parse_procargs2(&[1, 0]), None);
     }
 }
