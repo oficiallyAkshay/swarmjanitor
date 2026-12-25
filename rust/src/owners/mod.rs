@@ -119,6 +119,33 @@ pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
 
+/// One owner reader by name: the desktop and headless session readers, a board, an owner command. A reader that
+/// could not read its records is left out by the caller, who then keeps the item (`Unknown`).
+pub type Reader<'a> = (&'a str, &'a mut dyn FnMut(&Item) -> Answer);
+
+/// Port of `askOwners` of `src/judge.mjs`: every reader is asked in order; one `No` stops the asking and wins, else
+/// one `Yes` makes `Over` (named by the first reader that said it), else every reader said `NotMine`. With no reader
+/// at all nothing can be said, so the answer is `Unknown` and the judge keeps the item.
+pub fn ask_readers(readers: &mut [Reader], item: &Item) -> OwnerAnswer {
+    if readers.is_empty() {
+        return OwnerAnswer::Unknown;
+    }
+    let mut over: Option<String> = None;
+    for (name, ask) in readers.iter_mut() {
+        match ask(item) {
+            Answer::No(why) => return OwnerAnswer::Mine { who: why },
+            Answer::Yes(_) => {
+                over.get_or_insert_with(|| name.to_string());
+            }
+            Answer::NotMine => {}
+        }
+    }
+    match over {
+        Some(who) => OwnerAnswer::Over { who },
+        None => OwnerAnswer::NotMine,
+    }
+}
+
 /// The owner of one folder.
 pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
     OwnerAnswer::Unknown
@@ -316,5 +343,63 @@ mod tests {
     fn a_parent_loop_ends() {
         let procs = [p(5, 6), p(6, 5)];
         assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    fn item() -> Item {
+        Item {
+            path: "/w/a".into(),
+            ..Item::default()
+        }
+    }
+
+    fn ask(rs: &mut [Reader]) -> OwnerAnswer {
+        ask_readers(rs, &item())
+    }
+
+    #[test]
+    fn no_reader_says_unknown() {
+        assert_eq!(ask(&mut []), OwnerAnswer::Unknown);
+    }
+
+    #[test]
+    fn not_mine_from_boards_and_commands_is_firm_when_the_session_readers_say_yes() {
+        let (mut board, mut cmd) = (|_: &Item| Answer::NotMine, |_: &Item| Answer::NotMine);
+        let mut desktop = |_: &Item| Answer::yes();
+        let mut rs: [Reader; 3] = [
+            ("board", &mut board),
+            ("desktop", &mut desktop),
+            ("command 1", &mut cmd),
+        ];
+        assert_eq!(
+            ask(&mut rs),
+            OwnerAnswer::Over {
+                who: "desktop".into()
+            }
+        );
+    }
+
+    #[test]
+    fn one_no_wins_over_a_yes() {
+        let mut desktop = |_: &Item| Answer::yes();
+        let mut headless = |_: &Item| Answer::no("a headless session runs");
+        let mut rs: [Reader; 2] = [("desktop", &mut desktop), ("headless", &mut headless)];
+        assert_eq!(
+            ask(&mut rs),
+            OwnerAnswer::Mine {
+                who: "a headless session runs".into()
+            }
+        );
+    }
+
+    #[test]
+    fn every_reader_not_mine_is_a_firm_not_mine() {
+        let (mut a, mut b) = (|_: &Item| Answer::NotMine, |_: &Item| Answer::NotMine);
+        let mut rs: [Reader; 2] = [("desktop", &mut a), ("headless", &mut b)];
+        assert_eq!(ask(&mut rs), OwnerAnswer::NotMine);
     }
 }
