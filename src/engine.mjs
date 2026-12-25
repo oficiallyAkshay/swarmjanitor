@@ -158,7 +158,8 @@ export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
  */
 export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = process.cpuUsage, now = Date.now, hourMs = MARKS.selfHourMs } = {}) {
 	const usOf = ({ user, system }) => user + system;
-	const pct = (us, ms, digits) => (ms > 0 ? Math.round((us / 1000 / ms) * 100 * digits) / digits : null);
+	// A window under one second means nothing (the first call after a start can span a few milliseconds): no share.
+	const pct = (us, ms, digits) => (ms >= 1000 ? Math.round((us / 1000 / ms) * 100 * digits) / digits : null);
 	let lastUs = usOf(cpuUsage());
 	let lastAt = now();
 	// The readings of the last hour, oldest first, from the start on: the first is at or before an hour ago.
@@ -169,8 +170,11 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		const us = usOf(cpuUsage());
 		const t = now();
 		const cpuPct = pct(us - lastUs, t - lastAt, 10);
-		lastUs = us;
-		lastAt = t;
+		// A too short window keeps its baseline, so the next reading covers the whole time since the last share.
+		if (t - lastAt >= 1000) {
+			lastUs = us;
+			lastAt = t;
+		}
 		hour.push({ at: t, us });
 		while (hour.length > 2 && t - hour[1].at >= hourMs) hour.shift();
 		const avgPct = pct(us - start.us, t - start.at, 100);
