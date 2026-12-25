@@ -71,16 +71,19 @@ fn entry_of(v: &Value) -> Entry {
 /// The shipped protected list, from `src/facts.json`. A file that cannot be read gives one entry that protects all.
 pub fn default_list() -> &'static [Entry] {
     static LIST: OnceLock<Vec<Entry>> = OnceLock::new();
-    LIST.get_or_init(
-        || match jsonv::parse(FACTS).as_ref().and_then(|f| f.get("protected")) {
+    LIST.get_or_init(|| {
+        match jsonv::parse(FACTS)
+            .as_ref()
+            .and_then(|f| f.get("protected"))
+        {
             Some(Value::Arr(a)) if !a.is_empty() => a.iter().map(entry_of).collect(),
             _ => vec![Entry {
                 name: "an unreadable protected list".into(),
                 how: Match::Unreadable,
                 tree: true,
             }],
-        },
-    )
+        }
+    })
 }
 
 /// The user's apps (`protected` of rules.json) as list entries.
