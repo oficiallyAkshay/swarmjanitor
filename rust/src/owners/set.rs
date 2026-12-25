@@ -1,0 +1,204 @@
+//! The owner readers the loop loads: the desktop and headless session readers, and the process reader. The loop asks
+//! them through `ask_readers`, so a reader that says `not mine` no longer hides one that says `yes`. A reader whose
+//! records cannot be read is left out; with none loaded the answer stays `Unknown` and the judge keeps the item.
+//! Boards and owner commands are handed in by the caller as more readers (`ask_with`).
+
+use super::desktop::{DesktopCache, DesktopOwner};
+use super::headless::HeadlessOwner;
+use super::process::ProcessOwner;
+use super::transcripts::Transcripts;
+use super::{ask_readers, Answer, Item, Reader};
+use crate::types::{Folder, OwnerAnswer, Process};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Where the session records live. Each is optional: a missing one leaves its reader out.
+#[derive(Debug, Clone, Default)]
+pub struct OwnerPaths {
+    /// The desktop app's sessions folder.
+    pub desktop_sessions: Option<String>,
+    /// The desktop app's registry file of folders.
+    pub desktop_registry: Option<String>,
+    /// The folder of headless session files.
+    pub headless_sessions: Option<String>,
+    /// The transcript history folder.
+    pub history: Option<String>,
+    /// The file the transcript folder list is kept in.
+    pub history_store: Option<String>,
+}
+
+/// The loaded readers. Keep one for the life of the loop, so the caches live between looks.
+#[derive(Default)]
+pub struct OwnerSet {
+    desktop: Option<DesktopOwner>,
+    headless: Option<HeadlessOwner>,
+    process: Option<ProcessOwner>,
+    desktop_cache: DesktopCache,
+    headless_seen: HashMap<String, Option<String>>,
+}
+
+impl OwnerSet {
+    /// Loads the readers once per look. `procs` is the process list (also what says a headless session runs).
+    pub fn load(paths: &OwnerPaths, procs: &[Process]) -> OwnerSet {
+        let mut set = OwnerSet::default();
+        let history = paths.history.as_deref().map(|dir| {
+            Rc::new(RefCell::new(Transcripts::new(
+                dir,
+                paths.history_store.as_deref(),
+            )))
+        });
+        if let (Some(dir), Some(history)) = (paths.desktop_sessions.as_deref(), &history) {
+            set.desktop = DesktopOwner::new(
+                dir,
+                paths.desktop_registry.as_deref(),
+                &mut set.desktop_cache,
+                history.clone(),
+            )
+            .ok();
+        }
+        if let (Some(dir), Some(history)) = (paths.headless_sessions.as_deref(), &history) {
+            let alive = |pid: i32| procs.iter().any(|p| p.pid == pid);
+            set.headless =
+                HeadlessOwner::new(dir, &mut set.headless_seen, &alive, history.clone()).ok();
+        }
+        if !procs.is_empty() {
+            set.process = Some(ProcessOwner::new(procs));
+        }
+        if let Some(history) = &history {
+            history.borrow_mut().end_look();
+        }
+        set
+    }
+
+    /// How many readers loaded.
+    pub fn loaded(&self) -> usize {
+        usize::from(self.desktop.is_some())
+            + usize::from(self.headless.is_some())
+            + usize::from(self.process.is_some())
+    }
+
+    /// The owner of an item: the desktop and headless readers first, then `extra` (boards, owner commands).
+    pub fn ask_with(&mut self, item: &Item, extra: &mut [Reader]) -> OwnerAnswer {
+        let (has_desktop, has_headless) = (self.desktop.is_some(), self.headless.is_some());
+        let mut d = |i: &Item| self.desktop.as_mut().map_or(Answer::NotMine, |o| o.ask(i));
+        let mut h = |i: &Item| self.headless.as_mut().map_or(Answer::NotMine, |o| o.ask(i));
+        let mut readers: Vec<Reader> = Vec::new();
+        if has_desktop {
+            let r: Reader = ("the desktop app", &mut d);
+            readers.push(r);
+        }
+        if has_headless {
+            let r: Reader = ("a headless session", &mut h);
+            readers.push(r);
+        }
+        for r in extra.iter_mut() {
+            readers.push((r.0, &mut *r.1));
+        }
+        ask_readers(&mut readers, item)
+    }
+
+    pub fn of_folder(&mut self, folder: &Folder) -> OwnerAnswer {
+        let item = Item {
+            path: folder.path.clone(),
+            ..Item::default()
+        };
+        self.ask_with(&item, &mut [])
+    }
+
+    /// The owner of a process, from the process list alone.
+    pub fn of_process(&self, process: &Process) -> OwnerAnswer {
+        let Some(reader) = &self.process else {
+            return OwnerAnswer::Unknown;
+        };
+        let item = Item {
+            pid: Some(process.pid),
+            ..Item::default()
+        };
+        let mut ask = |i: &Item| reader.ask(i);
+        let mut readers: [Reader; 1] = [("its parent process", &mut ask)];
+        ask_readers(&mut readers, &item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("sj-set-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn proc(pid: i32, ppid: i32) -> Process {
+        Process {
+            pid,
+            ppid,
+            ..Process::default()
+        }
+    }
+
+    #[test]
+    fn nothing_loaded_knows_nothing() {
+        let mut set = OwnerSet::load(&OwnerPaths::default(), &[]);
+        assert_eq!(set.loaded(), 0);
+        let f = Folder {
+            path: "/w/a".into(),
+            ..Folder::default()
+        };
+        assert_eq!(set.of_folder(&f), OwnerAnswer::Unknown);
+        assert_eq!(set.of_process(&proc(5, 4)), OwnerAnswer::Unknown);
+    }
+
+    #[test]
+    fn a_headless_session_that_ended_makes_its_folder_over_beside_a_not_mine_board() {
+        let dir = temp("headless");
+        let sessions = dir.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(
+            sessions.join("a.json"),
+            r#"{"pid":999,"sessionId":"s1","cwd":"/w/a","entrypoint":"sdk-cli"}"#,
+        )
+        .unwrap();
+        let history = dir.join("history");
+        fs::create_dir_all(&history).unwrap();
+        let paths = OwnerPaths {
+            headless_sessions: sessions.to_str().map(str::to_string),
+            history: history.to_str().map(str::to_string),
+            ..OwnerPaths::default()
+        };
+        let mut set = OwnerSet::load(&paths, &[proc(1, 0)]);
+        assert_eq!(set.loaded(), 2);
+        let item = Item {
+            path: "/w/a".into(),
+            ..Item::default()
+        };
+        let mut board = |_: &Item| Answer::NotMine;
+        let mut extra: [Reader; 1] = [("a board", &mut board)];
+        assert_eq!(
+            set.ask_with(&item, &mut extra),
+            OwnerAnswer::Over {
+                who: "a headless session".into()
+            }
+        );
+        // The same session running keeps the folder.
+        let mut set = OwnerSet::load(&paths, &[proc(999, 1)]);
+        assert!(matches!(
+            set.ask_with(&item, &mut []),
+            OwnerAnswer::Mine { .. }
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_process_reader_names_a_gone_parent() {
+        let set = OwnerSet::load(&OwnerPaths::default(), &[proc(5, 77), proc(6, 1)]);
+        assert!(matches!(
+            set.of_process(&proc(5, 77)),
+            OwnerAnswer::Over { .. }
+        ));
+    }
+}
