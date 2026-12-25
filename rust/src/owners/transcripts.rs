@@ -112,6 +112,16 @@ pub struct Transcripts {
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// The folders whose change print was read (one `stat` each), in all.
+    pub stats_made: u64,
+    /// A file event stream feeds this reader: after one full look, only the folders it names are stat-ed.
+    fed: bool,
+    /// The folders the stream named since the last look began (absolute paths, no trailing slash).
+    dirty: HashSet<String>,
+    /// The folders this look must stat; `Some` only while a fed look runs after a full one.
+    named: Option<HashSet<String>>,
+    /// A full look has run since the stream was attached.
+    synced: bool,
 }
 
 impl Transcripts {
@@ -126,7 +136,31 @@ impl Transcripts {
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
+            stats_made: 0,
+            fed: false,
+            dirty: HashSet::new(),
+            named: None,
+            synced: false,
         }
+    }
+
+    /// Says a file event stream (`sys/fsevents.rs`) is running. The next look stats every folder, as it must; the
+    /// looks after it stat only the folders `note_dirty` was given.
+    pub fn attach_events(&mut self) {
+        self.fed = true;
+        self.synced = false;
+    }
+
+    /// Records folders the stream named. A name with a trailing slash is the same folder.
+    pub fn note_dirty(&mut self, folders: &[&str]) {
+        for f in folders {
+            self.dirty.insert(f.trim_end_matches('/').to_string());
+        }
+    }
+
+    /// The stream was lost (dropped events): the next look stats every folder again.
+    pub fn events_lost(&mut self) {
+        self.synced = false;
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -297,6 +331,13 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
+        if let (Some(named), Some(_)) = (&self.named, &known) {
+            // A fed look: a known folder the stream did not name has not changed.
+            if !named.contains(dir.to_string_lossy().trim_end_matches('/')) {
+                return known;
+            }
+        }
+        self.stats_made += 1;
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
             return None;
@@ -379,6 +420,9 @@ impl Transcripts {
         let mut l = Listing::default();
         let mut changed = false;
         let known = self.tree.take();
+        // Events that come while this look runs stay in `dirty` for the next one.
+        let named = std::mem::take(&mut self.dirty);
+        self.named = (self.fed && self.synced).then_some(named);
         self.tree = self.walk(
             Path::new(&dir),
             &under(&dir),
@@ -387,6 +431,8 @@ impl Transcripts {
             &mut changed,
             &mut l,
         );
+        self.named = None;
+        self.synced = self.fed;
         self.keep(changed, now);
         self.listing = Some(l);
     }

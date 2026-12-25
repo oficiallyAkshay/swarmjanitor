@@ -392,3 +392,32 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_event_fed_look_stats_only_the_folders_the_stream_names() {
+    let dir = temp("fed");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    // The first look after the stream starts stats every folder.
+    let _ = t.short_scratches_of("s1", &[]);
+    let full = t.stats_made;
+    assert!(full >= 8, "the first look stats every folder: {full}");
+
+    // Nothing named: a repeat look stats no folder at all.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!(t.stats_made, full, "a look with no event made a stat");
+
+    // One folder named: only it is stat-ed, and its new file is found.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{\"sessionId\":\"s9\"}\n").unwrap();
+    let read_before = t.folders_read;
+    t.note_dirty(&[hist.join("a/c").to_str().unwrap()]);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.stats_made, full + 1, "only the named folder is stat-ed");
+    assert_eq!(t.folders_read, read_before + 1, "the named folder is read once");
+}
