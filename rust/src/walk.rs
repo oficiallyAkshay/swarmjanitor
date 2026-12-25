@@ -110,6 +110,47 @@ impl Tree {
     }
 }
 
+/// The git repositories of a walk's tree, one path at a time (`Walker::repos`).
+pub struct Repos<'a> {
+    tree: &'a Tree,
+    path: String,
+    // Per level: the next child to look at, the end of the folder, and the length of the path to the folder.
+    stack: Vec<(usize, usize, usize)>,
+}
+
+impl Iterator for Repos<'_> {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        let t = self.tree;
+        while let Some(depth) = Some(self.stack.len()).filter(|d| *d > 0) {
+            let top = &mut self.stack[depth - 1];
+            if top.0 >= top.1 {
+                self.stack.pop();
+                continue;
+            }
+            let (j, base) = (top.0, top.2);
+            top.0 = t.end[j] as usize;
+            let name = String::from_utf8_lossy(t.name(j));
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            self.path.truncate(base);
+            if !self.path.ends_with('/') {
+                self.path.push('/');
+            }
+            self.path.push_str(&name);
+            if t.children(j).iter().any(|&c| t.name(c) == b".git") {
+                return Some(self.path.clone());
+            }
+            if depth < 2 {
+                self.stack.push((j + 1, t.end[j] as usize, self.path.len()));
+            }
+        }
+        None
+    }
+}
+
 /// What one pass found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pass {
@@ -147,6 +188,25 @@ impl Walker {
 
     pub fn folders(&self) -> usize {
         self.tree.len()
+    }
+
+    /// The folders with a `.git` folder, up to two levels under the root the tree was built for, as
+    /// `find_code_repos` names them (a name that starts with a dot and `node_modules` are skipped; a repository is
+    /// not entered). Read from the tree the pass built, so the finding costs no second walk and holds one path at a
+    /// time. A folder the pass could not read is not in the tree.
+    pub fn repos(&self) -> Repos<'_> {
+        let t = &self.tree;
+        let mut stack = Vec::new();
+        let mut path = String::new();
+        if t.len() > 0 {
+            path = String::from_utf8_lossy(t.name(0)).into_owned();
+            stack.push((1, t.end[0] as usize, path.len()));
+        }
+        Repos {
+            tree: t,
+            path,
+            stack,
+        }
     }
 
     /// The repeat pass fed by the file event stream: `dirty` holds the folders the stream named. Each one that is still
@@ -428,6 +488,41 @@ mod tests {
         fs::create_dir(root.join("b/late")).unwrap();
         assert_eq!(w.apply(&r, &[], &mut pacer).folders, 7);
         assert_eq!(w.pass(&r, &mut pacer).folders, 8);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_trees_repositories_are_the_ones_the_finder_names() {
+        let root = std::env::temp_dir().join(format!("sj-repos-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in [
+            "a/.git",
+            "b/c/.git",
+            "b/plain",
+            "b/c/deep/.git",
+            "d/e/f/.git",
+            ".hid/.git",
+            "node_modules/.git",
+            "g/node_modules/.git",
+            "wt",
+        ] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // A worktree's `.git` is a file: no repository, and it is no folder in the tree.
+        fs::write(root.join("wt/.git"), "gitdir: x").unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        assert_eq!(w.repos().count(), 0);
+        w.pass(&r, &mut pacer);
+        let mut got: Vec<String> = w.repos().collect();
+        let mut want = crate::find::find_code_repos(std::slice::from_ref(&r)).found;
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+        assert_eq!(got, vec![format!("{r}/a"), format!("{r}/b/c")]);
         let _ = fs::remove_dir_all(&root);
     }
 }

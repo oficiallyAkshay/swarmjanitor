@@ -12,7 +12,7 @@ use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{record_judged as record_checked, slow_pass_with, Candidate, Look as SlowLook};
+use crate::slow::{record_judged as record_checked, slow_pass_in, Candidate, Look as SlowLook};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -163,7 +163,22 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let repos = find_code_repos(&job.roots);
+    // The repositories, as a list that can be read again and holds no path: one root reads them from the tree the
+    // pass just built (no second walk); several roots keep one tree only, so those are found by `find_code_repos`.
+    let from_tree = job.roots.len() == 1;
+    let found_paths: Vec<String> = if from_tree {
+        Vec::new()
+    } else {
+        find_code_repos(&job.roots).found
+    };
+    let tree: &Walker = walker;
+    let list = || -> Box<dyn Iterator<Item = String> + '_> {
+        if from_tree {
+            Box::new(tree.repos())
+        } else {
+            Box::new(found_paths.iter().cloned())
+        }
+    };
     let owns = job.owns_cache;
     let cache = if owns {
         job.cache_file.as_deref().and_then(read_cache)
@@ -195,10 +210,10 @@ fn walk_once<W: Write>(
     let known = verdicts.len();
     let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| {
+    let candidates = list().map(|p| {
         let own = p.clone();
         Candidate {
-            path: p.clone(),
+            path: p,
             print: Box::new(move || crate::lookread::folder_print(&own)),
         }
     });
@@ -225,7 +240,14 @@ fn walk_once<W: Write>(
         rule_of: &rule_of,
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
+    let mut slow = slow_pass_in(
+        candidates,
+        &mut verdicts,
+        now,
+        &mut pacer,
+        look.as_ref(),
+        true,
+    );
     // Unless the loop owns the file, the cached verdicts are not needed again in this walk: freed before the rewrite
     // reads the file a line at a time.
     if !owns {
@@ -242,14 +264,24 @@ fn walk_once<W: Write>(
     // as it fills (`FLUSH_VERDICTS`) and dropped: held whole, 30,000 of them were 21 MB of the loop's footprint.
     let mut recorded = Verdicts::default();
     // The found set is one sorted 64-bit hash for each repository, not its path, so a batch can be written at once.
-    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    let mut found: Vec<u64> = list().map(|p| path_hash(&p)).collect();
+    let any_found = !found.is_empty();
     found.sort_unstable();
     found.dedup();
-    let any_found = !repos.found.is_empty();
     let (mut flushed_kept, mut flushed_dropped) = (None::<usize>, 0usize);
-    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
+    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked_at.is_empty()) {
         j.begin();
-        for path in &slow.asked {
+        // The asked folders are named by their place in the list; the list is read again and no path is kept.
+        let mut asked_at = slow.asked_at.iter().copied().peekable();
+        for (n, path) in list().enumerate() {
+            match asked_at.peek() {
+                None => break,
+                Some(&at) if at as usize != n => continue,
+                Some(_) => {
+                    asked_at.next();
+                }
+            }
+            let path = &path;
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
             pacer.before_folder();
             judged += 1;
@@ -306,9 +338,8 @@ fn walk_once<W: Write>(
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
-    // The paths and the asked list are freed first, so the rewrite holds 8 bytes for each repository found.
-    drop(repos);
-    drop(std::mem::take(&mut slow.asked));
+    // The asked list is freed first, so the rewrite holds 8 bytes for each repository found.
+    drop(std::mem::take(&mut slow.asked_at));
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was read; the verdicts are what this walk saw and judged.
