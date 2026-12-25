@@ -370,34 +370,6 @@ pub fn chosen_pids(procs: &[Process], roots: &[i32]) -> Vec<i32> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(pid: i32, ppid: i32) -> Process {
-        Process {
-            pid,
-            ppid,
-            ..Process::default()
-        }
-    }
-
-    #[test]
-    fn only_the_chosen_runs_and_their_neighbours_are_read() {
-        // 1 launchd; 10 shell > 11 run > 12 child; 20 unrelated shell > 21 unrelated child.
-        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
-        assert_eq!(chosen_pids(&procs, &[11]), vec![10, 11, 12]);
-        assert_eq!(chosen_pids(&procs, &[]), Vec::<i32>::new());
-        assert_eq!(chosen_pids(&procs, &[11, 12]), vec![10, 11, 12]);
-    }
-
-    #[test]
-    fn a_parent_loop_ends() {
-        let procs = [p(5, 6), p(6, 5)];
-        assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
-    }
-}
-
 /// An owner reader that can be asked about one item.
 pub trait Reader {
     fn ask_item(&mut self, item: &Item) -> Answer;
@@ -439,5 +411,33 @@ pub fn owner_from_readers(readers: &mut [&mut dyn Reader], item: &Item) -> Owner
         Some(who) => OwnerAnswer::Over { who },
         None if readers.is_empty() => OwnerAnswer::Unknown,
         None => OwnerAnswer::NotMine,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(pid: i32, ppid: i32) -> Process {
+        Process {
+            pid,
+            ppid,
+            ..Process::default()
+        }
+    }
+
+    #[test]
+    fn only_the_chosen_runs_and_their_neighbours_are_read() {
+        // 1 launchd; 10 shell > 11 run > 12 child; 20 unrelated shell > 21 unrelated child.
+        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        assert_eq!(chosen_pids(&procs, &[11]), vec![10, 11, 12]);
+        assert_eq!(chosen_pids(&procs, &[]), Vec::<i32>::new());
+        assert_eq!(chosen_pids(&procs, &[11, 12]), vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn a_parent_loop_ends() {
+        let procs = [p(5, 6), p(6, 5)];
+        assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
     }
 }
