@@ -154,7 +154,6 @@ fn walk_once<W: Write>(
     // The cached verdicts and the look's keeps are not needed again in this walk: freed before the rewrite reads the
     // file a line at a time.
     drop(verdicts);
-    drop(look);
     drop(look_text);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
