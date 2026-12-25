@@ -547,8 +547,14 @@ pub struct Transcripts {
     stats: Vec<(f64, u64)>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
+    /// The least time between two full looks that find nothing for one path; `None` asks every time.
+    miss_gap: Option<std::time::Duration>,
+    /// When each path last had a full look that found no transcript naming it.
+    missed: HashMap<String, std::time::Instant>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// The full looks over every transcript that `mentioned` has made.
+    pub full_looks: u64,
     /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
     events: bool,
     /// True once one full look ran in event mode and no event has been lost since.
@@ -580,7 +586,10 @@ impl Transcripts {
             stats: Vec::new(),
             short: HashMap::new(),
             mentions: HashMap::new(),
+            miss_gap: None,
+            missed: HashMap::new(),
             folders_read: 0,
+            full_looks: 0,
             events: false,
             synced: false,
             dirty: HashSet::new(),
@@ -591,6 +600,23 @@ impl Transcripts {
             dirty_files: HashSet::new(),
             files_trusted: 0,
         }
+    }
+
+    /// The reader the engine loop builds: fed by the file event stream, and limited to one full look for a path that
+    /// no transcript names in each `FULL_MISS_GAP_S` (docs/rust.md, "Full-miss question").
+    pub fn for_loop(history_dir: &str, store: Option<&str>) -> Transcripts {
+        let mut t = Transcripts::new(history_dir, store);
+        t.attach_events();
+        t.limit_misses(std::time::Duration::from_secs(
+            crate::consts::FULL_MISS_GAP_S,
+        ));
+        t
+    }
+
+    /// Limits how often `mentioned` makes a full look for one path that no transcript names: inside `gap` after
+    /// such a look it answers "named" (the item is kept) and reads nothing. Never a removal on a stale answer.
+    pub fn limit_misses(&mut self, gap: std::time::Duration) {
+        self.miss_gap = Some(gap);
     }
 
     /// Feeds this reader from the file event stream: after one full look, a look reads only the folders named by
@@ -1150,6 +1176,11 @@ impl Transcripts {
         path: &str,
         since: f64,
     ) -> bool {
+        if let (Some(gap), Some(at)) = (self.miss_gap, self.missed.get(path)) {
+            if at.elapsed() < gap {
+                return true;
+            }
+        }
         let key = roots
             .iter()
             .map(|(d, n)| format!("{}:{n}", short_root(d)))
@@ -1168,6 +1199,7 @@ impl Transcripts {
                 .collect::<Vec<_>>()
                 .join("/");
             self.list(now_ms());
+            self.full_looks += 1;
             let base = under(&self.history_dir);
             let Transcripts {
                 kept,
@@ -1178,7 +1210,7 @@ impl Transcripts {
                 dirty_files,
                 files_trusted,
                 ..
-            } = self;
+            } = &mut *self;
             if stats.is_empty() {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
@@ -1206,6 +1238,10 @@ impl Transcripts {
                 };
                 found
             });
+            if !found && self.miss_gap.is_some() {
+                self.missed
+                    .insert(path.to_string(), std::time::Instant::now());
+            }
             return found;
         }
         // Not under a listed folder: nothing was read for it, so it cannot be told.

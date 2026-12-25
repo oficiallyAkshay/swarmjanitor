@@ -91,7 +91,7 @@ fn main() {
     let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
-        let mut t = Transcripts::new(h, list.to_str());
+        let mut t = Transcripts::for_loop(h, list.to_str());
         t.attach_file_events();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });

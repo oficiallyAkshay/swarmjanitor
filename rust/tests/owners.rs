@@ -270,6 +270,43 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
+    let dir = temp("missgap");
+    let hist = dir.join("history");
+    history(&hist);
+    fs::write(
+        hist.join("d/s3.jsonl"),
+        "{\"cwd\":\"/work/root/alpha/src\"}\n",
+    )
+    .unwrap();
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+
+    // No limit: every question over a path nobody names looks at every transcript.
+    let mut open = Transcripts::new(h, None);
+    assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    open.end_look();
+    assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(open.full_looks, 2);
+
+    // A gap: the second question inside it reads nothing and keeps the item.
+    let mut t = Transcripts::new(h, None);
+    t.limit_misses(std::time::Duration::from_secs(3600));
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(
+        t.full_looks, 1,
+        "a question inside the gap made a full look"
+    );
+    // A named path is answered as before, and another path gets its own look.
+    assert!(t.mentioned(&roots, &skip, "/work/root/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &skip, "/work/root/omega", 0.0));
+    assert_eq!(t.full_looks, 3);
+}
+
+#[test]
 fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() {
     let dir = temp("events");
     let hist = dir.join("history");
@@ -526,6 +563,14 @@ fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
 }
 
 #[test]
+fn the_full_miss_gap_is_one_walk_pass() {
+    assert_eq!(
+        swarmjanitor::consts::FULL_MISS_GAP_S,
+        swarmjanitor::consts::WALK_EVERY_S
+    );
+}
+
+#[test]
 fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edge() {
     let dir = temp("longline");
     let hist = dir.join("history/a");
@@ -547,6 +592,24 @@ fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edg
         Some("8"),
         "the last line is the session's own, and the long one is read whole"
     );
+}
+
+#[test]
+fn the_loop_reader_limits_full_misses_to_one_walk_pass() {
+    let dir = temp("loopgap");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let mut t = Transcripts::for_loop(h, None);
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    t.end_look();
+    assert!(
+        t.mentioned(&roots, &skip, "/work/root/zeta", 0.0),
+        "inside the gap the item is kept"
+    );
+    assert_eq!(t.full_looks, 1);
 }
 
 #[test]
