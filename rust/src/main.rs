@@ -7,6 +7,7 @@ use std::time::Duration;
 use swarmjanitor::consts::{REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
+use swarmjanitor::readings::Kernel;
 use swarmjanitor::{run, settings};
 
 fn main() {
@@ -42,10 +43,20 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    let home = home.unwrap_or_default();
     let wait = Duration::from_millis(WATCH_MS);
+    let mut source = Kernel::default();
     let report = dir.join(REPORT_FILE);
     if roots.is_empty() {
-        run::run_reported(&mut log, turns, wait, None, Some(&report));
+        run::run_reported(
+            &mut log,
+            &mut source,
+            &home,
+            turns,
+            wait,
+            None,
+            Some(&report),
+        );
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -58,7 +69,15 @@ fn main() {
         hot: &mut hot,
         rest: &mut rest,
     };
-    run::run_reported(&mut log, turns, wait, Some(job), Some(&report));
+    run::run_reported(
+        &mut log,
+        &mut source,
+        &home,
+        turns,
+        wait,
+        Some(job),
+        Some(&report),
+    );
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {

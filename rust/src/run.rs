@@ -1,18 +1,36 @@
-//! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
-//! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
-//! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder, and the Node engine's `cache.json` is read, never written.
+//! The run loop. Each turn reads memory pressure and CPU, asks the watch what to do, logs the verdict changes and the
+//! spell lines, and runs a fast pass (reads the process list) when the watch says so. With a `WalkJob` the loop also
+//! runs the disk walk at its first turn and then every `every_turns` turns, and the slow pass over the repositories
+//! the finder names. The walk rests while memory is hot. None of this may end a process or remove a folder, or write
+//! the verdict or status file; the Node engine's `cache.json` is read, never written.
 
 use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::find::find_code_repos;
-use crate::log::{Log, Value};
+use crate::heat::{CpuSpells, Marks, Reading, Watch};
+use crate::log::{Log, Obj, Value};
+use crate::readings::Source;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
+use crate::spells::{MemorySpells, Seen};
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// One fast pass: reads the process list, tells the open memory spell, gives the line for the log. Starts no program.
+pub fn fast_pass<S: Source>(source: &mut S, spells: &mut MemorySpells, reason: &str) -> String {
+    let t0 = source.now_ms();
+    let procs = source.processes();
+    let seen: Vec<Seen> = procs.iter().map(Seen::from).collect();
+    spells.saw_processes(&seen);
+    Obj::new()
+        .str("loop", "fast")
+        .str("reason", reason)
+        .int("processes", procs.len() as i64)
+        .int("ms", source.now_ms() - t0)
+        .build()
+}
 
 /// The disk walk as a job of the loop. `hot` says memory is hot and `rest` waits one rest; the caller gives both, so a
 /// test runs with no clock and the engine gives the Mac's pressure level.
@@ -84,23 +102,33 @@ fn walk_once<W: Write>(
 
 /// Runs `turns` turns (forever when `None`), each `wait` long, and logs one start line and one stop line.
 /// Gives the number of turns run.
-pub fn run<W: Write>(log: &mut Log<W>, turns: Option<u64>, wait: Duration) -> u64 {
-    run_with(log, turns, wait, None)
+pub fn run<W: Write, S: Source>(
+    log: &mut Log<W>,
+    source: &mut S,
+    home: &str,
+    turns: Option<u64>,
+    wait: Duration,
+) -> u64 {
+    run_with(log, source, home, turns, wait, None)
 }
 
 /// As `run`, with the disk walk when `job` is given.
-pub fn run_with<W: Write>(
+pub fn run_with<W: Write, S: Source>(
     log: &mut Log<W>,
+    source: &mut S,
+    home: &str,
     turns: Option<u64>,
     wait: Duration,
     job: Option<WalkJob>,
 ) -> u64 {
-    run_reported(log, turns, wait, job, None)
+    run_reported(log, source, home, turns, wait, job, None)
 }
 
 /// As `run_with`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
-pub fn run_reported<W: Write>(
+pub fn run_reported<W: Write, S: Source>(
     log: &mut Log<W>,
+    source: &mut S,
+    home: &str,
     turns: Option<u64>,
     wait: Duration,
     mut job: Option<WalkJob>,
@@ -112,10 +140,34 @@ pub fn run_reported<W: Write>(
         ("version", Value::Str(VERSION)),
         ("preview", Value::Bool(true)),
     ]);
+    let (mut watch, mut cpu_spells, mut mem_spells) = (
+        Watch::new(Marks::default()),
+        CpuSpells::default(),
+        MemorySpells::new(home),
+    );
     let mut done = 0;
     let mut walker = Walker::new();
     let mut report = Report::default();
     while turns.is_none_or(|n| done < n) {
+        let t = source.now_ms();
+        let reading = Reading {
+            pressure: source.pressure(),
+            cpu_pct: source.cpu_pct(),
+        };
+        let tick = watch.tick(t, &reading);
+        for line in &tick.lines {
+            log.write_object(line);
+        }
+        if let Some(reason) = tick.fast {
+            log.write_object(&fast_pass(source, &mut mem_spells, reason));
+        }
+        let lines = [
+            cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()),
+            mem_spells.update(t, reading.pressure),
+        ];
+        for line in lines.iter().flatten() {
+            log.write_object(line);
+        }
         if let Some(j) = job.as_mut() {
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
@@ -139,13 +191,39 @@ pub fn run_reported<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::readings::Pressure;
+    use crate::types::Process;
+
+    /// A source that reads nothing.
+    struct Nothing(i64);
+
+    impl Source for Nothing {
+        fn now_ms(&mut self) -> i64 {
+            self.0 += 1000;
+            self.0
+        }
+        fn pressure(&mut self) -> Option<Pressure> {
+            None
+        }
+        fn cpu_pct(&mut self) -> Option<f64> {
+            None
+        }
+        fn processes(&mut self) -> Vec<Process> {
+            Vec::new()
+        }
+    }
 
     #[test]
-    fn the_empty_loop_logs_start_and_stop_and_counts_its_turns() {
+    fn the_loop_logs_start_and_stop_and_counts_its_turns() {
         let mut log = Log::new(Vec::new());
-        assert_eq!(run(&mut log, Some(3), Duration::ZERO), 3);
+        assert_eq!(
+            run(&mut log, &mut Nothing(0), "/h", Some(3), Duration::ZERO),
+            3
+        );
         let text = String::from_utf8(log.into_inner()).unwrap();
-        assert_eq!(text.lines().count(), 2);
-        assert!(text.contains("\"turns\":3"));
+        assert!(text.lines().next().unwrap().contains("\"event\":\"start\""));
+        assert!(text.lines().last().unwrap().contains("\"turns\":3"));
+        // The first turn gives the first verdict and the first fast pass, and nothing else changes.
+        assert_eq!(text.lines().count(), 4, "{text}");
     }
 }

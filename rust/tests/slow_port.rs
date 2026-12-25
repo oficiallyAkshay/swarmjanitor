@@ -8,11 +8,32 @@ use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
 use swarmjanitor::cachefile::read_verdicts;
 use swarmjanitor::log::Log;
+use swarmjanitor::readings::{Pressure, Source};
 use swarmjanitor::run::{run_with, WalkJob};
 use swarmjanitor::slow::{slow_pass, Candidate};
+use swarmjanitor::types::Process;
 use swarmjanitor::walk::Pacer;
 
 const NOW: i64 = 1_000_000;
+
+/// A source that reads nothing, so the loop tests see only the walk.
+struct Silent(i64);
+
+impl Source for Silent {
+    fn now_ms(&mut self) -> i64 {
+        self.0 += 1000;
+        self.0
+    }
+    fn pressure(&mut self) -> Option<Pressure> {
+        None
+    }
+    fn cpu_pct(&mut self) -> Option<f64> {
+        None
+    }
+    fn processes(&mut self) -> Vec<Process> {
+        Vec::new()
+    }
+}
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-format4.json")
@@ -169,7 +190,17 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         rest: &mut rest,
     };
     let mut log = Log::new(Vec::new());
-    assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
+    assert_eq!(
+        run_with(
+            &mut log,
+            &mut Silent(0),
+            "/h",
+            Some(7),
+            Duration::ZERO,
+            Some(job)
+        ),
+        7
+    );
     let text = String::from_utf8(log.into_inner()).unwrap();
     let walks: Vec<&str> = text.lines().filter(|l| l.contains("\"walk\"")).collect();
     // Turns 0, 3 and 6.
@@ -210,7 +241,14 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             rest: &mut rest,
         };
         let mut log = Log::new(Vec::new());
-        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        run_with(
+            &mut log,
+            &mut Silent(0),
+            "/h",
+            Some(1),
+            Duration::ZERO,
+            Some(job),
+        );
     }
     assert_eq!(rests, 4);
     let _ = fs::remove_dir_all(&root);
