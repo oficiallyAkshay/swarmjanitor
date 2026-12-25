@@ -16,12 +16,12 @@ fn main() {
     let mut w = Walker::new();
     for name in ["first", "repeat", "repeat"] {
         let (c0, t0) = (cpu_ms(), Instant::now());
-        let p = w.pass(&root, &mut pacer);
+        let p = w.pass_with(&root, &mut pacer, &mut |_| {});
         println!(
             "{name}: folders {} opened {} changed {} cpu_ms {:.1} wall_ms {:.1} cache_bytes {} peak_rss_bytes {}",
             p.folders,
             p.opened,
-            p.changed.len(),
+            p.changed_count,
             cpu_ms() - c0,
             t0.elapsed().as_secs_f64() * 1000.0,
             w.bytes(),
