@@ -10,6 +10,7 @@
 //! walk of `inspect` (nested volumes, hard links) and `checkoutsSaved` (the git answer comes from `GitAnswer`).
 
 use crate::liveness::{dir_has_live_cwd, within};
+use crate::owners::FolderOwners;
 use crate::types::{Folder, GitAnswer, Item, Kind, OwnerAnswer, Process, Verdict};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -88,6 +89,20 @@ pub fn judge(item: &Item) -> Verdict {
 /// The verdict for one item, with the look the other parts took.
 pub fn judge_with(item: &Item, look: &Look) -> Verdict {
     run(item, look).verdict
+}
+
+/// The verdict for one folder: the owner readers are asked in turn (the desktop and headless readers read the session
+/// records, and ask `Transcripts::mentioned` whether another session names the folder), then the judge rules.
+pub fn judge_folder(
+    f: &Folder,
+    id: Option<&str>,
+    short_scratch: Option<&str>,
+    git: GitAnswer,
+    owners: &mut FolderOwners,
+    look: &Look,
+) -> Verdict {
+    let owner = owners.owner_of(f, id, short_scratch);
+    judge_with(&Item::Folder(f.clone(), owner, git), look)
 }
 
 /// When a keep given for a recent change can lift at the soonest (`liftsAt`), in ms; `None` for any other answer.

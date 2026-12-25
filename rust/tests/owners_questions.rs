@@ -218,3 +218,31 @@ mod folder_owners {
         assert_eq!(owners.owner_of(&folder, None, None), OwnerAnswer::Unknown);
     }
 }
+
+mod judge_folder_owners {
+    use swarmjanitor::judge::{judge_folder, judge_with, Look};
+    use swarmjanitor::owners::board::BoardOwner;
+    use swarmjanitor::owners::{FolderOwners, OwnerError};
+    use swarmjanitor::types::{Folder, GitAnswer, Item, OwnerAnswer};
+
+    #[test]
+    fn a_folder_whose_readers_fail_is_judged_as_unknown_owner() {
+        let mut owners = FolderOwners {
+            board: BoardOwner::new(&[]),
+            desktop: Err(OwnerError::new("x")),
+            headless: Err(OwnerError::new("y")),
+            command: None,
+        };
+        let folder = Folder {
+            path: "/tmp/x".into(),
+            ..Folder::default()
+        };
+        let look = Look::default();
+        let got = judge_folder(&folder, None, None, GitAnswer::Clean, &mut owners, &look);
+        let want = judge_with(
+            &Item::Folder(folder, OwnerAnswer::Unknown, GitAnswer::Clean),
+            &look,
+        );
+        assert_eq!(got, want);
+    }
+}
