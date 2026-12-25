@@ -20,6 +20,7 @@ pub mod json;
 pub mod judge;
 pub mod liveness;
 pub mod lock;
+pub mod lookread;
 pub mod log;
 pub mod lookprint;
 pub mod owners;
