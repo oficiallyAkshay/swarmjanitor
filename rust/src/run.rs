@@ -91,8 +91,8 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
-/// What changes when a folder is replaced or changed: its inode and times, as `folderPrint` of `src/act.mjs` gives
-/// them (`ino:mtimeMs:ctimeMs`); `None` when it cannot be read or is not a folder.
+/// What changes when a folder is replaced or changed: `mtimeMs:ctimeMs:ino`, the print `folderPrint` of
+/// `src/rules.mjs` keeps in `cache.json`, so a Node cache keep matches; `None` when it cannot be read or is not a folder.
 pub fn folder_print(path: &str) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(path).ok()?;
@@ -102,9 +102,9 @@ pub fn folder_print(path: &str) -> Option<String> {
     let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
     Some(format!(
         "{}:{}:{}",
-        m.ino(),
         ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec())
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
     ))
 }
 

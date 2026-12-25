@@ -439,8 +439,8 @@ pub fn take_look_with(
     }
 }
 
-/// What changes when the folder at `path` is replaced or changed: its inode and times, as `folderPrint` of
-/// `src/act.mjs` writes them; `None` when it cannot be read or is no folder.
+/// What changes when the folder at `path` is replaced or changed: its times and inode, `mtimeMs:ctimeMs:ino`, as
+/// `folderPrint` of `src/rules.mjs` writes them into `cache.json` (not the `ino:` first form of `src/act.mjs`); `None` when it cannot be read or is no folder.
 pub fn folder_print(path: &str) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(path).ok()?;
@@ -450,9 +450,9 @@ pub fn folder_print(path: &str) -> Option<String> {
     let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
     Some(format!(
         "{}:{}:{}",
-        m.ino(),
         ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec())
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
     ))
 }
 
@@ -669,6 +669,10 @@ mod print_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = folder_print(dir.to_str().unwrap()).unwrap();
         assert_eq!(p.split(':').count(), 3);
+        // Node's `${mtimeMs}:${ctimeMs}:${ino}`: the inode is the last part, not the first.
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&dir).unwrap();
+        assert_eq!(p.rsplit(':').next().unwrap(), m.ino().to_string());
         let f = dir.join("f");
         std::fs::write(&f, "x").unwrap();
         assert!(folder_print(f.to_str().unwrap()).is_none());
