@@ -211,3 +211,19 @@ All numbers here are Linux, never a Mac number. Machine: x86_64 Linux with Rust 
 - `cargo test --locked --target x86_64-unknown-linux-musl` on a copy of `rust/` without `src/bin/events.rs` (it links Apple frameworks and builds on a Mac only): 33 tests passed, 0 failed (lib 7, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10, `walk` bin 1).
 - `cargo build --release --locked` for `swarmjanitor-rs`, `walk`, `walkcpu` and `pressure` on musl: built; `ls -l` of `swarmjanitor-rs` shows 458,360 bytes (disk size, not memory).
 - Not done: `cargo clippy` and `cargo fmt --check` (no run here), the `events` binary, and every Mac measurement (peak memory footprint, CPU). Those need a Mac with `/usr/bin/time -l`, as "How to measure" says.
+
+### Cargo build, test, lint and Mac measurement (preview, OSS-5540)
+
+Machine: Apple silicon Mac, Rust 1.101.0 from rustup, 2026-12-25. These are Mac numbers.
+
+- `cargo build --release --locked`: built every binary, including `events`. `cargo test --locked`: 34 tests passed, 0 failed (lib 7, `events` 1, `walk` 1, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10). `cargo clippy --locked --all-targets -- -D warnings`: no warning. `cargo fmt --check`: no difference.
+- Idle engine, `/usr/bin/time -l swarmjanitor-rs --dir <empty> --turns 2`: peak memory footprint 1,048,912 bytes (bar: 2,097,152); 0.00 s user and 0.00 s system; binary 353,008 bytes on disk.
+- `events watch <root> 3`, idle: peak memory footprint 1,638,784 bytes.
+- Walk, a tree of 25,051 folders, `walkcpu` against `walkDirs` of `src/walk.mjs` (`process.cpuUsage`):
+
+| Walk | CPU, first pass | CPU, repeat pass with nothing changed | Peak memory footprint |
+|---|---|---|---|
+| Node `walkDirs` | 1,940 ms | 1,786 ms and 1,743 ms | 20.5 MB |
+| Rust folder-time cache (two runs) | 1,958 and 1,865 ms | 163 and 213 ms; 207 and 216 ms | 5.6 MB |
+
+The repeat pass costs about one ninth of the Node walk in CPU and about 0.27 times its memory. The one hundredth CPU bar is not met by the folder-time pass (the stat of every folder is the floor, as the design above says) and the memory is above 5 MB at this tree size. The `events` design above is the one that meets the bar. Not done: `getattrlistbulk` in the walk, and a memory pressure event seen.
