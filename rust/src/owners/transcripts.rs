@@ -514,7 +514,10 @@ impl Transcripts {
             return;
         };
         // One line at a time, and one chunk at a time: the list is megabytes, and one line of it can be one megabyte.
-        let mut reader = BufReader::new(file);
+        // The packed list is under half the size of the file. Reserving it at once keeps a growing buffer from holding
+        // its old and its new copy together; pages never written are not charged to the process.
+        let reserve = file.metadata().map_or(0, |m| m.len() as usize / 2);
+        let mut reader = BufReader::with_capacity(16 * 1024, file);
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
             return;
@@ -527,6 +530,7 @@ impl Transcripts {
             return;
         };
         let mut kept = Kept::default();
+        kept.data.reserve_exact(reserve);
         let mut group: Vec<(String, Node)> = Vec::new();
         let mut complete = false;
         let names = |s: &str| {
@@ -613,7 +617,6 @@ impl Transcripts {
             return;
         }
         flush(&mut kept, &mut group);
-        kept.data.shrink_to_fit();
         self.kept = kept;
         self.kept_at = Some(at);
     }
