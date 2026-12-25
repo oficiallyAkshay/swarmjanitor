@@ -12,7 +12,7 @@
 use super::under;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -57,29 +57,6 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
-/// Many short texts end to end in one string, with the end of each: no allocation for each text.
-#[derive(Default)]
-struct Packed {
-    text: String,
-    ends: Vec<u32>,
-}
-
-impl Packed {
-    fn push(&mut self, s: &str) {
-        self.text.push_str(s);
-        self.ends.push(self.text.len() as u32);
-    }
-
-    fn len(&self) -> usize {
-        self.ends.len()
-    }
-
-    fn get(&self, i: usize) -> &str {
-        let from = if i == 0 { 0 } else { self.ends[i - 1] as usize };
-        &self.text[from..self.ends[i] as usize]
-    }
-}
-
 fn hash_of(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -87,41 +64,70 @@ fn hash_of(s: &str) -> u64 {
     h.finish()
 }
 
-/// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
+/// What one look read of each transcript's file (its time and size), by the transcript's place in the tree walk.
+/// The tree is the list of names: nothing of it is copied here.
 #[derive(Default)]
 struct Listing {
-    bases: Packed,
-    names: Packed,
-    dir_of: Vec<u32>,
-    /// `(hash of the name, index)` sorted, built when a name is asked for.
-    by_name: Option<Vec<(u64, u32)>>,
-    /// `stats[i]`: what was read of file `i` (`Some(None)` when it is gone), `None` when not read yet.
-    stats: Vec<Option<Option<(f64, u64)>>>,
+    /// How many transcripts the tree holds.
+    count: u32,
+    /// `mtimes[i]` and `sizes[i]`: the time (ms) and size of file `i`; `NAN` when not read yet, `-1` when it is gone. A
+    /// size over four gigabytes is held as four gigabytes less one. Made when asked.
+    mtimes: Vec<f64>,
+    sizes: Vec<u32>,
 }
 
 impl Listing {
-    fn file(&self, i: u32) -> String {
-        format!(
-            "{}{}",
-            self.bases.get(self.dir_of[i as usize] as usize),
-            self.names.get(i as usize)
-        )
+    /// `(mtime in ms, size)` of the file `path`, number `i`, read once; `None` when it is gone.
+    fn stat(&mut self, i: u32, path: &str) -> Option<(f64, u64)> {
+        if self.mtimes.len() < self.count as usize {
+            self.mtimes.resize(self.count as usize, f64::NAN);
+            self.sizes.resize(self.count as usize, 0);
+        }
+        let i = i as usize;
+        if self.mtimes[i].is_nan() {
+            let st = fs::metadata(path).ok();
+            self.mtimes[i] = st.as_ref().map_or(-1.0, mtime_ms);
+            self.sizes[i] = st.map_or(0, |m| m.len().min(u32::MAX as u64) as u32);
+        }
+        (self.mtimes[i] >= 0.0).then(|| (self.mtimes[i], self.sizes[i] as u64))
     }
+}
 
-    /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
-    fn stat(&mut self, i: u32) -> Option<(f64, u64)> {
-        if self.stats.len() < self.names.len() {
-            self.stats.resize(self.names.len(), None);
+/// Calls `on_file(path, number)` for each transcript of `node` (named `base`), folders before the folders below them
+/// the way the walk lists them; stops and returns true when it returns true.
+fn each_file(
+    node: &Node,
+    base: &mut String,
+    n: &mut u32,
+    on_file: &mut dyn FnMut(&str, u32) -> bool,
+) -> bool {
+    for (k, name) in names(&node.subs).enumerate() {
+        let Some(kid) = &node.kids[k] else { continue };
+        let keep = base.len();
+        base.push_str(name);
+        base.push('/');
+        let stop = each_file(kid, base, n, on_file);
+        base.truncate(keep);
+        if stop {
+            return true;
         }
-        if let Some(st) = self.stats[i as usize] {
-            return st;
-        }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
-        self.stats[i as usize] = Some(st);
-        st
     }
+    let keep = base.len();
+    for name in names(&node.files) {
+        base.push_str(name);
+        let stop = on_file(base, *n);
+        base.truncate(keep);
+        *n += 1;
+        if stop {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many transcripts `node` and the folders below it hold.
+fn count_files(node: &Node) -> u32 {
+    names(&node.files).count() as u32 + node.kids.iter().flatten().map(count_files).sum::<u32>()
 }
 
 fn mtime_ms(m: &fs::Metadata) -> f64 {
@@ -345,20 +351,27 @@ impl Transcripts {
             }
         }
         self.kept_at = Some(now);
-        let mut out = format!("{HEADER}\t{}\t{now}\n", self.history_dir);
-        fn rows(rel: &str, node: &Node, out: &mut String) -> bool {
+        // Written a row at a time to a side file, then moved over the list: the list is never held whole in memory,
+        // and a list that was not finished is never used.
+        let side = format!("{store}.part");
+        let Ok(file) = fs::File::create(&side) else {
+            return;
+        };
+        let mut out = std::io::BufWriter::new(file);
+        fn rows(rel: &str, node: &Node, out: &mut impl Write) -> std::io::Result<bool> {
             let bad = |s: &str| s.contains(['\t', '\n', SEP]);
             if bad(&node.subs) || bad(&node.files) {
-                return false;
+                return Ok(false);
             }
             let join = |s: &str| s.replace(NUL, &SEP.to_string());
-            out.push_str(&format!(
-                "{rel}\t{}:{}\t{}\t{}\n",
+            writeln!(
+                out,
+                "{rel}\t{}:{}\t{}\t{}",
                 node.ms,
                 node.ino,
                 join(&node.subs),
                 join(&node.files)
-            ));
+            )?;
             for (k, sub) in names(&node.subs).enumerate() {
                 if let Some(kid) = &node.kids[k] {
                     let at = if rel.is_empty() {
@@ -366,26 +379,23 @@ impl Transcripts {
                     } else {
                         format!("{rel}/{sub}")
                     };
-                    if !rows(&at, kid, out) {
-                        return false;
+                    if !rows(&at, kid, out)? {
+                        return Ok(false);
                     }
                 }
             }
-            true
+            Ok(true)
         }
-        let ok = self.tree.as_ref().is_some_and(|t| rows("", t, &mut out));
-        if !ok {
-            return;
-        }
-        out.push_str("end\n");
-        // The list is this engine's own cache: written whole, and a list without its last line is not used.
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(store)
-        {
-            let _ = std::io::Write::write_all(&mut f, out.as_bytes());
+        let written = writeln!(out, "{HEADER}\t{}\t{now}", self.history_dir).is_ok()
+            && self
+                .tree
+                .as_ref()
+                .is_some_and(|t| rows("", t, &mut out).unwrap_or(false))
+            && writeln!(out, "end").is_ok()
+            && out.flush().is_ok();
+        drop(out);
+        if !written || fs::rename(&side, &store).is_err() {
+            let _ = fs::remove_file(&side);
         }
     }
 
@@ -455,27 +465,16 @@ impl Transcripts {
     fn walk(
         &mut self,
         dir: &Path,
-        base: &str,
         known: Option<Node>,
         depth: usize,
         changed: &mut bool,
-        l: &mut Listing,
     ) -> Option<Node> {
         let mut node = self.read_folder(dir, known, depth, changed)?;
         let Node { subs, kids, .. } = &mut node;
         for (k, name) in names(subs).enumerate() {
             let sub = dir.join(name);
-            let sub_base = format!("{base}{name}/");
             let kid = kids[k].take();
-            kids[k] = self.walk(&sub, &sub_base, kid, depth - 1, changed, l);
-        }
-        if !node.files.is_empty() {
-            l.bases.push(base);
-            let at = (l.bases.len() - 1) as u32;
-            for name in names(&node.files) {
-                l.names.push(name);
-                l.dir_of.push(at);
-            }
+            kids[k] = self.walk(&sub, kid, depth - 1, changed);
         }
         Some(node)
     }
@@ -487,29 +486,19 @@ impl Transcripts {
         }
         self.load_kept();
         let dir = self.history_dir.clone();
-        let mut l = Listing::default();
         let mut changed = false;
         let known = self.tree.take();
-        self.tree = self.walk(
-            Path::new(&dir),
-            &under(&dir),
-            known,
-            DEPTH,
-            &mut changed,
-            &mut l,
-        );
+        self.tree = self.walk(Path::new(&dir), known, DEPTH, &mut changed);
         self.keep(changed, now);
         if self.events {
             // The stream has said everything since this look began, or it has not started: either way this look is whole.
             self.synced = true;
             self.dirty.clear();
         }
-        self.listing = Some(l);
-    }
-
-    fn listing(&mut self) -> &mut Listing {
-        self.list(now_ms());
-        self.listing.get_or_insert_with(Listing::default)
+        self.listing = Some(Listing {
+            count: self.tree.as_ref().map_or(0, count_files),
+            ..Listing::default()
+        });
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
@@ -528,25 +517,19 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
-        let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: Vec<(u64, u32)> = (0..l.names.len())
-                .map(|i| (hash_of(l.names.get(i)), i as u32))
-                .collect();
-            m.sort_unstable();
-            l.by_name = Some(m);
-        }
+        self.list(now_ms());
         let want = format!("{id}.jsonl");
-        let h = hash_of(&want);
-        let m = l.by_name.as_deref().unwrap_or_default();
-        let from = m.partition_point(|e| e.0 < h);
-        let found: Vec<u32> = m[from..]
-            .iter()
-            .take_while(|e| e.0 == h)
-            .map(|e| e.1)
-            .filter(|&i| l.names.get(i as usize) == want)
-            .collect();
-        found.into_iter().map(|i| l.file(i)).collect()
+        let mut found: Vec<String> = Vec::new();
+        if let Some(tree) = &self.tree {
+            let mut base = under(&self.history_dir);
+            each_file(tree, &mut base, &mut 0, &mut |path, _| {
+                if path.ends_with(&want) && path[..path.len() - want.len()].ends_with('/') {
+                    found.push(path.to_string());
+                }
+                false
+            });
+        }
+        found
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -631,63 +614,66 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
-            let count = self.listing().names.len() as u32;
-            for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
-                    continue;
+            self.list(now_ms());
+            let Some(tree) = self.tree.take() else {
+                return false;
+            };
+            let mut l = self.listing.take().unwrap_or_default();
+            let mut base = under(&self.history_dir);
+            let found = each_file(&tree, &mut base, &mut 0, &mut |file, i| {
+                let Some((mtime, size)) = l.stat(i, file) else {
+                    return false;
                 };
-                let file = l.file(i);
-                if mtime < since || skip(&file) {
-                    continue;
+                if mtime < since || skip(file) {
+                    return false;
                 }
-                match self.names_of(&file, size, &key, roots) {
-                    None => return true,
-                    Some(names) if names.contains(&want) => return true,
-                    Some(_) => {}
-                }
-            }
-            return false;
+                self.names_in(file, size, &key, roots, &want)
+                    .unwrap_or(true)
+            });
+            self.tree = Some(tree);
+            self.listing = Some(l);
+            return found;
         }
         // Not under a listed folder: nothing was read for it, so it cannot be told.
         true
     }
 
-    /// The names transcript `file`, of size `size`, holds under `roots`; `None` when it cannot be read.
-    fn names_of(
+    /// Whether transcript `file`, of size `size`, names `want` under `roots`; `None` when it cannot be read. Only a
+    /// transcript that named something is kept: one that named nothing is read again from the start, and the look
+    /// reads only the transcripts that changed since its time.
+    fn names_in(
         &mut self,
         file: &str,
         size: u64,
         key: &str,
         roots: &[(String, usize)],
-    ) -> Option<&[String]> {
+        want: &str,
+    ) -> Option<bool> {
         if self.mentions_key != key {
             self.mentions.clear();
             self.mentions_key = key.to_string();
         }
         let id = hash_of(file);
-        let hit = self.mentions.remove(&id).filter(|h| h.at <= size);
-        let hit = match hit {
-            Some(h) if h.at == size => Some(h),
-            hit => {
-                let (from, mut found) = hit.map_or((0, HashSet::new()), |h| {
-                    (h.at, h.names.into_vec().into_iter().collect())
-                });
-                let at = read_lines(file, from, &mut |line| {
-                    for (dir, depth) in roots {
-                        names_in(line, &short_root(dir), *depth, &mut found);
-                    }
-                });
-                // Unreadable: unknown, so every name counts as taken.
-                at.map(|at| MentionHit {
-                    at,
-                    names: found.into_iter().collect(),
-                })
+        let hit = self.mentions.get(&id).filter(|h| h.at <= size);
+        if let Some(h) = hit.filter(|h| h.at == size) {
+            return Some(h.names.iter().any(|n| n == want));
+        }
+        let (from, mut found) = hit.map_or((0, HashSet::new()), |h| {
+            (h.at, h.names.iter().cloned().collect())
+        });
+        let at = read_lines(file, from, &mut |line| {
+            for (dir, depth) in roots {
+                names_in(line, &short_root(dir), *depth, &mut found);
             }
-        };
-        let hit = hit?;
-        self.mentions.insert(id, hit);
-        self.mentions.get(&id).map(|h| &*h.names)
+        })?;
+        let named = found.contains(want);
+        if found.is_empty() {
+            self.mentions.remove(&id);
+        } else {
+            let names: Box<[String]> = found.into_iter().collect();
+            self.mentions.insert(id, MentionHit { at, names });
+        }
+        Some(named)
     }
 }
 
@@ -714,7 +700,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 fn read_lines(file: &str, from: u64, on_line: &mut dyn FnMut(&[u8])) -> Option<u64> {
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    let mut r = BufReader::with_capacity(64 * 1024, f.by_ref());
+    let mut r = BufReader::with_capacity(64 * 1024, Read::by_ref(&mut f));
     let mut at = from;
     let mut buf = Vec::new();
     loop {

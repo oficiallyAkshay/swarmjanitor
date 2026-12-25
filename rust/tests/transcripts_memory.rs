@@ -26,6 +26,23 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+fn made_history(tag: &str) -> (std::path::PathBuf, String, String) {
+    let root = std::env::temp_dir().join(format!("sj-transcripts-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for a in 0..10 {
+        for b in 0..20 {
+            for c in 0..30 {
+                let dir = root.join(format!("history/a{a:02}/b{b:02}/c{c:02}"));
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join(format!("{a}-{b}-{c}.jsonl")), "{}\n").unwrap();
+            }
+        }
+    }
+    let history = root.join("history").to_str().unwrap().to_string();
+    let list = root.join("list").to_str().unwrap().to_string();
+    (root, history, list)
+}
+
 #[test]
 fn loading_the_kept_list_of_6000_folders_stays_under_the_budget() {
     let root = std::env::temp_dir().join(format!("sj-transcripts-mem-{}", std::process::id()));
@@ -63,5 +80,35 @@ fn loading_the_kept_list_of_6000_folders_stays_under_the_budget() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn reading_every_transcript_of_6000_folders_keeps_nothing_for_those_that_named_nothing() {
+    let (root, history, list) = made_history("mentions");
+    let mut first = Transcripts::new(&history, Some(&list));
+    first.short_scratches_of("none", &[]);
+    drop(first);
+
+    let before = LIVE.load(Relaxed);
+    PEAK.store(before, Relaxed);
+    let mut second = Transcripts::new(&history, Some(&list));
+    let roots = vec![(history.clone(), 1usize)];
+    let path = format!("{history}/zz-no-such-folder/x");
+    assert!(!second.mentioned(&roots, &|_| false, &path, 0.0));
+    let peak = PEAK.load(Relaxed) - before;
+    let kept = LIVE.load(Relaxed) - before;
+    eprintln!("PEAK {peak} KEPT {kept}");
+    assert!(
+        peak < READ_BUDGET,
+        "the load, the listing and the reads held {peak} bytes at their highest"
+    );
+    // The tree and the times of the files stay; a list of names or one entry for each transcript does not.
+    assert!(kept < READ_KEPT, "{kept} bytes stay after the reads");
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Bytes the load and one listing of 6,000 folders may hold at their highest.
 const BUDGET: usize = 2_000_000;
+
+/// Bytes the load, one listing and the reads of 6,000 folders may hold at their highest.
+const READ_BUDGET: usize = 1_700_000;
+/// Bytes still held after the reads.
+const READ_KEPT: usize = 1_500_000;
