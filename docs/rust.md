@@ -253,12 +253,38 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 
 ### The slow pass, the cache file and the loop (preview, OSS-5004, second part)
 
-- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
+- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. The write side is `cachefile.rs`'s writer (see "Mac measurement" below); the loop does not call it. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
 - `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
 - `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
-- Decision (2026-12-25): the Node engine owns `cache.json`. The Rust build reads it and never writes it, as long as the Node engine runs. A Rust loop that writes the file needs verdicts of its own. The judge's rules and folder questions are ported (see the judge section below), but the loop has no look of its own yet (`judge::judge()` runs with an empty look), so its verdicts would not match Node's, and a file of them would hold folders that Node would remove. When the Rust engine replaces the Node engine, it takes the file over in the same format 4, so Node can still read it (the fixture `cache-format4.json` pins the format); until then the two never write one file.
+- The process list is a second job of the loop (`run::run_jobs`, `ProcessJob`): every `PROCESS_LIST_EVERY_S` turns it calls `readings::processes_where` with the candidate rule `readings::orphan_of` (own user, parent pid 1) and logs one `processes` line (candidates, CPU ms). `processes_where` reads the raw `KERN_PROC_ALL` table once and builds a `Process` only for an entry the rule accepts. Offsets are those of the 648-byte `kinfo_proc` (pid 40, uid 420, ppid 560, comm 243); the pid and uid offsets are checked on a Mac by a test that finds the test's own process. Footprint and CPU are left at zero until the chosen candidates are read.
+- Decision (2026-12-25): the Node engine owns `cache.json`. The Rust loop reads it and does not write it, as long as the Node engine runs: the writer in `cachefile.rs` exists and is tested, but no loop calls it. A Rust loop that writes the file needs verdicts of its own. The judge's rules and folder questions are ported (see the judge section below), but the loop has no look of its own yet (`judge::judge()` runs with an empty look), so its verdicts would not match Node's, and a file of them would hold folders that Node would remove. When the Rust engine replaces the Node engine, it takes the file over in the same format 4, so Node can still read it (the fixture `cache-format4.json` pins the format); until then the two never write one file.
 - `lookprint.rs` ports `lookPrint` (SHA-256, no crate): the print of a walk's look equals Node's for the same inputs (test: `the_look_print_equals_what_node_prints`), so a look keep can be matched by either engine. The rules part of the print arrives as JSON text until the rule registry is ported.
-- Not done: writing `cache.json`, and the rest of the look and its keeps (the judge's questions are in the last section), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+- Not done: the loop calling the `cache.json` writer (it waits for the loop's own look, see the decision above), and the rest of the look and its keeps (the judge's questions are in the last section), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+
+
+### Cargo build and test on Linux (preview, OSS-5540)
+
+All numbers here are Linux, never a Mac number. Machine: x86_64 Linux with Rust 1.101 from rustup and no C compiler, so the musl target was used with `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld`.
+
+- `cargo test --locked --target x86_64-unknown-linux-musl` on a copy of `rust/` without `src/bin/events.rs` (it links Apple frameworks and builds on a Mac only): 33 tests passed, 0 failed (lib 7, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10, `walk` bin 1).
+- `cargo build --release --locked` for `swarmjanitor-rs`, `walk`, `walkcpu` and `pressure` on musl: built; `ls -l` of `swarmjanitor-rs` shows 458,360 bytes (disk size, not memory).
+- Not done on Linux: `cargo clippy`, `cargo fmt --check`, the `events` binary and every Mac measurement; the Mac section below holds them.
+
+### Cargo build, test, lint and Mac measurement (preview, OSS-5540)
+
+Machine: Apple silicon Mac, Rust 1.101.0 from rustup, 2026-12-25. These are Mac numbers.
+
+- `cargo build --release --locked`: built every binary, including `events`. `cargo test --locked`: 34 tests passed, 0 failed (lib 7, `events` 1, `walk` 1, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10). `cargo clippy --locked --all-targets -- -D warnings`: no warning. `cargo fmt --check`: no difference.
+- Idle engine, `/usr/bin/time -l swarmjanitor-rs --dir <empty> --turns 2`: peak memory footprint 1,048,912 bytes (bar: 2,097,152); 0.00 s user and 0.00 s system; binary 353,008 bytes on disk.
+- `events watch <root> 3`, idle: peak memory footprint 1,638,784 bytes.
+- Walk, a tree of 25,051 folders, `walkcpu` against `walkDirs` of `src/walk.mjs` (`process.cpuUsage`):
+
+| Walk | CPU, first pass | CPU, repeat pass with nothing changed | Peak memory footprint |
+|---|---|---|---|
+| Node `walkDirs` | 1,940 ms | 1,786 ms and 1,743 ms | 20.5 MB |
+| Rust folder-time cache (two runs) | 1,958 and 1,865 ms | 163 and 213 ms; 207 and 216 ms | 5.6 MB |
+
+The repeat pass costs about one ninth of the Node walk in CPU and about 0.27 times its memory. The one hundredth CPU bar is not met by the folder-time pass (the stat of every folder is the floor, as the design above says) and the memory is above 5 MB at this tree size. The `events` design above is the one that meets the bar. `getattrlistbulk` and the memory pressure event are measured in the section after these two.
 
 ### Mac measurement of the engine's walk, with `getattrlistbulk` (2026-12-25)
 
@@ -277,6 +303,12 @@ Where the footprint went (2026-12-25, same Mac, a tree of 40,215 folders, releas
 CPU is still not at the bar, and the cause is the design, not the code: the repeat pass is one `lstat` for each of 40,215 folders. It costs 260 to 337 ms in the engine's walk, and the trial program `walk` (path arena, hash set, no engine code) measured 172 to 276 ms on the same Mac and the same tree, so the engine is at that floor (the 117 to 133 ms of the earlier trial was a quieter machine). One hundredth of Node's repeat pass (2,676 ms) is about 27 ms. Only the file event stream design above (0.5 ms for 100 changed folders) is under it; the folder-times pass cannot be.
 
 Memory pressure: `pressure` (libdispatch memory pressure source) was started on this Mac and waited 6 seconds; the level read 1 (normal) and no event arrived, 7.2 ms CPU at start. A real warn or critical event was not seen, and none was forced: `memory_pressure -S` needs root and filling memory on a shared machine is a risk the owner has not approved. The engine's hot check (`kern.memorystatus_vm_pressure_level` through `sys::pressure_level`) is unit-tested only.
+
+### The cache file written, and look keeps read (OSS-5493)
+
+`cachefile.rs` now also writes the Node `cache.json` (format 4: a first line of everything but the verdicts, kept as it was read, then one line for each 1,000 verdicts) and reads the look keeps (`keeps`). It is the one part allowed to write a file, and only `cache.json`, through a temporary file and a rename; `tests/no_harm.rs` pins both. A kept verdict of the item's own keeps every field Node wrote (`at`, `liftsAt`, ...), so Node reuses it as it was. `slow::slow_pass_with` takes the walk's look: a number verdict (or a held one before its time) keeps the item only under its own look and rule, and a keep found with room is asked again while space is low. With no look, nothing changes. Tests: `rust/tests/slow_port.rs`. Built and tested on Linux (musl target, self-linked; `events` bin stubbed because it links Apple frameworks): `slow_port`, `no_harm`, `walk_port` and `parts` pass, and clippy and fmt are clean. The Node engine reads a file the Rust build wrote: `test/rust-cache-write.test.mjs` runs `readCache` of `src/cache.mjs` on `rust/tests/fixtures/cache-written-by-rust.json` and finds every verdict Node wrote into `cache-format4.json` (Rust leaves out `question: 0`, which Node reads as no question); `slow_port.rs` pins the fixture bytes.
+
+Measured (2026-12-25, Apple silicon Mac, release build, `/usr/bin/time -l`), a cache of 90,000 verdicts written by `src/cache.mjs` (6,382,416 bytes). `cachecheck <in> <out>` reads it and writes it back: the output is the same size, 6,382,416 bytes, and `readCache` finds 90,000 verdicts in it. Rust read and write: 99 to 234 ms to read and 343 to 566 ms in all (CPU, three runs), peak footprint 93.3 MB. Node `readCache` of the Rust file: 489 ms of CPU (a second run: 472 ms for Node's own file), peak footprint 80.8 to 80.9 MB for both files, so the Rust file costs Node no more than its own. Result: the memory bar is not met for the rewrite. `read_cache` holds every verdict at once, 93.3 MB against Node's 80.8 MB for a read. Reading and rewriting a chunk at a time, and keeping only the verdicts of the repositories the loop found, is the next change.
 
 ### The judge's rules and folder questions in Rust (preview, OSS-5538)
 
@@ -309,7 +341,7 @@ On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long i
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
 - `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are ported in `judge_with` (see the preview section above); `judge(item)` with no look taken keeps on purpose, because an unread look fails closed.
-- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+- Tests: `rust/tests/owners_questions.rs`. Built and run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25): `cargo test --locked` passes 49 tests in all, 0 failed, of which `owners_questions` is 4; `cargo clippy --locked --all-targets -- -D warnings` gives no warning and `cargo fmt --check` no difference. The memory and CPU of the whole pass with these parts is in the next section.
 
 ## A 400-process pass on a Mac (OSS-5570)
 
