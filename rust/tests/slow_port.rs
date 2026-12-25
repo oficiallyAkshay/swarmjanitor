@@ -162,11 +162,13 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
     let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
         cache_file: Some(fixture()),
         hot: &mut hot,
+        level: &mut level,
         rest: &mut rest,
     };
     let mut log = Log::new(Vec::new());
@@ -203,11 +205,13 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             asked <= 4
         };
         let mut rest = || rests += 1;
+        let mut level = || None;
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
+            level: &mut level,
             rest: &mut rest,
         };
         let mut log = Log::new(Vec::new());
@@ -307,4 +311,30 @@ fn look_keeps_answer_only_under_the_walks_look_and_rule_and_before_their_time() 
     let out = slow_pass(vec![cand("/w/a", None)], &mut verdicts, NOW, &mut pacer);
     assert_eq!(out.cached, 0);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_logs_a_pressure_change_when_one_arrives() {
+    let root = tree_with_repos("pressure");
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut readings = [1, 1, 2, 2].into_iter();
+    let mut level = || readings.next();
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(4), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"pressure\""))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("\"level\":\"warn\""));
+    let _ = fs::remove_dir_all(&root);
 }
