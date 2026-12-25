@@ -155,6 +155,62 @@ pub fn reuse_own(
     }
 }
 
+/// Port of the own-keep branch of `slowPass` that records a keep after the item was judged: a keep that is not
+/// transient, not a passing one and not held for a while is cached with the print read before the check, when the
+/// print read again after it is the same (the item did not change meanwhile). Gives `None` when the keep is not
+/// cached as an own keep (the held and look keeps need the walk's look, which this port does not have yet).
+pub fn own_keep_after_check(
+    path: &str,
+    keep: &str,
+    question: u8,
+    print_before: Option<&str>,
+    print_after: Option<&str>,
+    now: i64,
+) -> Option<OwnKeep> {
+    if look_keep(keep)
+        || while_keep(keep, question)
+        || transient_keep(keep)
+        || passing_keep(question)
+    {
+        return None;
+    }
+    let print = print_before?;
+    if print_after? != print {
+        return None;
+    }
+    Some(OwnKeep {
+        keep: keep.to_string(),
+        question,
+        print: print.to_string(),
+        at: now,
+        until: aging_until(path, now, AGING_MS),
+    })
+}
+
+#[cfg(test)]
+mod own_keep_tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_keep_is_cached_with_its_print_and_an_aging_time() {
+        let k = own_keep_after_check("/a/b", "protected", 6, Some("p"), Some("p"), 1000).unwrap();
+        assert_eq!((k.print.as_str(), k.at), ("p", 1000));
+        assert_eq!(k.until, aging_until("/a/b", 1000, AGING_MS));
+    }
+
+    #[test]
+    fn a_changed_print_a_missing_print_or_a_transient_keep_is_not_cached() {
+        assert!(own_keep_after_check("/a", "protected", 6, Some("p"), Some("q"), 0).is_none());
+        assert!(own_keep_after_check("/a", "protected", 6, None, None, 0).is_none());
+        assert!(own_keep_after_check("/a", "ps failed", 6, Some("p"), Some("p"), 0).is_none());
+        let same = (Some("p"), Some("p"));
+        assert!(own_keep_after_check("/a", "its owner is alive", 2, same.0, same.1, 0).is_none());
+        assert!(
+            own_keep_after_check("/a", "changed too recently", 4, same.0, same.1, 0).is_none()
+        );
+    }
+}
+
 /// The verdicts of one run, by path. After a whole walk only the paths it saw stay (`retain_seen`), so the cache
 /// never outgrows one walk's keeps.
 #[derive(Debug, Default)]
