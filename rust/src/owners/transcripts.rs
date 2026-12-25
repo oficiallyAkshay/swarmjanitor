@@ -124,6 +124,16 @@ pub struct Transcripts {
     pub cold_age_ms: i64,
     /// A cold folder is not read again for this long (ms) after a check.
     pub cold_recheck_ms: i64,
+    /// True once `watch` was called: the file event stream is running over the history folder.
+    watching: bool,
+    /// True when a whole look has run under the stream and no event was lost since: a folder no event named is unchanged.
+    synced: bool,
+    /// The history folder with its symlinks resolved, as the stream names paths.
+    real_root: String,
+    /// The folders the stream named since the last look, in the history folder's own spelling.
+    dirty: HashSet<String>,
+    /// The folders the stream named for the look in progress; `None` when this look stats every folder.
+    event_dirty: Option<HashSet<String>>,
 }
 
 impl Transcripts {
@@ -141,6 +151,39 @@ impl Transcripts {
             folders_stat: 0,
             cold_age_ms: COLD_AGE_MS,
             cold_recheck_ms: COLD_RECHECK_MS,
+            watching: false,
+            synced: false,
+            real_root: String::new(),
+            dirty: HashSet::new(),
+            event_dirty: None,
+        }
+    }
+
+    /// Says that a file event stream runs over the history folder (start it before this call). From the second look
+    /// on, a folder no event named costs no `stat`; `feed_events` hands over what the stream named before each look.
+    pub fn watch(&mut self) {
+        self.real_root = crate::events::real_roots(vec![self.history_dir.clone()])
+            .remove(0)
+            .trim_end_matches('/')
+            .to_string();
+        self.watching = true;
+        self.synced = false;
+    }
+
+    /// What the stream named since the last look. Lost events send the next look over every folder's time.
+    pub fn feed_events(&mut self, d: crate::events::Dirty) {
+        if d.rescan {
+            self.synced = false;
+            self.dirty.clear();
+            return;
+        }
+        let own = self.history_dir.trim_end_matches('/');
+        for f in d.folders {
+            if let Some(rest) = f.strip_prefix(&self.real_root) {
+                if rest.is_empty() || rest.starts_with('/') {
+                    self.dirty.insert(format!("{own}{rest}"));
+                }
+            }
         }
     }
 
@@ -320,6 +363,15 @@ impl Transcripts {
             if cold && k.seen > 0 && now - k.seen < self.cold_recheck_ms {
                 return known;
             }
+            // The stream names each folder whose entries changed: any other one is as it was, live or cold.
+            if let Some(named) = &self.event_dirty {
+                if !dir
+                    .to_str()
+                    .is_some_and(|d| named.contains(d.trim_end_matches('/')))
+                {
+                    return known;
+                }
+            }
         }
         self.folders_stat += 1;
         let md = fs::metadata(dir).ok()?;
@@ -419,6 +471,8 @@ impl Transcripts {
         let mut l = Listing::default();
         let mut changed = false;
         let known = self.tree.take();
+        let named = std::mem::take(&mut self.dirty);
+        self.event_dirty = (self.watching && self.synced).then_some(named);
         self.tree = self.walk(
             Path::new(&dir),
             &under(&dir),
@@ -427,6 +481,8 @@ impl Transcripts {
             &mut changed,
             &mut l,
         );
+        self.event_dirty = None;
+        self.synced = self.watching;
         self.keep(changed, now);
         self.listing = Some(l);
     }

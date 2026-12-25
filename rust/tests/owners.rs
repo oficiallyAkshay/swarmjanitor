@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use swarmjanitor::events::Dirty;
 use swarmjanitor::json::{parse, Json};
 use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
@@ -427,4 +428,58 @@ fn a_cold_folder_checked_lately_costs_no_stat_on_a_repeat_look() {
     t.end_look();
     let _ = t.short_scratches_of("s9", &[]);
     assert_eq!(t.folders_read, read + 1, "the changed folder was not read");
+}
+
+#[test]
+fn a_watched_history_costs_a_stat_only_for_the_folders_an_event_names() {
+    let dir = fs::canonicalize(temp("events")).unwrap();
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.watch();
+    // Every folder is live (just made), so without events each look would stat each one.
+    let _ = t.short_scratches_of("s1", &[]);
+    let first = t.folders_stat;
+    assert!(first >= 8, "the first look reads every folder: {first}");
+
+    // Nothing named: a repeat look costs no stat and opens nothing.
+    t.end_look();
+    t.feed_events(Dirty::default());
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!(
+        t.folders_stat, first,
+        "a repeat look stat a folder no event named"
+    );
+
+    // One transcript is added; the stream names its folder: that folder alone is read.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let line = "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/v/s/9/scratchpad\"}\n";
+    fs::write(hist.join("a/c/s9.jsonl"), line).unwrap();
+    let read = t.folders_read;
+    t.end_look();
+    t.feed_events(Dirty {
+        folders: vec![hist.join("a/c").to_str().unwrap().to_string()],
+        rescan: false,
+    });
+    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
+    assert_eq!(t.folders_stat, first + 1, "only the named folder is stat");
+    assert_eq!(t.folders_read, read + 1);
+
+    // Lost events: the next look reads every folder's time again.
+    t.end_look();
+    t.feed_events(Dirty {
+        folders: vec![],
+        rescan: true,
+    });
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(
+        t.folders_stat,
+        2 * first + 1,
+        "a rescan did not stat each folder"
+    );
+    // And the look after it is event-fed again.
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.folders_stat, 2 * first + 1);
 }

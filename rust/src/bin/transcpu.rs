@@ -1,18 +1,32 @@
-//! Measures the repeat look of the transcript reader: `transcpu <history>` runs a first look and three repeat looks and
-//! prints the CPU time, the folders stat and the folders opened of each. Trial program: it reads only (it is not the engine).
+//! Measures the repeat look of the transcript reader: `transcpu <history> [events]` runs a first look and three repeat
+//! looks and prints the CPU time, the folders stat and the folders opened of each. With `events` a file event stream
+//! runs over the history and feeds each look, so a folder no event named costs no stat (macOS only). Trial program: it
+//! reads only (it is not the engine).
 
 use std::time::Instant;
 use swarmjanitor::cpu_ms;
 use swarmjanitor::owners::transcripts::Transcripts;
 
 fn main() {
-    let Some(root) = std::env::args().nth(1) else {
-        eprintln!("usage: transcpu <history>");
+    let mut args = std::env::args().skip(1);
+    let Some(root) = args.next() else {
+        eprintln!("usage: transcpu <history> [events]");
         std::process::exit(2);
     };
+    let events = args.next().as_deref() == Some("events");
     let mut t = Transcripts::new(&root, None);
+    if events {
+        if !swarmjanitor::sys::start_events(std::slice::from_ref(&root)) {
+            eprintln!("the file event stream could not start");
+            std::process::exit(1);
+        }
+        t.watch();
+    }
     for name in ["first", "repeat", "repeat", "repeat"] {
         let (c0, t0) = (cpu_ms(), Instant::now());
+        if events {
+            t.feed_events(swarmjanitor::sys::take_dirty());
+        }
         let _ = t.short_scratches_of("none", &[]);
         t.end_look();
         println!(
