@@ -1,7 +1,7 @@
 //! Measures the loop's look on a Mac: `lookprobe <facts.json> <passes>`. Each pass is one turn of the loop that asks
 //! the judge about every process (the process list and the protected list) and then one folder question (the working
-//! folders and open files of every process, read through `look::LookSource`, which reads a process again only when it
-//! is new or its reading is older than `look::FILES_TTL_MS`). Prints the CPU time of each part and the footprint at the end.
+//! folders and open files of every process, read through `lookloop::LookSource`, which reads a process again only when it
+//! is new or its reading is older than `lookloop::FILES_TTL_MS`). Prints the CPU time of each part and the footprint at the end.
 //! Trial program: it reads only (it is not the engine). Read the peak from outside as well, with `/usr/bin/time -l`.
 
 #[cfg(target_os = "macos")]
@@ -28,7 +28,7 @@ mod mac {
 #[cfg(target_os = "macos")]
 fn main() {
     use swarmjanitor::cpu_ms;
-    use swarmjanitor::look::{read_proc_files, LookSource};
+    use swarmjanitor::lookloop::{read_proc_files, LookSource};
     let args: Vec<String> = std::env::args().collect();
     let facts = args
         .get(1)
