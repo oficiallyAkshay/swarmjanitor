@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use swarmjanitor::events::Dirty;
 use swarmjanitor::json::{parse, Json};
 use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
@@ -271,6 +270,59 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() {
+    let dir = temp("events");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let first = t.folders_read;
+    assert!(first >= 8, "the first look reads every folder: {first}");
+
+    // An unchanged history: no folder is opened and none is even measured.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!(t.folders_read, first);
+    assert!(t.folders_trusted >= 8, "{}", t.folders_trusted);
+
+    // A change the stream does not name is not seen; one it names is read, and only that folder.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.end_look();
+    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    t.note_dirty(&[format!("{h}/a/c/")]);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.folders_read, first + 1);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(
+        t.folders_read,
+        first + 1,
+        "the named folders are taken once"
+    );
+
+    // Lost events: the next look checks every folder, then trusts the stream again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("d/s8.jsonl"), "{}\n").unwrap();
+    t.events_lost();
+    t.end_look();
+    let trusted = t.folders_trusted;
+    let _ = t.short_scratches_of("s8", &[]);
+    assert_eq!(t.folders_read, first + 2);
+    assert_eq!(
+        t.folders_trusted, trusted,
+        "a look after lost events trusts none"
+    );
+    t.end_look();
+    let _ = t.short_scratches_of("s8", &[]);
+    assert!(t.folders_trusted > trusted);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
@@ -437,7 +489,7 @@ fn a_watched_history_costs_a_stat_only_for_the_folders_an_event_names() {
     history(&hist);
     let h = hist.to_str().unwrap();
     let mut t = Transcripts::new(h, None);
-    t.watch();
+    t.attach_events();
     // Every folder is live (just made), so without events each look would stat each one.
     let _ = t.short_scratches_of("s1", &[]);
     let first = t.folders_stat;
@@ -445,7 +497,6 @@ fn a_watched_history_costs_a_stat_only_for_the_folders_an_event_names() {
 
     // Nothing named: a repeat look costs no stat and opens nothing.
     t.end_look();
-    t.feed_events(Dirty::default());
     assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
     assert_eq!(
         t.folders_stat, first,
@@ -458,20 +509,14 @@ fn a_watched_history_costs_a_stat_only_for_the_folders_an_event_names() {
     fs::write(hist.join("a/c/s9.jsonl"), line).unwrap();
     let read = t.folders_read;
     t.end_look();
-    t.feed_events(Dirty {
-        folders: vec![hist.join("a/c").to_str().unwrap().to_string()],
-        rescan: false,
-    });
+    t.note_dirty(&[hist.join("a/c").to_str().unwrap().to_string()]);
     assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
     assert_eq!(t.folders_stat, first + 1, "only the named folder is stat");
     assert_eq!(t.folders_read, read + 1);
 
     // Lost events: the next look reads every folder's time again.
     t.end_look();
-    t.feed_events(Dirty {
-        folders: vec![],
-        rescan: true,
-    });
+    t.events_lost();
     let _ = t.short_scratches_of("s1", &[]);
     assert_eq!(
         t.folders_stat,

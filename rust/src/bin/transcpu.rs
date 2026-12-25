@@ -13,6 +13,7 @@ fn main() {
         eprintln!("usage: transcpu <history> [events]");
         std::process::exit(2);
     };
+    let root = std::fs::canonicalize(&root).map_or(root, |p| p.to_string_lossy().into_owned());
     let events = args.next().as_deref() == Some("events");
     let mut t = Transcripts::new(&root, None);
     if events {
@@ -20,12 +21,17 @@ fn main() {
             eprintln!("the file event stream could not start");
             std::process::exit(1);
         }
-        t.watch();
+        t.attach_events();
     }
     for name in ["first", "repeat", "repeat", "repeat"] {
         let (c0, t0) = (cpu_ms(), Instant::now());
         if events {
-            t.feed_events(swarmjanitor::sys::take_dirty());
+            let d = swarmjanitor::sys::take_dirty();
+            if d.rescan {
+                t.events_lost();
+            } else {
+                t.note_dirty(&d.folders);
+            }
         }
         let _ = t.short_scratches_of("none", &[]);
         t.end_look();
