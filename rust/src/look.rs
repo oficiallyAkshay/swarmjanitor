@@ -46,6 +46,7 @@ pub struct Readings<'a> {
     pub procs: Vec<Process>,
     pub read_paths: &'a dyn Fn(i32) -> Result<ProcPaths, PathsError>,
     pub protected: Option<Vec<String>>,
+    pub home: String,
     pub owners_readable: bool,
 }
 
@@ -96,6 +97,7 @@ pub fn take_look(r: &Readings) -> Look {
                 .collect(),
         ),
         protected: r.protected.clone(),
+        home: r.home.clone(),
         ..Look::default()
     }
 }
@@ -188,6 +190,7 @@ mod tests {
             ],
             read_paths: &read,
             protected: Some(vec!["Slack".into()]),
+            home: String::new(),
             owners_readable: true,
         };
         let look = take_look(&r);
@@ -219,6 +222,7 @@ mod tests {
             procs: vec![],
             read_paths: &read,
             protected: None,
+            home: String::new(),
             owners_readable: true,
         };
         assert!(!take_look(&r).read);

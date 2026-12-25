@@ -327,3 +327,21 @@ fn judge_without_a_look_fails_closed() {
     assert!(v.is_keep());
     assert!(why(&v).contains("could not be read"));
 }
+
+#[test]
+fn a_shipped_protected_entry_keeps_a_process_with_no_list_of_the_users() {
+    let mut l = plook();
+    l.procs = Some(vec![]);
+    l.home = "/u/pat".into();
+    let item = Item::Process(
+        Process {
+            pid: 500,
+            uid: 501,
+            command: "/Applications/Foo.app/Contents/MacOS/foo".into(),
+            ..Process::default()
+        },
+        OwnerAnswer::Over { who: "p".into() },
+    );
+    let v = judge_with(&item, &l);
+    assert!(why(&v).contains("on the protected list: apps"), "{v:?}");
+}

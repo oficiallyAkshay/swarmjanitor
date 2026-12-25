@@ -28,6 +28,7 @@ pub mod readings;
 pub mod report;
 pub mod run;
 pub mod settings;
+pub mod shipped;
 pub mod slow;
 pub mod spell;
 pub mod spellfile;

@@ -47,6 +47,8 @@ pub struct Look {
     pub procs: Option<Vec<crate::types::ProcRef>>,
     /// The protected list: absolute paths and command names; `None` when it could not be read.
     pub protected: Option<Vec<String>>,
+    /// The user's home folder, for the shipped protected list (`shipped.rs`); empty when unknown.
+    pub home: String,
     /// Folders no rule reaches, as (name, root).
     pub never_reached: Vec<(String, String)>,
     /// Paths found under a file flag that forbids removal (read just before, by the part that may run `find`).
@@ -402,7 +404,13 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
 }
 
 fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
-    // What no rule touches: a process on the protected list.
+    // What no rule touches: a process on the shipped protected list, or on the user's.
+    let procs = look.procs.as_deref().unwrap_or(&[]);
+    if let Some(name) =
+        crate::shipped::shipped_hit(p.pid, p.ppid, &p.command, procs, &look.home)
+    {
+        return keep(format!("on the protected list: {name}"));
+    }
     if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {
         return keep(format!("on the protected list: {hit}"));
     }

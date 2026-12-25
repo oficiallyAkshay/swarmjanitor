@@ -84,6 +84,7 @@ fn main() {
     let streaming = swarmjanitor::start_events(&roots);
     // With `--write-cache` the loop takes its own look and writes `cache.json`; without it the Node engine owns the file.
     let uid_now = uid;
+    let home_text = home.clone().unwrap_or_default();
     let settings = dir.clone();
     let records = home.as_deref().map(|h| format!("{h}/.claude/projects"));
     let mut take_look = move || {
@@ -98,6 +99,7 @@ fn main() {
             procs: readings::processes_where(&|_| true),
             read_paths: &swarmjanitor::proc_paths,
             protected: swarmjanitor::look::user_protected(&settings),
+            home: home_text.clone(),
             owners_readable: records
                 .as_deref()
                 .is_some_and(|r| std::fs::read_dir(r).is_ok()),
