@@ -19,6 +19,7 @@ pub mod gitobj;
 pub mod gitq;
 pub mod json;
 pub mod judge;
+pub mod listeners;
 pub mod liveness;
 pub mod lock;
 pub mod log;

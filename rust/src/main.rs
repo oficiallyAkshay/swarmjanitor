@@ -87,11 +87,11 @@ fn main() {
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
     let streaming = swarmjanitor::start_events(&watched);
-    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+    let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::new(h, list.to_str());
         t.attach_events();
-        t
+        std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
     let mut judging = swarmjanitor::lookread::Judging::new(
@@ -106,6 +106,9 @@ fn main() {
     // The plain-copy finder reads each repository's remote default branch from its .git folder; no program starts.
     let mut memo = swarmjanitor::gitobj::TopMemo::default();
     let mut top = |repo: &str| memo.names(repo);
+    if let Some(t) = &transcripts {
+        judging = judging.with_transcripts(t.clone());
+    }
     let job = run::WalkJob {
         roots,
         scratch_root: Some(scratch_root),
@@ -117,7 +120,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
-        transcripts: transcripts.as_mut(),
+        transcripts,
     };
     run::run_jobs(
         &mut log,
