@@ -49,6 +49,7 @@ Peak physical footprint on the dev Mac (Apple silicon, 2026-12-24), in MB, read 
 | Memory pressure | `sysctlbyname kern.memorystatus_vm_pressure_level` (read gave 1, normal) | 1.20 | 0.00 | 3 ms with start | level read once on each event or tick |
 | | `kqueue` `EVFILT_VM` `NOTE_VM_PRESSURE`, no polling | 1.20 | 0.00 | as above | **yes**. Registration works; no pressure event happened in 85 s, so event delivery is **not observed**. The dispatch source was not built. |
 | Process list, owners | `sysctl KERN_PROC_ALL` (674 processes, 36 owners, offsets from `struct kinfo_proc`, 648 bytes, uid at 420) | 1.97 to 2.19 | 0.8 to 1.0 | 0.18 ms for each pass (50 passes 9 ms) | **yes**: sees every owner |
+| | The 400-process pass: `sysctl KERN_PROC_ALL`, owners by `getpwuid`, the first 400 entries (the Mac held 652 to 674; 13 owners), `procs400` of [mac.rs](rust-experiments/mac.rs), read with `/usr/bin/time -l` ("peak memory footprint"), 3 runs each, 2026-12-25 | List and owners, 1 pass: 1.97, 2.00, 1.97 (0.7 to 0.8 over floor). With `proc_pid_rusage` for each of the 400: 1.95, 1.93, 1.93. 50 passes in one program: 1.97 to 2.93 (the program frees and allocates the buffer again each pass, so the peak is not steady) | 0.7 to 0.8 | List and owners: 0.08 to 0.17 ms for each pass. With `proc_pid_rusage` for each of 400: 0.65 to 0.80 ms for each pass (50 passes, 36 to 43 ms, less 4.5 ms start, over 49) | **measured**: the 400 pass fits the 0.9 MB budget. The kernel list is still the whole table (about 650 entries), so this is an upper bound for a Mac with 400 processes |
 | | `proc_listpids` + `proc_pidinfo` + `proc_pid_rusage` | 1.28 to 1.30 | 0.1 | 1.2 ms for each pass | footprint of chosen candidates only: as a normal user it saw 404 processes of one owner, not the others |
 | | uid to name by `getpwuid` against reading `/etc/passwd` (131 entries) | 1.97 against 2.19 | | same | `getpwuid`, one lookup for each distinct uid, cached |
 | Walk, 40,201 folders, cache | `std::fs::read_dir`, `HashMap<u64,i64>` | 3.78 | 2.6 | 1.40 s | |
@@ -62,7 +63,7 @@ Budget for the engine, footprint in MB:
 | Part | Budget | Basis |
 |---|---|---|
 | Floor | 1.2 | Measured. |
-| Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor (400 processes would hold less). |
+| Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
 | Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
 | Walk, 40,000 folders | 0.6 | Measured. |
 | Log | 0.02 | **Estimate**. |
