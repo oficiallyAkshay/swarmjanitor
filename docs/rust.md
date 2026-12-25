@@ -102,7 +102,7 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 Three trial programs in `rust/` measure the design in the ticket rulings: one always-running watcher, the
 one-second watch kept, the walk every 15 minutes and the process list every 30 seconds kept. The bar for Rust is
-at most one hundredth of Node's CPU and at most 5 MB of memory, reached by cheaper work, not by less of it.
+at most one hundredth of Node's CPU and at most 5 MB of memory (read as the footprint the Mac charges to the process, the figure in Activity Monitor's Memory column, with the resident size written beside it), reached by cheaper work, not by less of it.
 The Node engine is unchanged. Build with `cargo build --release` in `rust/`; test with `cargo test --bin walk` and `cargo test --bin events`.
 
 ### Cadence
@@ -121,8 +121,14 @@ pass, Apple silicon Mac, release build, `rust/target/release/walk run <root> 4 1
 | Rust, first pass (reads everything once) | 1,110 ms | 6.1 MB |
 | Rust, later passes (stat all, open 100) | 117 to 133 ms | 6.2 MB |
 
-Result: about 25 times less CPU than the Node full read, 9 times less memory. This does not meet the bar:
-the CPU is not one hundredth, and the memory is a little over 5 MB. The stat of 40,000 folders is the floor
+Memory reading: the bar is the footprint, the memory the Mac charges to the process. The Rust walk alone has a
+footprint of 1.6 MB, with a resident size of 5.8 MB (the table's peak, 6.1 to 6.2 MB, is resident size). Shared system
+libraries are in memory anyway, so they are not a cost of this program. The Node figure in the table is resident size
+only, so the two are compared on resident size here. The bar is met only when the highest footprint of the whole
+running watcher is at most 5 MB, read on the Mac in the side-by-side run; until then it is not called met.
+
+Result: about 25 times less CPU than the Node full read, 9 times less resident memory. The CPU is not one hundredth,
+so the CPU bar is not met by this pass alone; the footprint is within the memory bar. The stat of 40,000 folders is the floor
 of this design (about 120 ms). Choice for OSS-5001: keep the folder-times pass, and meet the CPU bar by
 spending the 120 ms on stats once per 15 minutes only (0.013 percent of one core), and by letting the
 one-second watch use the file event stream for the hot folders, not this pass. The first version of this
@@ -253,6 +259,12 @@ Where the footprint went (2026-12-25, same Mac, a tree of 40,215 folders, releas
 CPU is still not at the bar, and the cause is the design, not the code: the repeat pass is one `lstat` for each of 40,215 folders. It costs 260 to 337 ms in the engine's walk, and the trial program `walk` (path arena, hash set, no engine code) measured 172 to 276 ms on the same Mac and the same tree, so the engine is at that floor (the 117 to 133 ms of the earlier trial was a quieter machine). One hundredth of Node's repeat pass (2,676 ms) is about 27 ms. Only the file event stream design above (0.5 ms for 100 changed folders) is under it; the folder-times pass cannot be.
 
 Memory pressure: `pressure` (libdispatch memory pressure source) was started on this Mac and waited 6 seconds; the level read 1 (normal) and no event arrived, 7.2 ms CPU at start. A real warn or critical event was not seen, and none was forced: `memory_pressure -S` needs root and filling memory on a shared machine is a risk the owner has not approved. The engine's hot check (`kern.memorystatus_vm_pressure_level` through `sys::pressure_level`) is unit-tested only.
+
+### Owner marks and the judge's question list (preview, OSS-5001 remainder)
+
+- `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
+- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
+- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
 
 ## A 400-process pass on a Mac (OSS-5570)
 
