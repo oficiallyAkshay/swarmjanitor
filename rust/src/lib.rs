@@ -16,8 +16,10 @@ pub mod consts;
 pub mod events;
 pub mod find;
 pub mod gitq;
+pub mod heat;
 pub mod json;
 pub mod judge;
+pub mod launchd;
 pub mod listeners;
 pub mod liveness;
 pub mod lock;
@@ -26,8 +28,11 @@ pub mod look;
 pub mod lookconf;
 pub mod lookprint;
 pub mod lookread;
+pub mod names;
 pub mod owners;
 pub mod ownlook;
+pub mod packed;
+pub mod proc;
 pub mod readings;
 pub mod report;
 pub mod rules;
@@ -36,6 +41,7 @@ pub mod settings;
 pub mod slow;
 pub mod spell;
 pub mod spellfile;
+pub mod spells;
 #[allow(unsafe_code)]
 pub mod sys;
 pub mod types;
@@ -43,5 +49,5 @@ pub mod walk;
 
 pub use sys::{
     cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events,
-    start_history_events, take_dirty, take_history_dirty,
+    start_events_with_files, start_history_events, take_dirty, take_history_dirty,
 };
