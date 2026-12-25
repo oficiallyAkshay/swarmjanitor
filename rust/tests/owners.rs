@@ -161,6 +161,7 @@ fn every_owner_case_gives_the_answer_node_gives() {
                 let mut o = HeadlessOwner::new(
                     &format!("{root}/sessions"),
                     &mut HashMap::new(),
+                    &mut Default::default(),
                     &|pid| alive.contains(&(pid as i64)),
                     history,
                 )

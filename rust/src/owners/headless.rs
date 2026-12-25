@@ -16,6 +16,7 @@ use crate::json::{parse, Json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -24,6 +25,13 @@ struct Session {
     id: String,
     cwd: Option<String>,
 }
+
+/// What the reader keeps between looks: each session file's time and size with what was cut from it.
+#[derive(Default)]
+pub struct HeadlessFiles(HashMap<String, (String, Option<Cut>)>);
+
+/// The pid, session id, working directory and whether a program started it.
+type Cut = (i64, String, Option<String>, bool);
 
 pub struct HeadlessOwner {
     paths: Vec<String>,
@@ -34,6 +42,7 @@ pub struct HeadlessOwner {
     over_raw: Vec<String>,
     short: Option<HashSet<String>>,
     own: HashMap<String, bool>,
+    roots: Option<Vec<(String, usize)>>,
     transcripts: Rc<RefCell<Transcripts>>,
 }
 
@@ -42,11 +51,12 @@ impl HeadlessOwner {
     pub fn new(
         headless_dir: &str,
         seen: &mut HashMap<String, Option<String>>,
+        files: &mut HeadlessFiles,
         alive: &dyn Fn(i32) -> bool,
         transcripts: Rc<RefCell<Transcripts>>,
     ) -> Result<HeadlessOwner, OwnerError> {
         let mut running: Vec<Session> = Vec::new();
-        let mut over: Vec<Session> = Vec::new();
+        let mut over: HashMap<String, Session> = HashMap::new();
         let mut present: HashSet<String> = HashSet::new();
         let mut names: Vec<String> = Vec::new();
         if Path::new(headless_dir).exists() {
@@ -59,28 +69,46 @@ impl HeadlessOwner {
                 .collect();
             names.sort();
         }
+        // A file whose time and size are as at the last look is not read again.
+        let dir = headless_dir.trim_end_matches('/');
+        let mut listed: HashSet<String> = HashSet::new();
         for name in names {
-            let text = match fs::read_to_string(format!(
-                "{}/{name}",
-                headless_dir.trim_end_matches('/')
-            )) {
-                Ok(t) => t,
+            let file = format!("{dir}/{name}");
+            let key = match fs::metadata(&file) {
+                Ok(md) => format!("{}.{}:{}", md.mtime(), md.mtime_nsec(), md.len()),
                 // removed since the listing: its session ended
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err(OwnerError::new("a session file cannot be read")),
             };
-            let r = parse(&text).ok_or_else(|| OwnerError::new("a session file is not JSON"))?;
-            let (Some(pid), Some(id)) = (
-                r.get("pid").and_then(Json::as_int),
-                r.get("sessionId").and_then(Json::as_str),
-            ) else {
+            listed.insert(file.clone());
+            if files.0.get(&file).map(|r| &r.0) != Some(&key) {
+                let text = match fs::read_to_string(&file) {
+                    Ok(t) => t,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return Err(OwnerError::new("a session file cannot be read")),
+                };
+                let r =
+                    parse(&text).ok_or_else(|| OwnerError::new("a session file is not JSON"))?;
+                let cut = match (
+                    r.get("pid").and_then(Json::as_int),
+                    r.get("sessionId").and_then(Json::as_str),
+                ) {
+                    (Some(pid), Some(id)) => Some((
+                        pid,
+                        id.to_string(),
+                        r.get("cwd").and_then(Json::as_str).map(str::to_string),
+                        r.get("entrypoint")
+                            .and_then(Json::as_str)
+                            .is_some_and(|e| e.starts_with("sdk")),
+                    )),
+                    _ => None,
+                };
+                files.0.insert(file.clone(), (key, cut));
+            }
+            let Some((pid, id, cwd, headless)) = files.0[&file].1.clone() else {
                 continue;
             };
-            let cwd = r.get("cwd").and_then(Json::as_str).map(str::to_string);
-            let headless = r
-                .get("entrypoint")
-                .and_then(Json::as_str)
-                .is_some_and(|e| e.starts_with("sdk"));
+            let id = id.as_str();
             present.insert(id.to_string());
             let s = Session {
                 id: id.to_string(),
@@ -92,17 +120,21 @@ impl HeadlessOwner {
             if alive(pid as i32) {
                 running.push(s);
             } else if headless {
-                over.retain(|o| o.id != s.id);
-                over.push(s);
+                over.insert(s.id.clone(), s);
             }
         }
+        files
+            .0
+            .retain(|f, _| listed.contains(f) || !f.starts_with(&format!("{dir}/")));
         for (id, cwd) in seen.iter() {
             if !present.contains(id) {
-                over.retain(|o| o.id != *id);
-                over.push(Session {
-                    id: id.clone(),
-                    cwd: cwd.clone(),
-                });
+                over.insert(
+                    id.clone(),
+                    Session {
+                        id: id.clone(),
+                        cwd: cwd.clone(),
+                    },
+                );
             }
         }
         let paths = running
@@ -111,13 +143,13 @@ impl HeadlessOwner {
             .flat_map(path_keys)
             .collect();
         let ids = running.iter().map(|s| s.id.clone()).collect();
-        let over_ids = over.iter().map(|s| s.id.clone()).collect();
+        let over_ids = over.values().map(|s| s.id.clone()).collect();
         let over_cwds = over
-            .iter()
+            .values()
             .filter_map(|s| s.cwd.as_deref())
             .flat_map(path_keys)
             .collect();
-        let over_raw = over.iter().filter_map(|s| s.cwd.clone()).collect();
+        let over_raw = over.values().filter_map(|s| s.cwd.clone()).collect();
         Ok(HeadlessOwner {
             paths,
             ids,
@@ -127,6 +159,7 @@ impl HeadlessOwner {
             over_raw,
             short: None,
             own: HashMap::new(),
+            roots: None,
             transcripts,
         })
     }
@@ -159,16 +192,21 @@ impl HeadlessOwner {
 
     /// Any transcript but the over sessions' own that changed after the item was made names it.
     fn named_by_other(&mut self, item: &Item) -> bool {
-        let mut dirs: Vec<String> = Vec::new();
-        for raw in self.over_raw.iter().filter(|p| Path::new(p).exists()) {
-            if let Some(parent) = Path::new(raw).parent().and_then(Path::to_str) {
-                if !dirs.iter().any(|d| d == parent) {
-                    dirs.push(parent.to_string());
+        // The folders to look in are worked out once for each look: this reader is made again for the next one.
+        if self.roots.is_none() {
+            let mut dirs: Vec<String> = Vec::new();
+            for raw in self.over_raw.iter().filter(|p| Path::new(p).exists()) {
+                if let Some(parent) = Path::new(raw).parent().and_then(Path::to_str) {
+                    if !dirs.iter().any(|d| d == parent) {
+                        dirs.push(parent.to_string());
+                    }
                 }
             }
+            self.roots = Some(dirs.into_iter().map(|d| (d, 1)).collect());
         }
-        let roots: Vec<(String, usize)> = dirs.into_iter().map(|d| (d, 1)).collect();
+        let roots = self.roots.take().unwrap_or_default();
         let Ok(md) = fs::symlink_metadata(&item.path) else {
+            self.roots = Some(roots);
             return true;
         };
         let since = md
@@ -197,6 +235,7 @@ impl HeadlessOwner {
             .borrow_mut()
             .mentioned(&roots, &skip, &item.path, since);
         self.own = own.into_inner();
+        self.roots = Some(roots);
         named
     }
 

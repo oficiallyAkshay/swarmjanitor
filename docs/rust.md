@@ -381,3 +381,16 @@ Reading:
 - The board reader costs about 32 ms of CPU for a look at 400 items, mostly the 400 asks (about 0.03 ms each, from `path_keys` and the folder name). Run once a minute that is 0.05 percent of a core, above the one-hundredth bar; it must run when the board file changes, or only for the candidates.
 - No rule registry is ported to Rust yet (the print of a walk's look takes the rules as JSON text), so no registry read exists to measure. The judge's own cost is the estimate in the budget table.
 - The command, headless and desktop readers start programs or read records that this machine's made-up data does not hold; they are not measured here.
+
+### The desktop and headless readers at 500 sessions on a Mac (OSS-5966)
+
+`owners_pass gensessions <root> 500` makes 500 made-up desktop records and 500 made-up headless session files; `owners_pass sessions <root> 500 3` runs three looks of both readers (read, then 400 asks of each) in one process, read from outside with `/usr/bin/time -l`. Apple silicon, macOS 26.4, release build, three runs. The bar is 0.03 ms each second, so 3.6 ms of CPU for a look every 2 minutes.
+
+| Part of a repeat look | Before | After | Against the 3.6 ms bar |
+|---|---|---|---|
+| Headless: 400 asks | 264 to 297 ms | 3.0 to 3.8 ms | about 1 time |
+| Headless: read 500 session files | 21 to 27 ms | 8.1 to 8.9 ms | about 2.3 times |
+| Desktop: read 500 records (cached by time and size) | 7.8 to 11.4 ms | 9.0 to 11.2 ms | about 3 times |
+| Both readers, peak memory | 3.42 MB | 3.80 MB | inside 5 MB |
+
+What changed: `HeadlessOwner` worked out the folders to look in again for every ask (a stat of each of the 500 working directories, 400 times); it does it once for each look. It also keeps each session file's time, size and cut fields in `HeadlessFiles`, so a repeat look stats the file and does not open it. The bar is **not met**: the headless read is 2.3 times and the desktop read 3 times the bar, and the transcripts reader (133 to 191 ms) and the board reader (about 32 ms for 400 asks) above are unchanged, so they are 37 and 9 times. The desktop read is dominated by one `canonicalize` for each path of each record and the rebuilt sets; the next cut is to keep the keys in `DesktopCache`.
