@@ -235,12 +235,15 @@ impl Walker {
             old: &old,
             only: Some(&mark),
         };
-        let mut noop = |_: &std::path::Path| {};
+        // Only the dirty folders are opened, so the list is as long as the event batch, never the tree.
+        let mut changed = Vec::new();
+        let mut collect = |p: &std::path::Path| changed.push(p.to_string_lossy().into_owned());
         let mut sink = Sink {
             out: &mut out,
-            on_changed: &mut noop,
+            on_changed: &mut collect,
         };
         visit(&k, &mut fresh, &mut path, root, Some(0), pacer, &mut sink);
+        out.changed = changed;
         out.folders = fresh.len();
         self.tree = fresh;
         out
