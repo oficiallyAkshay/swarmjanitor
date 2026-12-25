@@ -310,7 +310,31 @@ pub fn parse_where(table: &[u8], rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
 
 /// The processes the rule accepts, read from the kernel with no program started. Empty when the kernel cannot be read.
 /// Footprint and CPU stay zero here: they are read later, for the chosen candidates only.
+///
+/// Each process is read on its own (`proc_pidinfo`), so the table of every process (about 650 bytes each) is never
+/// held; the table of `kern_proc_all` is the fallback when the pid list cannot be read.
 pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
+    let mut out = Vec::new();
+    let listed = crate::sys::for_each_process(&mut |pid, ppid, uid, comm, sec, usec| {
+        if rule(&Raw {
+            pid,
+            ppid,
+            uid,
+            comm,
+        }) {
+            out.push(Process {
+                pid,
+                ppid,
+                uid,
+                started_ms: sec * 1000 + i64::from(usec) / 1000,
+                command: String::from_utf8_lossy(comm).into_owned(),
+                ..Process::default()
+            });
+        }
+    });
+    if listed {
+        return out;
+    }
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
@@ -341,6 +365,9 @@ pub fn command_line(raw: &[u8]) -> Option<String> {
     Some(out)
 }
 
+/// The size of the first `KERN_PROCARGS2` read; an answer that fills it is read again with the `kern.argmax` size.
+const ARGS_FIRST_READ: usize = 16 * 1024;
+
 /// The full command lines already read, by pid and start time (the two name one process for good). A process that
 /// stays in the list is read once; one that has gone leaves the cache at the next pass.
 #[derive(Default)]
@@ -355,17 +382,25 @@ impl CommandCache {
     /// keeps its short name, and is not asked again. Gives how many were read this time.
     pub fn fill(&mut self, procs: &mut [Process]) -> usize {
         let mut seen = std::collections::HashSet::new();
-        let mut buf = Vec::new();
+        let mut small = vec![0u8; ARGS_FIRST_READ];
+        let mut big = Vec::new();
         let mut read = 0;
         for p in procs.iter_mut() {
             let key = (p.pid, p.started_ms);
             seen.insert(key);
             if let std::collections::hash_map::Entry::Vacant(slot) = self.lines.entry(key) {
-                if buf.is_empty() {
-                    buf = vec![0u8; crate::sys::arg_max()];
-                }
-                let line =
-                    crate::sys::proc_args(p.pid, &mut buf).and_then(|n| command_line(&buf[..n]));
+                // The kernel touches every page of the buffer it is given, so the small one answers nearly all
+                // processes and the `kern.argmax` one is made only when an answer fills the small one.
+                let line = match crate::sys::proc_args(p.pid, &mut small) {
+                    Some(n) if n < small.len() => command_line(&small[..n]),
+                    Some(_) => {
+                        if big.is_empty() {
+                            big = vec![0u8; crate::sys::arg_max()];
+                        }
+                        crate::sys::proc_args(p.pid, &mut big).and_then(|n| command_line(&big[..n]))
+                    }
+                    None => None,
+                };
                 read += usize::from(line.is_some());
                 slot.insert(line);
             }
@@ -510,6 +545,28 @@ mod raw_tests {
         } else {
             assert!(got.is_empty());
         }
+    }
+
+    #[test]
+    fn reading_each_process_gives_what_the_kernel_table_gives_for_this_process() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let me = std::process::id() as i32;
+        let each = processes_where(&|p| p.pid == me);
+        let table = crate::sys::kern_proc_all().expect("the table reads");
+        let whole = parse_where(&table, &|p| p.pid == me);
+        assert_eq!(each.len(), 1);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(
+            (each[0].ppid, each[0].uid, &each[0].command),
+            (whole[0].ppid, whole[0].uid, &whole[0].command)
+        );
+        assert_eq!(each[0].started_ms, whole[0].started_ms);
+        assert!(
+            processes_where(&|_| true).len() > 10,
+            "the whole list reads"
+        );
     }
 
     #[test]

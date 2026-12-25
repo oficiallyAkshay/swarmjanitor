@@ -609,3 +609,17 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
+
+### The process look in the idle engine, on a Mac (OSS-5995)
+
+The CI step "Idle memory of the Rust binary is at most 2 MB" failed on a macOS runner at 2,163,648 bytes (bar 2,097,152) once the loop began to read the process list (253 candidates there). Measured on the dev Mac (Apple silicon, macOS 26.4, about 825 processes, 430 of them candidates: own user, parent `launchd`), release build, `/usr/bin/time -l` ("peak memory footprint"), `swarmjanitor-rs --dir <empty> --turns 3`, three runs each:
+
+| Build | Peak footprint | CPU of the first look (`cpuMs` in the `processes` line) |
+|---|---|---|
+| Floor, `--turns 0` (no look) | 1,589,632 | none |
+| Before: whole `KERN_PROC_ALL` table, then command lines in a 1 MiB buffer | 2,605,464 to 2,736,536 | 16 to 18 ms |
+| Table only, command lines left out (a trial) | 2,212,224 | not read |
+| Command lines read in a 16 KiB buffer first (a trial, kept) | 2,605,464 to 2,654,616 | 16 to 18 ms |
+| After: one `proc_pidinfo` call for each process, no table | 2,130,304 to 2,244,992 | 16 to 18 ms |
+
+Reading: the 1 MiB buffer cost nothing measurable (the kernel writes only what an answer needs), so the command lines add about 0.4 MB for 430 candidates and the table about 0.6 MB. The table of all processes (about 650 bytes each) is the part that went: `sys::for_each_process` lists the pids with `proc_listpids` (4 bytes each) and reads each one with `proc_pidinfo` (`PROC_PIDTBSDINFO`, 136 bytes, reused), so the peak fell by about 0.45 MB here; the table stays as the fallback when the pid list cannot be read. A look 30 turns later cost 2 ms of CPU instead of 18, since the command lines are kept by pid and start time. At 0.5 ms for a look of the list alone and a look every 30 s, the CPU is far below the one-hundredth bar. The Mac number is read by the `ci` job on every pull request; on the runner the list is smaller (253 candidates), so the saving there is smaller too. Test: `reading_each_process_gives_what_the_kernel_table_gives_for_this_process` (`cargo test --locked --lib readings`); it found that `pbi_comm` keeps 15 characters where the table keeps 16, so the short name is cut from `pbi_name`.

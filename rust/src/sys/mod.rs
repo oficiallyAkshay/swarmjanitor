@@ -274,6 +274,80 @@ extern "C" {
     ) -> i32;
 }
 
+/// What `for_each_process` hands over: pid, parent, owner, short name, start seconds and microseconds.
+pub type ProcessSink<'a> = dyn FnMut(i32, i32, u32, &[u8], i64, i32) + 'a;
+
+/// One process as `proc_pidinfo` (`PROC_PIDTBSDINFO`) gives it: the 136-byte `proc_bsdinfo` (`sys/proc_info.h`).
+#[cfg(target_os = "macos")]
+const BSDINFO_SIZE: usize = 136;
+
+/// Calls `f` with the pid, parent, owner, short name and start time (seconds, microseconds) of every process, read one
+/// at a time with `proc_listpids` and `proc_pidinfo`: no table of every process is held, only the pid list (4 bytes
+/// each). `false` when the pid list cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn for_each_process(f: &mut ProcessSink) -> bool {
+    const PROC_ALL_PIDS: u32 = 1;
+    const PROC_PIDTBSDINFO: i32 = 3;
+    // SAFETY: a null buffer with size 0 asks only for the size of the answer.
+    let need = unsafe { proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return false;
+    }
+    let mut pids = vec![0i32; need as usize / 4 + 64]; // processes may start between the two calls
+                                                       // SAFETY: `pids` holds the `size` bytes given; the kernel writes at most that many and returns what it wrote.
+    let got = unsafe {
+        proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast(),
+            (pids.len() * 4) as i32,
+        )
+    };
+    if got <= 0 {
+        return false;
+    }
+    let mut info = [0u8; BSDINFO_SIZE];
+    for &pid in &pids[..got as usize / 4] {
+        if pid <= 0 {
+            continue;
+        }
+        // SAFETY: `info` is `BSDINFO_SIZE` writable bytes, the size given.
+        let n = unsafe {
+            proc_pidinfo(
+                pid,
+                PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                BSDINFO_SIZE as i32,
+            )
+        };
+        if n != BSDINFO_SIZE as i32 {
+            continue; // it ended since the list, or cannot be read
+        }
+        let u32_at =
+            |at: usize| u32::from_ne_bytes([info[at], info[at + 1], info[at + 2], info[at + 3]]);
+        let u64_at = |at: usize| u64::from_ne_bytes(info[at..at + 8].try_into().unwrap_or([0; 8]));
+        // `pbi_comm` keeps 15 characters and `pbi_name` up to 31; the table's short name has 16, so cut that one.
+        let name = &info[64..80];
+        let comm = if name[0] == 0 { &info[48..64] } else { name };
+        let comm = &comm[..comm.iter().position(|&c| c == 0).unwrap_or(comm.len())];
+        f(
+            u32_at(12) as i32,
+            u32_at(16) as i32,
+            u32_at(20),
+            comm,
+            u64_at(120) as i64,
+            u64_at(128) as i32,
+        );
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_process(_f: &mut ProcessSink) -> bool {
+    false
+}
+
 /// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
 /// environment), as the kernel filled it. `None` when the process cannot be read (it ended, or belongs to another
 /// user), and always on another system.
