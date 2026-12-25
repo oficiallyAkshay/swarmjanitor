@@ -11,7 +11,7 @@ use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass_with, Candidate, Look};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -49,6 +49,12 @@ pub struct WalkJob<'a> {
 pub trait Judge {
     fn begin(&mut self);
     fn ask(&mut self, path: &str) -> Verdict;
+    /// The print of the look this walk would judge under (`lookPrint`), taking the look now; `None` when the judge has
+    /// no look. The slow pass reuses a look keep only under the same print, so a different print costs a question and
+    /// never removes anything. The look taken here answers the next `begin`.
+    fn look_print(&mut self) -> Option<String> {
+        None
+    }
     /// What changes when the folder changes, read for a keep worth caching; `None` when it cannot be read.
     fn print(&mut self, path: &str) -> Option<String> {
         crate::lookread::folder_print(path)
@@ -130,8 +136,28 @@ fn walk_once<W: Write>(
             print: Box::new(move || crate::lookread::folder_print(&own)),
         }
     });
+    // The look keeps of the cache answer only under this walk's own look: it is taken (once) only when the cache holds keeps.
+    let keeps = job
+        .cache_file
+        .as_deref()
+        .and_then(crate::cachefile::read_head)
+        .map(|c| c.keeps())
+        .unwrap_or_default();
+    let print = if keeps.is_empty() {
+        None
+    } else {
+        job.judge.as_deref_mut().and_then(|j| j.look_print())
+    };
+    // The rule registry is not ported: no item has a rule here, so only a keep found with no rule answers.
+    let no_rule = |_: &str| None;
+    let look = print.as_deref().map(|p| Look {
+        look: p,
+        keeps: &keeps,
+        low: false,
+        rule_of: &no_rule,
+    });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
     // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
     drop(verdicts);
     report.candidates += slow.candidates as u64;

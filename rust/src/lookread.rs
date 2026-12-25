@@ -478,6 +478,8 @@ pub struct Judging {
     dir: Option<std::path::PathBuf>,
     kept: Kept,
     taken: Option<Taken>,
+    /// The look was taken for its print: the next `begin` keeps it.
+    fresh: bool,
 }
 
 impl Judging {
@@ -494,6 +496,7 @@ impl Judging {
             dir,
             kept: Kept::default(),
             taken: None,
+            fresh: false,
         }
     }
 
@@ -506,7 +509,22 @@ impl Judging {
 }
 
 impl crate::run::Judge for Judging {
+    fn look_print(&mut self) -> Option<String> {
+        self.begin();
+        self.fresh = true;
+        let look = &self.taken.as_ref()?.look;
+        Some(crate::lookprint::look_print(
+            look.owners_readable,
+            look.procs.is_some(),
+            None,
+            look.low_space,
+        ))
+    }
+
     fn begin(&mut self) {
+        if std::mem::take(&mut self.fresh) {
+            return;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
