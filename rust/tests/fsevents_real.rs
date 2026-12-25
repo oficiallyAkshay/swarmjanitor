@@ -65,7 +65,7 @@ fn the_real_stream_names_the_folder_that_changed_and_the_event_pass_reads_only_i
     assert!(named.contains(&want), "no event named {want}: {named:?}");
     assert!(stream.latest_id() > 0);
     let refs: Vec<&str> = named.iter().map(String::as_str).collect();
-    let pass = walker.pass_named(&refs);
+    let pass = walker.pass_events(&refs);
     assert!(pass.changed.contains(&want));
     assert!(!pass
         .changed
@@ -80,7 +80,7 @@ fn the_event_pass_skips_a_folder_that_is_gone() {
     let walker = Walker::new();
     let gone = root.join("nope");
     let here = root.join("a");
-    let pass = walker.pass_named(&[gone.to_str().unwrap(), here.to_str().unwrap()]);
+    let pass = walker.pass_events(&[gone.to_str().unwrap(), here.to_str().unwrap()]);
     assert_eq!(pass.changed, vec![here.to_str().unwrap().to_string()]);
     assert_eq!(pass.opened, 1);
     fs::remove_dir_all(&root).unwrap();

@@ -1,7 +1,6 @@
 //! The macOS file event stream (FSEvents), folder level. The stream names the folders whose entries changed, so a
 //! repeat pass reads those and stats no other folder (`docs/rust.md`, "the file event stream").
 
-use crate::events::EventSink;
 use std::ffi::{c_void, CString};
 use std::os::raw::c_char;
 use std::sync::{Arc, Mutex};
@@ -197,25 +196,6 @@ impl Drop for Stream {
             FSEventStreamRelease(self.stream);
             dispatch_release(self.queue);
         }
-    }
-}
-
-/// Starts a stream over `root` that fills `sink` (the run loop's source of changes); `since` is a stored event id to
-/// replay from, or `None` for now. The stream lives until the process ends. False when it cannot be made or started.
-pub fn start(root: &str, since: Option<u64>, sink: Arc<EventSink>) -> bool {
-    let handler = Box::new(move |evs: &[Event]| {
-        let batch: Vec<(String, u32, u64)> = evs
-            .iter()
-            .map(|e| (e.path.to_string(), e.flags, e.id))
-            .collect();
-        sink.push(&batch);
-    });
-    match Stream::start(root, since.unwrap_or(SINCE_NOW), 1.0, handler) {
-        Some(stream) => {
-            std::mem::forget(stream);
-            true
-        }
-        None => false,
     }
 }
 
