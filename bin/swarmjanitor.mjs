@@ -9,7 +9,7 @@ import { refusal } from "../src/platform/index.mjs";
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const no = refusal();
 // The one table of commands: `help` prints from it, and a test checks every dispatched command has a row.
-// Usage column width in help: a longer usage runs over it, so no row grows to the longest usage.
+// Usage column width in help: a usage longer than it prints alone, and its description follows on the next line at the column.
 const HELP_USAGE_WIDTH = 24;
 const COMMANDS = [
 	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
@@ -177,7 +177,7 @@ if (no) {
 } else if (first === "--version") {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else if (command === "help") {
-	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => `  ${c.usage.padEnd(HELP_USAGE_WIDTH)} ${c.description}`).join("\n")}\n`);
+	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => (c.usage.length > HELP_USAGE_WIDTH ? `  ${c.usage}\n  ${"".padEnd(HELP_USAGE_WIDTH)} ${c.description}` : `  ${c.usage.padEnd(HELP_USAGE_WIDTH)} ${c.description}`)).join("\n")}\n`);
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\nRun "swarmjanitor help" to list the commands.\n`);
 } else {
