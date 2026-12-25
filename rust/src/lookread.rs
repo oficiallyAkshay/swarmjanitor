@@ -7,7 +7,7 @@
 //! scratch-folder number of an item. The git answer cannot run git: a folder with a `.git` entry in it or above it
 //! answers `Unknown`, which keeps it, and only a folder with none answers `NotARepo`.
 
-use crate::judge::{judge_with, Look};
+use crate::judge::{judge_asked, judge_with, Look};
 use crate::lookconf::{read_conf, LookConf};
 use crate::owners::transcripts::Transcripts;
 use crate::owners::{NamedOwners, OwnerPaths, OwnerSet};
@@ -243,10 +243,12 @@ pub struct Processes {
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
-    let table = crate::readings::processes_where(&|_| true);
+    let mut table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
+    // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
+    crate::readings::command_lines_where(&mut table, &|p| p.uid == uid);
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
@@ -463,6 +465,11 @@ pub fn folder_print(path: &str) -> Option<String> {
 
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
 pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
+    judge_folder_asked(taken, path).0
+}
+
+/// As `judge_folder`, with the number of the question that decided it (what the cache records beside a keep).
+pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     let owner = taken
         .owners
         .as_mut()
@@ -473,7 +480,7 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    judge_asked(&Item::Folder(folder, owner, git_of_folder(path)), &look)
 }
 
 /// The verdict of the judge for one process, with the combined owner answer in place of `Unknown`.
@@ -574,16 +581,23 @@ impl crate::run::Judge for Judging {
     }
 
     fn ask(&mut self, path: &str) -> Verdict {
+        self.ask_asked(path).0
+    }
+
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
         match self.taken.as_mut() {
-            Some(t) => judge_folder(t, path),
-            None => crate::judge::judge(&Item::Folder(
-                Folder {
-                    path: path.to_string(),
-                    ..Folder::default()
-                },
-                OwnerAnswer::Unknown,
-                GitAnswer::Unknown,
-            )),
+            Some(t) => judge_folder_asked(t, path),
+            None => crate::judge::judge_asked(
+                &Item::Folder(
+                    Folder {
+                        path: path.to_string(),
+                        ..Folder::default()
+                    },
+                    OwnerAnswer::Unknown,
+                    GitAnswer::Unknown,
+                ),
+                &crate::judge::Look::default(),
+            ),
         }
     }
 
