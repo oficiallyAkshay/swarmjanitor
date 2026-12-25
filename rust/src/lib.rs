@@ -31,6 +31,7 @@ pub mod lookread;
 pub mod owners;
 pub mod protected;
 pub mod readings;
+pub mod relief;
 pub mod report;
 pub mod rulejudge;
 pub mod run;
