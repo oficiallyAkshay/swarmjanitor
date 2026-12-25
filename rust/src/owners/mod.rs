@@ -1,6 +1,6 @@
 //! Part 2 (owners): who owns each process and folder. A port of `src/owners/` of the Node engine, which stays the
 //! reference: every reader answers `Yes` (its session is over), `No` with why (it is live or paused) or `NotMine`, and
-//! the shared cases (`test/cases/owners.json`) say the same for both engines. A reader that cannot read its records
+//! the shared cases (`test/owner-cases/owners.json`) say the same for both engines. A reader that cannot read its records
 //! gives an `OwnerError`, and the judge then keeps the item.
 //!
 //! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who

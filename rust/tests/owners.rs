@@ -1,4 +1,4 @@
-//! The owner readers answer what the Node engine answers for the shared cases (`test/cases/owners.json`), and a second
+//! The owner readers answer what the Node engine answers for the shared cases (`test/owner-cases/owners.json`), and a second
 //! look over an unchanged transcript history reads no transcript folder again.
 
 use std::cell::RefCell;
@@ -101,7 +101,7 @@ fn every_owner_case_gives_the_answer_node_gives() {
     let cases = parse(
         &fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../test/cases/owners.json"
+            "/../test/owner-cases/owners.json"
         ))
         .unwrap(),
     )

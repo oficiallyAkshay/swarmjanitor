@@ -1,4 +1,4 @@
-// The owner cases (test/cases/owners.json): what each owner reader answers for an item, as data the Rust engine reads
+// The owner cases (test/owner-cases/owners.json): what each owner reader answers for an item, as data the Rust engine reads
 // too. Each reader answers `yes` (its session is over), `no` with why, or `not mine`.
 
 import "./_lib/hermetic-env.mjs";
@@ -13,7 +13,7 @@ import { headlessOwner } from "../src/owners/headless.mjs";
 import { processOwner } from "../src/owners/process.mjs";
 import { board, workBoard } from "./_lib/plant.mjs";
 
-const cases = JSON.parse(readFileSync(new URL("./cases/owners.json", import.meta.url), "utf8"));
+const cases = JSON.parse(readFileSync(new URL("./owner-cases/owners.json", import.meta.url), "utf8"));
 const fill = (v, root) => JSON.parse(JSON.stringify(v).replaceAll("$ROOT", root.replaceAll("\\", "\\\\")));
 
 function plantFiles(root, c) {
