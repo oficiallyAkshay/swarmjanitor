@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use swarmjanitor::judge::{judge, judge_with, lifts_at, Look};
+use swarmjanitor::judge::{judge, judge_asked, judge_with, lifts_at, Look};
 use swarmjanitor::types::*;
 
 const DAY: i64 = 24 * 60 * 60_000;
@@ -392,4 +392,28 @@ fn the_shipped_entries_keep_apps_sessions_and_the_engine() {
     // An unread entry list keeps.
     l.protected_entries = None;
     assert!(keeps("runner", 504, 1, &l).contains("protected list cannot be read"));
+}
+
+#[test]
+fn a_keep_names_the_question_that_gave_it() {
+    let (p, f) = old_dir("asked");
+    let ask = |o: OwnerAnswer, l: &Look| judge_asked(&folder_item(&f, o, GitAnswer::NotARepo), l);
+    // 2: a live owner. 7: a recent change. 4: unsaved work. 5: protected. Remove: none.
+    let (_, q) = ask(OwnerAnswer::Mine { who: "s".into() }, &look());
+    assert_eq!(q, 2);
+    let mut young = look();
+    young.now_ms -= 30 * DAY;
+    let (v, q) = ask(OwnerAnswer::Unknown, &young);
+    assert!(v.is_keep());
+    assert_eq!(q, 7);
+    let item = folder_item(&f, OwnerAnswer::NotMine, GitAnswer::Dirty);
+    let (v, q) = judge_asked(&item, &look());
+    assert!(v.is_keep(), "{v:?}");
+    assert_eq!(q, 4);
+    let mut prot = look();
+    prot.protected = Some(vec![p.to_string_lossy().into_owned()]);
+    assert_eq!(ask(OwnerAnswer::NotMine, &prot).1, 5);
+    let (v, q) = ask(OwnerAnswer::NotMine, &look());
+    assert!(matches!(v, Verdict::Remove(_)));
+    assert_eq!(q, 0);
 }
