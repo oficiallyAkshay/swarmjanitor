@@ -331,6 +331,12 @@ Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured 
 
 On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long in wall time, so most touches landed while it ran and `opened` shows only 6 to 11 of the 100 named folders; the turn's cost is the copy of the known tree plus the named folders, and the 601-folder runs show every named folder opened. Peak memory footprint of the whole run on the 601-folder tree: 2.2 MB. A bug found by this run and fixed: the stream names real paths (`/private/tmp/...`), so a `--walk-root` given through a symlink (`/tmp/...`) matched no known folder and every turn opened 0 folders; `main` now resolves each root (`events::real_roots`) before the stream and the walk start.
 
+### The transcript reader in the engine turn (OSS-5935)
+
+`run::TranscriptJob` is an owner pass of the loop. `sys::start_history_events` starts a second event stream over `~/.claude/projects` with its own queue (`take_history_dirty`); each turn the loop takes it. A turn where the stream named nothing reads no folder and logs nothing; the first turn, and a turn where it named something, call `Transcripts::refresh` (lists again, opening only folders whose time and inode changed; the list is kept in `transcripts.list` in the settings folder) and log one `transcripts` line with `named`, `rescan`, `opened` and `cpuMs`. Test: `run::tests::the_transcript_job_reads_on_the_first_turn_and_when_the_stream_names_something` (Linux, musl, linked with `rust-lld`; the machine had no C linker).
+
+Not measured: the repeat look's CPU on a Mac. This run had only a Linux machine, so no `transcripts` line of a Mac run exists yet and no number is claimed. To measure: run `swarmjanitor-rs --walk-root <folder>` on a Mac with a real history, let one turn pass after the first, touch a transcript, and read the `cpuMs` of the `transcripts` lines against the bar of 27 ms.
+
 ### Owner marks and the judge's question list (preview, OSS-5001 remainder)
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.

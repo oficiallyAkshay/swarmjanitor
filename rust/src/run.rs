@@ -42,6 +42,31 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
+/// The transcript reader as an owner pass of the loop: each turn it takes the history stream (`events`, as the walk
+/// does). A turn the stream named nothing reads no folder and logs nothing; a turn it named something calls `refresh`
+/// (which gives the folders opened) and logs one `transcripts` line. The first turn refreshes once, to fill the list.
+pub struct TranscriptJob<'a> {
+    pub events: &'a mut dyn FnMut() -> Dirty,
+    pub refresh: &'a mut dyn FnMut() -> u64,
+}
+
+fn transcripts_once<W: Write>(log: &mut Log<W>, job: &mut TranscriptJob, first: bool) {
+    let dirty = (job.events)();
+    if !first && dirty.folders.is_empty() && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let opened = (job.refresh)();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("transcripts")),
+        ("named", Value::Int(dirty.folders.len() as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("opened", Value::Int(opened as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -204,15 +229,53 @@ pub fn run_spells<W: Write>(
     run_jobs(log, turns, wait, job, None, spell, None)
 }
 
+/// As `run_jobs`, and the transcript reader when `transcripts` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn run_all<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    transcripts: Option<TranscriptJob>,
+    report_file: Option<&Path>,
+) -> u64 {
+    run_inner(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        transcripts,
+        report_file,
+    )
+}
+
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    report_file: Option<&Path>,
+) -> u64 {
+    run_inner(log, turns, wait, job, procs, spell, None, report_file)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
+    mut transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
@@ -238,6 +301,9 @@ pub fn run_jobs<W: Write>(
             } else {
                 events_once(log, &mut walker, j);
             }
+        }
+        if let Some(t) = transcripts.as_mut() {
+            transcripts_once(log, t, done == 0);
         }
         if let Some(p) = procs.as_mut() {
             if done % p.every_turns.max(1) == 0 {
@@ -305,6 +371,51 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_transcript_job_reads_on_the_first_turn_and_when_the_stream_names_something() {
+        let mut turn = 0;
+        let mut events = move || {
+            turn += 1;
+            if turn == 3 {
+                Dirty {
+                    folders: vec!["/h/a".into()],
+                    rescan: false,
+                }
+            } else {
+                Dirty::default()
+            }
+        };
+        let mut calls = 0;
+        let mut refresh = || {
+            calls += 1;
+            7
+        };
+        let job = TranscriptJob {
+            events: &mut events,
+            refresh: &mut refresh,
+        };
+        let mut log = Log::new(Vec::new());
+        run_all(
+            &mut log,
+            Some(5),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(job),
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"transcripts\""))
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"named\":0") && lines[1].contains("\"named\":1"));
+        assert!(lines[1].contains("\"opened\":7"));
+        assert_eq!(calls, 2);
     }
 
     #[test]

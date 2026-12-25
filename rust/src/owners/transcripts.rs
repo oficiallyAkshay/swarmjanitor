@@ -134,6 +134,16 @@ impl Transcripts {
         self.listing = None;
     }
 
+    /// One turn of the engine loop after the history stream named something: lists again, which opens only the
+    /// folders whose print changed, and lets go of the listing. Gives the folders opened.
+    pub fn refresh(&mut self) -> u64 {
+        let before = self.folders_read;
+        self.end_look();
+        self.list(now_ms());
+        self.end_look();
+        self.folders_read - before
+    }
+
     fn load_kept(&mut self) {
         if self.loaded {
             return;

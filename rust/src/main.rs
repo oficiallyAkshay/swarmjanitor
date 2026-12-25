@@ -87,13 +87,33 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
     };
-    run::run_jobs(
+    // The transcript reader: the history folder is Claude's own (`~/.claude/projects`), kept as a list in the settings
+    // folder. It needs the stream; with none, the walk and the process list run as before.
+    let history = home.as_deref().map(|h| format!("{h}/.claude/projects"));
+    let history = history.filter(|h| std::path::Path::new(h).is_dir());
+    let mut tr = history.as_deref().map(|h| {
+        swarmjanitor::owners::transcripts::Transcripts::new(
+            h,
+            dir.join("transcripts.list").to_str(),
+        )
+    });
+    let mut history_events = || swarmjanitor::take_history_dirty();
+    let mut refresh = || tr.as_mut().map_or(0, |t| t.refresh());
+    let tjob = match history.as_deref() {
+        Some(h) if swarmjanitor::start_history_events(h) => Some(run::TranscriptJob {
+            events: &mut history_events,
+            refresh: &mut refresh,
+        }),
+        _ => None,
+    };
+    run::run_all(
         &mut log,
         turns,
         wait,
         Some(job),
         Some(procs),
         Some(spell),
+        tjob,
         Some(&report),
     );
 }
