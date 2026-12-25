@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
 use swarmjanitor::cachefile::{
-    read_cache, read_cache_for, read_head, read_verdicts, write_cache,
+    read_cache, read_cache_for, read_head, read_verdicts, rewrite_cache, write_cache,
 };
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
@@ -163,12 +163,19 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 #[test]
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
+    // The cache lives beside the walked tree, as the state folder does: a rewrite inside the tree would change a
+    // folder time and make the next walk open that folder.
+    let state = std::env::temp_dir().join(format!("sj-rs-loop-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    fs::copy(fixture(), &cache).unwrap();
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
-        cache_file: Some(fixture()),
+        cache_file: Some(cache.clone()),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
@@ -194,7 +201,18 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     // The fixture holds verdicts of folders outside this tree, so the walk holds none of them.
     assert!(walks[0].contains("\"cacheVerdicts\":0"), "{}", walks[0]);
     assert!(walks[0].contains("\"candidates\":5"));
+    // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
+    // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
+    assert!(
+        walks[0].contains("\"cacheKept\":0") && walks[0].contains("\"cacheDropped\":7"),
+        "{}",
+        walks[0]
+    );
+    let after = fs::read_to_string(&cache).unwrap();
+    assert_eq!(after.lines().count(), 1, "{after}");
+    assert!(read_verdicts(&cache).is_some_and(|v| v.is_empty()));
     let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
 }
 
 #[test]
@@ -345,6 +363,65 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn gen_cache(file: &Path, repos: usize) {
+    let mut s = String::from("{\"format\":4,\"seen\":{\"x\":1},\"note\":\"head stays\"}");
+    for start in (0..repos).step_by(500) {
+        s.push_str("\n{");
+        for r in start..(start + 500).min(repos) {
+            if r > start {
+                s.push(',');
+            }
+            s.push_str(&format!(
+                "\"/w/r{r}\":{{\"v{r}\":{},\"é\\\"q{r}\":{{\"keep\":\"k\",\"print\":\"p\",\"until\":5}}}}",
+                r % 9
+            ));
+        }
+        s.push('}');
+    }
+    fs::write(file, s).unwrap();
+}
+
+#[test]
+fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
+    use swarmjanitor::cachefile::rewrite_keeping;
+    let dir = std::env::temp_dir().join(format!("sj-rs-rw-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    // 45,000 repositories, two verdicts each, 90,000 in all; the loop found every third.
+    gen_cache(&f, 45_000);
+    let found: std::collections::HashSet<String> = (0..45_000)
+        .step_by(3)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let before = read_verdicts(&f).unwrap().len();
+    assert_eq!(before, 90_000);
+    let r = rewrite_keeping(&f, &found);
+    assert!(r.is_some());
+    let r = r.unwrap();
+    assert_eq!(r.kept + r.dropped, 90_000);
+    let text = fs::read_to_string(&f).unwrap();
+    assert!(text.starts_with("{\"format\":4,\"seen\":{\"x\":1},\"note\":\"head stays\"}\n"));
+    assert!(text.lines().skip(1).all(|l| l.len() > 2));
+    let mut v = read_verdicts(&f).unwrap();
+    assert_eq!(v.len(), r.kept);
+    assert_eq!(v.len(), 30_000);
+    assert!(matches!(v.get_mut("/w/r3/v3"), Some(Hit::Look(3))));
+    assert!(v.get_mut("/w/r1/v1").is_none());
+    assert!(v.get_mut("/w/r3/é\"q3").is_some());
+    // No line holds more than a chunk.
+    assert!(text.lines().count() >= 31);
+    // A missing file and a cut file are left alone.
+    assert!(rewrite_keeping(&dir.join("none.json"), &found).is_none());
+    let cut = dir.join("cut.json");
+    fs::write(&cut, "{\"format\":4}\n{\"/w\":{\"a\":").unwrap();
+    assert!(rewrite_keeping(&cut, &found).is_none());
+    assert_eq!(
+        fs::read_to_string(&cut).unwrap(),
+        "{\"format\":4}\n{\"/w\":{\"a\":"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
     let dir = std::env::temp_dir().join(format!("sj-rs-fx-{}", std::process::id()));
@@ -421,7 +498,68 @@ fn the_loop_holds_the_verdicts_of_the_repositories_it_found() {
     let text = String::from_utf8(log.into_inner()).unwrap();
     let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
     let want = format!("\"cacheVerdicts\":{}", found.len());
-    assert!(walk.contains(&want) && walk.contains("\"cached\":"), "{walk}");
+    assert!(
+        walk.contains(&want) && walk.contains("\"cached\":"),
+        "{walk}"
+    );
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_streamed_rewrite_keeps_only_the_verdicts_asked_for_and_each_as_it_was() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-rwc-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (all, some) = (dir.join("all.json"), dir.join("some.json"));
+    let kept = rewrite_cache(&fixture(), &all, &mut |_| true).unwrap();
+    assert_eq!(kept, Some(7));
+    let whole = fs::read_to_string(&all).unwrap();
+    let node = fs::read_to_string(fixture()).unwrap();
+    assert_eq!(whole.trim_end(), node.trim_end());
+    let kept = rewrite_cache(&all, &some, &mut |p| p.starts_with("/w/") && p != "/w/own").unwrap();
+    assert_eq!(kept, Some(5));
+    let mut back = read_cache(&some).unwrap();
+    assert_eq!(back.verdicts.len(), 5);
+    assert!(back.verdicts.get_mut("/w/own").is_none());
+    assert!(back.verdicts.get_mut("top").is_none());
+    assert!(back.verdicts.get_mut("/w/failed").is_some());
+    // A file that is no format 4 cache is no cache, and nothing is written.
+    let flat = dir.join("flat.json");
+    fs::write(&flat, "{}").unwrap();
+    let none = dir.join("none.json");
+    assert_eq!(rewrite_cache(&flat, &none, &mut |_| true).unwrap(), None);
+    assert_eq!(
+        rewrite_cache(&dir.join("gone.json"), &none, &mut |_| true).unwrap(),
+        None
+    );
+    assert!(!none.exists());
+    // A broken line fails and leaves the old file and no temporary file.
+    let cut = dir.join("cut.json");
+    fs::write(&cut, "{\"format\":4}\n{\"/w\":").unwrap();
+    assert!(rewrite_cache(&cut, &some, &mut |_| true).is_err());
+    assert_eq!(read_cache(&some).unwrap().verdicts.len(), 5);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
+    use swarmjanitor::cachefile::rewrite_keeping;
+    let dir = std::env::temp_dir().join(format!("sj-rs-fxr-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    fs::copy(fixture(), &file).unwrap();
+    let found: std::collections::HashSet<String> = ["/w/own", "/w/held", "/w/failed", "/w/café"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let r = rewrite_keeping(&file, &found).unwrap();
+    assert_eq!((r.kept, r.dropped), (4, 3));
+    let pinned =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-rewritten-by-rust.json");
+    if std::env::var("SJ_WRITE_FIXTURE").is_ok() {
+        fs::copy(&file, &pinned).unwrap();
+    }
+    assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
+    let _ = fs::remove_dir_all(&dir);
 }
