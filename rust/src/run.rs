@@ -10,7 +10,9 @@ use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_ca
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
-use crate::log::{Log, Value};
+use crate::heat::{CpuSpells, Marks, Reading, Watch};
+use crate::log::{Log, Obj, Value};
+use crate::readings::Source;
 use crate::report::Report;
 use crate::slow::{record_judged as record_checked, slow_pass_with, Candidate, Look as SlowLook};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
@@ -99,6 +101,25 @@ pub struct OwnerJob<'a> {
     pub name: &'static str,
     pub every_turns: u64,
     pub pass: &'a mut dyn FnMut() -> usize,
+}
+
+/// The watch as a job of the loop: each turn it reads memory pressure and CPU from `source`, logs the hot or cool
+/// verdict changes and the cpu spell lines, and reads the process list when the watch says a fast pass is due. It
+/// starts no program and never writes the verdict or status file.
+pub struct WatchJob<'a> {
+    pub source: &'a mut dyn Source,
+}
+
+/// One fast pass: reads the process table and counts it (no list is built, to keep memory low); gives the line for the log. Starts no program.
+pub fn fast_pass(source: &mut dyn Source, reason: &str) -> String {
+    let t0 = source.now_ms();
+    let count = source.process_count();
+    Obj::new()
+        .str("loop", "fast")
+        .str("reason", reason)
+        .int("processes", count as i64)
+        .int("ms", source.now_ms() - t0)
+        .build()
 }
 
 /// What changes when a folder is replaced or changed: its inode and times, as `folderPrint` of `src/act.mjs` gives
@@ -433,11 +454,12 @@ pub fn run_spells<W: Write>(
     job: Option<WalkJob>,
     spell: Option<SpellJob>,
 ) -> u64 {
-    run_jobs(log, turns, wait, job, None, spell, None)
+    run_jobs(log, turns, wait, job, None, spell, None, None)
 }
 
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
+#[allow(clippy::too_many_arguments)] // one optional job each: walk, process list, spell, report file, watch
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
@@ -446,8 +468,19 @@ pub fn run_jobs<W: Write>(
     procs: Option<ProcessJob>,
     spell: Option<SpellJob>,
     report_file: Option<&Path>,
+    watching: Option<WatchJob>,
 ) -> u64 {
-    run_all(log, turns, wait, job, procs, spell, Vec::new(), report_file)
+    run_all(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        Vec::new(),
+        report_file,
+        watching,
+    )
 }
 
 /// As `run_jobs`, and one pass of each owner reader in `owners` at its own cadence.
@@ -461,6 +494,7 @@ pub fn run_all<W: Write>(
     mut spell: Option<SpellJob>,
     mut owners: Vec<OwnerJob>,
     report_file: Option<&Path>,
+    mut watching: Option<WatchJob>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -477,13 +511,43 @@ pub fn run_all<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
     while turns.is_none_or(|n| done < n) {
+        if let Some(w) = watching.as_mut() {
+            let t = w.source.now_ms();
+            let reading = Reading {
+                pressure: w.source.pressure(),
+                cpu_pct: w.source.cpu_pct(),
+            };
+            let tick = watch.tick(t, &reading);
+            for line in &tick.lines {
+                log.write_object(line);
+            }
+            if let Some(reason) = tick.fast {
+                log.write_object(&fast_pass(&mut *w.source, reason));
+            }
+            if let Some(line) = cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()) {
+                log.write_object(&line);
+            }
+        }
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
             } else {
                 events_once(log, &mut walker, j);
+            }
+        }
+        if let Some(t) = job.as_ref().and_then(|j| j.transcripts.clone()) {
+            if done % crate::consts::TRANSCRIPT_LOOK_EVERY_S == 0 {
+                let cpu0 = crate::cpu_ms();
+                let opened = t.borrow_mut().look();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("transcripts")),
+                    ("opened", Value::Int(opened as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
             }
         }
         if let Some(p) = procs.as_mut() {
@@ -561,6 +625,7 @@ mod tests {
             Some(procs),
             None,
             None,
+            None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
@@ -591,6 +656,7 @@ mod tests {
             None,
             None,
             owners,
+            None,
             None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
@@ -713,6 +779,40 @@ mod tests {
             first + 1,
             "only the folder the stream named is read"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_loop_takes_a_transcript_look_and_logs_the_folders_it_opened() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/s1.jsonl"), "{}\n").unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let t = std::rc::Rc::new(std::cell::RefCell::new(Transcripts::new(&r, None)));
+        t.borrow_mut().attach_events();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut events = Dirty::default;
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+            judge: None,
+            transcripts: Some(t.clone()),
+            look_rules: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert!(text.contains("\"event\":\"transcripts\""), "{text}");
+        assert!(t.borrow().folders_read > 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
