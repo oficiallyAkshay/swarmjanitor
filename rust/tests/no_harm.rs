@@ -34,6 +34,13 @@ const FORBIDDEN: &[&str] = &[
     "fs::copy",
     "set_permissions",
     "exit_group",
+    // Every other way to start a program: a pass reads the kernel and starts none.
+    "posix_spawn",
+    "fork(",
+    "execv",
+    "popen",
+    "system(",
+    "spawn(",
 ];
 
 /// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
@@ -185,6 +192,16 @@ fn the_scan_sees_a_planted_call() {
     assert_eq!(forbidden_in(planted), Some("remove_dir"));
     assert_eq!(forbidden_in("unsafe { libc::kill(1, 9) }"), Some("kill"));
     assert_eq!(forbidden_in("fn f() { let _ = 1 + 1; }"), None);
+    for planted in [
+        "posix_spawn(p)",
+        "unsafe { fork() }",
+        "execvp(x)",
+        "popen(c, m)",
+        "system(c)",
+        "thread::spawn(f)",
+    ] {
+        assert!(forbidden_in(planted).is_some(), "{planted}");
+    }
 }
 
 #[test]
