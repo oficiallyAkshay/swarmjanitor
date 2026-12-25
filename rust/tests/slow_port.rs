@@ -198,7 +198,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // Only the verdicts of the folders that hold a found repository are read; none of the fixture's seven is.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"), "{}", walks[0]);
     assert!(walks[0].contains("\"candidates\":5"));
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
@@ -210,6 +211,53 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let after = fs::read_to_string(&cache).unwrap();
     assert_eq!(after.lines().count(), 1, "{after}");
     assert!(read_verdicts(&cache).is_some_and(|v| v.is_empty()));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn the_loop_walk_reads_only_the_verdicts_of_the_repositories_it_found() {
+    let root = tree_with_repos("readfound");
+    let state = std::env::temp_dir().join(format!("sj-rs-readfound-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    let mut verdicts = Verdicts::default();
+    for g in 0..3 {
+        verdicts.put(&format!("{}/g{g}", root.display()), Hit::Look(1));
+    }
+    for i in 0..200 {
+        verdicts.put(&format!("/elsewhere/d{}/r{i}", i % 20), Hit::Look(1));
+    }
+    write_cache(
+        &cache,
+        &swarmjanitor::cachefile::Cache {
+            head: Vec::new(),
+            verdicts,
+        },
+    )
+    .unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 3,
+        cache_file: Some(cache.clone()),
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    // Three verdicts read, not 203; the rewrite still keeps the three and drops the 200.
+    assert!(walk.contains("\"cacheVerdicts\":3"), "{walk}");
+    assert!(
+        walk.contains("\"cacheKept\":3") && walk.contains("\"cacheDropped\":200"),
+        "{walk}"
+    );
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
