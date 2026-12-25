@@ -3,7 +3,7 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder, and the Node engine's `cache.json` is read, never written.
 
-use crate::cachefile::read_verdicts;
+use crate::cachefile::read_cache_for;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -13,6 +13,7 @@ use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::walk::{Pacer, Walker};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -88,11 +89,14 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
+    // Only the verdicts of the repositories found are held, and one line of the file at a time.
+    let wanted: HashSet<String> = repos.found.iter().cloned().collect();
+    let cache = job
         .cache_file
         .as_deref()
-        .and_then(read_verdicts)
-        .unwrap_or_default();
+        .and_then(|f| read_cache_for(f, &wanted));
+    let look_keeps = cache.as_ref().map_or(0, |c| c.keeps().len());
+    let mut verdicts = cache.map(|c| c.verdicts).unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
@@ -111,6 +115,7 @@ fn walk_once<W: Write>(
         ("opened", Value::Int(opened as i64)),
         ("changed", Value::Int(changed as i64)),
         ("cacheVerdicts", Value::Int(known as i64)),
+        ("lookKeeps", Value::Int(look_keeps as i64)),
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),

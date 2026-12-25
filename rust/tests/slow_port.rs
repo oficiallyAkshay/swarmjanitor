@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
-use swarmjanitor::cachefile::{read_cache, read_verdicts, write_cache};
+use swarmjanitor::cachefile::{
+    read_cache, read_cache_for, read_head, read_verdicts, write_cache,
+};
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
 use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
@@ -189,7 +191,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // The fixture holds verdicts of folders outside this tree, so the walk holds none of them.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"), "{}", walks[0]);
     assert!(walks[0].contains("\"candidates\":5"));
     let _ = fs::remove_dir_all(&root);
 }
@@ -352,4 +355,73 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_head_alone_and_only_the_wanted_verdicts_are_read() {
+    let head = read_head(&fixture()).expect("a format 4 file has a head");
+    assert!(head.iter().any(|(k, _)| k == "records"));
+    assert!(head.iter().all(|(k, _)| k != "format"));
+    let wanted: std::collections::HashSet<String> = ["/w/own", "top", "/nowhere"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut some = read_cache_for(&fixture(), &wanted).unwrap();
+    assert_eq!(some.verdicts.len(), 2);
+    assert!(matches!(some.verdicts.get_mut("/w/own"), Some(Hit::Own(o)) if o.print == "p1"));
+    assert!(matches!(some.verdicts.get_mut("top"), Some(Hit::Look(2))));
+    assert_eq!(some.head.len(), head.len());
+    let none = read_cache_for(&fixture(), &Default::default()).unwrap();
+    assert!(none.verdicts.is_empty());
+    // A file with no head, or in another format, has no head to read.
+    let dir = std::env::temp_dir().join(format!("sj-rs-rh-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    assert!(read_head(&dir.join("none.json")).is_none());
+    fs::write(dir.join("old.json"), "{\"format\":3}").unwrap();
+    assert!(read_head(&dir.join("old.json")).is_none());
+    assert!(read_cache_for(&dir.join("old.json"), &wanted).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_holds_the_verdicts_of_the_repositories_it_found() {
+    let root = tree_with_repos("heldfound");
+    let found = swarmjanitor::find::find_code_repos(&[root.to_string_lossy().into_owned()]).found;
+    assert!(!found.is_empty());
+    let dir = std::env::temp_dir().join(format!("sj-rs-held-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    let mut cache = read_cache(&fixture()).unwrap();
+    for p in &found {
+        cache.verdicts.put(
+            p,
+            Hit::Own(OwnKeep {
+                keep: "k".into(),
+                question: 0,
+                print: "p".into(),
+                until: i64::MAX,
+                extra: Vec::new(),
+            }),
+        );
+    }
+    write_cache(&file, &cache).unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 3,
+        cache_file: Some(file),
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    let want = format!("\"cacheVerdicts\":{}", found.len());
+    assert!(walk.contains(&want) && walk.contains("\"cached\":"), "{walk}");
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
 }

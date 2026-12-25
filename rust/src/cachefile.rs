@@ -6,7 +6,7 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{parse, Json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -88,8 +88,25 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_where(file, &|_| true)
+}
+
+/// The first line of the cache file at `file` without `format`, and nothing else: the verdict lines are not opened.
+/// A missing, broken or other-format file is `None`.
+pub fn read_head(file: &Path) -> Option<Vec<(String, Json)>> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
+    head_of(&lines.next()?.ok()?)
+}
+
+/// The cache file with only the verdicts of the paths in `paths` (the repositories a walk found): a line is parsed at
+/// a time and every other verdict is dropped before the next line, so the memory held is the head, the wanted
+/// verdicts and one line, never the whole file.
+pub fn read_cache_for(file: &Path, paths: &HashSet<String>) -> Option<Cache> {
+    read_where(file, &|p| paths.contains(p))
+}
+
+fn head_of(line: &str) -> Option<Vec<(String, Json)>> {
+    let Json::Obj(mut head) = parse(line)? else {
         return None;
     };
     if head
@@ -101,6 +118,12 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
         return None;
     }
     head.remove(0);
+    Some(head)
+}
+
+fn read_where(file: &Path, wanted: &dyn Fn(&str) -> bool) -> Option<Cache> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let head = head_of(&lines.next()?.ok()?)?;
     let mut out = Verdicts::default();
     for line in lines {
         let Json::Obj(dirs) = parse(&line.ok()?)? else {
@@ -111,8 +134,12 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
                 return None;
             };
             for (name, v) in names {
+                let path = joined(&dir, &name);
+                if !wanted(&path) {
+                    continue;
+                }
                 if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                    out.put(&path, hit);
                 }
             }
         }
