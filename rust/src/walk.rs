@@ -137,6 +137,24 @@ impl Walker {
         self.tree.len()
     }
 
+    /// The repeat pass fed by the file event stream: `dirty` holds the folders the stream named. Each one that is still
+    /// a folder is opened and named in `changed`; no other folder is read or stat. The cache is not changed, so the
+    /// full pass that runs as the fallback (a rescan request, a restart, the slow cadence) still sees the same times.
+    pub fn pass_events(&self, dirty: &[&str]) -> Pass {
+        let mut out = Pass {
+            folders: self.tree.len(),
+            ..Pass::default()
+        };
+        for d in dirty {
+            if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) {
+                let _ = fs::read_dir(d).map(|rd| rd.flatten().count());
+                out.changed.push((*d).to_string());
+                out.opened += 1;
+            }
+        }
+        out
+    }
+
     /// One pass over `root` and everything under it (a link is no folder and is not followed).
     pub fn pass(&mut self, root: &str, pacer: &mut Pacer) -> Pass {
         let mut fresh = Tree::default();
