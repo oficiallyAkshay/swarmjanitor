@@ -1,7 +1,7 @@
 //! The Rust engine of Swarm Janitor, in preview.
 //!
 //! The Node engine in `src/` is the reference and the one that cleans (the `engine` setting picks it). This crate
-//! reads and logs only: it never ends a process, removes a folder, or writes the hot or cool verdict or the status
+//! reads and logs, and writes one file (`spell.json`, `spellfile.rs`): it never ends a process, removes a folder, or writes the hot or cool verdict or the status
 //! file. `tests/no_harm.rs` fails the build if a code path appears that could. Read `docs/rust.md` before editing.
 //!
 //! Layout: `types` and `consts` are shared by every part; `readings`, `owners`, `judge` and `walk` are the four parts
@@ -21,15 +21,20 @@ pub mod judge;
 pub mod liveness;
 pub mod lock;
 pub mod log;
+pub mod lookprint;
 pub mod owners;
 pub mod readings;
 pub mod report;
 pub mod run;
 pub mod settings;
 pub mod slow;
+pub mod spell;
+pub mod spellfile;
 #[allow(unsafe_code)]
 pub mod sys;
 pub mod types;
 pub mod walk;
 
-pub use sys::{cpu_ms, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty};
+pub use sys::{
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty,
+};

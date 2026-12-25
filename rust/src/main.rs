@@ -4,10 +4,12 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{
+    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
-use swarmjanitor::{run, settings};
+use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
@@ -44,9 +46,29 @@ fn main() {
     };
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
+    let uid = swarmjanitor::current_uid();
+    let rule = readings::orphan_of(uid);
+    let mut read = || readings::processes_where(&rule);
+    let procs = run::ProcessJob {
+        every_turns: PROCESS_LIST_EVERY_S,
+        read: &mut read,
+    };
     let report = dir.join(REPORT_FILE);
+    let mut level = swarmjanitor::pressure_level;
+    let spell = run::SpellJob {
+        dir: dir.clone(),
+        level: &mut level,
+    };
     if roots.is_empty() {
-        run::run_reported(&mut log, turns, wait, None, Some(&report));
+        run::run_jobs(
+            &mut log,
+            turns,
+            wait,
+            None,
+            Some(procs),
+            Some(spell),
+            Some(&report),
+        );
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -65,7 +87,15 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
     };
-    run::run_reported(&mut log, turns, wait, Some(job), Some(&report));
+    run::run_jobs(
+        &mut log,
+        turns,
+        wait,
+        Some(job),
+        Some(procs),
+        Some(spell),
+        Some(&report),
+    );
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
