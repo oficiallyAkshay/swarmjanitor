@@ -396,7 +396,7 @@ mod stream {
                         r,
                         SINCE_NOW,
                         LATENCY_SECONDS,
-                        Box::new(|events| {
+                        Box::new(move |events| {
                             if let Ok(mut q) = QUEUES[which].lock() {
                                 let q = q.get_or_insert_with(Queue::default);
                                 for e in events {
