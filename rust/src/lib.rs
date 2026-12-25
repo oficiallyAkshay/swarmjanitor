@@ -22,6 +22,7 @@ pub mod listeners;
 pub mod liveness;
 pub mod lock;
 pub mod log;
+pub mod look;
 pub mod lookconf;
 pub mod lookprint;
 pub mod lookread;
