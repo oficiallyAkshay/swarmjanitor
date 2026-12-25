@@ -288,7 +288,8 @@ fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
     assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
     open.end_look();
     assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
-    assert_eq!(open.full_looks, 2);
+    // The second question follows a kept listing, so its miss is checked against a walk made again: 1 + 2 looks.
+    assert_eq!(open.full_looks, 3);
 
     // A gap: the second question inside it reads nothing and keeps the item.
     let mut t = Transcripts::new(h, None);
