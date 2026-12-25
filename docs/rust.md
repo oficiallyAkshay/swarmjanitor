@@ -406,4 +406,4 @@ Against the bars:
 
 Tests: `cargo test --locked --lib look` (4: a process question reads no file; a folder question reads only new or old processes; an unreadable part marks the look unreadable; the protected list), `run::tests::the_look_job_puts_the_candidates_to_the_judge_and_reads_no_file`, and `sys::procfiles::tests` (this process's own folder and a file it holds open, read by the real calls). Left open: the loop asks no folder question yet; when it does, the first question each 60 s costs 40 ms, and a change of process list that reads only the new processes needs the TTL to be the only refresh.
 
-Not run: Linux (the program is macOS only). Tests run: `cargo test --locked --bin lookprobe` (1 test).
+Not run: Linux (the program is macOS only). `lookprobe` has no test of its own; its reads are tested through `cargo test --locked --lib look`.
