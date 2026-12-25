@@ -599,6 +599,9 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// A session's answer: the owner, if known, and the files that back it.
+type Answer = (Option<String>, Vec<String>);
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
@@ -643,7 +646,7 @@ pub struct Transcripts {
     /// True once `keep_answers` asked for the last answer of each session to be kept.
     keep_answers: bool,
     /// The last answer for each session, by id, with the working folders it was asked with.
-    answers: HashMap<String, (Vec<String>, (Option<String>, Vec<String>))>,
+    answers: HashMap<String, (Vec<String>, Answer)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
