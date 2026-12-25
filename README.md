@@ -334,7 +334,10 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
   "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went (cloned files on a Mac count in full, so the disk can get back
   less; `test/clone-free-space.test.mjs` measures it); a process's memory
-  is its resident size (`src/act.mjs` `logAct`).
+  is its resident size (`src/act.mjs` `logAct`). Each act line and each kept item also carries `maker`: `{app, company, type,
+  source, agent, session}`, `unknown` where nothing shows it (`src/makers.mjs`; the public apps are the data file
+  `src/makers.json`, one line each). The source and session stay in this Mac's log; metrics count only known or unknown.
+  The day line gives `unknownShare`, the share of cleared bytes whose app is unknown.
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
   moment CPU went over, the processes slowed and paused in it, and the hand step asked (the stays-hot alert) or null.
