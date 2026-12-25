@@ -90,9 +90,10 @@ fn main() {
     let streaming = swarmjanitor::start_events(&watched);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
-        let mut t = Transcripts::new(h, list.to_str());
-        t.attach_events();
-        std::rc::Rc::new(std::cell::RefCell::new(t))
+        std::rc::Rc::new(std::cell::RefCell::new(Transcripts::for_loop(
+            h,
+            list.to_str(),
+        )))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
     let mut judging = swarmjanitor::lookread::Judging::new(
