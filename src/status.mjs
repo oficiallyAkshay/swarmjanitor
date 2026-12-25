@@ -15,8 +15,9 @@
  * `alive` counts the folders kept because their owner (a session) is alive, so a reader can tell the agents that run from
  * the ones that stopped and are not cleared yet.
  *
- * `bytes` sums the sizes the walk measured for the folders of each state, and `sized` counts the folders that had one
- * (a size is only what the walk already listed; the rest are counted, never sized).
+ * `bytes` sums the sizes of the folders of each state, and `sized` counts the folders that had one. A folder left alone
+ * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
+ * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "alive", "bytes", "sized", "clearable": [paths],
  * "backstop", "never", "kept" }] }`
@@ -97,10 +98,23 @@ const gone = (path) => {
 /**
  * Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file.
  * With a `store`, what the walk sees is merged into it by path, and `rows({ full })` drops the folders that are gone
- * (every unseen one after a `full` walk) and groups the whole store.
+ * (every unseen one after a `full` walk) and groups the whole store. A folder left alone (any state but clearable) takes
+ * its size from the store when a walk or the report listed one, else from `sizes` (a Map of path to bytes the sizing job
+ * measured over earlier passes, src/sizer.mjs). A folder inside another left-alone folder is counted once, in the outer
+ * one. `unsized()` lists the outer left-alone folders with no size yet.
  */
-export function statusRows({ store = new Map() } = {}) {
+export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 	const visited = new Set();
+	const left = () => [...store].filter(([, e]) => e.state !== "clearable");
+	const sizeOf = (path, e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(path));
+	/** The left-alone folders that are not inside another one: each is tested by its parents, so no sort of every path is needed. */
+	const outer = () => {
+		const inside = (path) => {
+			for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (store.get(path.slice(0, i)) && store.get(path.slice(0, i)).state !== "clearable") return true;
+			return false;
+		};
+		return left().filter(([path]) => !inside(path));
+	};
 	return {
 		seen(item, verdict) {
 			if (!item.rule) return; // the canary's planted folders are no one's
@@ -119,19 +133,27 @@ export function statusRows({ store = new Map() } = {}) {
 		rows({ full = false } = {}) {
 			for (const [path] of store) if (!visited.has(path) && (full || gone(path))) store.delete(path);
 			const byKey = new Map();
+			// With no size known for any left-alone folder there is nothing to add, so no nesting is worked out.
+			const tops = new Set(sizes.size || [...store.values()].some((e) => Number.isFinite(e.bytes)) ? outer().map(([path]) => path) : []);
+			const anySize = tops.size > 0;
 			for (const [path, e] of store) {
 				const key = JSON.stringify([e.agent, e.session, e.rule]);
 				let row = byKey.get(key);
 				if (!row) byKey.set(key, (row = { agent: e.agent, session: e.session, kind: e.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
 				if (e.alive) row.alive++;
-				if (e.bytes !== null) {
-					row.bytes[e.state] += e.bytes;
+				// A clearable folder counts only a size already measured; a folder left alone takes the store's, else the sizing job's,
+				// and one inside another left-alone folder is sized with no bytes of its own (its outer folder holds them).
+				const n = e.state === "clearable" ? (Number.isFinite(e.bytes) ? e.bytes : undefined) : !anySize ? undefined : tops.has(path) ? sizeOf(path, e) : 0;
+				if (n !== undefined) {
+					row.bytes[e.state] += n;
 					row.sized[e.state]++;
 				}
 				if (row.counts[e.state]++ < STATUS_LIST_MAX) row[e.state].push(path);
 			}
 			return [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
 		},
+		leftPaths: () => left().map(([path]) => path),
+		unsized: () => outer().filter(([path, e]) => sizeOf(path, e) === undefined).map(([path]) => path),
 	};
 }
 
