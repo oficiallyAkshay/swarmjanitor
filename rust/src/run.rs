@@ -715,6 +715,7 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: Some(cache),
+            scratch_root: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
