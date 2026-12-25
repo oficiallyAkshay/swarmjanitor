@@ -470,3 +470,20 @@ Not measured: a real board records file. The dev Mac holds none (the board runs 
 Board runs (`boards` of `settings.json`, read through the system SQLite library, read only) and the user's protected apps (`protected` of `rules.json`) are read into the look at each walk (`rust/src/lookconf.rs`). Owner commands are not run, because the preview starts no program: when `settings.json` names one, the look keeps every folder. A board file that cannot be read keeps every folder too. Not read yet, so left to the Node engine: owner commands, the scratch-folder number of an item, and the boot time (0, so the idle days alone set the backstop, which keeps at least as much). No cost of these reads was measured; this build was written on a machine with no Rust toolchain, so it was not compiled or run there.
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
+
+### The process look on a Mac (OSS-6053, 2026-12-25)
+
+`lookreads look <passes>` (`rust/src/bin/lookreads.rs`) runs `lookread::read_processes` as the loop calls it at the start of a walk: the process list, then for each process of this user the working folder and every open file (libproc `proc_pidinfo`, `proc_pidfdinfo`). Measured on an Apple silicon Mac (macOS 26.4, 755 processes running, release build, ad-hoc signed; `/usr/bin/time -l` for the footprint, `getrusage` for CPU, user plus system of the whole process):
+
+| Run | Result | Peak footprint | CPU |
+|---|---|---|---|
+| Floor (`lookreads floor`) | start, end | 1.57 MB | 11.7 ms |
+| One look (three runs) | 742 processes, about 499 working folders, about 4,713 open file paths | 2.93 to 2.98 MB | 46.4 to 47.3 ms in all, so about 35 ms over the floor |
+| 20 looks | same | 3.20 MB | 662 ms in all, so 32 ms for each look |
+| 100 looks | same | 3.31 MB | 3,100 ms in all, so 30.9 ms for each look |
+
+Against the one-hundredth CPU bar (0.03 ms each second, 0.003 percent of one core): the look is taken once at the start of a walk that has folders to judge, and a walk runs every 900 seconds (`WALK_EVERY_S`), so a look at every walk costs 30.9 / 900 = 0.034 ms each second. That is 1.1 times the bar: the bar is **not met**, by about 15 percent, and only at the 15 minute cadence; it holds only if the look is taken on fewer than about 7 in 8 walks (for example, only when a walk finds folders to judge, as `Judging::begin` already does, or when the answers of the last look are reused). A look each second would cost 1,000 times the bar. Memory: 1.4 MB over the floor, inside the 5 MB bar (2.93 to 2.98 MB footprint); the footprint of 100 looks is 0.4 MB above one look, so it does not grow with the number of looks. About 4,700 open paths are what the look holds; a busier machine holds more.
+
+A finding of this run: `unreadable_may_be_in` is true on this Mac in every run (some processes of this user cannot be read), so the judge keeps every folder on this machine whatever else it knows. This was not investigated; which processes fail and why is open.
+
+Not measured: the CPU of the other look parts at the loop (git scan, file flags, board file, owner readers on a real session store) in one pass together, and a Node steady CPU read again today (the 0.03 ms each second is from the figure above).
