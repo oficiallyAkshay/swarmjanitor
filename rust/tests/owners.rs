@@ -270,6 +270,59 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() {
+    let dir = temp("events");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let first = t.folders_read;
+    assert!(first >= 8, "the first look reads every folder: {first}");
+
+    // An unchanged history: no folder is opened and none is even measured.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!(t.folders_read, first);
+    assert!(t.folders_trusted >= 8, "{}", t.folders_trusted);
+
+    // A change the stream does not name is not seen; one it names is read, and only that folder.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.end_look();
+    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    t.note_dirty(&[format!("{h}/a/c/")]);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.folders_read, first + 1);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(
+        t.folders_read,
+        first + 1,
+        "the named folders are taken once"
+    );
+
+    // Lost events: the next look checks every folder, then trusts the stream again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("d/s8.jsonl"), "{}\n").unwrap();
+    t.events_lost();
+    t.end_look();
+    let trusted = t.folders_trusted;
+    let _ = t.short_scratches_of("s8", &[]);
+    assert_eq!(t.folders_read, first + 2);
+    assert_eq!(
+        t.folders_trusted, trusted,
+        "a look after lost events trusts none"
+    );
+    t.end_look();
+    let _ = t.short_scratches_of("s8", &[]);
+    assert!(t.folders_trusted > trusted);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
@@ -391,45 +444,4 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_look_fed_by_file_events_stats_no_folder_it_was_not_told_about() {
-    let dir = temp("fed");
-    let hist = dir.join("history");
-    history(&hist);
-    let h = hist.to_str().unwrap();
-    let mut t = Transcripts::new(h, None);
-    t.follow_events();
-    // The first look checks every folder.
-    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
-    t.end_look();
-
-    // A folder changes and no event names it: the look does not stat it, so it does not see the new file.
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    fs::write(
-        hist.join("a/c/s9.jsonl"),
-        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/x/s/9/scratchpad\"}\n",
-    )
-    .unwrap();
-    let read = t.folders_read;
-    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
-    assert_eq!(t.folders_read, read, "a folder nobody named was read");
-    t.end_look();
-
-    // The stream names it: only that folder is read, and the file is found.
-    t.named(&[format!("{h}/a/c")], false);
-    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
-    assert_eq!(t.folders_read, read + 1, "only the named folder is read");
-    t.end_look();
-
-    // Lost events: the next look checks every folder again.
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    fs::write(
-        hist.join("a/b/s8.jsonl"),
-        "{\"sessionId\":\"s8\",\"scratchpadDirectory\":\"/x/s/8/scratchpad\"}\n",
-    )
-    .unwrap();
-    t.named(&[], true);
-    assert_eq!(t.short_scratches_of("s8", &[]).1, ["8"]);
 }

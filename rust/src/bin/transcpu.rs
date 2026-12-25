@@ -13,7 +13,7 @@ fn main() {
     };
     let mut t = Transcripts::new(&root, None);
     if mode == "fed" {
-        t.follow_events();
+        t.attach_events();
     }
     for name in ["first", "repeat", "repeat", "repeat"] {
         let (c0, r0) = (cpu_ms(), t.folders_read);
