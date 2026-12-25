@@ -445,3 +445,17 @@ Program and method as in the section above: `swarmjanitor-rs --dir <settings> --
 | 30,000 | 12.70, 12.70, 12.71 MB | over, by 7.7 MB |
 
 Result: on this tree the loop meets the 5 MB bar at 3,000 repositories and not at 30,000. The 6.4 MB of the section above is not a number of the same tree: its kept verdicts and folder layout differ, and the two builds were not run side by side, so the two tables are not compared here. The 30,000-repository figure is dominated by the loop's own list of found paths (see the 4.4 MB for 30,000 paths above), which the reading of the cache needs to know which verdicts to keep; cutting it needs a design change to that list, which this run did not make.
+
+### The loop's look at 30,000 repositories, measured again (OSS-5994)
+
+Same method and tree generator (`ops/footprint-tree.mjs`, 30,000 repositories, 90,000-verdict `cache.json`), `swarmjanitor-rs --turns 3`, release build, "peak memory footprint" of `/usr/bin/time -l`, 2026-12-25, a Mac with load 4 to 9 (not quiet). On the current build the number is not the 12.7 MB of the section above: the loop now takes the judge's look and asks it about each folder the cache did not answer.
+
+| Run | Peak footprint |
+|---|---|
+| Whole loop, before this change | 39.1 MB |
+| Walk, no judge, no cache file, before | 20.3 to 20.7 MB |
+| Walk, no judge, no cache file, after (`found` held once) | 13.9 MB |
+| Walk, no judge, with the cache file (before and after) | 33.2 to 36.6 MB |
+| Whole loop, after | 41.3 MB |
+
+Change: `walk_once` no longer keeps the found list, the plain folders and the refused roots beside the set of found paths (one copy, moved into the set), and `judge_folder` sets the flagged paths on the look in place and no longer copies the look for each folder. Result: the 5 MB bar is not met at 30,000 repositories. The walk without a cache lost about 6.5 MB, but with the cache file the peak does not move, so the 19 MB the cache read adds (30,000 kept verdicts, far above their own size) is the next thing to find, and the judge adds about 8 MB. No test can pin a footprint; the numbers above are the proof.

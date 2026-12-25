@@ -434,13 +434,17 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    let mut look = taken.look.clone();
-    look.system_flagged = flagged_in(path);
+    // The look is one value for the whole walk: only the flagged paths change from folder to folder, so it is set in
+    // place and never copied (a copy of every working folder and open path for each of 30,000 folders held the peak up).
+    taken.look.system_flagged = flagged_in(path);
     let folder = Folder {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    judge_with(
+        &Item::Folder(folder, owner, git_of_folder(path)),
+        &taken.look,
+    )
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.

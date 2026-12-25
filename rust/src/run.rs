@@ -102,8 +102,9 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let repos = find_code_repos(&job.roots);
-    let found: HashSet<String> = repos.found.iter().cloned().collect();
+    // The found paths are held once: the list moves into the set, and the plain folders and refused roots, which a
+    // walk does not use, are let go at once (a second copy of 30,000 paths cost about 2 MB).
+    let found: HashSet<String> = find_code_repos(&job.roots).found.into_iter().collect();
     let mut verdicts = job
         .cache_file
         .as_deref()
@@ -111,7 +112,7 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
+    let candidates = found.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
     });
@@ -137,7 +138,7 @@ fn walk_once<W: Write>(
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
-        Some(file) if !repos.found.is_empty() => rewrite_keeping(file, &found),
+        Some(file) if !found.is_empty() => rewrite_keeping(file, &found),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
