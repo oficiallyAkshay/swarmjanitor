@@ -161,12 +161,15 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
     let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
         cache_file: Some(fixture()),
         hot: &mut hot,
+        level: &mut level,
         rest: &mut rest,
+        events: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -205,12 +208,15 @@ fn the_loop_holds_only_the_cached_verdicts_of_the_repositories_it_found() {
     )
     .unwrap();
     let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
     let job = WalkJob {
         roots: vec![dir.clone()],
         every_turns: 1,
         cache_file: Some(file),
         hot: &mut hot,
+        level: &mut level,
         rest: &mut rest,
+        events: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -232,12 +238,15 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             asked <= 4
         };
         let mut rest = || rests += 1;
+        let mut level = || None;
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
+            level: &mut level,
             rest: &mut rest,
+            events: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -359,4 +368,31 @@ fn a_rewrite_of_a_missing_file_makes_a_cache_of_the_additions() {
     assert_eq!(fs::read_to_string(&file).unwrap().lines().count(), 4);
     assert_eq!(read_verdicts(&file).unwrap().len(), 2500);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_logs_a_pressure_change_when_one_arrives() {
+    let root = tree_with_repos("pressure");
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut readings = [1, 1, 2, 2].into_iter();
+    let mut level = || readings.next();
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(4), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"pressure\""))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("\"level\":\"warn\""));
+    let _ = fs::remove_dir_all(&root);
 }
