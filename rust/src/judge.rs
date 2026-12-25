@@ -122,7 +122,8 @@ fn idle_ms(look: &Look, low: bool) -> i64 {
 
 /// What an item nothing proves or attributes must have been unchanged since.
 fn backstop(look: &Look) -> i64 {
-    look.boot_ms.max(look.now_ms - idle_ms(look, look.low_space))
+    look.boot_ms
+        .max(look.now_ms - idle_ms(look, look.low_space))
 }
 
 fn changed_ms(m: &fs::Metadata) -> i64 {
@@ -172,7 +173,11 @@ fn change_after(path: &str, since: i64) -> Change {
 // ── the questions ───────────────────────────────────────────────────────────
 
 fn key(p: &str) -> String {
-    let t = if p.len() > 1 { p.trim_end_matches('/') } else { p };
+    let t = if p.len() > 1 {
+        p.trim_end_matches('/')
+    } else {
+        p
+    };
     t.to_lowercase()
 }
 
@@ -216,9 +221,11 @@ fn is_app_name(name: &str) -> bool {
     let n = name.to_lowercase();
     n == "homed"
         || n == "temporaryitems"
-        || [".", "com.", "org.", "net.", "io.", "notion.", "group.", "claude"]
-            .iter()
-            .any(|s| n.starts_with(s))
+        || [
+            ".", "com.", "org.", "net.", "io.", "notion.", "group.", "claude",
+        ]
+        .iter()
+        .any(|s| n.starts_with(s))
 }
 
 /// The package managers' lockfiles: they only list versions, so they never count as a held lock.

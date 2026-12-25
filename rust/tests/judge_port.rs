@@ -2,8 +2,8 @@
 //! `no-rule-process` rules): in use, unsaved work, changed lately, system flags and the look they read.
 
 use std::fs;
-use std::path::PathBuf;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use swarmjanitor::judge::{judge, judge_with, lifts_at, Look};
 use swarmjanitor::types::*;
 
@@ -59,7 +59,10 @@ fn folder_item(f: &Folder, o: OwnerAnswer, g: GitAnswer) -> Item {
 #[test]
 fn an_unowned_idle_clean_folder_goes() {
     let (_p, f) = old_dir("goes");
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &look());
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &look(),
+    );
     assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
     assert!(why(&v).contains("no owner is known"));
 }
@@ -69,7 +72,10 @@ fn an_owner_that_is_over_lets_a_young_folder_go() {
     let (_p, f) = old_dir("over");
     let mut l = look();
     l.now_ms -= 30 * DAY; // changed just now
-    let v = judge_with(&folder_item(&f, OwnerAnswer::Over { who: "s".into() }, GitAnswer::Clean), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::Over { who: "s".into() }, GitAnswer::Clean),
+        &l,
+    );
     assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
     assert!(why(&v).contains("its owner is gone"));
 }
@@ -77,7 +83,10 @@ fn an_owner_that_is_over_lets_a_young_folder_go() {
 #[test]
 fn a_live_owner_keeps_the_folder() {
     let (_p, f) = old_dir("alive");
-    let v = judge_with(&folder_item(&f, OwnerAnswer::Mine { who: "s".into() }, GitAnswer::Clean), &look());
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::Mine { who: "s".into() }, GitAnswer::Clean),
+        &look(),
+    );
     assert!(v.is_keep());
     assert!(why(&v).starts_with("its owner is alive"));
 }
@@ -87,7 +96,10 @@ fn an_unknown_owner_and_a_recent_change_keep_it_until_the_idle_days_pass() {
     let (_p, f) = old_dir("young");
     let mut l = look();
     l.now_ms -= 30 * DAY; // the folder changed just now
-    let v = judge_with(&folder_item(&f, OwnerAnswer::Unknown, GitAnswer::NotARepo), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::Unknown, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(v.is_keep());
     assert!(why(&v).contains("changed since the last restart and within the idle days"));
     let item = folder_item(&f, OwnerAnswer::Unknown, GitAnswer::NotARepo);
@@ -99,10 +111,16 @@ fn a_low_space_look_shortens_the_idle_days() {
     let (_p, f) = old_dir("low");
     let mut l = look();
     l.now_ms -= 30 * DAY - 2 * DAY; // changed two days ago
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(v.is_keep(), "{v:?}");
     l.low_space = true;
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
 }
 
@@ -166,10 +184,16 @@ fn a_protected_entry_keeps_a_folder_or_a_process() {
     let (p, f) = old_dir("prot");
     let mut l = look();
     l.protected = Some(vec![p.to_string_lossy().into_owned()]);
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(why(&v).starts_with("it is protected"), "{v:?}");
     l.protected = None;
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(why(&v).contains("protected list cannot be read"));
 }
 
@@ -177,8 +201,14 @@ fn a_protected_entry_keeps_a_folder_or_a_process() {
 fn a_never_reached_folder_is_kept_first() {
     let (p, f) = old_dir("never");
     let mut l = look();
-    l.never_reached = vec![("Downloads".into(), p.parent().unwrap().to_string_lossy().into_owned())];
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &l);
+    l.never_reached = vec![(
+        "Downloads".into(),
+        p.parent().unwrap().to_string_lossy().into_owned(),
+    )];
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert_eq!(why(&v), "no rule reaches Downloads");
 }
 
@@ -196,7 +226,10 @@ fn a_system_flag_a_link_and_an_app_name_keep_the_folder() {
         path: link.to_string_lossy().into_owned(),
         ..Folder::default()
     };
-    let v = judge_with(&folder_item(&lf, OwnerAnswer::NotMine, GitAnswer::NotARepo), &look());
+    let v = judge_with(
+        &folder_item(&lf, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &look(),
+    );
     assert!(why(&v).contains("not a plain directory"), "{v:?}");
     let app = scratch("app").join("com.example.thing");
     fs::create_dir_all(&app).unwrap();
@@ -204,7 +237,10 @@ fn a_system_flag_a_link_and_an_app_name_keep_the_folder() {
         path: app.to_string_lossy().into_owned(),
         ..Folder::default()
     };
-    let v = judge_with(&folder_item(&af, OwnerAnswer::NotMine, GitAnswer::NotARepo), &look());
+    let v = judge_with(
+        &folder_item(&af, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &look(),
+    );
     assert_eq!(why(&v), "an app's own name");
 }
 
@@ -213,12 +249,18 @@ fn an_unreadable_session_list_keeps_a_folder() {
     let (_p, f) = old_dir("noowners");
     let mut l = look();
     l.owners_readable = false;
-    let v = judge_with(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo), &l);
+    let v = judge_with(
+        &folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo),
+        &l,
+    );
     assert!(why(&v).contains("session records unreadable"));
 }
 
 fn plook() -> Look {
-    Look { user_id: 501, ..look() }
+    Look {
+        user_id: 501,
+        ..look()
+    }
 }
 
 fn proc_item(pid: i32, uid: u32, o: OwnerAnswer) -> Item {
@@ -235,20 +277,35 @@ fn proc_item(pid: i32, uid: u32, o: OwnerAnswer) -> Item {
 
 #[test]
 fn a_process_is_only_named_never_ended_and_a_live_parent_keeps_it() {
-    let v = judge_with(&proc_item(500, 501, OwnerAnswer::Mine { who: "p".into() }), &plook());
+    let v = judge_with(
+        &proc_item(500, 501, OwnerAnswer::Mine { who: "p".into() }),
+        &plook(),
+    );
     assert!(why(&v).starts_with("its owner is alive"), "{v:?}");
-    let v = judge_with(&proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }), &plook());
+    let v = judge_with(
+        &proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }),
+        &plook(),
+    );
     assert!(matches!(v, Verdict::Remove(_)), "{v:?}");
     assert!(why(&v).contains("its owner is gone"));
     let v = judge_with(&proc_item(500, 501, OwnerAnswer::NotMine), &plook());
     assert_eq!(why(&v), "the process is no longer in the list");
-    let v = judge_with(&proc_item(1, 501, OwnerAnswer::Over { who: "p".into() }), &plook());
+    let v = judge_with(
+        &proc_item(1, 501, OwnerAnswer::Over { who: "p".into() }),
+        &plook(),
+    );
     assert_eq!(why(&v), "a system process");
-    let v = judge_with(&proc_item(500, 0, OwnerAnswer::Over { who: "p".into() }), &plook());
+    let v = judge_with(
+        &proc_item(500, 0, OwnerAnswer::Over { who: "p".into() }),
+        &plook(),
+    );
     assert_eq!(why(&v), "a process of another user");
     let mut l = plook();
     l.procs = None;
-    let v = judge_with(&proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }), &l);
+    let v = judge_with(
+        &proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }),
+        &l,
+    );
     assert!(why(&v).contains("the process list is unknown"));
 }
 
@@ -256,7 +313,10 @@ fn a_process_is_only_named_never_ended_and_a_live_parent_keeps_it() {
 fn a_protected_name_in_the_command_keeps_the_process() {
     let mut l = plook();
     l.protected = Some(vec!["runner".into()]);
-    let v = judge_with(&proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }), &l);
+    let v = judge_with(
+        &proc_item(500, 501, OwnerAnswer::Over { who: "p".into() }),
+        &l,
+    );
     assert!(why(&v).contains("protected"), "{v:?}");
 }
 
