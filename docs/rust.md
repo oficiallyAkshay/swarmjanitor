@@ -256,6 +256,12 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 - Not done: the loop calling the `cache.json` writer (it waits for the loop's own look, see the decision above), and the rest of the look and its keeps (the judge's questions are in the last section), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
 
 
+### The loop's own look (Linux tests only)
+
+`rust/src/ownlook.rs` is the look the loop takes once for each walk: the folder rule registry (`Registry`, printed as Node's `rulesPrint` is), whether the owner list and the process list were read, the boot minute and low space. `OwnLook::print` equals Node's `lookPrint` for the same inputs (`rust/tests/ownlook.rs`, expected values printed by `src/slow.mjs`), so a look keep either engine wrote answers for the other. `WalkJob.look` gives the walk this look; `run::walk_once` then reads the cache with its `keeps` and hands them to `slow_pass_with`, so a look keep, or a keep held for a while, keeps the item at once when its look and rule match (test `the_loop_reuses_look_keeps_only_under_its_own_look`). With no look the pass reuses only the item's own keeps, as before. The binary reads the process list for each walk from the kernel table (no program is started) and takes the boot time as the start of process 1.
+
+Not done: the owner readers are not wired in the loop, so the owner list is unread (a keep that needs it is asked again, never removed); the registry is empty until the rules of `src/rules/` are ported; low space is not read; the loop still does not write `cache.json` (the decision above stands). Built and tested on Linux (musl, no Mac): `ownlook`, `slow_port`, `no_harm` and `lookprint` pass, and clippy (lib, `swarmjanitor-rs`, those tests) and fmt are clean. No memory or CPU number has been measured for it.
+
 ### Cargo build and test on Linux (preview, OSS-5540)
 
 All numbers here are Linux, never a Mac number. Machine: x86_64 Linux with Rust 1.101 from rustup and no C compiler, so the musl target was used with `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld`.

@@ -171,6 +171,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -215,6 +216,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
+            look: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -329,6 +331,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -352,4 +355,65 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_reuses_look_keeps_only_under_its_own_look() {
+    use swarmjanitor::ownlook::OwnLook;
+    let root = tree_with_repos("ownlook");
+    let r = root.to_string_lossy().into_owned();
+    let own = OwnLook {
+        procs: Some(Vec::new()),
+        ..Default::default()
+    };
+    let names: Vec<String> = (0..5).map(|g| format!("\"g{g}\":0")).collect();
+    let file = root.join("cache.json");
+    let write = |print: &str| {
+        fs::write(
+            &file,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{print}\",\"rule\":null,\"verdict\":{{\"keep\":\"session records unreadable\"}}}}]}}\n{{{}:{{{}}}}}",
+                serde_text(&r),
+                names.join(",")
+            ),
+        )
+        .unwrap();
+    };
+    let cached_with = |look: Option<OwnLook>| {
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut level = || None;
+        let mut read = || look.clone().unwrap();
+        let job = WalkJob {
+            roots: vec![r.clone()],
+            every_turns: 100,
+            cache_file: Some(file.clone()),
+            hot: &mut hot,
+            level: &mut level,
+            rest: &mut rest,
+            events: None,
+            look: if look.is_some() {
+                Some(&mut read)
+            } else {
+                None
+            },
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        text.contains("\"cached\":5")
+    };
+    write(&own.print(false));
+    assert!(
+        cached_with(Some(own.clone())),
+        "the keep answers under its look"
+    );
+    assert!(!cached_with(None), "no look: a look keep answers nothing");
+    // The same keep under a look that could not read the process list is another look.
+    let other = OwnLook { procs: None, ..own };
+    assert!(!cached_with(Some(other)));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn serde_text(s: &str) -> String {
+    swarmjanitor::json::Json::Str(s.to_string()).render()
 }

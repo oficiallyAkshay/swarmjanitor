@@ -77,6 +77,19 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
+    // The loop's own look: the process list is read for each walk; the owner readers are not wired, so the owner list is
+    // unread and every item whose rule asks its session is kept.
+    let mut own_look = || {
+        let (procs, boot_ms) = swarmjanitor::ownlook::read_processes(|| {
+            swarmjanitor::sys::kern_proc_all()
+                .map(|t| swarmjanitor::readings::parse_where(&t, &|_| true))
+        });
+        swarmjanitor::ownlook::OwnLook {
+            procs,
+            boot_ms,
+            ..Default::default()
+        }
+    };
     let streaming = swarmjanitor::start_events(&roots);
     let job = run::WalkJob {
         roots,
@@ -86,6 +99,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        look: Some(&mut own_look),
     };
     run::run_jobs(
         &mut log,

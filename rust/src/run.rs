@@ -3,13 +3,14 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder, and the Node engine's `cache.json` is read, never written.
 
-use crate::cachefile::read_verdicts;
+use crate::cachefile::read_cache;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
+use crate::ownlook::OwnLook;
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass_with, Candidate, Look};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::walk::{Pacer, Walker};
@@ -32,6 +33,10 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The loop's own look, read once for each walk (rule registry, owner and process lists, boot time, space). With
+    /// it the slow pass reuses the look keeps and the keeps held for a while of the cache; without it, only the
+    /// item's own keeps.
+    pub look: Option<&'a mut dyn FnMut() -> OwnLook>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -88,11 +93,10 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
-        .cache_file
-        .as_deref()
-        .and_then(read_verdicts)
-        .unwrap_or_default();
+    let cache = job.cache_file.as_deref().and_then(read_cache);
+    let keeps = cache.as_ref().map(|c| c.keeps()).unwrap_or_default();
+    let mut verdicts = cache.map(|c| c.verdicts).unwrap_or_default();
+    let own = job.look.as_mut().map(|read| read());
     let known = verdicts.len();
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
@@ -100,7 +104,16 @@ fn walk_once<W: Write>(
         print: Box::new(|| None),
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    // A code folder is asked by no rule, so its keeps are found under the look's print and the rule `None`.
+    let no_rule = |_: &str| None;
+    let look = own.as_ref().map(|l| (l.print(false), l.low_space));
+    let look = look.as_ref().map(|(print, low)| Look {
+        look: print,
+        keeps: &keeps,
+        low: *low,
+        rule_of: &no_rule,
+    });
+    let slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -351,6 +364,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            look: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
