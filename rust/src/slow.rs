@@ -1,7 +1,7 @@
 //! Port of the loop of `src/slow.mjs` (`slowPass`) for a walk with no look: each candidate whose own kept verdict
 //! holds is kept at once (its print is read only once `until` has passed), and the rest are named for the judge.
-//! The judge is not ported here (OSS-5003): a candidate that needs asking is returned in `asked` and nothing more
-//! happens to it. Keeps found by a look, or held for a while, are reused only with the walk's look (`look !== null`
+//! A candidate that needs asking is returned in `asked`; the loop (`run.rs`) asks the judge about each one, and
+//! `record_judged` is how a keep worth caching is stored. Keeps found by a look, or held for a while, are reused only with the walk's look (`look !== null`
 //! in Node), which this port does not read yet, so they are asked again, which costs time and never removes anything.
 //! The walk rests while memory is hot and after each slice, through the same `Pacer` as the disk walk.
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
@@ -97,4 +97,37 @@ pub fn slow_pass_with<'a>(
     }
     *verdicts = fresh;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::record_judged;
+    use crate::types::Verdict;
+
+    #[test]
+    fn record_judged_caches_an_own_keep_only() {
+        let mut v = Verdicts::default();
+        let keep = Verdict::keep("protected branch");
+        assert!(record_judged(&mut v, "/x", &keep, Some("p".into()), 5));
+        match v.take("/x") {
+            Some(Hit::Own(o)) => {
+                assert_eq!(o.keep, "protected branch");
+                assert_eq!(o.print, "p");
+                assert!(o.until > 5);
+            }
+            other => panic!("expected an own keep, got {other:?}"),
+        }
+        let rm = Verdict::Remove("idle".into());
+        assert!(!record_judged(&mut v, "/y", &rm, Some("p".into()), 5));
+        assert!(!record_judged(&mut v, "/z", &keep, None, 5));
+        assert!(!record_judged(
+            &mut v,
+            "/w",
+            &Verdict::keep("changed too recently"),
+            Some("p".into()),
+            5
+        ));
+        assert!(v.is_empty());
+    }
 }
