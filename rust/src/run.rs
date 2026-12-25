@@ -42,6 +42,9 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
+    /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
+    pub owners: Option<crate::owners::set::OwnerPaths>,
 }
 
 fn now_ms() -> i64 {
@@ -256,10 +259,15 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
+                let readers = p
+                    .owners
+                    .as_ref()
+                    .map(|paths| crate::owners::set::OwnerSet::load(paths, &list).loaded());
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
+                    ("readers", Value::Int(readers.map_or(-1, |n| n as i64))),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
@@ -305,6 +313,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            owners: None,
         };
         run_jobs(
             &mut log,
@@ -318,6 +327,39 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_process_turn_loads_the_session_readers_and_says_how_many() {
+        let dir = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sessions, history) = (dir.join("sessions"), dir.join("history"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&history).unwrap();
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default()];
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            owners: Some(crate::owners::set::OwnerPaths {
+                headless_sessions: sessions.to_str().map(str::to_string),
+                history: history.to_str().map(str::to_string),
+                ..Default::default()
+            }),
+        };
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        // The headless reader and the process reader load.
+        assert!(text.contains("\"readers\":2"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -28,6 +28,21 @@ pub struct OwnerPaths {
     pub history_store: Option<String>,
 }
 
+impl OwnerPaths {
+    /// The places the desktop app and Claude keep their records on a Mac, under `home`.
+    pub fn for_home(home: &str) -> OwnerPaths {
+        let home = home.trim_end_matches('/');
+        let app = format!("{home}/Library/Application Support/Claude");
+        OwnerPaths {
+            desktop_sessions: Some(format!("{app}/claude-code-sessions")),
+            desktop_registry: Some(format!("{app}/git-worktrees.json")),
+            headless_sessions: Some(format!("{home}/.claude/sessions")),
+            history: Some(format!("{home}/.claude/projects")),
+            history_store: None,
+        }
+    }
+}
+
 /// The loaded readers. Keep one for the life of the loop, so the caches live between looks.
 #[derive(Default)]
 pub struct OwnerSet {
@@ -191,6 +206,20 @@ mod tests {
             OwnerAnswer::Mine { .. }
         ));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_paths_of_a_home_name_the_four_record_places() {
+        let p = OwnerPaths::for_home("/Users/x/");
+        assert_eq!(
+            p.headless_sessions.as_deref(),
+            Some("/Users/x/.claude/sessions")
+        );
+        assert_eq!(p.history.as_deref(), Some("/Users/x/.claude/projects"));
+        assert!(p
+            .desktop_sessions
+            .unwrap()
+            .ends_with("Application Support/Claude/claude-code-sessions"));
     }
 
     #[test]
