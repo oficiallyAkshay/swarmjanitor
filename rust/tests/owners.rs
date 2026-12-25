@@ -445,3 +445,40 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn owner_commands_run_in_the_look_and_a_named_command_decides_the_folder() {
+    use swarmjanitor::owners::command::owner_of_programs;
+    use swarmjanitor::types::OwnerAnswer;
+    // No command: nobody claims the folder.
+    assert_eq!(owner_of_programs(&[], "/x", None), OwnerAnswer::NotMine);
+    // A real program started: it gets the path last and the session id in its environment.
+    let echo_id =
+        sh(r#"[ "$1" = /w/f ] && [ "$SWARMJANITOR_SESSION_ID" = s1 ] && echo yes || echo no"#);
+    assert!(matches!(
+        owner_of_programs(&[echo_id], "/w/f", Some("s1")),
+        OwnerAnswer::Over { .. }
+    ));
+    // One `no` keeps (Mine) even when another says yes; a failure or a silent command is Unknown, which keeps.
+    let (yes, no, mine) = (sh("echo yes"), sh("echo no"), sh("echo 'not mine'"));
+    assert!(matches!(
+        owner_of_programs(&[yes.clone(), no], "/x", None),
+        OwnerAnswer::Mine { .. }
+    ));
+    assert_eq!(
+        owner_of_programs(&[mine.clone(), mine], "/x", None),
+        OwnerAnswer::NotMine
+    );
+    assert_eq!(
+        owner_of_programs(&[yes.clone(), sh("exit 3")], "/x", None),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owner_of_programs(&[sh("echo maybe")], "/x", None),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owner_of_programs(&[vec!["/no/such/program".into()]], "/x", None),
+        OwnerAnswer::Unknown
+    );
+}

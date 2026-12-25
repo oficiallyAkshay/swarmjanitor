@@ -45,6 +45,19 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    // The owner commands of settings.json: the loop's look runs them (`owners::command::owner_of_programs`); a command
+    // named but not run would leave every folder owner unknown, so the count is logged once.
+    let (commands, refused) = std::fs::read_to_string(dir.join("settings.json"))
+        .map(|t| settings::owner_commands(&t))
+        .unwrap_or_default();
+    if !commands.is_empty() || !refused.is_empty() {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("event", Value::Str("ownerCommands")),
+            ("named", Value::Int(commands.len() as i64)),
+            ("refused", Value::Int(refused.len() as i64)),
+        ]);
+    }
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
