@@ -33,9 +33,8 @@ const FORBIDDEN: &[&str] = &[
 ];
 
 /// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
-/// `cache.json` through a temporary file and a rename, and to remove that temporary file when the write fails (the
-/// scan matches `fs::remove` inside `fs::remove_file`, so both words are listed); every other source file is
-/// scanned for all of them.
+/// `cache.json` through a temporary file and a rename, and to drop that temporary file when a rewrite fails; every
+/// other source file is scanned for all of them.
 const WRITING: &[&str] = &[
     "fs::write",
     "File::create",
@@ -298,4 +297,7 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     // Every path it opens or renames to is the cache file or its temporary copy.
     assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
+    // The only removal is of that temporary copy.
+    assert_eq!(code.matches("remove_file").count(), 1);
+    assert!(code.contains("fs::remove_file(&tmp)"));
 }
