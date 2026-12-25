@@ -110,7 +110,9 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let repos = find_code_repos(&job.roots);
+    let mut repos = find_code_repos(&job.roots);
+    // Only the found paths are needed from here: the plain folders are freed now.
+    drop(std::mem::take(&mut repos.plain));
     let mut verdicts = job
         .cache_file
         .as_deref()
@@ -118,9 +120,14 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
-        path: p.clone(),
-        print: Box::new(|| None),
+    // Each found path moves into its candidate (no second copy) and is hashed on the way: the found set is built here.
+    let mut found: Vec<u64> = Vec::with_capacity(repos.found.len());
+    let candidates = std::mem::take(&mut repos.found).into_iter().map(|p| {
+        found.push(path_hash(&p));
+        Candidate {
+            path: p,
+            print: Box::new(|| None),
+        }
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let mut slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
@@ -147,8 +154,7 @@ fn walk_once<W: Write>(
     // A walk that found nothing (a root that could not be read) never empties the cache.
     // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
     // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
-    let any_found = !repos.found.is_empty();
-    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    let any_found = !found.is_empty();
     drop(repos);
     drop(std::mem::take(&mut slow.asked));
     found.sort_unstable();
