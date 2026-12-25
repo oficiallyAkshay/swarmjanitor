@@ -286,7 +286,10 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     t.end_look();
     assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
     assert_eq!(t.folders_read, first);
-    assert!(t.folders_trusted >= 8, "{}", t.folders_trusted);
+    assert_eq!(
+        t.listings_walked, 1,
+        "a quiet look reuses the listing and walks nothing"
+    );
 
     // A change the stream does not name is not seen; one it names is read, and only that folder.
     std::thread::sleep(std::time::Duration::from_millis(30));
@@ -319,7 +322,10 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     );
     t.end_look();
     let _ = t.short_scratches_of("s8", &[]);
-    assert!(t.folders_trusted > trusted);
+    let walked = t.listings_walked;
+    t.end_look();
+    let _ = t.short_scratches_of("s8", &[]);
+    assert_eq!(t.listings_walked, walked, "trusting again means no walk");
 }
 
 #[test]
@@ -444,4 +450,37 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_quiet_look_in_event_mode_walks_nothing_and_a_named_folder_walks_once() {
+    let dir = temp("quiet");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.listings_walked, 1);
+    for _ in 0..3 {
+        t.end_look();
+        assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    }
+    assert_eq!(t.listings_walked, 1, "quiet looks reuse the listing");
+
+    // A folder the stream names is walked, and the new transcript is found.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.listings_walked, 2);
+    assert!(t.folders_read > 0);
+
+    // Lost events: walk again.
+    t.events_lost();
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.listings_walked, 3);
 }

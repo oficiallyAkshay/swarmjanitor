@@ -120,6 +120,10 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The listing of the last look, kept in event mode while the stream names nothing.
+    idle: Option<Listing>,
+    /// The walks over the kept list, in all.
+    pub listings_walked: u64,
 }
 
 impl Transcripts {
@@ -138,6 +142,8 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            idle: None,
+            listings_walked: 0,
         }
     }
 
@@ -160,12 +166,21 @@ impl Transcripts {
     /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
     pub fn events_lost(&mut self) {
         self.synced = false;
+        self.idle = None;
         self.dirty.clear();
     }
 
-    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// Ends the look. The listing is let go, so the next look lists again (and reads only the folders that changed);
+    /// in event mode a listing that is still whole is kept (its answers about files are dropped), so a look after a
+    /// quiet stretch walks nothing. `listings_walked` counts the walks.
     pub fn end_look(&mut self) {
-        self.listing = None;
+        match self.listing.take() {
+            Some(mut l) if self.events && self.synced => {
+                l.stats.clear();
+                self.idle = Some(l);
+            }
+            _ => self.idle = None,
+        }
     }
 
     fn load_kept(&mut self) {
@@ -417,6 +432,14 @@ impl Transcripts {
         if self.listing.is_some() {
             return;
         }
+        if self.events && self.synced && self.dirty.is_empty() {
+            if let Some(l) = self.idle.take() {
+                self.listing = Some(l);
+                return;
+            }
+        }
+        self.idle = None;
+        self.listings_walked += 1;
         self.load_kept();
         let dir = self.history_dir.clone();
         let mut l = Listing::default();
