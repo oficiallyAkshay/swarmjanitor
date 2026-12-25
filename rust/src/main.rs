@@ -94,16 +94,15 @@ fn main() {
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
-    let judging = swarmjanitor::lookread::Judging::new(
+    let mut judging = swarmjanitor::lookread::Judging::new(
         swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
         std::env::var("CLAUDE_CONFIG_DIR").ok(),
         uid,
         Some(dir.clone()),
     );
-    let mut judging = match transcripts {
-        Some(t) => judging.with_transcripts(t),
-        None => judging,
-    };
+    if let Some(t) = &transcripts {
+        judging = judging.with_transcripts(t.clone());
+    }
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -113,6 +112,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
+        transcripts,
     };
     run::run_jobs(
         &mut log,

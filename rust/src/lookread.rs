@@ -110,8 +110,9 @@ pub struct Owners {
 pub struct Kept {
     desktop: DesktopCache,
     headless: HashMap<String, Option<String>>,
-    /// A transcript reader that lives across looks, fed by the file event stream. `None` builds a new one at each look.
-    pub transcripts: Option<Rc<RefCell<Transcripts>>>,
+    /// The loop's own transcript reader, when it has one: every look asks it, so its kept folders and the file event
+    /// stream carry from one look to the next. `None` builds a fresh reader for each look.
+    transcripts: Option<Rc<RefCell<Transcripts>>>,
 }
 
 impl Owners {
@@ -130,10 +131,13 @@ impl Owners {
         for b in &conf.boards {
             boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
         }
-        let transcripts = kept
-            .transcripts
-            .clone()
-            .unwrap_or_else(|| Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None))));
+        let transcripts = match &kept.transcripts {
+            Some(shared) => {
+                shared.borrow_mut().end_look();
+                shared.clone()
+            }
+            None => Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None))),
+        };
         let registry = std::path::Path::new(&paths.registry)
             .exists()
             .then_some(paths.registry.as_str());
@@ -475,34 +479,17 @@ impl Judging {
             taken: None,
         }
     }
-}
 
-impl Judging {
-    /// Gives the judge a transcript reader that the loop feeds from the file event stream (`attach_events` is already
-    /// done). The readers of the session folders ask this one, so a look trusts every folder the stream did not name.
-    pub fn with_transcripts(mut self, t: Rc<RefCell<Transcripts>>) -> Judging {
-        self.kept.transcripts = Some(t);
+    /// Makes every look ask the loop's transcript reader, so a running engine reads the history folders once and
+    /// afterwards only the ones the event stream names.
+    pub fn with_transcripts(mut self, transcripts: Rc<RefCell<Transcripts>>) -> Judging {
+        self.kept.transcripts = Some(transcripts);
         self
     }
 }
 
 impl crate::run::Judge for Judging {
-    fn note_dirty(&mut self, folders: &[String]) {
-        if let Some(t) = &self.kept.transcripts {
-            t.borrow_mut().note_dirty(folders);
-        }
-    }
-
-    fn events_lost(&mut self) {
-        if let Some(t) = &self.kept.transcripts {
-            t.borrow_mut().events_lost();
-        }
-    }
-
     fn begin(&mut self) {
-        if let Some(t) = &self.kept.transcripts {
-            t.borrow_mut().end_look();
-        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
