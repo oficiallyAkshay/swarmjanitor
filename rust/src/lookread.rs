@@ -17,8 +17,9 @@ use crate::judge::Look;
 use crate::types::{ProcRef, Process};
 use std::collections::HashMap;
 
-/// A known process is read again once in this many re-reads.
-pub const ROTATE: u64 = 10;
+/// A known process is read again once in this many re-reads. A re-read runs every 60 s, so a known process's working
+/// folder and open files may be up to `ROTATE` minutes old (one hour). A new process is always read at once.
+pub const ROTATE: u64 = 60;
 
 struct Entry {
     cwd: Option<String>,
@@ -162,7 +163,7 @@ mod tests {
             Some("/work".to_string())
         };
         let files = |_: i32| Some(vec!["/work/a".to_string()]);
-        let list: Vec<Process> = (100..110).map(|p| proc(p, 1, 7)).collect();
+        let list: Vec<Process> = (120..130).map(|p| proc(p, 1, 7)).collect();
         let mut r = LookReader::default();
         let first = r.refresh(&list, 7, &cwd, &files);
         assert_eq!((first.fresh, first.reread, reads.get()), (10, 0, 10));
@@ -175,6 +176,28 @@ mod tests {
             r.refresh(&list, 7, &cwd, &files);
         }
         assert_eq!(reads.get(), 10 + 10);
+    }
+
+    #[test]
+    fn a_steady_re_read_reads_about_one_process_in_sixty_so_it_stays_under_the_cpu_bar() {
+        let reads = Cell::new(0);
+        let cwd = |_: i32| {
+            reads.set(reads.get() + 1);
+            Some("/work".to_string())
+        };
+        let files = |_: i32| Some(Vec::new());
+        // 520 processes, as on the dev Mac: consecutive pids spread evenly over the rotation.
+        let list: Vec<Process> = (1000..1520).map(|p| proc(p, 1, 7)).collect();
+        let mut r = LookReader::default();
+        r.refresh(&list, 7, &cwd, &files);
+        reads.set(0);
+        let again = r.refresh(&list, 7, &cwd, &files);
+        assert!(
+            again.reread <= 520 / 60 + 1,
+            "{} known processes read again",
+            again.reread
+        );
+        assert_eq!(reads.get(), again.reread);
     }
 
     #[test]
