@@ -369,3 +369,14 @@ Node reads the file Rust rewrote: A script that runs `readCache` on both outputs
 On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+Measured with most verdicts kept (2026-12-25, **Linux**, x86-64, musl release build, `cachekeep` of `rust/src/bin/cachekeep.rs`; the peak is `getrusage` maximum resident size, not a Mac "peak memory footprint", so it stands for no Mac number). A cache of 90,000 verdicts (45,000 repositories, 6,446,910 bytes, format 4) rewritten with the loop's found set holding 10, 50, 90 and 100 percent of the repositories, three runs each:
+
+| Found set | Verdicts kept | Peak resident (3 runs) | Found set loaded, no rewrite | Rewrite adds | CPU, read and write |
+|---|---|---|---|---|---|
+| 10 percent | 9,000 | 2.34 to 2.47 MB | 1.32 MB | about 1.1 MB | 105 to 121 ms |
+| 50 percent | 45,000 | 5.22 to 5.25 MB | 4.42 MB | about 0.8 MB | 141 to 165 ms |
+| 90 percent | 81,000 | 8.90 to 8.99 MB | 8.39 MB | about 0.6 MB | 200 to 206 ms |
+| 100 percent | 90,000 | 8.95 to 8.97 MB | 8.54 MB | about 0.4 MB | 209 to 225 ms |
+
+Reading: the kept verdicts are not held: `write_kept` keeps at most one chunk (1,000 verdicts) before it writes, so the rewrite adds 0.4 to 1.1 MB at every share, and the share kept lowers that figure a little. The peak rises with the found set (the `HashSet` of paths the loop hands in: about 8.4 MB for 90,000 paths), as the earlier 30,000-path measure showed; it does not rise with the kept verdicts. A keep-all rewrite returns the file byte for byte (`cmp` on the 100 percent file). The 5 MB bar holds for a found set under about 45,000 paths on Linux; the loop finds hundreds. A Mac number with `/usr/bin/time -l` is still owed for these four shares. Test: `a_rewrite_that_keeps_nine_verdicts_in_ten_keeps_each_one_and_no_line_passes_a_chunk` (`cargo test --locked --test slow_port`, 16 of 16 on Linux).
