@@ -419,5 +419,9 @@ fn an_event_fed_look_stats_only_the_folders_the_stream_names() {
     t.end_look();
     let _ = t.short_scratches_of("s9", &[]);
     assert_eq!(t.stats_made, full + 1, "only the named folder is stat-ed");
-    assert_eq!(t.folders_read, read_before + 1, "the named folder is read once");
+    assert_eq!(
+        t.folders_read,
+        read_before + 1,
+        "the named folder is read once"
+    );
 }
