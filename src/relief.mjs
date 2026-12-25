@@ -96,7 +96,7 @@ function writeList(file, list) {
  * nothing. `actMany(items)`, when given, removes many folders as one act and gives one such result for each, in
  * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
-export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
+export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {}, onBack = () => {} }) {
 	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
@@ -148,9 +148,11 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		writeList(files.endedDay, [...endedDay]);
 	};
 	const cameBack = (key) => {
+		const folder = ended.get(key)?.folder ?? false;
 		ended.delete(key);
 		respawning.set(key, now());
 		log({ relief: "respawning", name: key });
+		onBack({ name: key, folder });
 		save();
 	};
 
