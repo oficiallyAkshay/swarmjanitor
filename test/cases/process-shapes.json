@@ -1,0 +1,214 @@
+[
+	{
+		"id": "orphan-headless-browser: a test browser whose test is gone goes, one whose test runs stays",
+		"rule": "orphan-headless-browser",
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --enable-automation --remote-debugging-pipe --user-data-dir=/tmp/pw-gone"
+			},
+			{
+				"pid": 20,
+				"ppid": 30,
+				"command": "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --enable-automation --remote-debugging-pipe --user-data-dir=/tmp/pw-live"
+			},
+			{
+				"pid": 30,
+				"ppid": 1,
+				"command": "/usr/local/bin/node /code/app/node_modules/.bin/playwright test"
+			}
+		],
+		"expect": [
+			{
+				"pid": 10,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 20,
+				"verdict": "keep",
+				"reason": "its owner is alive: its parent process runs"
+			}
+		],
+		"left": [
+			30
+		]
+	},
+	{
+		"id": "gone-session-leftover: a tree a gone session started goes, one under a live session stays",
+		"rule": "gone-session-leftover",
+		"processes": [
+			{
+				"pid": 100,
+				"ppid": 1,
+				"command": "/bin/zsh -c source /opt/dev/.claude/shell-snapshots/snapshot-zsh-1-ab1.sh && eval 'npm run watch' < /dev/null && pwd -P >| /var/folders/x/T/claude-ab1c-cwd"
+			},
+			{
+				"pid": 101,
+				"ppid": 100,
+				"command": "node /code/app/node_modules/.bin/tsc --watch"
+			},
+			{
+				"pid": 200,
+				"ppid": 300,
+				"command": "/bin/zsh -c source /opt/dev/.claude/shell-snapshots/snapshot-zsh-1-ab2.sh && eval 'npm run watch' < /dev/null && pwd -P >| /var/folders/x/T/claude-ab2c-cwd"
+			},
+			{
+				"pid": 300,
+				"ppid": 1,
+				"command": "claude"
+			},
+			{
+				"pid": 400,
+				"ppid": 1,
+				"command": "node /var/scratch/claude-501/-code-app/s1/scratchpad/poll.js"
+			}
+		],
+		"expect": [
+			{
+				"pid": 100,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 200,
+				"verdict": "keep",
+				"reason": "on the protected list: open sessions"
+			},
+			{
+				"pid": 400,
+				"verdict": "go",
+				"act": "end"
+			}
+		],
+		"left": [
+			101,
+			300
+		]
+	},
+	{
+		"id": "unconnected-tool-server: a tool server whose client is gone goes, one under a live client stays",
+		"rule": "unconnected-tool-server",
+		"processes": [
+			{
+				"pid": 500,
+				"ppid": 1,
+				"command": "npm exec @acme/files-server"
+			},
+			{
+				"pid": 501,
+				"ppid": 500,
+				"command": "node /opt/dev/.npm/_npx/1a2b/node_modules/.bin/files-server"
+			},
+			{
+				"pid": 600,
+				"ppid": 700,
+				"command": "uvx acme-fetch-server"
+			},
+			{
+				"pid": 700,
+				"ppid": 1,
+				"command": "claude"
+			}
+		],
+		"expect": [
+			{
+				"pid": 500,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 600,
+				"verdict": "keep",
+				"reason": "on the protected list: open sessions"
+			}
+		],
+		"left": [
+			501,
+			700
+		]
+	},
+	{
+		"id": "orphan-test-run: a test run whose runner is gone goes, one whose runner runs stays",
+		"rule": "orphan-test-run",
+		"processes": [
+			{
+				"pid": 1000,
+				"ppid": 1,
+				"command": "/usr/local/bin/node --test test/a.test.mjs"
+			},
+			{
+				"pid": 1001,
+				"ppid": 1000,
+				"command": "/usr/local/bin/node --test-reporter=tap test/b.test.mjs"
+			},
+			{
+				"pid": 1100,
+				"ppid": 1200,
+				"command": "node /code/a/node_modules/vitest/dist/workers/forks.js"
+			},
+			{
+				"pid": 1200,
+				"ppid": 1,
+				"command": "node /code/a/node_modules/.bin/vitest run"
+			}
+		],
+		"expect": [
+			{
+				"pid": 1000,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 1100,
+				"verdict": "keep",
+				"reason": "its owner is alive: its parent process runs"
+			}
+		],
+		"left": [
+			1001,
+			1200
+		]
+	},
+	{
+		"id": "orphan-test-run: another user's run is kept",
+		"rule": "orphan-test-run",
+		"processes": [
+			{
+				"pid": 1300,
+				"ppid": 1,
+				"command": "python3 -m pytest tests/test_api.py",
+				"other": true
+			}
+		],
+		"expect": [
+			{
+				"pid": 1300,
+				"verdict": "keep",
+				"reason": "a process of another user"
+			}
+		],
+		"left": []
+	},
+	{
+		"id": "orphan-test-run: a run that has just started stays for its grace minutes",
+		"rule": "orphan-test-run",
+		"processes": [
+			{
+				"pid": 1400,
+				"ppid": 1,
+				"command": "python3 -m pytest tests/test_api.py",
+				"ageMinutes": 0.5
+			}
+		],
+		"expect": [
+			{
+				"pid": 1400,
+				"verdict": "keep",
+				"reason": "started less than 2 minutes ago"
+			}
+		],
+		"left": []
+	}
+]

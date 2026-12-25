@@ -6,18 +6,12 @@
  * next newest is taken. The record that a pause happened, so a restart resumes it, belongs to the engine that acts.
  */
 
-import { anyHot, bulkRuns, listenersUnread, untouchable, inRun, isStopped, LOWER_ONLY, listsOf, patterns, runIn, sameProcess } from "../virama.mjs";
+import { anyHot, bulkRuns, listenersUnread, untouchable, inRun, isStopped, listsOf, patterns, runIn, sameProcess } from "../virama.mjs";
 import { matches } from "../proc.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "pause-bulk-work",
-	about: "the newest bulk run that holds no git command, no never-touch process and is no one's foreground work, paused while the Mac is hot",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "pause",
-	on: true,
-	marks: { bulk: "", neverTouch: "", lowerOnly: LOWER_ONLY, lowerOnlyUnder: "", pauseForeground: false },
+	...ruleFacts("pause-bulk-work"),
 	async find(ctx, marks) {
 		if (!anyHot(ctx) || listenersUnread(ctx)) return [];
 		const { runs } = await bulkRuns(ctx, marks);

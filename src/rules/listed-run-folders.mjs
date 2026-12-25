@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { relative, sep } from "node:path";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { fromLook, listEntries, tempSeams } from "../temp-rules.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 /** The absolute roots a person lists that are at least two levels below `home`. */
 export function runRoots(text, home) {
@@ -23,16 +24,8 @@ export function runRoots(text, home) {
 }
 
 export default {
-	name: "listed-run-folders",
-	about: "an old run folder inside a folder the person lists, that nothing uses and no unpushed git work sits in",
-	subject: "folder",
-	owner: "none",
-	rebuildable: false,
-	ownChecks: true,
-	act: "remove",
-	on: true,
+	...ruleFacts("listed-run-folders"),
 	// roots: parent folders joined with ":", each at least two levels below the home folder; none by default.
-	marks: { roots: "", idleDays: 14 },
 	checks: [fromLook, ...JUDGE_CHECKS.temp],
 	find(ctx, marks) {
 		const roots = ctx.runRoots ?? runRoots(marks.roots, ctx.home ?? homedir());

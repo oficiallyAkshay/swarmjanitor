@@ -5,18 +5,11 @@
  */
 
 import { plainCopies, scanRepos } from "../worktrees-find.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "plain-copies",
-	about: "a folder with no .git under the repo roots that holds the files of a known repository",
-	subject: "folder",
-	owner: "session",
-	judge: "plainCopy",
-	rebuildable: false,
-	act: "remove",
-	on: true,
+	...ruleFacts("plain-copies"),
 	// repoRoots: folders joined with ":" ("" is the known repositories' parent folders, "none" no search).
-	marks: { idleDays: 7, repoRoots: "" },
 	async find(ctx, marks) {
 		const scan = await scanRepos(ctx, marks);
 		return scan.ok ? plainCopies(scan, { idleDays: marks.idleDays }) : [];

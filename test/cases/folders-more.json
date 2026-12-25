@@ -1,0 +1,498 @@
+[
+	{
+		"id": "session-scratch: an old scratch folder with no session records goes, a recent one and one a process names stay",
+		"rule": "session-scratch",
+		"ctx": {
+			"scratchRoot": "$ROOT/scratch",
+			"registryPath": null
+		},
+		"tree": [
+			{
+				"path": "scratch/-code-app/old-one",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "scratch/-code-app/old-one/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "scratch/-code-app/new-one",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "scratch/-code-app/new-one/f",
+				"type": "file",
+				"ageDays": 0
+			},
+			{
+				"path": "scratch/-code-app/busy-one",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "scratch/-code-app/busy-one/f",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"processes": [
+			{
+				"pid": 900,
+				"command": "node $ROOT/scratch/-code-app/busy-one/x.js"
+			}
+		],
+		"openFiles": [
+			"scratch/-code-app/busy-one/f"
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "scratch/-code-app/busy-one",
+				"verdict": "keep",
+				"reason": "a process has a file open inside"
+			},
+			{
+				"path": "scratch/-code-app/new-one",
+				"verdict": "keep",
+				"reason": "changed too recently"
+			},
+			{
+				"path": "scratch/-code-app/old-one",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "playwright-browsers: a browser build no listed project needs goes, the one a project needs and one in use stay",
+		"rule": "playwright-browsers",
+		"ctx": {
+			"playwrightRoot": "$ROOT/pw",
+			"repos": [],
+			"listedPaths": []
+		},
+		"tree": [
+			{
+				"path": "pw/chromium-1100",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "pw/chromium-1100/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "pw/chromium-1200",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "pw/chromium-1200/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "pw/chromium-1000",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "pw/chromium-1000/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "pw/.links",
+				"type": "dir"
+			},
+			{
+				"path": "pw/.links/a",
+				"type": "file",
+				"content": "$ROOT/proj/node_modules/playwright-core"
+			},
+			{
+				"path": "proj/node_modules/playwright-core",
+				"type": "dir"
+			},
+			{
+				"path": "proj/node_modules/playwright-core/browsers.json",
+				"type": "file",
+				"content": "{\"browsers\":[{\"name\":\"chromium\",\"revision\":\"1200\"}]}"
+			}
+		],
+		"openFiles": [
+			"pw/chromium-1000/f"
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "pw/chromium-1000",
+				"verdict": "keep",
+				"reason": "in use"
+			},
+			{
+				"path": "pw/chromium-1100",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "pw/chromium-1200",
+				"verdict": "keep",
+				"reason": "needed by an installed playwright"
+			}
+		]
+	},
+	{
+		"id": "module-caches: a hashed module cache no repository needs goes, one a lockfile hash names, one a repository links to and one in use stay",
+		"rule": "module-caches",
+		"marks": {
+			"moduleCacheDirs": "$ROOT/mc"
+		},
+		"ctx": {
+			"repos": [
+				{
+					"realRepo": "$ROOT/repo",
+					"records": [
+						{
+							"path": "$ROOT/repo"
+						},
+						{
+							"path": "$ROOT/repo-wt"
+						}
+					]
+				}
+			],
+			"listedPaths": []
+		},
+		"tree": [
+			{
+				"path": "mc/aaaaaaaa1111/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/aaaaaaaa1111/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/4f5d2161dafa/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/4f5d2161dafa/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/bbbbbbbb2222/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/bbbbbbbb2222/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/cccccccc3333/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/cccccccc3333/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/readme",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "mc/readme/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/package-lock.json",
+				"type": "file",
+				"content": "lock-needed"
+			},
+			{
+				"path": "repo-wt",
+				"type": "dir"
+			},
+			{
+				"path": "repo-wt/node_modules",
+				"type": "link",
+				"to": "$ROOT/mc/bbbbbbbb2222"
+			}
+		],
+		"processes": [],
+		"openFiles": [
+			"mc/cccccccc3333/node_modules/pkg"
+		],
+		"left": [
+			"mc/readme"
+		],
+		"expect": [
+			{
+				"path": "mc/4f5d2161dafa",
+				"verdict": "keep",
+				"reason": "a repository's lockfile hash needs it"
+			},
+			{
+				"path": "mc/aaaaaaaa1111",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "mc/bbbbbbbb2222",
+				"verdict": "keep",
+				"reason": "a repository links to it"
+			},
+			{
+				"path": "mc/cccccccc3333",
+				"verdict": "keep",
+				"reason": "in use, or an install runs in it"
+			}
+		]
+	},
+	{
+		"id": "rebuildable-folders: a linked worktree's rebuildable folders are found, the main checkout's are not, and a folder in use stays",
+		"rule": "rebuildable-folders",
+		"ctx": {
+			"repos": [
+				{
+					"realRepo": "$ROOT/repo",
+					"records": [
+						{
+							"path": "$ROOT/repo"
+						},
+						{
+							"path": "$ROOT/repo/wt-a"
+						},
+						{
+							"path": "$ROOT/repo/wt-b"
+						}
+					]
+				}
+			],
+			"listedPaths": []
+		},
+		"tree": [
+			{
+				"path": "repo",
+				"type": "repo",
+				"ignore": [
+					"node_modules/",
+					".build/"
+				]
+			},
+			{
+				"path": "repo/wt-a",
+				"type": "repo",
+				"ignore": [
+					"node_modules/",
+					".build/"
+				],
+				"tracked": {
+					"package.json": "{}",
+					"package-lock.json": "{}",
+					"Package.swift": "//",
+					"Package.resolved": "{}"
+				}
+			},
+			{
+				"path": "repo/wt-b",
+				"type": "repo",
+				"ignore": [
+					"node_modules/",
+					".build/"
+				]
+			},
+			{
+				"path": "repo/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/.build",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/.build/o",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-b/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-b/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"openFiles": [
+			"repo/wt-b/node_modules/pkg"
+		],
+		"left": [
+			"repo/node_modules"
+		],
+		"expect": [
+			{
+				"path": "repo/wt-a/.build",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "repo/wt-a/node_modules",
+				"verdict": "keep",
+				"reason": "idle: idle-node-modules decides it"
+			},
+			{
+				"path": "repo/wt-b/node_modules",
+				"verdict": "keep",
+				"reason": "in use"
+			}
+		]
+	},
+	{
+		"id": "idle-node-modules: a linked worktree's node_modules is found, the main checkout's is not, and one in use stays",
+		"rule": "idle-node-modules",
+		"ctx": {
+			"repos": [
+				{
+					"realRepo": "$ROOT/repo",
+					"records": [
+						{
+							"path": "$ROOT/repo"
+						},
+						{
+							"path": "$ROOT/repo/wt-a"
+						},
+						{
+							"path": "$ROOT/repo/wt-b"
+						}
+					]
+				}
+			],
+			"listedPaths": []
+		},
+		"tree": [
+			{
+				"path": "repo",
+				"type": "repo",
+				"ignore": [
+					"node_modules/",
+					".build/"
+				]
+			},
+			{
+				"path": "repo/wt-a",
+				"type": "repo",
+				"ignore": [
+					"node_modules/",
+					".build/"
+				],
+				"tracked": {
+					"package.json": "{}",
+					"package-lock.json": "{}",
+					"Package.swift": "//",
+					"Package.resolved": "{}"
+				}
+			},
+			{
+				"path": "repo/wt-b",
+				"type": "repo",
+				"ignore": [
+					"node_modules/",
+					".build/"
+				]
+			},
+			{
+				"path": "repo/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/.build",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-a/.build/o",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-b/node_modules",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "repo/wt-b/node_modules/pkg",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"openFiles": [
+			"repo/wt-b/node_modules/pkg"
+		],
+		"left": [
+			"repo/node_modules"
+		],
+		"expect": [
+			{
+				"path": "repo/wt-a/node_modules",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "repo/wt-b/node_modules",
+				"verdict": "keep",
+				"reason": "in use"
+			}
+		]
+	}
+]

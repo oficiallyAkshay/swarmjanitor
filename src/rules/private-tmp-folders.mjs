@@ -7,17 +7,10 @@
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
 import { fromLook, listEntries, tempSeams } from "../temp-rules.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "private-tmp-folders",
-	about: "an old folder of this user in the shared /private/tmp that nothing uses and no unpushed git work sits in",
-	subject: "folder",
-	owner: "none",
-	rebuildable: false,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: { idleDays: 7 },
+	...ruleFacts("private-tmp-folders"),
 	checks: [fromLook, ...JUDGE_CHECKS.temp],
 	find(ctx, marks) {
 		return listEntries({ ...tempSeams(ctx), root: ctx.sharedTempRoot ?? platform.sharedTempDir(), rootRe: ctx.sharedTempRe ?? platform.SHARED_TEMP_RE, own: false, unlisted: true, folders: true, idleDays: marks.idleDays });

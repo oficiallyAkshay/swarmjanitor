@@ -1,5 +1,0 @@
-[
-	{ "name": "apps", "about": "the owner's own apps: a program in an Applications folder, not started headless", "app": "*" },
-	{ "name": "open sessions", "about": "a running Claude session, and every process under it", "program": "(^|/)claude$", "tree": true },
-	{ "name": "Outcome Factory engine", "about": "the Outcome Factory engine, and every process under it", "command": "/Outcome Factory/engine/", "tree": true }
-]
