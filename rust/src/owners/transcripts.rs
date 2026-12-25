@@ -840,7 +840,7 @@ impl Transcripts {
             };
             self.folders_read += 1;
             *changed = true;
-            let (names, files) = entries(ents, true);
+            let (names, files) = packed_entries(ents);
             let (ms, ino) = print_of(&md);
             let node = Node {
                 ms,
@@ -881,7 +881,7 @@ impl Transcripts {
                 }
             }
             Some(names) => {
-                for s in names {
+                for s in names.iter() {
                     let rel = format!("{p}/{s}");
                     let known = units(kept, i, Some(&rel));
                     let was = known.then(|| kept.bytes(*i));
@@ -940,18 +940,18 @@ impl Transcripts {
         };
         self.folders_read += 1;
         *changed = true;
-        let (subs, files) = entries(ents, true);
+        let (subs, files) = packed_entries(ents);
         if spill && kept.chunks.is_empty() {
             if let Some(store) = &self.store {
                 kept.start_spill(format!("{store}.body"));
             }
         }
         let mut i = 0;
-        for p in subs {
-            while i < kept.chunks.len() && kept.project_of(i) < p.as_str() {
+        for p in subs.iter() {
+            while i < kept.chunks.len() && kept.project_of(i) < p {
                 kept.remove(i);
             }
-            self.project(root, &p, kept, &mut i, changed);
+            self.project(root, p, kept, &mut i, changed);
         }
         while i < kept.chunks.len() {
             kept.remove(i);
@@ -1161,6 +1161,56 @@ impl Transcripts {
         // Not under a listed folder: nothing was read for it, so it cannot be told.
         true
     }
+}
+
+/// Folder names held packed in one buffer (a history folder can hold tens of thousands of them); `order` lists them
+/// sorted, so sorting copies no name.
+struct Packed {
+    bytes: Vec<u8>,
+    ends: Vec<u32>,
+    order: Vec<u32>,
+}
+
+impl Packed {
+    fn raw(&self, i: usize) -> &str {
+        let from = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        // Only whole `String`s are pushed, so every slice is valid UTF-8.
+        std::str::from_utf8(&self.bytes[from..self.ends[i] as usize]).unwrap_or("")
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        self.order.iter().map(|i| self.raw(*i as usize))
+    }
+
+    fn sort(&mut self) {
+        let mut order: Vec<u32> = (0..self.ends.len() as u32).collect();
+        order.sort_unstable_by(|a, b| self.raw(*a as usize).cmp(self.raw(*b as usize)));
+        self.order = order;
+    }
+}
+
+/// Like `entries` with folders, but the folder names are packed.
+fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
+    let mut subs = Packed {
+        bytes: Vec::new(),
+        ends: Vec::new(),
+        order: Vec::new(),
+    };
+    let mut files = Vec::new();
+    for e in ents.flatten() {
+        let (Ok(ft), Ok(name)) = (e.file_type(), e.file_name().into_string()) else {
+            continue;
+        };
+        if ft.is_dir() {
+            subs.bytes.extend_from_slice(name.as_bytes());
+            subs.ends.push(subs.bytes.len() as u32);
+        } else if ft.is_file() && name.ends_with(".jsonl") {
+            files.push(name);
+        }
+    }
+    files.sort();
+    subs.sort();
+    (subs, files)
 }
 
 /// The names of the folders and of the `.jsonl` files in a folder, sorted; no folders when `with_subs` is false.
