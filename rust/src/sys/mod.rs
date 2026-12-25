@@ -226,6 +226,15 @@ mod bulk {
 extern "C" {
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
     fn proc_pidfdinfo(pid: i32, fd: i32, flavor: i32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+    fn sysctl(
+        name: *mut i32,
+        namelen: u32,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+    fn getuid() -> u32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
     fn getpid() -> i32;
 }
@@ -269,33 +278,21 @@ pub fn socket_fdinfo(pid: i32, fd: i32) -> Option<Vec<u8>> {
 /// The raw arguments block of a process (`sysctl kern.procargs2`).
 #[cfg(target_os = "macos")]
 pub fn procargs(pid: i32) -> Option<Vec<u8>> {
-    let mib = [1i32, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut mib = [1i32, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
     let mut len: usize = 0;
     // SAFETY: `mib` has 3 entries as passed; a null buffer asks only for the size.
-    let rc = unsafe { sysctl(mib.as_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) };
+    let rc = unsafe { sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) };
     if rc != 0 || len == 0 {
         return None;
     }
     let mut buf = vec![0u8; len];
     // SAFETY: `buf` is live with `len` bytes, and `len` is its size.
-    let rc = unsafe { sysctl(mib.as_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    let rc = unsafe { sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
     if rc != 0 {
         return None;
     }
     buf.truncate(len);
     Some(buf)
-}
-
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn sysctl(
-        name: *const i32,
-        namelen: u32,
-        oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize,
-        newp: *mut std::ffi::c_void,
-        newlen: usize,
-    ) -> i32;
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -309,6 +306,65 @@ pub fn socket_fdinfo(_pid: i32, _fd: i32) -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn procargs(_pid: i32) -> Option<Vec<u8>> {
     None
+}
+
+/// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
+/// fill it. `None` when the kernel refuses, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    let mut mib = [1, 14, 0]; // CTL_KERN, KERN_PROC, KERN_PROC_ALL
+    for _ in 0..3 {
+        let mut len = 0usize;
+        // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        len += len / 8 + 4096; // processes may start between the two calls
+        let mut buf = vec![0u8; len];
+        // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(len);
+            return Some(buf);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    None
+}
+
+/// The user id of this process.
+#[cfg(target_os = "macos")]
+pub fn current_uid() -> u32 {
+    // SAFETY: `getuid` takes no argument, reads no memory and cannot fail.
+    unsafe { getuid() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn current_uid() -> u32 {
+    u32::MAX
 }
 
 /// Physical footprint of this process now and at its highest, in bytes, read with `proc_pid_rusage` as
