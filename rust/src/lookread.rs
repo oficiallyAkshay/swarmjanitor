@@ -19,7 +19,9 @@ pub const DISK_LOW_PCT: f64 = 20.0;
 fn same_kind(a: &Json, b: &Json) -> bool {
     matches!(
         (a, b),
-        (Json::Num(_), Json::Num(_)) | (Json::Bool(_), Json::Bool(_)) | (Json::Str(_), Json::Str(_))
+        (Json::Num(_), Json::Num(_))
+            | (Json::Bool(_), Json::Bool(_))
+            | (Json::Str(_), Json::Str(_))
     )
 }
 
@@ -44,13 +46,20 @@ pub fn registry_from(facts: &str, user: Option<&str>) -> Registry {
             Some(Json::Obj(m)) => m.clone(),
             _ => Vec::new(),
         };
-        if let Some(set) = user.as_ref().and_then(|u| u.get(name)).filter(|s| s.is_object()) {
+        if let Some(set) = user
+            .as_ref()
+            .and_then(|u| u.get(name))
+            .filter(|s| s.is_object())
+        {
             if let Some(b) = set.get("on").and_then(Json::as_bool) {
                 on = b;
             }
             if let Some(Json::Obj(given)) = set.get("marks") {
                 for (k, v) in given {
-                    if let Some(slot) = marks.iter_mut().find(|(mk, mv)| mk == k && same_kind(mv, v)) {
+                    if let Some(slot) = marks
+                        .iter_mut()
+                        .find(|(mk, mv)| mk == k && same_kind(mv, v))
+                    {
                         slot.1 = v.clone();
                     }
                 }
@@ -101,37 +110,74 @@ impl OwnerPaths {
     }
 }
 
-/// True when `settings.json` names a board or an owner command: those readers are not wired in this engine, so the
-/// owner list cannot be whole and every item that asks its session is kept.
-fn names_more_readers(text: &str) -> bool {
-    let Some(j) = parse(text) else { return false };
-    ["boards", "ownerCommands"]
-        .iter()
-        .any(|k| match j.get(k) {
-            Some(Json::Arr(a)) => !a.is_empty(),
-            Some(_) => true,
-            None => false,
-        })
+/// The owner readers `settings.json` names, past the desktop and headless ones: each board's records file is read now
+/// (a file or `runs` table that cannot be read leaves the whole list unread, as Node's `loadOwners` returns null), and
+/// each owner command is only named: it is started for an item, never for the list. A settings file that is missing or
+/// cannot be parsed names none.
+fn setting_readers(text: &str) -> Option<Vec<String>> {
+    let Some(j) = parse(text) else {
+        return Some(Vec::new());
+    };
+    let mut names = Vec::new();
+    match j.get("boards") {
+        Some(Json::Arr(list)) => {
+            for b in list {
+                let path = |k: &str| {
+                    b.get(k)
+                        .and_then(Json::as_str)
+                        .filter(|p| p.starts_with('/'))
+                };
+                let (Some(db), Some(trees)) = (path("db"), path("worktrees")) else {
+                    continue; // Node's settings reader drops a board that is not two absolute paths
+                };
+                crate::owners::board::Board::from_file(db, trees, path("work")).ok()?;
+                names.push(format!("board {}", names.len() + 1));
+            }
+        }
+        Some(Json::Null) | None => {}
+        Some(_) => {}
+    }
+    if let Some(Json::Arr(list)) = j.get("ownerCommands") {
+        for c in list {
+            let ok = matches!(c, Json::Arr(a) if !a.is_empty()
+                && a.iter().all(|x| x.as_str().is_some())
+                && a[0].as_str().is_some_and(|p| p.starts_with('/')));
+            if ok {
+                names.push(format!("command {}", names.len() + 1));
+            }
+        }
+    }
+    Some(names)
 }
 
 /// The names of the owner readers that could be read, or `None` when one cannot (as Node's `loadOwners` returns null).
 /// `procs` is the process list: a session of the headless files is alive when its process is in it.
 pub fn read_owners(paths: &OwnerPaths, procs: Option<&[ProcRef]>) -> Option<Vec<String>> {
     use crate::owners::{desktop, headless, transcripts};
-    if let Ok(text) = std::fs::read_to_string(&paths.settings_file) {
-        if names_more_readers(&text) {
-            return None;
-        }
-    }
+    let more = match std::fs::read_to_string(&paths.settings_file) {
+        Ok(text) => setting_readers(&text)?,
+        Err(_) => Vec::new(),
+    };
     let procs = procs?;
     let live: HashSet<i32> = procs.iter().map(|p| p.pid).collect();
-    let tr = Rc::new(RefCell::new(transcripts::Transcripts::new(&paths.history_dir, None)));
+    let tr = Rc::new(RefCell::new(transcripts::Transcripts::new(
+        &paths.history_dir,
+        None,
+    )));
     let registry = std::path::Path::new(&paths.registry_path)
         .exists()
         .then_some(paths.registry_path.as_str());
     let mut cache = desktop::DesktopCache::default();
     desktop::DesktopOwner::new(&paths.sessions_dir, registry, &mut cache, tr.clone()).ok()?;
     let mut seen = HashMap::new();
-    headless::HeadlessOwner::new(&paths.headless_dir, &mut seen, &|pid| live.contains(&pid), tr).ok()?;
-    Some(vec!["desktop".to_string(), "headless".to_string()])
+    headless::HeadlessOwner::new(
+        &paths.headless_dir,
+        &mut seen,
+        &|pid| live.contains(&pid),
+        tr,
+    )
+    .ok()?;
+    let mut names = vec!["desktop".to_string(), "headless".to_string()];
+    names.extend(more);
+    Some(names)
 }

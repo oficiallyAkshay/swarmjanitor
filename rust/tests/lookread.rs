@@ -32,7 +32,12 @@ fn the_users_rules_file_sets_a_switch_and_a_mark_of_its_type_and_nothing_else() 
     let reg = registry(Some(user));
     assert_eq!(reg.rules.len(), 17);
     assert_eq!(
-        reg.find("worktrees").unwrap().marks.as_ref().unwrap().render(),
+        reg.find("worktrees")
+            .unwrap()
+            .marks
+            .as_ref()
+            .unwrap()
+            .render(),
         r#"{"idleDays":3,"worktreesAnywhere":true,"repoRoots":""}"#
     );
     assert!(!reg.find("worktrees").unwrap().on);
@@ -87,11 +92,27 @@ fn the_owner_list_is_read_when_the_records_are_there_and_kept_unread_when_they_a
     );
     // No process list: unread.
     assert_eq!(read_owners(&paths, None), None);
-    // A board named in settings.json has no reader here: unread, so every item that asks its session is kept.
-    write(&settings.join("settings.json"), r#"{"boards":[{"db":"/a","worktrees":"/b"}]}"#);
+    // A board whose records file cannot be read leaves the list unread, so every item that asks its session is kept.
+    write(
+        &settings.join("settings.json"),
+        r#"{"boards":[{"db":"/a","worktrees":"/b"}]}"#,
+    );
     assert_eq!(read_owners(&paths, Some(&procs)), None);
     write(&settings.join("settings.json"), r#"{"boards":[]}"#);
     assert!(read_owners(&paths, Some(&procs)).is_some());
+    // An owner command is named, not run, for the list; a board that is not two absolute paths is dropped, as in Node.
+    write(
+        &settings.join("settings.json"),
+        r#"{"boards":[{"db":"a","worktrees":"b"}],"ownerCommands":[["/bin/true"],["relative"]]}"#,
+    );
+    assert_eq!(
+        read_owners(&paths, Some(&procs)),
+        Some(vec![
+            "desktop".to_string(),
+            "headless".to_string(),
+            "command 1".to_string()
+        ])
+    );
     // A session file that cannot be read as JSON makes the list unread.
     write(&home.join(".claude/sessions/bad.json"), "{");
     assert_eq!(read_owners(&paths, Some(&procs)), None);
