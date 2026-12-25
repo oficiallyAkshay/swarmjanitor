@@ -5,7 +5,7 @@
 //! other-format file is no cache (`None`), as in Node.
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
-use crate::json::{parse, Json};
+use crate::json::{self, parse, Json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -59,6 +59,42 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
+/// How many verdicts `each_chunk` hands over at once.
+pub const BATCH: usize = 100;
+
+/// The verdicts of the cache file at `file`, `BATCH` (at most) at a time: `each` gets them as the line is read and they
+/// are dropped when it returns, so no more than one line's text and one batch are in memory. Gives `None` for a file
+/// that is no format 4 cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of
+/// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
+/// about the rest again.
+pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let head = parse(&lines.next()?.ok()?)?;
+    if head.get("format")?.as_f64()? != FORMAT {
+        return None;
+    }
+    for line in lines {
+        let mut out = Verdicts::default();
+        let whole = line.ok().and_then(|l| {
+            json::each_pair(&l, &mut |dir, name, _, v| {
+                if let Some(hit) = hit_of(&v) {
+                    out.put(&joined(dir, name), hit);
+                }
+                if out.len() >= BATCH {
+                    each(std::mem::take(&mut out));
+                }
+            })
+        });
+        if whole.is_none() {
+            return Some(());
+        }
+        if !out.is_empty() {
+            each(out);
+        }
+    }
+    Some(())
+}
+
 /// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
 /// the rest of what Node keeps there) and the verdicts.
 #[derive(Debug, Default)]
@@ -88,6 +124,24 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_cache_with(file, Some(None))
+}
+
+/// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
+/// the verdict lines (the bulk of a large file) are never read.
+pub fn read_head(file: &Path) -> Option<Cache> {
+    read_cache_with(file, None)
+}
+
+/// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
+/// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
+/// whole.
+pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
+    read_cache_with(file, Some(Some(dirs)))
+}
+
+/// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
+fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -102,11 +156,33 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
     }
     head.remove(0);
     let mut out = Verdicts::default();
+    let Some(want) = want else {
+        return Some(Cache {
+            head,
+            verdicts: out,
+        });
+    };
+    // A folder as it stands in a line: its key, quoted and escaped as Node writes it.
+    let keys: Option<Vec<String>> = want.map(|d| {
+        d.iter()
+            .map(|d| format!("{}:", Json::Str(d.clone()).render()))
+            .collect()
+    });
     for line in lines {
-        let Json::Obj(dirs) = parse(&line.ok()?)? else {
+        let line = line.ok()?;
+        if keys
+            .as_ref()
+            .is_some_and(|k| !k.iter().any(|k| line.contains(k.as_str())))
+        {
+            continue;
+        }
+        let Json::Obj(parts) = parse(&line)? else {
             return None;
         };
-        for (dir, names) in dirs {
+        for (dir, names) in parts {
+            if want.is_some_and(|d| !d.contains(&dir)) {
+                continue;
+            }
             let Json::Obj(names) = names else {
                 return None;
             };
@@ -292,13 +368,29 @@ pub struct Rewrite {
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
 pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+    rewrite_keeping_by(file, |p| found.contains(p))
+}
+
+/// As `rewrite_keeping`, with the keep decided by `keep` for each path, so a caller need not hold the paths themselves
+/// (the loop holds one 64-bit hash for each repository it found).
+pub fn rewrite_keeping_by(file: &Path, keep: impl Fn(&str) -> bool) -> Option<Rewrite> {
+    rewrite_keeping_with(file, keep, &Verdicts::default())
+}
+
+/// `rewrite_keeping_by`, and the verdicts in `added` are written too: one that the file already holds is replaced, and
+/// the others are written after the kept ones, `CHUNK` to a line. The file is still read a line at a time.
+pub fn rewrite_keeping_with(
+    file: &Path,
+    keep: impl Fn(&str) -> bool,
+    added: &Verdicts,
+) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, found);
+    let done = write_kept(&tmp, &head_line, lines, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -312,7 +404,8 @@ fn write_kept(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &HashSet<String>,
+    keep: &dyn Fn(&str) -> bool,
+    added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(
@@ -350,7 +443,12 @@ fn write_kept(
                 return None;
             };
             for (name, v) in names {
-                if !found.contains(&joined(&dir, &name)) {
+                let whole = joined(&dir, &name);
+                if added.contains(&whole) {
+                    // Replaced by the verdict this walk judged.
+                    continue;
+                }
+                if !keep(&whole) {
                     dropped += 1;
                     continue;
                 }
@@ -364,6 +462,19 @@ fn write_kept(
                     flush(&mut part, &mut n)?;
                 }
             }
+        }
+    }
+    for (path, hit) in added.iter() {
+        let (dir, name) = split(path);
+        let entry = (name.to_string(), json_of(hit));
+        match part.last_mut() {
+            Some((d, ns)) if d.as_str() == dir => ns.push(entry),
+            _ => part.push((dir.to_string(), vec![entry])),
+        }
+        kept += 1;
+        n += 1;
+        if n == CHUNK {
+            flush(&mut part, &mut n)?;
         }
     }
     flush(&mut part, &mut n)?;
