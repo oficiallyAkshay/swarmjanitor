@@ -6,7 +6,12 @@
 //! The walk rests while memory is hot and after each slice, through the same `Pacer` as the disk walk.
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
-use crate::cache::{look_answer, reuse_own, Hit, LookKeep, Reuse, Verdicts};
+use crate::cache::{
+    look_answer, own_keep_after_check, record_judged as record_own_judged, reuse_own, Hit,
+    LookKeep, Reuse, Verdicts,
+};
+use crate::judge::judge_with;
+use crate::types::{Item, Verdict};
 use crate::walk::Pacer;
 
 /// One item for the pass: its path and a reader of its print (what changes when the item changes). The reader is
@@ -117,17 +122,60 @@ pub fn slow_pass_each<'a>(
     out
 }
 
+/// Records what the judge answered for an asked candidate, as `slowPass` does after the check: a keep that is of the
+/// item's own (see `own_keep_after_check`) is cached with the print read before the check, when the print read again
+/// after it is the same. A removal and every other keep are not cached. Gives true when a keep was recorded.
+pub fn record_judged(
+    verdicts: &mut Verdicts,
+    path: &str,
+    judged: &(Verdict, u8),
+    print_before: Option<&str>,
+    print_after: Option<&str>,
+    now: i64,
+) -> bool {
+    let (Verdict::Keep(why), question) = judged else {
+        return false;
+    };
+    match own_keep_after_check(path, why, *question, print_before, print_after, now) {
+        Some(own) => {
+            verdicts.put(path, Hit::Own(own));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Asks the judge about each path of `asked` (the `asked` of a pass) with the item `item_of` builds for it and the
+/// `look` the other parts took, and records each keep worth caching in `verdicts` with the print `print_of` reads.
+/// A path `item_of` gives no item for is left unasked. Gives every verdict, in the order of `asked`. It never acts.
+pub fn judge_asked(
+    asked: &[String],
+    verdicts: &mut Verdicts,
+    now: i64,
+    look: &crate::judge::Look,
+    item_of: &mut dyn FnMut(&str) -> Option<Item>,
+    print_of: &mut dyn FnMut(&str) -> Option<String>,
+) -> Vec<(String, Verdict)> {
+    let mut out = Vec::new();
+    for path in asked {
+        let Some(item) = item_of(path) else { continue };
+        let verdict = judge_with(&item, look);
+        record_own_judged(verdicts, path, &verdict, print_of(path), now);
+        out.push((path.clone(), verdict));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::record_judged;
     use crate::types::Verdict;
 
     #[test]
     fn record_judged_caches_an_own_keep_only() {
         let mut v = Verdicts::default();
         let keep = Verdict::keep("protected branch");
-        assert!(record_judged(&mut v, "/x", &keep, Some("p".into()), 5));
+        assert!(record_own_judged(&mut v, "/x", &keep, Some("p".into()), 5));
         match v.take("/x") {
             Some(Hit::Own(o)) => {
                 assert_eq!(o.keep, "protected branch");
@@ -137,9 +185,9 @@ mod tests {
             other => panic!("expected an own keep, got {other:?}"),
         }
         let rm = Verdict::Remove("idle".into());
-        assert!(!record_judged(&mut v, "/y", &rm, Some("p".into()), 5));
-        assert!(!record_judged(&mut v, "/z", &keep, None, 5));
-        assert!(!record_judged(
+        assert!(!record_own_judged(&mut v, "/y", &rm, Some("p".into()), 5));
+        assert!(!record_own_judged(&mut v, "/z", &keep, None, 5));
+        assert!(!record_own_judged(
             &mut v,
             "/w",
             &Verdict::keep("changed too recently"),
