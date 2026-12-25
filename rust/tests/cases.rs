@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use swarmjanitor::bulk::{self, Marks};
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::owners::board::Board;
 use swarmjanitor::owners::SessionMarks;
@@ -47,6 +48,10 @@ fn world(c: &Value) -> Vec<Process> {
                 ppid: p.get("ppid").and_then(Value::num).unwrap_or(0.0) as i32,
                 uid: if other { USER + 1 } else { USER },
                 started_ms: now - (age * MINUTE as f64) as i64,
+                stopped: p
+                    .get("state")
+                    .and_then(Value::str)
+                    .is_some_and(|s| s.starts_with('T')),
                 command: p
                     .get("command")
                     .and_then(Value::str)
@@ -165,7 +170,45 @@ fn look(c: &Value, procs: Vec<Process>) -> Look {
             (pid, HeadlessJob { cwd, quiet_ms })
         })
         .collect();
+    let watched = procs
+        .iter()
+        .filter(|p| {
+            c.get("processes")
+                .map(Value::arr)
+                .unwrap_or(&[])
+                .iter()
+                .any(|q| {
+                    q.get("pid").and_then(Value::num) == Some(p.pid as f64)
+                        && q.get("state")
+                            .and_then(Value::str)
+                            .is_some_and(|s| s.contains('+'))
+                })
+                || c.get("foreground")
+                    .map(Value::arr)
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|f| f.num() == Some(p.pid as f64))
+        })
+        .map(|p| p.pid)
+        .collect();
+    let text = |n: &str| {
+        c.get("marks")
+            .and_then(|m| m.get(n))
+            .and_then(Value::str)
+            .unwrap_or("")
+            .to_string()
+    };
     Look {
+        bulk_marks: Some(Marks {
+            bulk: text("bulk"),
+            never_touch: text("neverTouch"),
+            lower_only: None,
+            lower_only_under: text("lowerOnlyUnder"),
+            pause_foreground: false,
+        }),
+        heat: Some((heat(c, "memHot"), heat(c, "cpuHot"))),
+        listening: Some(Default::default()),
+        watched,
         boards,
         headless,
         tcp,
@@ -207,7 +250,11 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
             marks: l.marks.clone(),
             launchd_pids: l.launchd_pids.clone(),
         };
-        let found = find(name, &procs, &ctx);
+        let found = if name.ends_with("-bulk-work") {
+            bulk::find(name, &procs, l.bulk_marks.as_ref().unwrap(), &l)
+        } else {
+            find(name, &procs, &ctx)
+        };
         for e in c.get("expect").unwrap().arr() {
             let pid = e.get("pid").and_then(Value::num).unwrap() as i32;
             let p = found
@@ -250,13 +297,13 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
             .collect();
         assert_eq!(left, want, "{id}: the processes the rule leaves");
     }
-    assert!(ran >= 14, "the cases ran: {ran}");
+    assert!(ran >= 30, "the cases ran: {ran}");
 }
 
 #[test]
 fn a_rule_not_ported_keeps_every_process_it_is_given() {
     let names = not_ported();
-    assert!(names.contains(&"lower-bulk-work") && !names.contains(&"dead-test-runs"));
+    assert!(names.contains(&"worktrees") && !names.contains(&"dead-test-runs"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
         if PORTED.contains(&name) {

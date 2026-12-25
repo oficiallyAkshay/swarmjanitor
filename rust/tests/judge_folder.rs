@@ -32,7 +32,7 @@ fn record(paths: &SessionPaths, name: &str, cwd: &str, archived: bool) {
 
 fn text(v: &Verdict) -> &str {
     match v {
-        Verdict::Keep(w) | Verdict::Remove(w) => w,
+        Verdict::Keep(w) | Verdict::Remove(w) | Verdict::Pause(w) => w,
     }
 }
 

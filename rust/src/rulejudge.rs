@@ -129,6 +129,19 @@ pub struct Look {
     pub marks: Option<std::collections::HashMap<i32, crate::owners::SessionMarks>>,
     /// The pids of launchd's jobs; `None` when they could not be read.
     pub launchd_pids: Option<HashSet<i32>>,
+    /// The bulk lists of the three bulk-work rules; `None` keeps every item of them.
+    pub bulk_marks: Option<crate::bulk::Marks>,
+    /// (memory hot, CPU hot); `None` when the heat could not be read.
+    pub heat: Option<(bool, bool)>,
+    /// The pids that listen on a port or a local socket; `None` when unread.
+    pub listening: Option<HashSet<i32>>,
+    /// The engine's own pids, which bulk work never touches.
+    pub skip_pids: HashSet<i32>,
+    pub self_pid: Option<i32>,
+    /// The pids a person watches in a terminal.
+    pub watched: HashSet<i32>,
+    /// The working folder of a git command, by pid; a missing one counts as a real lock.
+    pub cwds: std::collections::HashMap<i32, String>,
 }
 
 /// A headless agent job: its working folder, and how long its transcript has been quiet.
@@ -160,6 +173,13 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     // Question 5, asked first: what no rule touches.
     let mut list: Vec<Entry> = protected::default_list().to_vec();
     list.extend(protected::user_entries(&look.user_apps));
+    // A gentle act (lower, pause, resume) reads an entry as guarding the process it matches, never the tree under it:
+    // those steps exist to slow the bulk work a session starts.
+    if matches!(rule.act.as_str(), "lower" | "pause" | "resume") {
+        for e in list.iter_mut() {
+            e.tree = false;
+        }
+    }
     let procs = look.procs.as_deref().unwrap_or(&[]);
     // What an entry matches itself is never touched; what is only under one may be, in a memory spell.
     if let Some(own) = protected::protected_by(p, &[], &list, &look.home) {
@@ -180,6 +200,29 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         return Verdict::Keep(format!(
             "rule {rule_name} is not ported to Rust yet, so the item stays"
         ));
+    }
+    if matches!(
+        rule_name,
+        "lower-bulk-work" | "pause-bulk-work" | "resume-bulk-work"
+    ) {
+        let Some(marks) = look.bulk_marks.as_ref() else {
+            return Verdict::keep("the bulk lists cannot be read");
+        };
+        if look.procs.is_none() {
+            return Verdict::keep("its owner cannot be read: the process list is unknown");
+        }
+        if p.pid <= 1 {
+            return Verdict::keep("a system process");
+        }
+        match look.user_id {
+            None => return Verdict::keep("its user cannot be read"),
+            Some(u) if u != p.uid => return Verdict::keep("a process of another user"),
+            Some(_) => {}
+        }
+        if let Some(why) = crate::bulk::check(rule_name, p, marks, look) {
+            return Verdict::Keep(why);
+        }
+        return Verdict::Remove(format!("rule {rule_name}: {}", rule.about));
     }
     // 1: owner readable.
     let Some(procs) = look.procs.as_deref() else {

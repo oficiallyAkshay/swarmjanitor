@@ -412,7 +412,10 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `rulejudge::not_ported`.
-pub const PORTED: [&str; 10] = [
+pub const PORTED: [&str; 13] = [
+    "lower-bulk-work",
+    "pause-bulk-work",
+    "resume-bulk-work",
     "dead-test-runs",
     "idle-tool-servers",
     "gone-job-app",
