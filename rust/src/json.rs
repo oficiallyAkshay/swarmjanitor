@@ -191,6 +191,60 @@ pub fn parse(text: &str) -> Option<Json> {
     (p.i == p.b.len()).then_some(v)
 }
 
+/// Reads `{ "a": { "b": value, ... }, ... }` and gives `each` the two keys and the value of each inner member as it is
+/// read, with the value's own text as well, so no tree of the whole text is built: only one value is held at a time. `None` for text that is not that
+/// shape or is not whole JSON (members before the fault were already given).
+pub fn each_pair(text: &str, each: &mut dyn FnMut(&str, &str, &str, Json)) -> Option<()> {
+    let mut p = P {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    p.eat(b'{')?;
+    p.ws();
+    if p.b.get(p.i) == Some(&b'}') {
+        p.i += 1;
+    } else {
+        loop {
+            let outer = p.string()?;
+            p.eat(b':')?;
+            p.eat(b'{')?;
+            p.ws();
+            if p.b.get(p.i) == Some(&b'}') {
+                p.i += 1;
+            } else {
+                loop {
+                    let inner = p.string()?;
+                    p.eat(b':')?;
+                    p.ws();
+                    let from = p.i;
+                    let v = p.value(2)?;
+                    each(&outer, &inner, text.get(from..p.i)?, v);
+                    p.ws();
+                    match p.b.get(p.i)? {
+                        b',' => p.i += 1,
+                        b'}' => {
+                            p.i += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            p.ws();
+            match p.b.get(p.i)? {
+                b',' => p.i += 1,
+                b'}' => {
+                    p.i += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    p.ws();
+    (p.i == p.b.len()).then_some(())
+}
+
 struct P<'a> {
     b: &'a [u8],
     i: usize,

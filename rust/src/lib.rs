@@ -26,6 +26,7 @@ pub mod lookconf;
 pub mod lookprint;
 pub mod lookread;
 pub mod owners;
+pub mod packed;
 pub mod readings;
 pub mod report;
 pub mod run;

@@ -8,7 +8,7 @@ use crate::cache::Verdicts;
 use crate::cachefile::{each_chunk, rewrite_keeping_where, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::find_found;
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate, SlowPass};
@@ -147,9 +147,11 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let mut found = find_code_repos(&job.roots).found;
-    // Sorted once and asked by search: no second copy of the list as a set, and no list of the paths still to ask.
-    found.sort_unstable();
+    // Packed and sorted once, and asked by search: no second copy of the list as a set, and no list of the paths still
+    // to ask.
+    eprintln!("P walked {:?}", crate::footprint_bytes());
+    let found = find_found(&job.roots);
+    eprintln!("P found {:?}", crate::footprint_bytes());
     let now = now_ms();
     let mut slow = SlowPass::default();
     let mut known = 0usize;
@@ -164,7 +166,7 @@ fn walk_once<W: Write>(
             known += chunk.len();
             let mut candidates = Vec::new();
             for (path, _) in chunk.iter() {
-                if let Ok(i) = found.binary_search_by(|f| f.as_str().cmp(path)) {
+                if let Some(i) = found.find(path) {
                     if !answered[i] {
                         answered[i] = true;
                         candidates.push(candidate(path.clone()));
@@ -176,10 +178,11 @@ fn walk_once<W: Write>(
             judging.take(job, &mut slow, part);
         });
     }
+    eprintln!("P cacheread {:?}", crate::footprint_bytes());
     // The candidates no cache line named are asked, a slice at a time.
     let rest: Vec<usize> = (0..found.len()).filter(|i| !answered[*i]).collect();
     for slice in rest.chunks(CHUNK) {
-        let candidates = slice.iter().map(|i| candidate(found[*i].clone()));
+        let candidates = slice.iter().map(|i| candidate(found.get(*i)));
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
         let part = slow_pass(candidates, &mut Verdicts::default(), now, &mut pacer);
         judging.take(job, &mut slow, part);
@@ -191,11 +194,12 @@ fn walk_once<W: Write>(
         (judging.judged, judging.would_remove, judging.kept);
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match cache_file.as_deref() {
-        Some(file) if !found.is_empty() => rewrite_keeping_where(file, &|p| {
-            found.binary_search_by(|f| f.as_str().cmp(p)).is_ok()
-        }),
+        Some(file) if !found.is_empty() => {
+            rewrite_keeping_where(file, &|p| found.find(p).is_some())
+        }
         _ => None,
     };
+    eprintln!("P rewrote {:?}", crate::footprint_bytes());
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     log.write(&[
         ("engine", Value::Str("rust")),

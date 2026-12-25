@@ -52,7 +52,6 @@ impl<'a> Pacer<'a> {
 #[derive(Debug, Default)]
 struct Tree {
     name_off: Vec<u32>,
-    name_len: Vec<u16>,
     end: Vec<u32>,
     mtime: Vec<i64>,
     names: Vec<u8>,
@@ -62,19 +61,21 @@ impl Tree {
     fn push(&mut self, name: &str, mtime: i64) -> usize {
         let i = self.mtime.len();
         let b = name.as_bytes();
-        // A name longer than a u16 cannot occur in a path component; the root is cut and is never compared.
-        let len = b.len().min(u16::MAX as usize);
         self.name_off.push(self.names.len() as u32);
-        self.name_len.push(len as u16);
-        self.names.extend_from_slice(&b[..len]);
+        self.names.extend_from_slice(b);
         self.end.push(0);
         self.mtime.push(mtime);
         i
     }
 
     fn name(&self, i: usize) -> &[u8] {
+        // Names lie end to end in folder order, so a name ends where the next begins.
         let o = self.name_off[i] as usize;
-        &self.names[o..o + self.name_len[i] as usize]
+        let to = self
+            .name_off
+            .get(i + 1)
+            .map_or(self.names.len(), |n| *n as usize);
+        &self.names[o..to]
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
@@ -95,7 +96,6 @@ impl Tree {
     fn bytes(&self) -> usize {
         self.names.capacity()
             + self.name_off.capacity() * 4
-            + self.name_len.capacity() * 2
             + self.end.capacity() * 4
             + self.mtime.capacity() * 8
     }
@@ -311,16 +311,16 @@ fn visit(
         (sink.on_changed)(path);
         sink.out.changed_count += 1;
         sink.out.opened += 1;
-        let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
+        let mut names = crate::sys::list_subfolders_packed(path).unwrap_or_default();
         names.sort();
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
-        for n in names {
+        for n in names.sorted() {
             let known = kids
                 .binary_search_by(|&k| old.name(k).cmp(n.as_bytes()))
                 .ok()
                 .map(|p| kids[p]);
-            path.push(&n);
-            visit(k, fresh, path, &n, known, pacer, sink);
+            path.push(n);
+            visit(k, fresh, path, n, known, pacer, sink);
             path.pop();
         }
     }

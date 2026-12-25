@@ -561,8 +561,10 @@ fn the_cache_is_read_a_line_at_a_time_and_none_for_a_file_that_is_no_cache() {
     gen_cache(&f, 1_250);
     let mut sizes = Vec::new();
     assert!(each_chunk(&f, |v| sizes.push(v.len())).is_some());
-    // 500 repositories, two verdicts each, in every line but the last.
-    assert_eq!(sizes, vec![1_000, 1_000, 500]);
+    // 500 repositories, two verdicts each, in every line but the last, handed over 100 at a time.
+    assert_eq!(sizes.iter().sum::<usize>(), 2_500);
+    assert!(sizes.iter().all(|n| *n <= swarmjanitor::cachefile::BATCH));
+    assert_eq!(sizes.len(), 25);
     // A line that is cut ends the read; the lines before it were handed over whole.
     let cut = dir.join("cut.json");
     fs::write(&cut, "{\"format\":4}\n{\"/w\":{\"a\":1}}\n{\"/w\":{\"b\":").unwrap();

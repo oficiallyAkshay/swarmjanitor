@@ -5,7 +5,7 @@
 //! other-format file is no cache (`None`), as in Node.
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
-use crate::json::{parse, Json};
+use crate::json::{self, parse, Json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -59,10 +59,14 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
-/// The verdicts of the cache file at `file`, one line (at most `CHUNK`) at a time: `each` gets the verdicts of a line and
-/// they are dropped when it returns, so no more than one line is in memory. Gives `None` for a file that is no format 4
+/// How many verdicts `each_chunk` hands over at once.
+pub const BATCH: usize = 100;
+
+/// The verdicts of the cache file at `file`, `BATCH` (at most) at a time: `each` gets them as the line is read and they
+/// are dropped when it returns, so no more than one line's text and one batch are in memory. Gives `None` for a file that is no format 4
 /// cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of the lines before it
-/// were handed over whole, the rest are not, and the caller asks about them again.
+/// were handed over, and so were the whole verdicts of that line before the fault; the rest are not, and the caller asks
+/// about them again.
 pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head = parse(&lines.next()?.ok()?)?;
@@ -70,21 +74,23 @@ pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
         return None;
     }
     for line in lines {
-        let Some(Json::Obj(parts)) = line.ok().and_then(|l| parse(&l)) else {
-            return Some(());
-        };
         let mut out = Verdicts::default();
-        for (dir, names) in parts {
-            let Json::Obj(names) = names else {
-                return Some(());
-            };
-            for (name, v) in names {
+        let whole = line.ok().and_then(|l| {
+            json::each_pair(&l, &mut |dir, name, _, v| {
                 if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                    out.put(&joined(dir, name), hit);
                 }
-            }
+                if out.len() >= BATCH {
+                    each(std::mem::take(&mut out));
+                }
+            })
+        });
+        if whole.is_none() {
+            return Some(());
         }
-        each(out);
+        if !out.is_empty() {
+            each(out);
+        }
     }
     Some(())
 }
@@ -232,6 +238,25 @@ fn split(path: &str) -> (&str, &str) {
     }
 }
 
+/// One line of the cache from folders and their members, each member's value as the text it was read as.
+fn line_text(part: &[(String, Vec<(String, String)>)]) -> String {
+    let dirs: Vec<String> = part
+        .iter()
+        .map(|(dir, names)| {
+            let names: Vec<String> = names
+                .iter()
+                .map(|(name, text)| format!("{}:{text}", Json::Str(name.clone()).render()))
+                .collect();
+            format!(
+                "{}:{{{}}}",
+                Json::Str(dir.clone()).render(),
+                names.join(",")
+            )
+        })
+        .collect();
+    format!("{{{}}}", dirs.join(","))
+}
+
 /// Rewrites the cache file `from` into `to` a line at a time, keeping only the verdicts whose path `keep` accepts.
 /// The first line is kept as it was, and each verdict is carried over as it was read, so a field this port does not
 /// know stays. At most one input line and one output chunk are in memory, whatever the file holds. `to` is made
@@ -259,40 +284,46 @@ pub fn rewrite_cache(
         let mut out = std::io::BufWriter::new(File::create(&tmp)?);
         out.write_all(first.as_bytes())?;
         let (mut kept, mut n) = (0, 0);
-        let mut part: Vec<(String, Json)> = Vec::new();
+        let mut part: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let mut failed: Option<std::io::Error> = None;
         for line in lines {
-            let Some(Json::Obj(dirs)) = parse(&line?) else {
-                return Err(std::io::Error::other(
-                    "a line of the cache is not an object",
-                ));
-            };
-            for (dir, names) in dirs {
-                let Json::Obj(names) = names else {
-                    return Err(std::io::Error::other(
-                        "a folder of the cache is not an object",
-                    ));
-                };
-                let mut mine: Vec<(String, Json)> = Vec::new();
-                for (name, v) in names {
-                    if keep(&joined(&dir, &name)) {
-                        mine.push((name, v));
-                        kept += 1;
-                        n += 1;
-                        if n == CHUNK {
-                            part.push((dir.clone(), Json::Obj(std::mem::take(&mut mine))));
-                            let text = Json::Obj(std::mem::take(&mut part)).render();
-                            write!(out, "\n{text}")?;
-                            n = 0;
-                        }
+            // The members go by one at a time and are carried as the text they were read as, so the line is never
+            // held as a tree beside the chunk being built.
+            let mut mine: Vec<(String, String)> = Vec::new();
+            let mut mine_dir = String::new();
+            let whole = json::each_pair(&line?, &mut |dir, name, text, _| {
+                if failed.is_some() || !keep(&joined(dir, name)) {
+                    return;
+                }
+                if mine_dir != dir {
+                    if !mine.is_empty() {
+                        part.push((std::mem::take(&mut mine_dir), std::mem::take(&mut mine)));
                     }
+                    mine_dir = dir.to_string();
                 }
-                if !mine.is_empty() {
-                    part.push((dir, Json::Obj(mine)));
+                mine.push((name.to_string(), text.to_string()));
+                kept += 1;
+                n += 1;
+                if n == CHUNK {
+                    part.push((std::mem::take(&mut mine_dir), std::mem::take(&mut mine)));
+                    if let Err(e) = write!(out, "\n{}", line_text(&std::mem::take(&mut part))) {
+                        failed = Some(e);
+                    }
+                    n = 0;
                 }
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            if whole.is_none() {
+                return Err(std::io::Error::other("a line of the cache is not whole"));
+            }
+            if !mine.is_empty() {
+                part.push((mine_dir, mine));
             }
         }
         if !part.is_empty() {
-            write!(out, "\n{}", Json::Obj(part).render())?;
+            write!(out, "\n{}", line_text(&part))?;
         }
         out.flush()?;
         Ok(kept)
