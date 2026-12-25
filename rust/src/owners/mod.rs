@@ -522,45 +522,6 @@ pub fn chosen_processes(procs: &[Process], roots: &[i32]) -> Vec<Process> {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(pid: i32, ppid: i32) -> Process {
-        Process {
-            pid,
-            ppid,
-            ..Process::default()
-        }
-    }
-
-    #[test]
-    fn only_the_chosen_runs_and_their_neighbours_are_read() {
-        // 1 launchd; 10 shell > 11 run > 12 child; 20 unrelated shell > 21 unrelated child.
-        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
-        assert_eq!(chosen_pids(&procs, &[11]), vec![10, 11, 12]);
-        assert_eq!(chosen_pids(&procs, &[]), Vec::<i32>::new());
-        assert_eq!(chosen_pids(&procs, &[11, 12]), vec![10, 11, 12]);
-    }
-
-    #[test]
-    fn the_readers_are_handed_only_the_chosen_processes() {
-        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
-        let got: Vec<i32> = chosen_processes(&procs, &[11])
-            .iter()
-            .map(|q| q.pid)
-            .collect();
-        assert_eq!(got, vec![10, 11, 12]);
-        assert!(chosen_processes(&procs, &[]).is_empty());
-    }
-
-    #[test]
-    fn a_parent_loop_ends() {
-        let procs = [p(5, 6), p(6, 5)];
-        assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
-    }
-}
-
 /// Where the desktop and headless readers find their records.
 #[derive(Debug, Clone, Default)]
 pub struct OwnerPaths {
@@ -728,5 +689,44 @@ impl Drop for OwnerLook<'_> {
         if let Some(h) = self.set.history.borrow().as_ref() {
             h.borrow_mut().end_look();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(pid: i32, ppid: i32) -> Process {
+        Process {
+            pid,
+            ppid,
+            ..Process::default()
+        }
+    }
+
+    #[test]
+    fn only_the_chosen_runs_and_their_neighbours_are_read() {
+        // 1 launchd; 10 shell > 11 run > 12 child; 20 unrelated shell > 21 unrelated child.
+        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        assert_eq!(chosen_pids(&procs, &[11]), vec![10, 11, 12]);
+        assert_eq!(chosen_pids(&procs, &[]), Vec::<i32>::new());
+        assert_eq!(chosen_pids(&procs, &[11, 12]), vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn the_readers_are_handed_only_the_chosen_processes() {
+        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        let got: Vec<i32> = chosen_processes(&procs, &[11])
+            .iter()
+            .map(|q| q.pid)
+            .collect();
+        assert_eq!(got, vec![10, 11, 12]);
+        assert!(chosen_processes(&procs, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_parent_loop_ends() {
+        let procs = [p(5, 6), p(6, 5)];
+        assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
     }
 }

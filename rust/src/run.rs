@@ -5,18 +5,17 @@
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
 //! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
 
-use crate::cache::{record_judged, Hit, OwnKeep, Verdicts};
-use crate::cachefile::{read_cache, read_head, read_verdicts, rewrite_keeping_with, write_cache};
+use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
+use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
-use crate::judge::{judge_with, lifts_at, Look as JudgeLook};
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass_with, Candidate, Look};
+use crate::slow::{record_judged as record_checked, slow_pass_with, Candidate, Look as SlowLook};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Verdict};
+use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
@@ -31,6 +30,12 @@ pub struct WalkJob<'a> {
     pub every_turns: u64,
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
+    /// The Rust engine owns `cache.json`: each keep it judges is recorded with the folder's print, and the file is
+    /// written whole in format 4 after the walk. Off while the Node engine runs (it owns the file; see docs/rust.md).
+    pub owns_cache: bool,
+    /// The walk's look print, with the rule its candidates are found by and whether space is low. With it (and
+    /// `owns_cache`), the keeps the look decided are cached as look keeps and held keeps, and a cached one answers.
+    pub look: Option<LookSpec>,
     pub hot: &'a mut dyn FnMut() -> bool,
     /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
     pub level: &'a mut dyn FnMut() -> Option<i32>,
@@ -38,11 +43,6 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
-    /// The look the judge answers with. `None` asks with an empty look, which keeps every item and is never written.
-    pub look: Option<JudgeLook>,
-    /// The Rust engine owns `cache.json` (it has replaced Node): the keeps the judge gives are written to it in
-    /// format 4, and only with a look that was read. `false` while Node runs: the file is read and never written.
-    pub owns_cache: bool,
     /// The judge for the folders the slow pass asks about; `None` leaves them asked and not judged.
     pub judge: Option<&'a mut dyn Judge>,
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
@@ -54,6 +54,13 @@ pub struct WalkJob<'a> {
     pub look_rules: Option<&'a mut dyn FnMut() -> String>,
 }
 
+/// The look of a walk as the cache records it (see `cache::LookNote`).
+pub struct LookSpec {
+    pub print: String,
+    pub rule: Option<String>,
+    pub low: bool,
+}
+
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
 /// the verdict for one folder. The verdicts are counted and logged, never acted on.
 pub trait Judge {
@@ -61,6 +68,11 @@ pub trait Judge {
     fn ask(&mut self, path: &str) -> Verdict;
     /// The verdict for one process, judged against the look `begin` took.
     fn ask_process(&mut self, process: &crate::types::Process) -> Verdict;
+    /// The verdict with the number of the question that decided it, which the cache records beside a keep. A judge
+    /// that gives no number answers 0.
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
+        (self.ask(path), 0)
+    }
     /// The print of the look this walk would judge under (`lookPrint`), taking the look now; `None` when the judge has
     /// no look. The slow pass reuses a look keep only under the same print, so a different print costs a question and
     /// never removes anything. The look taken here answers the next `begin`.
@@ -79,6 +91,23 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+}
+
+/// What changes when a folder is replaced or changed: its inode and times, as `folderPrint` of `src/act.mjs` gives
+/// them (`ino:mtimeMs:ctimeMs`); `None` when it cannot be read or is not a folder.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        m.ino(),
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec())
+    ))
 }
 
 fn now_ms() -> i64 {
@@ -134,25 +163,36 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let writes = job.owns_cache && job.look.as_ref().is_some_and(|l| l.read);
-    // The whole file is read only when this loop writes it back; else its verdicts are streamed.
-    let mut cache = if writes {
-        job.cache_file
-            .as_deref()
-            .and_then(read_cache)
-            .unwrap_or_default()
+    let owns = job.owns_cache;
+    let cache = if owns {
+        job.cache_file.as_deref().and_then(read_cache)
     } else {
-        Default::default()
+        None
     };
-    let mut verdicts = if writes {
-        std::mem::take(&mut cache.verdicts)
+    // The look keeps of the cache answer only under this walk's own look. The Rust loop that owns the file has its
+    // look print in `job.look`; otherwise the print is taken (once) from the judge, and only when the cache holds keeps.
+    let keep_list = if owns {
+        cache.as_ref().map(|c| c.keeps()).unwrap_or_default()
     } else {
         job.cache_file
             .as_deref()
-            .and_then(read_verdicts)
+            .and_then(crate::cachefile::read_head)
+            .map(|c| c.keeps())
             .unwrap_or_default()
+    };
+    let (head, mut verdicts) = match cache {
+        Some(c) => (c.head, c.verdicts),
+        None if owns => Default::default(),
+        None => (
+            Default::default(),
+            job.cache_file
+                .as_deref()
+                .and_then(read_verdicts)
+                .unwrap_or_default(),
+        ),
     };
     let known = verdicts.len();
+    let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| {
         let own = p.clone();
@@ -161,73 +201,43 @@ fn walk_once<W: Write>(
             print: Box::new(move || crate::lookread::folder_print(&own)),
         }
     });
-    // The look keeps of the cache answer only under this walk's own look: it is taken (once) only when the cache holds keeps.
-    let keeps = job
-        .cache_file
-        .as_deref()
-        .and_then(crate::cachefile::read_head)
-        .map(|c| c.keeps())
-        .unwrap_or_default();
-    let print = if keeps.is_empty() {
-        None
-    } else {
-        job.judge.as_deref_mut().and_then(|j| j.look_print())
+    let spec = job.look.as_ref().filter(|_| owns);
+    let print = match spec {
+        Some(l) => Some(l.print.clone()),
+        None if keep_list.is_empty() => None,
+        None => match job.look_rules.as_deref_mut() {
+            // The walk's look print from the rules print (the registered rules are not ported).
+            Some(f) => Some(crate::lookprint::look_print(
+                job.judge.is_some(),
+                job.judge.is_some(),
+                Some(f().as_str()),
+                false,
+            )),
+            None => job.judge.as_deref_mut().and_then(|j| j.look_print()),
+        },
     };
-    // The rule registry is not ported: no item has a rule here, so only a keep found with no rule answers.
-    let no_rule = |_: &str| None;
-    let judge_look = print.as_deref().map(|p| Look {
+    let rule_of = |_: &str| spec.and_then(|l| l.rule.clone());
+    let look = print.as_deref().map(|p| SlowLook {
         look: p,
-        keeps: &keeps,
-        low: false,
-        rule_of: &no_rule,
+        keeps: &keep_list,
+        low: spec.is_some_and(|l| l.low),
+        rule_of: &rule_of,
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    // The walk's look: the print of what the look could read and of the rules, and the keeps the cache holds. A rule
-    // is not named for an item (the registered rules are not ported), so only keeps found with no rule answer.
-    let rules_look = job.look_rules.as_deref_mut().map(|f| {
-        let print = crate::lookprint::look_print(
-            job.judge.is_some(),
-            job.judge.is_some(),
-            Some(f().as_str()),
-            false,
-        );
-        let keeps = job
-            .cache_file
-            .as_deref()
-            .and_then(read_head)
-            .map(|c| c.keeps())
-            .unwrap_or_default();
-        (print, keeps)
-    });
-    let look = rules_look
-        .as_ref()
-        .map(|(print, keeps)| Look {
-            look: print,
-            keeps,
-            low: false,
-            rule_of: &no_rule,
-        })
-        .or(judge_look);
     let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
-    let own = judge_asked(&slow.asked, job.look.as_ref(), now, &mut verdicts);
-    if writes {
-        if let Some(file) = job.cache_file.as_deref() {
-            cache.verdicts = std::mem::take(&mut verdicts);
-            let _ = write_cache(file, &cache);
-        }
+    // Unless the loop owns the file, the cached verdicts are not needed again in this walk: freed before the rewrite
+    // reads the file a line at a time.
+    if !owns {
+        verdicts = Default::default();
     }
-    // The cached verdicts and the look's keeps are not needed again in this walk: freed before the rewrite reads the
-    // file a line at a time.
-    drop(verdicts);
-    drop(cache);
-    drop(rules_look);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
     // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
-    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
-    // The keeps worth caching, written into the cache file with the rewrite.
+    let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own) =
+        (0i64, 0i64, 0i64, 0i64);
+    // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
     let mut recorded = Verdicts::default();
     if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
         j.begin();
@@ -235,18 +245,47 @@ fn walk_once<W: Write>(
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
             pacer.before_folder();
             judged += 1;
-            let verdict = j.ask(path);
-            let print = j.print(path);
-            record_judged(&mut recorded, path, &verdict, print, now);
-            match verdict {
+            let before = owns.then(|| folder_print(path)).flatten();
+            let answer = if owns {
+                j.ask_asked(path)
+            } else {
+                (j.ask(path), 0)
+            };
+            if !owns {
+                let print = j.print(path);
+                record_judged(&mut recorded, path, &answer.0, print, now);
+            }
+            match answer.0 {
                 Verdict::Remove(_) => would_remove += 1,
                 Verdict::Keep(_) => kept_by_judge += 1,
+            }
+            if owns {
+                let after = folder_print(path);
+                let own = record_checked(
+                    &mut verdicts,
+                    path,
+                    &answer,
+                    before.as_deref(),
+                    after.as_deref(),
+                    now,
+                );
+                let by_look = !own
+                    && spec.is_some_and(|l| {
+                        let note = LookNote {
+                            look: &l.print,
+                            rule: l.rule.as_deref(),
+                            low: l.low,
+                        };
+                        record_look_judged(&mut verdicts, &mut keeps, path, &answer, &note, now)
+                    });
+                recorded_own += i64::from(own || by_look);
             }
         }
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
-    // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
-    // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
+    let mut written = false;
+    // The found set is one sorted 64-bit hash for each repository, not its path: the paths and the asked list are freed
+    // first, so the rewrite holds 8 bytes for each repository found.
     let any_found = !repos.found.is_empty();
     let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
     drop(repos);
@@ -254,6 +293,18 @@ fn walk_once<W: Write>(
     found.sort_unstable();
     found.dedup();
     let rewrite = match job.cache_file.as_deref() {
+        Some(file) if owns && any_found => {
+            // The head line is kept as it was read; the verdicts are what this walk saw and judged.
+            let mut head = head;
+            if spec.is_some() {
+                keeps.compact(&mut verdicts);
+                head.retain(|(k, _)| k != "keeps");
+                head.push(("keeps".to_string(), keeps.to_json()));
+            }
+            let cache = crate::cachefile::Cache { head, verdicts };
+            written = write_cache(file, &cache).is_ok();
+            None
+        }
         Some(file) if any_found => rewrite_keeping_with(
             file,
             |p| found.binary_search(&path_hash(p)).is_ok(),
@@ -278,66 +329,10 @@ fn walk_once<W: Write>(
         ("judged", Value::Int(judged)),
         ("wouldRemove", Value::Int(would_remove)),
         ("keptByJudge", Value::Int(kept_by_judge)),
-        ("ownJudged", Value::Int((own.kept + own.removed) as i64)),
-        ("cacheWritten", Value::Bool(writes)),
+        ("recorded", Value::Int(recorded_own)),
+        ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
-}
-
-/// What the judge said for the paths the slow pass asked about.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Judged {
-    kept: usize,
-    removed: usize,
-}
-
-/// Asks the judge about each path the slow pass could not answer from the cache. The owner and git answers are
-/// `Unknown` (the loop reads neither yet), so the judge keeps what it cannot place. A keep goes into `verdicts` with
-/// no print, so the next walk asks again; a remove is only counted, never cached and never acted on.
-fn judge_asked(
-    asked: &[String],
-    look: Option<&JudgeLook>,
-    now: i64,
-    verdicts: &mut crate::cache::Verdicts,
-) -> Judged {
-    let empty = JudgeLook::default();
-    let look = look.unwrap_or(&empty);
-    let mut out = Judged::default();
-    for path in asked {
-        let meta = std::fs::metadata(path).ok();
-        let mtime_ms = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let item = Item::Folder(
-            Folder {
-                path: path.clone(),
-                mtime_ms,
-                size_bytes: meta.map(|m| m.len()).unwrap_or(0),
-            },
-            OwnerAnswer::Unknown,
-            GitAnswer::Unknown,
-        );
-        match judge_with(&item, look) {
-            Verdict::Keep(why) => {
-                out.kept += 1;
-                let until = lifts_at(&item, look).unwrap_or(now);
-                verdicts.put(
-                    path,
-                    Hit::Own(OwnKeep {
-                        keep: why,
-                        print: String::new(),
-                        until,
-                        ..OwnKeep::default()
-                    }),
-                );
-            }
-            Verdict::Remove(_) => out.removed += 1,
-        }
-    }
-    out
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -592,12 +587,12 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            owns_cache: false,
+            look: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            look: None,
-            owns_cache: false,
             judge: None,
             transcripts: None,
             look_rules: None,
@@ -647,12 +642,12 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            owns_cache: false,
+            look: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            look: None,
-            owns_cache: false,
             judge: None,
             transcripts: Some(t.clone()),
             look_rules: None,
@@ -689,6 +684,9 @@ mod tests {
     impl Judge for NoAsk {
         fn begin(&mut self) {}
         fn ask(&mut self, _: &str) -> Verdict {
+            Verdict::keep("asked")
+        }
+        fn ask_process(&mut self, _: &crate::types::Process) -> Verdict {
             Verdict::keep("asked")
         }
     }
