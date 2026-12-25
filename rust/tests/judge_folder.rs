@@ -286,3 +286,27 @@ fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use swarmjanitor::owners::transcripts::Transcripts;
+    let state = home("shared-tr");
+    let paths = SessionPaths::under(state.to_str().unwrap());
+    fs::create_dir_all(&paths.history_dir).unwrap();
+    record(&paths, "s1", "/nowhere/a", false);
+    let shared = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
+    let mut judging = Judging::new(paths, None, 0, None).with_transcripts(shared.clone());
+    assert_eq!(
+        Rc::strong_count(&shared),
+        2,
+        "the judge holds it, not a copy"
+    );
+    judging.begin();
+    assert!(
+        Rc::strong_count(&shared) > 2,
+        "the session readers of the look hold the loop's reader"
+    );
+    let _ = fs::remove_dir_all(&state);
+}
