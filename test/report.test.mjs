@@ -34,7 +34,7 @@ test("act-log: each act is logged with what, why and the space or memory it free
 
 	const proc = { pid: 4242, startKey: "1", rssKb: 512 * 1024, command: "/opt/tool/orphan --serve" };
 	const ended = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: async () => [], kill: () => assert.fail("not signalled") });
-	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", maker: { app: "unknown", company: "unknown", type: "process", source: "unknown", agent: "unknown", session: "unknown" }, done: false, refused: "its id now belongs to another process, or it is gone" });
+	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", maker: { app: "unknown", company: "unknown", type: "process", source: "unknown", agent: "unknown", session: "unknown" }, done: false, freedCpuPct: null, refused: "its id now belongs to another process, or it is gone" });
 
 	let calls = 0;
 	const procs = async () => (calls++ === 0 ? [{ pid: 4242, startKey: "1" }] : []);
