@@ -1,9 +1,121 @@
-//! Part 2 (owners): who owns each process and folder. No body yet: it never says anyone owns an item,
-//! and `Unknown` keeps the item.
+//! Part 2 (owners): who owns each process and folder. A port of `src/owners/` of the Node engine, which stays the
+//! reference: every reader answers `Yes` (its session is over), `No` with why (it is live or paused) or `NotMine`, and
+//! the shared cases (`test/owner-cases/owners.json`) say the same for both engines. A reader that cannot read its records
+//! gives an `OwnerError`, and the judge then keeps the item.
+//!
+//! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who
+//! hands the answer in (`command`, `board`); the preview starts only the programs `tests/no_harm.rs` lists (the two `ps` readers).
 
 use crate::types::{Folder, GitAnswer, OwnerAnswer, Process};
+use std::fs;
 
-/// The owner of one process.
+pub mod board;
+pub mod command;
+pub mod desktop;
+pub mod headless;
+pub mod process;
+pub mod ps;
+pub mod transcripts;
+
+/// What one owner reader says of one item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The owner's session is over; `why` is set by the readers that name a reason.
+    Yes(Option<String>),
+    /// A live or paused owner keeps it, and why.
+    No(String),
+    NotMine,
+}
+
+impl Answer {
+    pub fn no(why: &str) -> Answer {
+        Answer::No(why.to_string())
+    }
+
+    pub fn yes() -> Answer {
+        Answer::Yes(None)
+    }
+
+    pub fn yes_because(why: &str) -> Answer {
+        Answer::Yes(Some(why.to_string()))
+    }
+
+    /// The answer as the cases write it: `yes`, `no` or `not mine`.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Answer::Yes(_) => "yes",
+            Answer::No(_) => "no",
+            Answer::NotMine => "not mine",
+        }
+    }
+
+    pub fn why(&self) -> Option<&str> {
+        match self {
+            Answer::Yes(why) => why.as_deref(),
+            Answer::No(why) => Some(why),
+            Answer::NotMine => None,
+        }
+    }
+}
+
+/// An item to ask about: a folder (`path`, and its session `id` or short scratch number when a rule knows them) or
+/// a process (`pid`, and the `session_pid` it ran under).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Item {
+    pub path: String,
+    pub id: Option<String>,
+    pub short_scratch: Option<String>,
+    pub pid: Option<i32>,
+    pub session_pid: Option<i32>,
+}
+
+/// A reader could not read its records. The judge keeps every item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerError(pub String);
+
+impl OwnerError {
+    pub fn new(why: &str) -> OwnerError {
+        OwnerError(why.to_string())
+    }
+}
+
+/// `p` without trailing slashes, spelled as the platform compares paths (lower case on a Mac).
+pub fn path_key(p: &str) -> String {
+    let t = p.trim_end_matches('/');
+    if cfg!(target_os = "macos") {
+        t.to_lowercase()
+    } else {
+        t.to_string()
+    }
+}
+
+/// The path keys of `p`: its own, and the resolved one when the path exists and resolves elsewhere.
+pub fn path_keys(p: &str) -> Vec<String> {
+    let mut keys = vec![path_key(p)];
+    if let Ok(real) = fs::canonicalize(p.trim_end_matches('/')) {
+        if let Some(real) = real.to_str() {
+            keys.push(path_key(real));
+        }
+    }
+    keys
+}
+
+/// True when `child` is strictly inside `root`.
+pub fn is_inside(child: &str, root: &str) -> bool {
+    child.len() > root.len() && child.starts_with(root) && child.as_bytes()[root.len()] == b'/'
+}
+
+/// True when `p` is `root` or inside it.
+pub fn within(p: &str, root: &str) -> bool {
+    p == root || is_inside(p, root)
+}
+
+/// `dir` with one trailing slash, as a folder's files are named.
+pub fn under(dir: &str) -> String {
+    format!("{}/", dir.trim_end_matches('/'))
+}
+
+/// The owner of one process. The engine wires the readers in a later step; until then it knows nothing.
 pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
@@ -17,16 +129,7 @@ pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
 pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown
 }
-
-// ── session marks, read from the environment of each process (port of `parseOwners` in `src/virama.mjs`) ──
-
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-
-/// How long the reader waits for `ps`, as the Node reader does (`READ_TIMEOUT_MS`).
-pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
-
+/// The session marks of one process: the Claude process number and the session id; either may be missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMarks {
     pub pid: Option<i32>,
@@ -64,21 +167,6 @@ pub fn lstart_ms(text: &str, utc_offset_s: i64) -> Option<i64> {
     Some(((days * 86_400 + t[0] * 3600 + t[1] * 60 + t[2]) - utc_offset_s) * 1000)
 }
 
-pub(crate) fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
-    let end = rest.find(char::is_whitespace)?;
-    let f = &rest[..end];
-    *rest = rest[end..].trim_start();
-    Some(f)
-}
-
-/// Splits "pid Www Mmm dd hh:mm:ss yyyy rest" into the pid, the start in ms (read as UTC: the reader runs `ps` with
-/// `TZ=UTC`) and the rest of the line. `ps` pads a day under 10 with a second space, so fields are read by whitespace.
-pub(crate) fn split_line(line: &str) -> Option<(i32, i64, &str)> {
-    let (head, rest) = take_words(line, 6)?;
-    let started = lstart_ms(&head[1..].join(" "), 0)?;
-    Some((head[0].parse().ok()?, started, rest))
-}
-
 /// The one value of `NAME=<value>` found in the environment text, each preceded by a space and ended by a space or
 /// the end. Two different answers count as none.
 fn only_mark(env: &str, name: &str, value_ok: impl Fn(char) -> bool) -> Option<String> {
@@ -103,7 +191,7 @@ fn only_mark(env: &str, name: &str, value_ok: impl Fn(char) -> bool) -> Option<S
 }
 
 /// The first `n` words of `s` and the text after them (its leading spaces kept out); `None` when there are fewer.
-fn take_words(s: &str, n: usize) -> Option<(Vec<&str>, &str)> {
+pub(crate) fn take_words(s: &str, n: usize) -> Option<(Vec<&str>, &str)> {
     let mut words = Vec::with_capacity(n);
     let mut rest = s.trim_start();
     for _ in 0..n {
@@ -166,39 +254,6 @@ pub fn parse_owners(text: &str, procs: &[Process], utc_offset_s: i64) -> Vec<(i3
     out
 }
 
-/// Runs `ps` and reads its lines one at a time, so the whole environment of every process is never held at once.
-/// `None` when `ps` cannot start, ends badly, or takes longer than `READ_TIMEOUT` (then nothing is claimed).
-pub fn read_owners(procs: &[Process]) -> Option<Vec<(i32, SessionMarks)>> {
-    if procs.is_empty() {
-        return Some(Vec::new());
-    }
-    let program = if cfg!(target_os = "macos") { "/bin/ps" } else { "ps" };
-    let mut child = Command::new(program)
-        .args(["-Eaxww", "-o", "pid=,lstart=,command="])
-        .env("TZ", "UTC")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + READ_TIMEOUT;
-    let mut out: Vec<(i32, SessionMarks)> = Vec::new();
-    let mut ok = true;
-    let mut lines = BufReader::new(child.stdout.take()?).split(b'\n');
-    while let Some(Ok(raw)) = lines.next() {
-        if Instant::now() > deadline {
-            ok = false;
-            break;
-        }
-        // `ps` ran with `TZ=UTC`, so the offset is 0.
-        out.extend(parse_owners(&String::from_utf8_lossy(&raw), procs, 0));
-    }
-    if !ok {
-        let _ = child.kill();
-    }
-    let status = child.wait().ok()?;
-    (ok && status.success()).then_some(out)
-}
-
 fn push_new(pid: i32, out: &mut Vec<i32>) -> bool {
     if out.contains(&pid) {
         false
@@ -247,15 +302,6 @@ mod tests {
             ppid,
             ..Process::default()
         }
-    }
-
-    #[test]
-    fn the_live_reader_runs_and_never_claims_an_unknown_process() {
-        let me = Process { pid: std::process::id() as i32, command: "no-such-command".into(), ..Process::default() };
-        if let Some(out) = read_owners(&[me]) {
-            assert!(out.is_empty());
-        }
-        assert_eq!(read_owners(&[]), Some(Vec::new()));
     }
 
     #[test]

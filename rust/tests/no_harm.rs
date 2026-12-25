@@ -8,6 +8,10 @@ use std::process::Command;
 
 /// The one source file that may write, rename and remove: it keeps `spell.json` (docs/rust.md).
 const SPELL_SOURCE: &str = "spellfile.rs";
+/// The one other file that writes: it rewrites the Node engine's `cache.json` through a temporary file and a rename.
+const CACHE_SOURCE: &str = "cachefile.rs";
+/// What that file may name that every other file may not (it removes only its own temporary file).
+const CACHE_ALLOWED: &[&str] = &["File::create", "fs::rename", "fs::remove", "remove_file"];
 /// What that file may name that every other file may not.
 const SPELL_ALLOWED: &[&str] = &["fs::write", "fs::rename", "fs::remove", "remove_file"];
 
@@ -32,8 +36,29 @@ const FORBIDDEN: &[&str] = &[
     "exit_group",
 ];
 
+/// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
+/// `cache.json` through a temporary file and a rename, and to drop that temporary file when a rewrite fails; every
+/// other source file is scanned for all of them.
+const WRITING: &[&str] = &[
+    "fs::write",
+    "File::create",
+    "fs::rename",
+    "fs::remove",
+    "remove_file",
+];
+const CACHE_WRITER: &str = "cachefile.rs";
+
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
+}
+
+fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
+    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    FORBIDDEN
+        .iter()
+        .filter(|w| !(writer && WRITING.contains(w)))
+        .find(|w| text.contains(**w))
+        .copied()
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -56,21 +81,47 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     );
     // The trial programs under src/bin measure and are not the engine.
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
-    // The two `ps` readers start one fixed read-only program, so they alone may name `Command`.
-    files.retain(|f| !f.ends_with("owners.rs") && !f.ends_with("readings.rs"));
+    // The owner command reader starts the program a setting names, and ends it only when it hangs. The two `ps`
+    // readers start one fixed read-only program.
+    files.retain(|f| {
+        !f.ends_with("owners/command.rs")
+            && !f.ends_with("owners/ps.rs")
+            && !f.ends_with("readings.rs")
+    });
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
+    files.retain(|f| f.file_name().is_some_and(|n| n != CACHE_SOURCE));
     assert!(files.len() >= 10, "the scan found too few files: {files:?}");
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
         // A unit-test module is not shipped; it cleans its own temp folders.
         let shipped = text.split("#[cfg(test)]").next().unwrap();
         assert_eq!(
-            forbidden_in(shipped),
+            forbidden_in_file(&file, shipped),
             None,
             "{} holds a forbidden call",
             file.display()
         );
+    }
+}
+
+#[test]
+fn only_the_owner_command_and_the_two_ps_readers_start_a_program() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    let mut starters: Vec<_> = files
+        .iter()
+        .filter(|f| fs::read_to_string(f).unwrap().contains("Command::new"))
+        .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    starters.sort();
+    assert_eq!(starters, ["command.rs", "ps.rs", "readings.rs"]);
+    // It may end only its own child, and holds no removal or write.
+    let text = fs::read_to_string(src.join("owners/command.rs")).unwrap();
+    for w in ["remove_", "fs::write", "SIGKILL", "libc::", "unlink"] {
+        assert!(!text.contains(w), "{w}");
     }
 }
 
@@ -105,6 +156,27 @@ fn the_spell_file_module_names_one_path_and_no_other_harm() {
         let other = fs::read_to_string(src.join(name)).unwrap();
         let calls = other.matches("spellfile::").count();
         assert!(name == "run.rs" || calls == 0, "{name} calls spellfile");
+    }
+}
+
+#[test]
+fn the_cache_file_module_names_only_its_rename_and_its_own_temporary_file() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let text = fs::read_to_string(src.join(CACHE_SOURCE)).unwrap();
+    let text = text.split("#[cfg(test)]").next().unwrap().to_string();
+    for w in FORBIDDEN.iter().filter(|w| !CACHE_ALLOWED.contains(w)) {
+        assert!(!text.contains(w), "{CACHE_SOURCE} names {w}");
+    }
+    // It removes only the temporary file it made, never a path it was given.
+    assert_eq!(text.matches("remove_file").count(), 2);
+    assert_eq!(text.matches("remove_file(&tmp)").count(), 2);
+    // No other file calls the rewrite but the loop.
+    for name in ["main.rs", "walk.rs", "slow.rs", "cache.rs", "judge.rs"] {
+        let other = fs::read_to_string(src.join(name)).unwrap();
+        assert!(
+            !other.contains("rewrite_keeping"),
+            "{name} calls the rewrite"
+        );
     }
 }
 
@@ -255,4 +327,26 @@ fn a_walk_turn_runs_the_live_ps_reader_and_logs_the_owners_line() {
     assert!(line.contains("\"ok\":true"), "{line}");
     assert!(!line.contains("\"processes\":0,"), "{line}");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
+    let planted = "fn f() { std::fs::write(\"/x\", b\"\"); }";
+    assert_eq!(
+        forbidden_in_file(Path::new("src/walk.rs"), planted),
+        Some("fs::write")
+    );
+    assert_eq!(
+        forbidden_in_file(Path::new("src/cachefile.rs"), planted),
+        None
+    );
+    let src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    // Every path it opens or renames to is the cache file or its temporary copy.
+    assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
+    assert!(!code.contains("status.json") && !code.contains("hot.json"));
+    // The only removal is of that temporary copy.
+    assert_eq!(code.matches("remove_file").count(), 2);
+    assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
 }
