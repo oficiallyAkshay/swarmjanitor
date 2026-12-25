@@ -48,6 +48,8 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 	let heard = 0;
 	// The probe's own resident memory in KB, as of its last self reply.
 	let rssKb = 0;
+	// The physical footprint (KB) of the engine, of this probe and of the programs the engine has running, as of the last self reply; null until a reply holds them.
+	let footprint = null;
 	const settle = (value) => {
 		const w = waiting.shift();
 		if (!w) return;
@@ -71,6 +73,8 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 			if (Array.isArray(msg.procs)) settle(msg.procs.map(asProc));
 			else if (msg.self) {
 				if (Number.isFinite(msg.self.rssKb)) rssKb = msg.self.rssKb;
+				const { engineKb, footprintKb, programsKb } = msg.self;
+				if ([engineKb, footprintKb, programsKb].every(Number.isFinite)) footprint = { engineMb: engineKb / 1024, probeMb: footprintKb / 1024, programsMb: programsKb / 1024 };
 				settle(msg.self.cpuMs ?? null);
 			}
 		}
@@ -114,6 +118,7 @@ export function startProbe(bin, { spawnImpl = spawn, onExit = () => {}, replyMs 
 		processes: () => ask("procs"),
 		cpuMs: () => ask("self"),
 		helperMb: () => rssKb / 1024,
+		footprint: () => footprint,
 		stop() {
 			stopping = true;
 			child.stdin.end();
@@ -155,6 +160,7 @@ export function keepProbe(bin, { start = startProbe, onRestart = () => {}, onExi
 		processes: () => probe.processes(),
 		cpuMs: () => probe.cpuMs(),
 		helperMb: () => probe.helperMb(),
+		footprint: () => probe.footprint(),
 		stop() {
 			stopped = true;
 			probe.stop();
