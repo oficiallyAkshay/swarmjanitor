@@ -186,16 +186,7 @@ fn visit(
     } else {
         out.changed.push(path.to_string_lossy().into_owned());
         out.opened += 1;
-        let mut names: Vec<String> = Vec::new();
-        if let Ok(rd) = fs::read_dir(&*path) {
-            for e in rd.flatten() {
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    if let Some(n) = e.file_name().to_str() {
-                        names.push(n.to_string());
-                    }
-                }
-            }
-        }
+        let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
         names.sort();
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
         for n in names {
