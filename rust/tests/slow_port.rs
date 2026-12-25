@@ -178,6 +178,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        judge: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -233,6 +234,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
+            judge: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -347,6 +349,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        judge: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -429,4 +432,78 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A session record (a transcript) that names `g2` of the walked tree, and the judge over the repositories the loop
+/// found: the named folder is kept because its owner is alive, and the loop asks the records about each one.
+#[test]
+fn a_folder_a_session_record_names_is_kept_by_the_judge_the_loop_calls() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use swarmjanitor::judge::{judge_folder, Look as JudgeLook};
+    use swarmjanitor::owners::transcripts::Transcripts;
+    use swarmjanitor::run::JudgeJob;
+    use swarmjanitor::types::Verdict;
+
+    let root = tree_with_repos("named");
+    let r = root.to_string_lossy().into_owned();
+    let hist = std::env::temp_dir().join(format!("sj-rs-named-hist-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&hist);
+    fs::create_dir_all(hist.join("p")).unwrap();
+    fs::write(
+        hist.join("p/s1.jsonl"),
+        format!("{{\"cwd\":\"{r}/g2\",\"sessionId\":\"s1\"}}\n"),
+    )
+    .unwrap();
+    let transcripts = Rc::new(RefCell::new(Transcripts::new(
+        hist.to_str().unwrap(),
+        None,
+    )));
+    let roots = vec![(r.clone(), 1usize)];
+    let t = transcripts.clone();
+    let mut named = move |path: &str| t.borrow_mut().mentioned(&roots, &|_| false, path, 0.0);
+    let look = JudgeLook {
+        read: true,
+        now_ms: i64::MAX / 4,
+        idle_days: 7,
+        owners_readable: true,
+        cwds: Some(vec![]),
+        open_paths: Some(vec![]),
+        procs: Some(vec![]),
+        protected: Some(vec![]),
+        ..JudgeLook::default()
+    };
+    match judge_folder(&format!("{r}/g2"), &mut named, &look) {
+        Verdict::Keep(why) => assert!(why.contains("its owner is alive"), "{why}"),
+        Verdict::Remove(why) => panic!("a named folder was judged removable: {why}"),
+    }
+    // The loop: the judge is called for each repository the walk found (five), through the same records.
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let a = asked.clone();
+    let mut ask = move |p: &str| {
+        a.borrow_mut().push(p.to_string());
+        p.ends_with("/g2")
+    };
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![r.clone()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(JudgeJob {
+            look: look.clone(),
+            named: &mut ask,
+        }),
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    assert!(text.contains("\"judged\":5"), "{text}");
+    assert_eq!(asked.borrow().len(), 5);
+    assert!(asked.borrow().iter().any(|p| p.ends_with("/g2")));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&hist);
 }

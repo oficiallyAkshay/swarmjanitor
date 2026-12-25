@@ -34,6 +34,14 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The judge over the repositories the walk found, with the session records. It only counts; nothing is removed.
+    pub judge: Option<JudgeJob<'a>>,
+}
+
+/// The judge as a job of a walk: `named` says whether a session record names a folder (`Transcripts::mentioned`).
+pub struct JudgeJob<'a> {
+    pub look: crate::judge::Look,
+    pub named: &'a mut dyn FnMut(&str) -> bool,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -114,6 +122,15 @@ fn walk_once<W: Write>(
         }
         _ => None,
     };
+    let (mut judged, mut judged_kept) = (0i64, 0i64);
+    if let Some(j) = job.judge.as_mut() {
+        for path in &repos.found {
+            judged += 1;
+            if crate::judge::judge_folder(path, &mut *j.named, &j.look).is_keep() {
+                judged_kept += 1;
+            }
+        }
+    }
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -124,6 +141,8 @@ fn walk_once<W: Write>(
         ("cacheVerdicts", Value::Int(known as i64)),
         ("cacheKept", Value::Int(kept as i64)),
         ("cacheDropped", Value::Int(dropped as i64)),
+        ("judged", Value::Int(judged)),
+        ("judgedKept", Value::Int(judged_kept)),
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
@@ -364,6 +383,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            judge: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));

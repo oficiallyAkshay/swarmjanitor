@@ -86,6 +86,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        judge: None,
     };
     run::run_jobs(
         &mut log,
