@@ -232,6 +232,7 @@ extern "C" {
         newp: *mut std::ffi::c_void,
         newlen: usize,
     ) -> i32;
+    fn getuid() -> u32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u8) -> i32;
     fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
     fn getpid() -> i32;
@@ -284,10 +285,16 @@ fn sysctl_bytes(mib: &mut [i32], first: usize) -> Option<Vec<u8>> {
     None
 }
 
-/// The raw `kinfo_proc` table of every process of every owner (`sysctl kern.proc.all`), 648 bytes each.
+/// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`). `None` when the kernel
+/// refuses, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    sysctl_bytes(&mut [1, 14, 0], 0)
+}
+
 #[cfg(target_os = "macos")]
 pub fn kern_proc_all_raw() -> Option<Vec<u8>> {
-    sysctl_bytes(&mut [1, 14, 0], 0)
+    kern_proc_all()
 }
 
 /// The raw `kinfo_proc` of one process (`sysctl kern.proc.pid`), or `None` when it is gone.
@@ -324,6 +331,11 @@ pub fn pid_usage_raw(pid: i32) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(target_os = "macos"))]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn kern_proc_all_raw() -> Option<Vec<u8>> {
     None
 }
@@ -341,6 +353,18 @@ pub fn procargs2_raw(_pid: i32) -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn pid_usage_raw(_pid: i32) -> Option<(u64, u64)> {
     None
+}
+
+/// The user id of this process.
+#[cfg(target_os = "macos")]
+pub fn current_uid() -> u32 {
+    // SAFETY: `getuid` takes no argument, reads no memory and cannot fail.
+    unsafe { getuid() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn current_uid() -> u32 {
+    u32::MAX
 }
 
 /// Physical footprint of this process now and at its highest, in bytes, read with `proc_pid_rusage` as
