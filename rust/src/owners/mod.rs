@@ -124,6 +124,45 @@ pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
 
+/// One owner reader, named, as the folder question asks it.
+pub type Reader<'a> = (
+    &'a str,
+    &'a mut dyn FnMut(&Item) -> Result<Answer, OwnerError>,
+);
+
+/// The owner of `folder` over every reader, as `askOwners` of `src/judge.mjs` does: one `No` is enough and names its
+/// reader (`Mine`); else any `Yes` makes it `Over`; else no reader claims it. A reader that cannot read its records
+/// makes the answer `Unknown`, which keeps the item. `id` is the folder's session id when a rule knows it.
+pub fn owner_of_folder_with(
+    folder: &Folder,
+    id: Option<&str>,
+    short_scratch: Option<&str>,
+    readers: &mut [Reader],
+) -> OwnerAnswer {
+    let item = Item {
+        path: folder.path.clone(),
+        id: id.map(str::to_string),
+        short_scratch: short_scratch.map(str::to_string),
+        ..Item::default()
+    };
+    let mut over: Option<String> = None;
+    for (name, ask) in readers.iter_mut() {
+        match ask(&item) {
+            Err(_) => return OwnerAnswer::Unknown,
+            Ok(Answer::No(_)) => {
+                return OwnerAnswer::Mine {
+                    who: (*name).to_string(),
+                }
+            }
+            Ok(Answer::Yes(_)) => {
+                over.get_or_insert_with(|| (*name).to_string());
+            }
+            Ok(Answer::NotMine) => {}
+        }
+    }
+    over.map_or(OwnerAnswer::NotMine, |who| OwnerAnswer::Over { who })
+}
+
 /// What git says about one folder, read without starting a program.
 pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown

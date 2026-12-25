@@ -167,3 +167,33 @@ fn the_pure_questions_keep_as_the_node_judge_does() {
     assert!(rebuildable_keep(true, true, false, Kind::Folder).is_none());
     assert!(rebuildable_keep(false, true, true, Kind::Folder).is_none());
 }
+
+#[test]
+fn the_folder_owner_is_one_no_over_any_yes_over_nothing() {
+    use swarmjanitor::owners::{owner_of_folder_with, Answer, Item, OwnerError};
+    use swarmjanitor::types::{Folder, OwnerAnswer};
+    let folder = Folder {
+        path: "/tmp/f".into(),
+        ..Folder::default()
+    };
+    let mut yes = |_: &Item| Ok(Answer::yes());
+    let mut no = |_: &Item| Ok(Answer::no("live"));
+    let mut none = |_: &Item| Ok(Answer::NotMine);
+    let mut bad = |_: &Item| Err(OwnerError::new("unreadable"));
+    assert_eq!(
+        owner_of_folder_with(&folder, None, None, &mut [("a", &mut yes), ("b", &mut no)]),
+        OwnerAnswer::Mine { who: "b".into() }
+    );
+    assert_eq!(
+        owner_of_folder_with(&folder, None, None, &mut [("a", &mut none), ("b", &mut yes)]),
+        OwnerAnswer::Over { who: "b".into() }
+    );
+    assert_eq!(
+        owner_of_folder_with(&folder, None, None, &mut [("a", &mut none)]),
+        OwnerAnswer::NotMine
+    );
+    assert_eq!(
+        owner_of_folder_with(&folder, None, None, &mut [("a", &mut yes), ("b", &mut bad)]),
+        OwnerAnswer::Unknown
+    );
+}
