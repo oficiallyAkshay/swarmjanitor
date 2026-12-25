@@ -338,7 +338,10 @@ pub fn parse_procargs(buf: &[u8]) -> Option<String> {
 pub fn command_lines_where(procs: &mut [Process], rule: &dyn Fn(&Process) -> bool) -> usize {
     let mut read = 0;
     for p in procs.iter_mut().filter(|p| rule(p)) {
-        if let Some(line) = crate::sys::kern_procargs(p.pid).as_deref().and_then(parse_procargs) {
+        if let Some(line) = crate::sys::kern_procargs(p.pid)
+            .as_deref()
+            .and_then(parse_procargs)
+        {
             p.command = line;
             read += 1;
         }

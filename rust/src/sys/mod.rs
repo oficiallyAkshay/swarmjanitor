@@ -275,7 +275,14 @@ pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
     let mut len = 0usize;
     // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
     let rc = unsafe {
-        sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0)
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if rc != 0 || len == 0 {
         return None;
@@ -283,7 +290,14 @@ pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; len];
     // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
     let rc = unsafe {
-        sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0)
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if rc != 0 {
         return None;
