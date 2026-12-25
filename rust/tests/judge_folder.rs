@@ -3,7 +3,7 @@
 //! `Remove` here: the tests show the owner answer, the unreadable-records answer and the loop's counts.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::log::Log;
 use swarmjanitor::lookconf::{read_conf, LookConf};
@@ -97,13 +97,12 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-        own_look: None,
-        owns_cache: false,
         judge: Some(&mut judging),
         transcripts: None,
         look_rules: None,
@@ -143,13 +142,12 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-        own_look: None,
-        owns_cache: false,
         judge: Some(&mut fake),
         transcripts: None,
         look_rules: None,
@@ -225,6 +223,85 @@ fn no_settings_make_the_plain_look_of_before() {
     let _ = fs::remove_dir_all(&h);
 }
 
+struct Keeper;
+impl Judge for Keeper {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::keep("protected branch")
+    }
+}
+
+fn own_cache_walk(root: &Path, file: &Path, owns: bool) -> String {
+    own_cache_walk_with(root, file, owns, None, &mut Keeper)
+}
+
+fn own_cache_walk_with(
+    root: &Path,
+    file: &Path,
+    owns: bool,
+    spec: Option<swarmjanitor::run::LookSpec>,
+    judge: &mut dyn Judge,
+) -> String {
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: Some(file.to_path_buf()),
+        owns_cache: owns,
+        look: spec,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(judge),
+        transcripts: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    String::from_utf8(log.into_inner()).unwrap()
+}
+
+#[test]
+fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk_asks_nothing() {
+    let root = home("own-tree");
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let state = home("own-state");
+    let file = state.join("cache.json");
+    let out = own_cache_walk(&root, &file, true);
+    assert!(
+        out.contains("\"recorded\":1") && out.contains("\"cacheWritten\":true"),
+        "{out}"
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("{\"format\":4"), "{text}");
+    assert!(text.contains("\"keep\":\"protected branch\""), "{text}");
+    // The keep holds on its own until its time: the second walk asks the judge about nothing.
+    let again = own_cache_walk(&root, &file, true);
+    assert!(
+        again.contains("\"checked\":0") && again.contains("\"cached\":1"),
+        "{again}"
+    );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
+    let root = home("not-own-tree");
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let state = home("not-own-state");
+    let file = state.join("cache.json");
+    let out = own_cache_walk(&root, &file, false);
+    assert!(
+        out.contains("\"recorded\":0") && out.contains("\"cacheWritten\":false"),
+        "{out}"
+    );
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
 #[test]
 fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
     use std::cell::RefCell;
@@ -247,6 +324,63 @@ fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
         "the session readers of the look hold the loop's reader"
     );
     let _ = fs::remove_dir_all(&state);
+}
+
+struct Saying(&'static str, u8);
+impl Judge for Saying {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::keep(self.0)
+    }
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
+        (self.ask(path), self.1)
+    }
+}
+
+fn spec() -> Option<swarmjanitor::run::LookSpec> {
+    Some(swarmjanitor::run::LookSpec {
+        print: "lookprint123".into(),
+        rule: Some("a-rule".into()),
+        low: false,
+    })
+}
+
+fn keeps_walk(tag: &str, why: &'static str, question: u8) -> (String, String, String) {
+    let root = home(&format!("{tag}-tree"));
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let state = home(&format!("{tag}-state"));
+    let file = state.join("cache.json");
+    let first = own_cache_walk_with(&root, &file, true, spec(), &mut Saying(why, question));
+    let text = fs::read_to_string(&file).unwrap();
+    // A second walk under the same look is answered by the cached keep: the judge would remove, and is never asked.
+    let again = own_cache_walk_with(&root, &file, true, spec(), &mut Saying("x", 0));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+    (first, text, again)
+}
+
+#[test]
+fn a_look_keep_is_written_as_a_number_with_its_entry_and_answers_the_next_walk() {
+    let (first, text, again) = keeps_walk("lk", "the process list is unknown", 0);
+    assert!(first.contains("\"recorded\":1"), "{first}");
+    assert!(
+        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"a-rule\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
+        "{text}"
+    );
+    assert!(text.lines().nth(1).unwrap().contains(":0}"), "{text}");
+    assert!(
+        again.contains("\"checked\":0") && again.contains("\"cached\":1"),
+        "{again}"
+    );
+}
+
+#[test]
+fn a_keep_that_ends_is_written_held_with_its_time() {
+    let (first, text, again) = keeps_walk("hk", "changed too recently", 7);
+    assert!(first.contains("\"recorded\":1"), "{first}");
+    assert!(text.contains("\"question\":7"), "{text}");
+    assert!(text.lines().nth(1).unwrap().contains(":[0,"), "{text}");
+    assert!(again.contains("\"cached\":1"), "{again}");
 }
 
 /// A judge with a look print of its own: it records what the loop asks of it.
@@ -277,7 +411,6 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         "keeps".into(),
         Json::Arr(vec![Json::Obj(vec![
             ("look".into(), Json::Str(under.into())),
-            ("rule".into(), Json::Str("no-rule-folder".into())),
             ("verdict".into(), Json::Str("keep".into())),
         ])]),
     ));
@@ -290,13 +423,12 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: Some(cache_file),
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-        own_look: None,
-        owns_cache: false,
         judge: Some(&mut judge),
         transcripts: None,
         look_rules: None,
