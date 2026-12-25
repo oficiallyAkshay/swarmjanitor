@@ -3,7 +3,7 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder. The Node engine's `cache.json` is read, and written only when the job says the Rust engine owns
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
-//! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
+//! file is rewritten a line at a time to keep the verdicts of the repositories the walk found and of any folder that still exists.
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
@@ -92,6 +92,9 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
+    /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
+    pub owners: Option<crate::owners::set::OwnerPaths>,
 }
 
 /// The watch as a job of the loop: each turn it reads memory pressure and CPU from `source`, logs the hot or cool
@@ -450,9 +453,11 @@ fn walk_once<W: Write>(
             written = write_cache(file, &cache).is_ok();
             None
         }
-        Some(file) if any_found => {
-            rewrite_keeping_with(file, |p| found.find(p).is_some(), &recorded)
-        }
+        Some(file) if any_found => rewrite_keeping_with(
+            file,
+            |p| found.find(p).is_some() || std::fs::symlink_metadata(p).is_ok(),
+            &recorded,
+        ),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
@@ -583,6 +588,7 @@ pub fn run_all<W: Write>(
     spell: Option<SpellJob>,
     transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
+    watching: Option<WatchJob>,
 ) -> u64 {
     run_inner(
         log,
@@ -593,6 +599,7 @@ pub fn run_all<W: Write>(
         spell,
         transcripts,
         report_file,
+        watching,
     )
 }
 
@@ -607,8 +614,19 @@ pub fn run_jobs<W: Write>(
     procs: Option<ProcessJob>,
     spell: Option<SpellJob>,
     report_file: Option<&Path>,
+    watching: Option<WatchJob>,
 ) -> u64 {
-    run_inner(log, turns, wait, job, procs, spell, None, report_file)
+    run_inner(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        None,
+        report_file,
+        watching,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -684,10 +702,24 @@ fn run_inner<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
+                let mut set = p
+                    .owners
+                    .as_ref()
+                    .map(|paths| crate::owners::set::OwnerSet::load(paths, &list));
+                let readers = set.as_ref().map(|s| s.loaded());
+                let counts = set.as_mut().map(|s| s.count_processes(&list));
+                let c = |f: fn((usize, usize, usize, usize)) -> usize| {
+                    Value::Int(counts.map_or(-1, |c| f(c) as i64))
+                };
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
+                    ("readers", Value::Int(readers.map_or(-1, |n| n as i64))),
+                    ("mine", c(|c| c.0)),
+                    ("over", c(|c| c.1)),
+                    ("notMine", c(|c| c.2)),
+                    ("unknown", c(|c| c.3)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
@@ -733,6 +765,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            owners: None,
         };
         run_jobs(
             &mut log,
@@ -758,6 +791,7 @@ mod tests {
                 Dirty {
                     folders: vec!["/h/a".into()],
                     rescan: false,
+                    ..Dirty::default()
                 }
             } else {
                 Dirty::default()
@@ -782,6 +816,7 @@ mod tests {
             None,
             Some(job),
             None,
+            None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         let lines: Vec<&str> = text
@@ -792,6 +827,40 @@ mod tests {
         assert!(lines[0].contains("\"named\":0") && lines[1].contains("\"named\":1"));
         assert!(lines[1].contains("\"opened\":7"));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn the_process_turn_loads_the_session_readers_and_says_how_many() {
+        let dir = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sessions, history) = (dir.join("sessions"), dir.join("history"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&history).unwrap();
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default()];
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            owners: Some(crate::owners::set::OwnerPaths {
+                headless_sessions: sessions.to_str().map(str::to_string),
+                history: history.to_str().map(str::to_string),
+                ..Default::default()
+            }),
+        };
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        // The headless reader and the process reader load.
+        assert!(text.contains("\"readers\":2"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
