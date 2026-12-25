@@ -48,7 +48,13 @@ fn main() {
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
-    let mut read = || readings::processes_where(&rule);
+    // Full command lines are read for the candidates only (the orphans), never for the whole list, and each only once.
+    let mut cache = readings::CommandCache::default();
+    let mut read = || {
+        let mut list = readings::processes_where(&rule);
+        cache.fill(&mut list);
+        list
+    };
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,

@@ -85,6 +85,70 @@ pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
+/// The command line of a `KERN_PROCARGS2` answer: an `i32` argc, the executable path, NUL padding, then argc strings
+/// each ended by NUL (the environment after them is left out). The arguments are joined by single spaces.
+pub fn command_line(raw: &[u8]) -> Option<String> {
+    let argc = i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?);
+    if argc < 0 {
+        return None;
+    }
+    let mut rest = &raw[4..];
+    let exec_end = rest.iter().position(|b| *b == 0)?;
+    rest = &rest[exec_end..];
+    let skip = rest.iter().position(|b| *b != 0).unwrap_or(rest.len());
+    rest = &rest[skip..];
+    let mut out = String::new();
+    for i in 0..argc {
+        let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(&String::from_utf8_lossy(&rest[..end]));
+        if end >= rest.len() {
+            break;
+        }
+        rest = &rest[end + 1..];
+    }
+    Some(out)
+}
+
+/// The full command lines already read, by pid and start time (the two name one process for good). A process that
+/// stays in the list is read once; one that has gone leaves the cache at the next pass.
+#[derive(Default)]
+pub struct CommandCache {
+    lines: std::collections::HashMap<(i32, i64), Option<String>>,
+}
+
+impl CommandCache {
+    /// Replaces the short name of each process given with its full command line, read with `KERN_PROCARGS2`. Only the
+    /// processes given are read, and only those not read before: the caller hands over the candidates, not the whole
+    /// list (a pass over ~800 processes costs 12 to 21 ms on a Mac; see `docs/rust.md`). A process that cannot be read
+    /// keeps its short name, and is not asked again. Gives how many were read this time.
+    pub fn fill(&mut self, procs: &mut [Process]) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut buf = Vec::new();
+        let mut read = 0;
+        for p in procs.iter_mut() {
+            let key = (p.pid, p.started_ms);
+            seen.insert(key);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.lines.entry(key) {
+                if buf.is_empty() {
+                    buf = vec![0u8; crate::sys::arg_max()];
+                }
+                let line =
+                    crate::sys::proc_args(p.pid, &mut buf).and_then(|n| command_line(&buf[..n]));
+                read += usize::from(line.is_some());
+                slot.insert(line);
+            }
+            if let Some(Some(line)) = self.lines.get(&key) {
+                p.command = line.clone();
+            }
+        }
+        self.lines.retain(|k, _| seen.contains(k));
+        read
+    }
+}
+
 /// The candidate rule of the run loop: a process of the caller's own user whose parent is `launchd` (pid 1), which is
 /// what a finished session leaves behind. Never pid 0 or 1 themselves.
 pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
@@ -119,6 +183,57 @@ mod tests {
         assert_eq!(got[0].command, "node");
         assert_eq!(got[0].started_ms, 1_700_000_000_500);
         assert_eq!(parse_where(&table, &|_| true).len(), 4);
+    }
+
+    fn raw(argc: i32, exec: &str, args: &[&str], env: &[&str]) -> Vec<u8> {
+        let mut v = argc.to_ne_bytes().to_vec();
+        v.extend(exec.as_bytes());
+        v.extend([0, 0, 0]);
+        for a in args.iter().chain(env) {
+            v.extend(a.as_bytes());
+            v.push(0);
+        }
+        v
+    }
+
+    #[test]
+    fn the_command_line_is_the_arguments_without_the_environment() {
+        let r = raw(3, "/bin/node", &["node", "a.js", "--x"], &["HOME=/h"]);
+        assert_eq!(command_line(&r).as_deref(), Some("node a.js --x"));
+    }
+
+    #[test]
+    fn a_short_or_cut_answer_gives_what_it_holds_or_nothing() {
+        assert_eq!(command_line(&[1, 0]), None);
+        let r = raw(2, "/bin/x", &["x", "cut"], &[]);
+        assert_eq!(command_line(&r[..r.len() - 1]).as_deref(), Some("x cut"));
+        assert_eq!(command_line(&(-1i32).to_ne_bytes()), None);
+    }
+
+    #[test]
+    fn the_cache_reads_a_process_once_and_forgets_one_that_left() {
+        let mut cache = CommandCache::default();
+        cache.fill(&mut []);
+        let mut gone = vec![Process {
+            pid: i32::MAX,
+            command: "ghost".into(),
+            ..Process::default()
+        }];
+        assert_eq!(cache.fill(&mut gone), 0);
+        assert_eq!(gone[0].command, "ghost");
+        assert_eq!(cache.lines.len(), 1);
+        cache.fill(&mut []);
+        assert!(cache.lines.is_empty());
+        if cfg!(target_os = "macos") {
+            let me = std::process::id() as i32;
+            let mut mine = processes_where(&|p| p.pid == me);
+            assert_eq!(cache.fill(&mut mine), 1);
+            let first = mine[0].command.clone();
+            assert!(first.contains('/'), "{first}");
+            let mut again = processes_where(&|p| p.pid == me);
+            assert_eq!(cache.fill(&mut again), 0, "read again");
+            assert_eq!(again[0].command, first);
+        }
     }
 
     #[test]

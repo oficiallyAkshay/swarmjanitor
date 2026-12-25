@@ -366,7 +366,7 @@ Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial progra
 
 ## The process look on a Mac: full command lines (OSS-5995)
 
-Program: `rust/src/bin/argsprobe.rs`, release profile above, ad-hoc signed. One pass lists the processes with `readings::processes_where`, reads the full command line of each with `sysctl KERN_PROCARGS2` (a buffer of `kern.argmax` bytes, the arguments only, the environment left out), and asks `judge::protected` whether the protected list of `src/facts.json` names it. Run it as `argsprobe <facts.json> <passes>`. It starts no `ps`. It is a trial program: the loop does not call it yet, and it does not fill `Look` yet.
+Program: `rust/src/bin/argsprobe.rs`, release profile above, ad-hoc signed. One pass lists the processes with `readings::processes_where`, reads the full command line of each with `sysctl KERN_PROCARGS2` (a buffer of `kern.argmax` bytes, the arguments only, the environment left out), and asks `judge::protected` whether the protected list of `src/facts.json` names it. Run it as `argsprobe <facts.json> <passes>`. It starts no `ps`. It is a trial program and does not fill `Look`. The loop's own reader (`readings::CommandCache`, below) shares its command-line parser.
 
 Measured on the dev Mac (Apple silicon, macOS 26.4, 2026-12-25, 797 to 804 processes), peak read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage`:
 
@@ -385,3 +385,22 @@ Against the budgets:
 - The Node peak memory of `ps` was not read (`/usr/bin/time -l` printed no peak line for it), so no memory ratio is claimed.
 
 Tests run: `cargo test --locked --bin argsprobe` (4 tests).
+
+### Cutting the CPU: candidates only, each read once (OSS-5995)
+
+The loop's process job (`main.rs`) now reads full command lines with `readings::CommandCache::fill`: only for the candidates of `orphan_of` (the user's own processes whose parent is launchd), and each one once, kept by pid and start time; a process that has left drops out of the cache at the next pass. `argsprobe <facts> <passes> orphans` runs the same reader.
+
+Measured on the dev Mac (Apple silicon, macOS 26.4, 2026-12-25, 398 candidates of about 810 processes), CPU read inside by `getrusage`, peak read from outside by `/usr/bin/time -l`:
+
+| Run | CPU of the pass | Peak memory |
+|---|---|---|
+| All processes, every pass (before) | 19.9 to 21.9 ms | 2.72 to 2.77 MB; 2.93 MB at 100 passes |
+| Candidates only, every pass | 14.6 to 15.5 ms | 2.54 to 2.56 MB |
+| Candidates, each read once: first pass (three runs) | 6.5, 7.8, 12.5 ms | 2.70 to 2.82 MB |
+| Candidates, each read once: later passes | 0.41 ms (pass 99), 0.57 to 1.01 ms (pass 1) | 2.87 MB at 100 passes |
+
+- **CPU bar, one hundredth of Node (1.4 ms against 0.14 s):** met once the list is warm, 0.4 to 1.0 ms a pass. Not met on the first pass (6 to 13 ms), and not met in a pass that meets many new processes; reading only the candidates alone (14.6 to 15.5 ms) did not meet it.
+- **Memory bar, 5 MB:** met, 2.9 MB at 100 passes. The cache holds one line per candidate.
+- Not done: the loop still does not build `Look` from these lines (the protected list and the home folder are not passed to the judge), so the lines are read but not yet judged.
+
+Tests run: `cargo test --locked readings` (5 tests), `cargo test --locked --bin argsprobe` (1 test), `cargo test --locked --test no_harm` (10 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` pass.
