@@ -286,7 +286,7 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     t.end_look();
     assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
     assert_eq!(t.folders_read, first);
-    assert!(t.folders_trusted >= 8, "{}", t.folders_trusted);
+    assert!(t.folders_trusted >= 1, "{}", t.folders_trusted);
 
     // A change the stream does not name is not seen; one it names is read, and only that folder.
     std::thread::sleep(std::time::Duration::from_millis(30));
@@ -320,6 +320,49 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     t.end_look();
     let _ = t.short_scratches_of("s8", &[]);
     assert!(t.folders_trusted > trusted);
+}
+
+#[test]
+fn the_kept_listing_is_patched_only_for_the_folders_the_stream_names() {
+    let dir = temp("patch");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let first = t.folders_read;
+
+    // Nothing named: the listing is kept and answers again, with no folder opened.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.folders_read, first);
+
+    // A new transcript in a new folder: the stream names the folder and the folder above it.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::create_dir_all(hist.join("n/m")).unwrap();
+    fs::write(hist.join("n/m/s7.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/n"), format!("{h}/n/m"), h.to_string()]);
+    t.end_look();
+    let _ = t.short_scratches_of("s7", &[]);
+    assert!(t.folders_read > first);
+    let after = t.folders_read;
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.folders_read, after, "the named folders are taken once");
+
+    // A folder that is gone leaves the listing.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::remove_dir_all(hist.join("n")).unwrap();
+    t.note_dirty(&[h.to_string()]);
+    t.end_look();
+    let mut fresh = Transcripts::new(h, None);
+    assert_eq!(
+        t.short_scratches_of("s7", &[]),
+        fresh.short_scratches_of("s7", &[])
+    );
+    assert!(!t.mentioned(&[(h.to_string(), 1)], &|_| false, &format!("{h}/zzz"), 0.0));
 }
 
 #[test]

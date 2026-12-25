@@ -50,33 +50,76 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
-/// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
+/// The transcripts of the history: `dirs` maps a folder (with its trailing slash) to the names of its transcripts.
+/// Event mode keeps it between looks and patches it for the folders the stream names; `stats` is per look.
 #[derive(Default)]
 struct Listing {
-    bases: Vec<String>,
-    names: Vec<String>,
-    dir_of: Vec<u32>,
-    by_name: Option<HashMap<String, Vec<u32>>>,
-    stats: HashMap<u32, Option<(f64, u64)>>,
+    dirs: HashMap<String, Vec<String>>,
+    by_name: HashMap<String, Vec<String>>,
+    stats: HashMap<String, Option<(f64, u64)>>,
 }
 
 impl Listing {
-    fn file(&self, i: u32) -> String {
-        format!(
-            "{}{}",
-            self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
-        )
+    /// Sets the transcripts of folder `base`; none removes the folder.
+    fn set_dir(&mut self, base: &str, names: &[String]) {
+        self.forget_dir(base);
+        if names.is_empty() {
+            return;
+        }
+        for n in names {
+            self.by_name
+                .entry(n.clone())
+                .or_default()
+                .push(base.to_string());
+        }
+        self.dirs.insert(base.to_string(), names.to_vec());
     }
 
-    /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
-    fn stat(&mut self, i: u32) -> Option<(f64, u64)> {
-        if let Some(st) = self.stats.get(&i) {
+    fn forget_dir(&mut self, base: &str) {
+        let Some(old) = self.dirs.remove(base) else {
+            return;
+        };
+        for n in old {
+            if let Some(v) = self.by_name.get_mut(&n) {
+                v.retain(|b| b != base);
+                if v.is_empty() {
+                    self.by_name.remove(&n);
+                }
+            }
+        }
+    }
+
+    /// Removes folder `prefix` and every folder below it.
+    fn forget_below(&mut self, prefix: &str) {
+        let gone: Vec<String> = self
+            .dirs
+            .keys()
+            .filter(|b| b.starts_with(prefix))
+            .cloned()
+            .collect();
+        for g in gone {
+            self.forget_dir(&g);
+        }
+    }
+
+    /// Every transcript, as a path.
+    fn files(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .dirs
+            .iter()
+            .flat_map(|(b, ns)| ns.iter().map(move |n| format!("{b}{n}")))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// `(mtime in ms, size)` of `file`, read once a look; `None` when it is gone.
+    fn stat(&mut self, file: &str) -> Option<(f64, u64)> {
+        if let Some(st) = self.stats.get(file) {
             return *st;
         }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
-        self.stats.insert(i, st);
+        let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+        self.stats.insert(file.to_string(), st);
         st
     }
 }
@@ -108,6 +151,8 @@ pub struct Transcripts {
     loaded: bool,
     kept_at: Option<i64>,
     listing: Option<Listing>,
+    /// True once the listing was brought up to date in this look.
+    looked: bool,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
@@ -131,6 +176,7 @@ impl Transcripts {
             loaded: false,
             kept_at: None,
             listing: None,
+            looked: false,
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
@@ -163,9 +209,37 @@ impl Transcripts {
         self.dirty.clear();
     }
 
-    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// Ends a look. With the event stream the listing stays and the next look patches it for the folders the stream
+    /// named; without it the listing is let go and the next look lists again (reading only the folders that changed).
     pub fn end_look(&mut self) {
-        self.listing = None;
+        self.looked = false;
+        if self.events && self.synced {
+            if let Some(l) = self.listing.as_mut() {
+                l.stats.clear();
+            }
+        } else {
+            self.listing = None;
+        }
+    }
+
+    /// The folders the stream named, and every folder above them down from the history folder.
+    fn touch_set(&self) -> HashSet<String> {
+        let root = self.history_dir.trim_end_matches('/');
+        let mut touch = HashSet::new();
+        for d in &self.dirty {
+            let mut p = d.as_str();
+            while p.starts_with(root) && (p.len() == root.len() || p[root.len()..].starts_with('/'))
+            {
+                if !touch.insert(p.to_string()) || p.len() == root.len() {
+                    break;
+                }
+                match p.rfind('/') {
+                    Some(i) => p = &p[..i],
+                    None => break,
+                }
+            }
+        }
+        touch
     }
 
     fn load_kept(&mut self) {
@@ -385,6 +459,8 @@ impl Transcripts {
         })
     }
 
+    /// `touch`: the folders to visit in a patching look; a known folder outside it is trusted with its whole subtree.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &mut self,
         dir: &Path,
@@ -393,49 +469,73 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
         l: &mut Listing,
+        touch: Option<&HashSet<String>>,
     ) -> Option<Node> {
-        let mut node = self.read_folder(dir, known, depth, changed)?;
+        if let (Some(t), Some(_)) = (touch, &known) {
+            if !dir
+                .to_str()
+                .is_some_and(|d| t.contains(d.trim_end_matches('/')))
+            {
+                self.folders_trusted += 1;
+                return known;
+            }
+        }
+        let old_subs = touch.and(known.as_ref().map(|k| k.subs.clone()));
+        let Some(mut node) = self.read_folder(dir, known, depth, changed) else {
+            l.forget_below(base);
+            return None;
+        };
+        for old in old_subs.iter().flatten() {
+            if !node.subs.contains(old) {
+                l.forget_below(&format!("{base}{old}/"));
+            }
+        }
         for k in 0..node.subs.len() {
             let sub = dir.join(&node.subs[k]);
             let sub_base = format!("{base}{}/", node.subs[k]);
             let kid = node.kids[k].take();
-            node.kids[k] = self.walk(&sub, &sub_base, kid, depth - 1, changed, l);
+            node.kids[k] = self.walk(&sub, &sub_base, kid, depth - 1, changed, l, touch);
         }
-        if !node.files.is_empty() {
-            l.bases.push(base.to_string());
-            let at = (l.bases.len() - 1) as u32;
-            for name in &node.files {
-                l.names.push(name.clone());
-                l.dir_of.push(at);
-            }
-        }
+        l.set_dir(base, &node.files);
         Some(node)
     }
 
     /// The listing of this look, made once per look.
     fn list(&mut self, now: i64) {
-        if self.listing.is_some() {
+        if self.looked {
             return;
         }
         self.load_kept();
         let dir = self.history_dir.clone();
-        let mut l = Listing::default();
+        let patch = self.events && self.synced && self.tree.is_some() && self.listing.is_some();
+        let mut l = match self.listing.take() {
+            Some(l) if patch => l,
+            _ => Listing::default(),
+        };
+        let touch = patch.then(|| self.touch_set());
         let mut changed = false;
-        let known = self.tree.take();
-        self.tree = self.walk(
-            Path::new(&dir),
-            &under(&dir),
-            known,
-            DEPTH,
-            &mut changed,
-            &mut l,
-        );
+        if touch.as_ref().is_some_and(HashSet::is_empty) {
+            // The stream named nothing inside the history: every folder holds.
+            self.folders_trusted += 1;
+        } else {
+            let known = self.tree.take();
+            self.tree = self.walk(
+                Path::new(&dir),
+                &under(&dir),
+                known,
+                DEPTH,
+                &mut changed,
+                &mut l,
+                touch.as_ref(),
+            );
+        }
         self.keep(changed, now);
         if self.events {
             // The stream has said everything since this look began, or it has not started: either way this look is whole.
             self.synced = true;
             self.dirty.clear();
         }
+        self.looked = true;
         self.listing = Some(l);
     }
 
@@ -460,21 +560,15 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
-        let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
-            }
-            l.by_name = Some(m);
-        }
-        let found = l
+        let name = format!("{id}.jsonl");
+        let mut found: Vec<String> = self
+            .listing()
             .by_name
-            .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
-            .cloned()
+            .get(&name)
+            .map(|bases| bases.iter().map(|b| format!("{b}{name}")).collect())
             .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        found.sort();
+        found
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -559,13 +653,10 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
-            let count = self.listing().names.len() as u32;
-            for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
+            for file in self.listing().files() {
+                let Some((mtime, size)) = self.listing().stat(&file) else {
                     continue;
                 };
-                let file = l.file(i);
                 if mtime < since || skip(&file) {
                     continue;
                 }
