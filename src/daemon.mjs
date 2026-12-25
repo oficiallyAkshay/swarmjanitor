@@ -168,7 +168,10 @@ export async function engineLook({ processes = readProcesses, dir = platform.set
 	let procs = null;
 	try {
 		procs = await processes();
-	} catch {}
+	} catch (e) {
+		// How often the list fails, and why, goes to the log: every folder is kept and asked again on the next pass.
+		log({ procs: "unreadable", error: String(e?.killed ? `ps killed after ${e.signal ?? "timeout"}` : (e?.message ?? e)).split("\n")[0].slice(0, 200) });
+	}
 	const { boards, ownerCommands } = settings.current();
 	const answers = newAnswers();
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
