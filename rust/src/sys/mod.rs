@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod fsevents;
+pub mod mmap;
 pub mod sqlite;
 
 #[repr(C)]
@@ -55,38 +56,52 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
 }
 
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn sysctlbyname(
-        name: *const std::ffi::c_char,
-        oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize,
-        newp: *mut std::ffi::c_void,
-        newlen: usize,
-    ) -> i32;
-}
+// ── readings: memory pressure, CPU ticks and processes, read from the kernel with no program started ──
 
-/// The memory pressure level of the Mac: 1 normal, 2 warn, 4 critical (`kern.memorystatus_vm_pressure_level`, as the
-/// Swift probe reads it). `None` when it cannot be read, and always on another system.
 #[cfg(target_os = "macos")]
-pub fn pressure_level() -> Option<i32> {
-    let mut level: i32 = 0;
-    let mut len = std::mem::size_of::<i32>();
-    // SAFETY: the name is a NUL-ended literal; `level` and `len` are live and `len` is its size in bytes.
-    let rc = unsafe {
-        sysctlbyname(
-            c"kern.memorystatus_vm_pressure_level".as_ptr(),
-            (&mut level as *mut i32).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0).then_some(level)
-}
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{
+    cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level, proc_table,
+};
 
+/// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 pub fn pressure_level() -> Option<i32> {
+    None
+}
+
+/// `(idle, total)` CPU ticks of the whole machine, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn cpu_ticks() -> Option<(u64, u64)> {
+    None
+}
+
+/// The raw process table, one entry for each process of every owner.
+#[cfg(not(target_os = "macos"))]
+pub fn proc_table() -> Option<Vec<u8>> {
+    None
+}
+
+/// `(cpu_ms, footprint_kb)` of one process, or `None` (the process is another user's or gone).
+#[cfg(not(target_os = "macos"))]
+pub fn pid_cpu_footprint(_pid: i32) -> Option<(u64, u64)> {
+    None
+}
+
+/// The program path of one process, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_path(_pid: i32) -> Option<String> {
+    None
+}
+
+/// Calls `each` with the raw socket record of every socket one process holds open; none off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
+
+/// The raw arguments and environment of one process; none off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
     None
 }
 
@@ -233,7 +248,7 @@ extern "C" {
         newlen: usize,
     ) -> i32;
     fn getuid() -> u32;
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
     fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
     fn proc_pidinfo(
@@ -250,6 +265,51 @@ extern "C" {
         buffer: *mut std::ffi::c_void,
         size: i32,
     ) -> i32;
+}
+
+/// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
+/// environment), as the kernel filled it. `None` when the process cannot be read (it ended, or belongs to another
+/// user), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len = 0usize;
+    // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn kern_procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
 }
 
 /// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
@@ -320,7 +380,7 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     const RUSAGE_INFO_V4: i32 = 4;
     let mut buf = [0u64; 64];
     // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
-    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
 }
 
