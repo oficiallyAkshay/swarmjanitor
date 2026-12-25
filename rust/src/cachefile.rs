@@ -92,7 +92,12 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
     };
-    if head.first().and_then(|(k, v)| (k == "format").then_some(v)).and_then(Json::as_f64) != Some(FORMAT) {
+    if head
+        .first()
+        .and_then(|(k, v)| (k == "format").then_some(v))
+        .and_then(Json::as_f64)
+        != Some(FORMAT)
+    {
         return None;
     }
     head.remove(0);

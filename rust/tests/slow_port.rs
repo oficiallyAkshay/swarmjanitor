@@ -230,16 +230,27 @@ fn a_written_cache_reads_back_the_same_and_keeps_the_rest_of_the_first_line() {
     write_cache(&file, &cache).unwrap();
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("{\"format\":4,\"records\":{}"));
-    assert!(text.lines().next().unwrap().contains("\"walkedAt\":1790000000000"));
+    assert!(text
+        .lines()
+        .next()
+        .unwrap()
+        .contains("\"walkedAt\":1790000000000"));
     // The fields Node keeps beside a keep (`at`) are written back, and no temporary file stays.
     assert!(text.contains("\"at\":1000"));
     assert!(text.contains("\"/w\":{") && text.contains("\"\\u0000\":{\"top\":2}"));
-    let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(names.len(), 1);
     let mut back = read_cache(&file).unwrap();
     assert_eq!(back.verdicts.len(), 7);
-    assert!(matches!(back.verdicts.get_mut("/w/own"), Some(Hit::Own(o)) if o.print == "p1" && o.extra.len() == 1));
-    assert!(matches!(back.verdicts.get_mut("/w/failed"), Some(Hit::Held(h)) if h.hold == Some(900_000)));
+    assert!(
+        matches!(back.verdicts.get_mut("/w/own"), Some(Hit::Own(o)) if o.print == "p1" && o.extra.len() == 1)
+    );
+    assert!(
+        matches!(back.verdicts.get_mut("/w/failed"), Some(Hit::Held(h)) if h.hold == Some(900_000))
+    );
     assert!(matches!(back.verdicts.get_mut("top"), Some(Hit::Look(2))));
     assert!(matches!(back.verdicts.get_mut("/w/café"), Some(Hit::Own(o)) if o.keep == "k\"q"));
     let _ = fs::remove_dir_all(&dir);
@@ -252,19 +263,30 @@ fn look_keeps_answer_only_under_the_walks_look_and_rule_and_before_their_time() 
     let file = dir.join("cache.json");
     fs::write(
         &file,
-        "{\"format\":4,\"keeps\":[{\"look\":\"L1\",\"rule\":\"temp\",\"verdict\":{\"keep\":\"session records unreadable\"}},{\"look\":\"L1\",\"rule\":null,\"verdict\":{\"keep\":\"space is not low\"},\"low\":true},{\"look\":\"L1\"}]}\n{\"/w\":{\"a\":0,\"b\":[0,5000000,1],\"c\":[0,10],\"d\":1,\"e\":2,\"f\":9}}",
+        "{\"format\":4,\"keeps\":[{\"look\":\"L1\",\"rule\":\"temp\",\"verdict\":{\"keep\":\"session records unreadable\"}},{\"look\":\"L1\",\"rule\":null,\"verdict\":{\"keep\":\"space is not low\"},\"low\":true},{\"look\":\"L1\"}]}\n{\"/w\":{\"a\":0,\"b\":[0,5000000,1],\"c\":[0,10],\"d\":0,\"e\":2,\"f\":9}}",
     )
     .unwrap();
     let cache = read_cache(&file).unwrap();
     let keeps = cache.keeps();
     assert_eq!(keeps.len(), 3);
     assert!(keeps[2].is_none());
-    let rule = |p: &str| if p == "/w/d" { None } else { Some("temp".to_string()) };
+    let rule = |p: &str| {
+        if p == "/w/d" {
+            None
+        } else {
+            Some("temp".to_string())
+        }
+    };
     let run = |look: &str, low: bool| {
         let mut verdicts = read_cache(&file).unwrap().verdicts;
         let (mut hot, mut rest) = (|| false, || ());
         let mut pacer = quiet(&mut hot, &mut rest);
-        let l = Look { look, keeps: &keeps, low, rule_of: &rule };
+        let l = Look {
+            look,
+            keeps: &keeps,
+            low,
+            rule_of: &rule,
+        };
         let cands = ["a", "b", "c", "d", "e", "f"].map(|n| cand(&format!("/w/{n}"), None));
         let out = slow_pass_with(cands, &mut verdicts, NOW, &mut pacer, Some(&l));
         (out.cached, out.asked)

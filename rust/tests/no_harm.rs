@@ -179,8 +179,12 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
         forbidden_in_file(Path::new("src/walk.rs"), planted),
         Some("fs::write")
     );
-    assert_eq!(forbidden_in_file(Path::new("src/cachefile.rs"), planted), None);
-    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
+    assert_eq!(
+        forbidden_in_file(Path::new("src/cachefile.rs"), planted),
+        None
+    );
+    let src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cachefile.rs")).unwrap();
     let code = src.split("#[cfg(test)]").next().unwrap();
     // Every path it opens or renames to is the cache file or its temporary copy.
     assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
