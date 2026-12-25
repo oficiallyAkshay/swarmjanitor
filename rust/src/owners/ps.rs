@@ -32,7 +32,11 @@ pub fn read_owners(procs: &[Process]) -> Option<Vec<(i32, SessionMarks)>> {
     if procs.is_empty() {
         return Some(Vec::new());
     }
-    let program = if cfg!(target_os = "macos") { "/bin/ps" } else { "ps" };
+    let program = if cfg!(target_os = "macos") {
+        "/bin/ps"
+    } else {
+        "ps"
+    };
     let mut child = Command::new(program)
         .args(["-Eaxww", "-o", "pid=,lstart=,command="])
         .env("TZ", "UTC")
@@ -65,7 +69,11 @@ mod tests {
 
     #[test]
     fn the_live_reader_runs_and_never_claims_an_unknown_process() {
-        let me = Process { pid: std::process::id() as i32, command: "no-such-command".into(), ..Process::default() };
+        let me = Process {
+            pid: std::process::id() as i32,
+            command: "no-such-command".into(),
+            ..Process::default()
+        };
         if let Some(out) = read_owners(&[me]) {
             assert!(out.is_empty());
         }

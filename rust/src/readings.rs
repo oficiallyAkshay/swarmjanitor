@@ -174,7 +174,16 @@ fn process_of(line: &str) -> Option<Process> {
     let ppid = crate::owners::ps::field(&mut rest)?.parse().ok()?;
     let uid = crate::owners::ps::field(&mut rest)?.parse().ok()?;
     let command = rest.trim_end().to_string();
-    Some(Process { pid, ppid, uid, started_ms, footprint_kb: 0, cpu_ms: 0, stopped: false, command })
+    Some(Process {
+        pid,
+        ppid,
+        uid,
+        started_ms,
+        footprint_kb: 0,
+        cpu_ms: 0,
+        stopped: false,
+        command,
+    })
 }
 
 /// The processes in `text`, one per line; a line that does not parse is skipped.
@@ -187,7 +196,11 @@ pub fn parse_processes(text: &str) -> Vec<Process> {
 pub fn ps_processes() -> Vec<Process> {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
-    let program = if cfg!(target_os = "macos") { "/bin/ps" } else { "ps" };
+    let program = if cfg!(target_os = "macos") {
+        "/bin/ps"
+    } else {
+        "ps"
+    };
     let Ok(mut child) = Command::new(program)
         .args(["-axww", "-o", "pid=,lstart=,ppid=,uid=,command="])
         .env("TZ", "UTC")
@@ -219,7 +232,8 @@ mod tests {
 
     #[test]
     fn a_line_gives_a_process_and_a_padded_day_works() {
-        let p = parse_processes("  42 Mon Dec  7 10:00:00 2026     1   501 /bin/x --a b\nnot a line\n");
+        let p =
+            parse_processes("  42 Mon Dec  7 10:00:00 2026     1   501 /bin/x --a b\nnot a line\n");
         assert_eq!(p.len(), 1);
         assert_eq!((p[0].pid, p[0].ppid, p[0].uid), (42, 1, 501));
         assert_eq!(p[0].command, "/bin/x --a b");

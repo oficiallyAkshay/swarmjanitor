@@ -15,9 +15,9 @@ use crate::report::Report;
 use crate::slow::{slow_pass_with, Candidate, Look};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
+use crate::types::Process;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
-use crate::types::Process;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,10 @@ fn owners_once<W: Write>(log: &mut Log<W>, job: &mut OwnersJob) {
         ("engine", Value::Str("rust")),
         ("event", Value::Str("owners")),
         ("processes", Value::Int(procs.len() as i64)),
-        ("marked", Value::Int(answer.as_ref().map_or(0, |m| m.len()) as i64)),
+        (
+            "marked",
+            Value::Int(answer.as_ref().map_or(0, |m| m.len()) as i64),
+        ),
         ("ok", Value::Bool(answer.is_some())),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
@@ -432,10 +435,22 @@ mod tests {
         let mut log = Log::new(Vec::new());
         let (mut hot, mut rest) = (|| false, || {});
         let mut level = || Some(1);
-        let mut procs = || vec![Process { pid: 5, command: "x".into(), ..Process::default() }];
+        let mut procs = || {
+            vec![Process {
+                pid: 5,
+                command: "x".into(),
+                ..Process::default()
+            }]
+        };
         let mut read = |p: &[Process]| {
             assert_eq!(p.len(), 1);
-            Some(vec![(5, SessionMarks { pid: Some(9), session: None })])
+            Some(vec![(
+                5,
+                SessionMarks {
+                    pid: Some(9),
+                    session: None,
+                },
+            )])
         };
         let job = WalkJob {
             roots: Vec::new(),
@@ -444,7 +459,10 @@ mod tests {
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
-            owners: Some(OwnersJob { processes: &mut procs, read: &mut read }),
+            owners: Some(OwnersJob {
+                processes: &mut procs,
+                read: &mut read,
+            }),
             events: None,
             judge: None,
             transcripts: None,
