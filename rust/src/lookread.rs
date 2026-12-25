@@ -231,6 +231,15 @@ pub struct Processes {
     pub unreadable_may_be_in: bool,
 }
 
+/// The error number of a process that ended between the list and the read (`ESRCH`).
+const ESRCH: i32 = 3;
+
+/// Whether a failed read of a process may hide a folder in use: a process that ended is in no folder, any other
+/// failure (refused, or no number) may be inside any.
+fn read_failure_is_unreadable(errno: i32) -> bool {
+    errno != ESRCH
+}
+
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
@@ -240,15 +249,20 @@ pub fn read_processes(uid: u32) -> Processes {
     }
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
     for p in table.iter().filter(|p| p.uid == uid) {
-        let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
-        else {
-            unreadable = true;
-            continue;
+        let info = match crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE) {
+            Ok(info) => info,
+            Err(errno) => {
+                unreadable |= read_failure_is_unreadable(errno);
+                continue;
+            }
         };
         cwds.extend(parse_cwd(&info));
-        let Some(fds) = crate::sys::proc_info(p.pid, PIDLISTFDS, 0, 0) else {
-            unreadable = true;
-            continue;
+        let fds = match crate::sys::proc_info(p.pid, PIDLISTFDS, 0, 0) {
+            Ok(fds) => fds,
+            Err(errno) => {
+                unreadable |= read_failure_is_unreadable(errno);
+                continue;
+            }
         };
         for fd in parse_vnode_fds(&fds) {
             if let Some(path) = crate::sys::proc_fd_path_info(p.pid, fd, FD_PATH_SIZE)
@@ -521,6 +535,13 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn a_process_that_ended_is_not_an_unreadable_one() {
+        assert!(!read_failure_is_unreadable(ESRCH));
+        assert!(read_failure_is_unreadable(1));
+        assert!(read_failure_is_unreadable(0));
     }
 
     #[test]

@@ -427,15 +427,16 @@ pub fn proc_pids() -> Option<Vec<i32>> {
 }
 
 /// One `proc_pidinfo` answer (`flavor`, `arg`) for `pid`, as the bytes the kernel filled: `size` is the buffer size
-/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `None` when the process
-/// cannot be read (it ended, or belongs to another user), and always on another system.
+/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `Err` holds the error
+/// number when the process cannot be read (3 when it ended, 1 or 13 when the kernel refuses), and always 0 on another
+/// system.
 #[cfg(target_os = "macos")]
-pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>> {
+pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Result<Vec<u8>, i32> {
     let size = if size == 0 {
         // SAFETY: a null buffer asks only for the size in bytes.
         let need = unsafe { proc_pidinfo(pid, flavor, arg, std::ptr::null_mut(), 0) };
         if need <= 0 {
-            return None;
+            return Err(last_errno());
         }
         need as usize + 8 * 16
     } else {
@@ -445,15 +446,20 @@ pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>
     // SAFETY: `buf` is live and the size given is its length.
     let got = unsafe { proc_pidinfo(pid, flavor, arg, buf.as_mut_ptr().cast(), size as i32) };
     if got <= 0 {
-        return None;
+        return Err(last_errno());
     }
     buf.truncate(got as usize);
-    Some(buf)
+    Ok(buf)
+}
+
+#[cfg(target_os = "macos")]
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Option<Vec<u8>> {
-    None
+pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Result<Vec<u8>, i32> {
+    Err(0)
 }
 
 /// The vnode path information of one open file (`proc_pidfdinfo`, flavor 2) as the bytes the kernel filled.

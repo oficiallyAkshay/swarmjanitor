@@ -193,6 +193,7 @@ fn main() {
                 &format!("procs {procs} cwds {cwds} open {open} unreadable {unreadable}"),
             );
         }
+        "unreadable" => unreadable_report(),
         "owners" => {
             let list = processes_where(&|_| true);
             let mut answered = 0;
@@ -385,6 +386,58 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
+}
+
+/// `lookreads unreadable`: for each process of this user, the same two `proc_pidinfo` asks the look makes (working
+/// folder, open file list), printing the failing ones with the error number the kernel gave. Names only the command,
+/// the state and the numbers: no path.
+#[cfg(target_os = "macos")]
+fn unreadable_report() {
+    let uid = current_uid();
+    let list = processes_where(&|_| true);
+    let mut mine = 0;
+    let mut by_error: HashMap<(i32, i32), usize> = HashMap::new();
+    for p in list.iter().filter(|p| p.uid == uid) {
+        mine += 1;
+        for (flavor, size) in [(9, 2352usize), (1, 0)] {
+            let mut buf = vec![0u8; size.max(8)];
+            let (ptr, len) = if size == 0 {
+                (std::ptr::null_mut(), 0)
+            } else {
+                (buf.as_mut_ptr().cast(), size as i32)
+            };
+            // SAFETY: `buf` is live for the call and `len` is its size, or a null buffer asks the size only.
+            let got = unsafe { proc_pidinfo(p.pid, flavor, 0, ptr, len) };
+            if got <= 0 {
+                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                *by_error.entry((flavor, errno)).or_default() += 1;
+                println!(
+                    "fail pid {} ppid {} flavor {flavor} errno {errno} got {got} command {}",
+                    p.pid, p.ppid, p.command
+                );
+            }
+        }
+    }
+    println!("mine {mine}");
+    for ((flavor, errno), n) in &by_error {
+        println!("summary flavor {flavor} errno {errno} count {n}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unreadable_report() {
+    println!("unreadable: Mac only");
 }
 
 #[cfg(test)]
