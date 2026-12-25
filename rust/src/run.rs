@@ -8,14 +8,12 @@ use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
-use crate::judge::{judge_with, Look};
 use crate::log::{Log, Value};
-use crate::owners::OwnerSet;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Verdict};
+use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
 use std::collections::HashSet;
 use std::io::Write;
@@ -37,12 +35,18 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
-    /// The desktop and headless readers, the boards and the owner commands of `settings.json`, asked for each folder the slow pass
-    /// asks about. `None` asks no one: every owner is then unknown.
-    pub owners: Option<&'a OwnerSet>,
+    /// The judge for the folders the slow pass asks about; `None` leaves them asked and not judged.
+    pub judge: Option<&'a mut dyn Judge>,
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
+}
+
+/// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
+/// the verdict for one folder. The verdicts are counted and logged, never acted on.
+pub trait Judge {
+    fn begin(&mut self);
+    fn ask(&mut self, path: &str) -> Verdict;
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -115,12 +119,21 @@ fn walk_once<W: Write>(
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
-    let judged = judge_asked(&slow.asked, job.owners, &|| {
-        crate::readings::processes_where(&|_| true)
-            .iter()
-            .map(|p| p.pid)
-            .collect()
-    });
+    // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
+    // the look cannot be read). Nothing is removed: the counts go in the walk line.
+    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
+        j.begin();
+        for path in &slow.asked {
+            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            pacer.before_folder();
+            judged += 1;
+            match j.ask(path) {
+                Verdict::Remove(_) => would_remove += 1,
+                Verdict::Keep(_) => kept_by_judge += 1,
+            }
+        }
+    }
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
@@ -143,63 +156,11 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
-        ("judged", Value::Int(judged.judged as i64)),
-        ("owned", Value::Int(judged.owned as i64)),
-        ("kept", Value::Int(judged.kept as i64)),
+        ("judged", Value::Int(judged)),
+        ("wouldRemove", Value::Int(would_remove)),
+        ("keptByJudge", Value::Int(kept_by_judge)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
-}
-
-/// What the judge made of the folders the slow pass asked about.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Judged {
-    judged: usize,
-    /// Folders whose owner an extra reader named (alive or over); the rest are unknown.
-    owned: usize,
-    kept: usize,
-}
-
-/// Asks the owner readers, then the judge, for each folder the slow pass asked about. The judge takes no look here, so
-/// it keeps every folder and says so; nothing is removed. A folder that cannot be read is not asked.
-fn judge_asked(
-    asked: &[String],
-    owners: Option<&OwnerSet>,
-    running_pids: &dyn Fn() -> HashSet<i32>,
-) -> Judged {
-    let none = OwnerSet::new(Default::default(), None);
-    let owners = owners.unwrap_or(&none);
-    // A process runs when the kernel lists it; the list is read once for the look, and only when a reader needs it.
-    let running: HashSet<i32> = if asked.is_empty() || !owners.has_paths() {
-        HashSet::new()
-    } else {
-        running_pids()
-    };
-    let mut look_of = owners.look(&|pid| running.contains(&pid));
-    let look = Look::default();
-    let mut out = Judged::default();
-    for path in asked {
-        let Ok(m) = std::fs::metadata(path) else {
-            continue;
-        };
-        let folder = Folder {
-            path: path.clone(),
-            mtime_ms: m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as i64),
-            size_bytes: m.len(),
-        };
-        let owner = look_of.owner_of_folder(&folder);
-        out.owned += usize::from(matches!(
-            owner,
-            OwnerAnswer::Mine { .. } | OwnerAnswer::Over { .. }
-        ));
-        let verdict = judge_with(&Item::Folder(folder, owner, GitAnswer::Unknown), &look);
-        out.judged += 1;
-        out.kept += usize::from(matches!(verdict, Verdict::Keep(_)));
-    }
-    out
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -374,92 +335,6 @@ pub fn run_jobs<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::owners::{NamedOwners, OwnerPaths};
-    use crate::settings::OwnerSettings;
-
-    #[test]
-    fn the_slow_pass_asks_the_named_owners_and_the_judge_for_each_folder_it_asked_about() {
-        let dir = std::env::temp_dir().join(format!("sj-rs-judge-asked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.to_string_lossy().into_owned();
-        let asked = vec![path, "/no/such/folder".to_string()];
-        // No reader named: the owner is unknown, the judge keeps the folder, and the missing folder is not asked.
-        let none = judge_asked(&asked, None, &HashSet::new);
-        assert_eq!(
-            none,
-            Judged {
-                judged: 1,
-                owned: 0,
-                kept: 1
-            }
-        );
-        // An owner command that says its session is not over: the owner is known and the folder is kept.
-        let named = NamedOwners::new(&OwnerSettings {
-            owner_commands: vec![vec!["/bin/echo".to_string(), "no".to_string()]],
-            ..OwnerSettings::default()
-        });
-        // `echo no <path>` prints "no <path>", which is no answer: the reader fails and the owner stays unknown.
-        assert_eq!(
-            judge_asked(&asked, Some(&OwnerSet::new(named, None)), &HashSet::new).owned,
-            0
-        );
-        let script = dir.join("owner.sh");
-        std::fs::write(&script, "#!/bin/sh\necho no\n").unwrap();
-        let named = NamedOwners::new(&OwnerSettings {
-            owner_commands: vec![vec![
-                "/bin/sh".to_string(),
-                script.to_string_lossy().into_owned(),
-            ]],
-            ..OwnerSettings::default()
-        });
-        assert_eq!(
-            judge_asked(&asked, Some(&OwnerSet::new(named, None)), &HashSet::new),
-            Judged {
-                judged: 1,
-                owned: 1,
-                kept: 1
-            }
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_desktop_and_headless_readers_join_the_set_the_judge_is_asked_with() {
-        let root = std::env::temp_dir().join(format!("sj-rs-owner-set-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let work = root.join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(root.join("sessions")).unwrap();
-        let r = root.to_string_lossy().into_owned();
-        let record = format!(
-            "{{\"pid\":{},\"sessionId\":\"s1\",\"cwd\":\"{r}/work\"}}",
-            std::process::id()
-        );
-        std::fs::write(root.join("sessions/1.json"), record).unwrap();
-        let paths = OwnerPaths {
-            sessions_dir: format!("{r}/none"),
-            registry: None,
-            headless_dir: format!("{r}/sessions"),
-            history_dir: format!("{r}/history"),
-        };
-        let asked = vec![format!("{r}/work")];
-        let set = OwnerSet::new(NamedOwners::default(), Some(paths));
-        // A running session works inside the folder: the headless reader names its owner.
-        assert_eq!(
-            judge_asked(&asked, Some(&set), &|| HashSet::from([
-                std::process::id() as i32
-            ]))
-            .owned,
-            1
-        );
-        // The session's process is gone: nothing names the folder.
-        assert_eq!(judge_asked(&asked, Some(&set), &HashSet::new).owned, 0);
-        // The same folder with no reader paths has no known owner.
-        let plain = OwnerSet::new(NamedOwners::default(), None);
-        assert_eq!(judge_asked(&asked, Some(&plain), &HashSet::new).owned, 0);
-        let _ = std::fs::remove_dir_all(&root);
-    }
 
     #[test]
     fn the_process_job_logs_the_candidates_every_its_turns() {
@@ -527,7 +402,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            owners: None,
+            judge: None,
             transcripts: None,
         };
         let mut log = Log::new(Vec::new());
@@ -578,7 +453,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
-            owners: None,
+            judge: None,
             transcripts: Some(&mut t),
         };
         let mut log = Log::new(Vec::new());

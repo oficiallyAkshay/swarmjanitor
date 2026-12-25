@@ -45,29 +45,6 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
-    let mut owners = settings::OwnerSettingsReader::default();
-    let named = owners.current(&dir);
-    for why in &named.refused {
-        log.write(&[
-            ("engine", Value::Str("rust")),
-            ("settings", Value::Str("settings.json")),
-            ("refused", Value::Str(why)),
-        ]);
-    }
-    let named_owners = swarmjanitor::owners::NamedOwners::new(named);
-    if let Some(why) = named_owners.unreadable() {
-        log.write(&[
-            ("engine", Value::Str("rust")),
-            ("owners", Value::Str("board")),
-            ("unreadable", Value::Str(why)),
-        ]);
-    }
-    let owner_set = swarmjanitor::owners::OwnerSet::new(
-        named_owners,
-        home.as_deref()
-            .filter(|h| !h.is_empty())
-            .map(swarmjanitor::owners::OwnerPaths::of_home),
-    );
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
@@ -116,6 +93,13 @@ fn main() {
         t.attach_events();
         t
     });
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -124,7 +108,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        owners: Some(&owner_set),
+        judge: Some(&mut judging),
         transcripts: transcripts.as_mut(),
     };
     run::run_jobs(
