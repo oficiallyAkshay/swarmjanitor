@@ -409,13 +409,11 @@ impl CommandLines {
         let mut out = Vec::new();
         for pid in args_wanted(table, rule) {
             let key = (pid, started[&pid]);
-            if !self.kept.contains_key(&key) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.kept.entry(key) {
                 match read(pid) {
-                    Some(args) => {
-                        self.kept.insert(key, args);
-                    }
+                    Some(args) => slot.insert(args),
                     None => continue,
-                }
+                };
             }
             out.push((pid, self.kept[&key].clone()));
         }
