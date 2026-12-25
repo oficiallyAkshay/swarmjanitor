@@ -17,7 +17,7 @@ mod mac {
     use super::Peek;
 
     extern "C" {
-        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32;
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
         fn sysctl(
             name: *mut i32,
             namelen: u32,
@@ -61,7 +61,7 @@ mod mac {
                 pid,
                 PROC_PIDVNODEPATHINFO,
                 0,
-                buf.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
                 CWD_INFO as i32,
             )
         };
@@ -91,7 +91,7 @@ mod mac {
                     pid,
                     PROC_PIDLISTFDS,
                     0,
-                    list.as_mut_ptr(),
+                    list.as_mut_ptr().cast(),
                     list.len() as i32,
                 )
             };
@@ -99,7 +99,7 @@ mod mac {
                 continue;
             }
             let mut out = Vec::new();
-            for e in list[..got as usize].chunks_exact(FD_ENTRY) {
+            for e in list[..got as usize].chunks(FD_ENTRY).filter(|e| e.len() == FD_ENTRY) {
                 let fd = i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
                 let ty = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
                 if ty != FD_VNODE {
@@ -112,7 +112,7 @@ mod mac {
                         pid,
                         PROC_PIDFDVNODEPATHINFO,
                         fd as u64,
-                        info.as_mut_ptr(),
+                        info.as_mut_ptr().cast(),
                         FD_INFO as i32,
                     )
                 };
