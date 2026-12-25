@@ -50,3 +50,38 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
     // SAFETY: `flock` takes a file descriptor the caller owns and two flags; it reads no memory.
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
 }
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn sysctlbyname(
+        name: *const std::ffi::c_char,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+}
+
+/// The memory pressure level of the Mac: 1 normal, 2 warn, 4 critical (`kern.memorystatus_vm_pressure_level`, as the
+/// Swift probe reads it). `None` when it cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn pressure_level() -> Option<i32> {
+    let mut level: i32 = 0;
+    let mut len = std::mem::size_of::<i32>();
+    // SAFETY: the name is a NUL-ended literal; `level` and `len` are live and `len` is its size in bytes.
+    let rc = unsafe {
+        sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&mut level as *mut i32).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0).then_some(level)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pressure_level() -> Option<i32> {
+    None
+}
