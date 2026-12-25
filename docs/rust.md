@@ -240,4 +240,15 @@ Measured on Linux (musl, release build, 50,601 folders, `walkcpu <root> <dirty>`
 Node's repeat walk on a like tree was 206 to 240 ms (OSS-5004 table), so one hundredth is 2.1 to 2.4 ms: met for a batch up to about 10 folders, not for 100. What is left in a batch is the copy of the cache (one pass over 50,000 entries, about 1 ms) and the reads of the named folders. 
 The loop is now linked to the stream (OSS-5600). `events.rs` holds the `EventSink` (the stream's thread pushes paths, flags and ids; the walk takes them sorted and without repeats) and the stored event id (`rust-event-id` in the settings folder, one small write after each walk, read at start and given to the stream as the `since` id). `run.rs` takes the sink at each walk: a cache from an earlier pass and no lost-event flag give `pass_events`, else the full `pass`; the `walk` log line carries `fed`. `sys/fsevents.rs` is the macOS stream (own dispatch queue, so the one-second watch is not blocked); on another system the walk stays the full pass. Tests: `rust/tests/events_port.rs`.
 
-Not done (OSS-5600): `sys/fsevents.rs` was written without a Mac, and the merge with the `getattrlistbulk` listing was made with no Rust toolchain, so it is not built or tested here. It is not built or run; the 100-folder batch is still about 5 ms on Linux (about 40 us for each named folder, a Linux number), so the one-hundredth bar for 100 folders is not shown; and no Mac measurement of either.
+Mac measurement (OSS-5600, Apple silicon, release build, a tree of 51,041 folders made for the run, `walkcpu <root> <dirty>`, three runs for each batch, CPU is `process` time of one pass). `cargo build --release --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo fmt --check` and `cargo test --locked` (all test files, 0 failed) pass on the Mac, so `sys/fsevents.rs` and the merge with the `getattrlistbulk` listing are built and run.
+
+| Pass | CPU | Peak RSS |
+|---|---|---|
+| Repeat pass, `lstat` of every folder | 309 to 450 ms | 9.5 to 10.2 MB |
+| Event-fed, 1 folder named | 0.2 to 0.7 ms | 13.6 MB |
+| Event-fed, 10 folders named | 1.3 to 1.9 ms | 13.6 MB |
+| Event-fed, 100 folders named | 8.3 to 10.1 ms | 13.9 MB |
+
+Against Node's repeat walk of 2,676 ms (the OSS-5004 table; Node was not run again on this tree), one hundredth is about 27 ms: the event-fed pass is under it for 1, 10 and 100 named folders (100 folders cost about 10 ms, about 0.4 percent of Node's). The peak RSS column is of the `walkcpu` trial program, which also holds the first and repeat passes and the list of named folders; it is not the engine's footprint and the 5 MB bar is not claimed from it.
+
+The real stream: `the_real_stream_names_a_new_folder_and_the_event_fed_pass_finds_it` in `rust/tests/events_port.rs` (macOS only) starts `sys::fsevents::start` on a temporary root, makes a subfolder, and finds that the stream names the parent folder (not the new folder) within a few seconds, with an event id above zero; `pass_events` on that name then finds the new folder. Not done: the engine was not run as a daemon beside Node for hours, so the rate of events on a busy tree and a real rescan request (`MustScanSubDirs`) were not observed.

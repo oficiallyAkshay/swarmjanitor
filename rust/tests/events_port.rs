@@ -135,3 +135,46 @@ fn a_rescan_request_takes_the_full_pass() {
     assert!(walks[1].contains("\"fed\":false"), "{}", walks[1]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The real macOS stream: a folder made under the root makes the stream name its parent, and the event-fed pass then finds it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_real_stream_names_a_new_folder_and_the_event_fed_pass_finds_it() {
+    use swarmjanitor::walk::{Pacer, Walker};
+    let root = std::env::temp_dir().join(format!("sj-fsevents-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("seed")).unwrap();
+    let root_s = fs::canonicalize(&root)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let sink = Arc::new(EventSink::new());
+    assert!(swarmjanitor::sys::fsevents::start(
+        &root_s,
+        None,
+        sink.clone()
+    ));
+    let (mut hot, mut rest) = (|| false, || {});
+    let mut pacer = Pacer::new(&mut hot, &mut rest);
+    pacer.slice_ms = u64::MAX;
+    let mut w = Walker::new();
+    w.pass_with(&root_s, &mut pacer, &mut |_| {});
+    let _ = sink.take();
+    fs::create_dir_all(format!("{root_s}/seed/fresh")).unwrap();
+    let mut named = Vec::new();
+    let mut last_id = 0;
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        let t = sink.take();
+        last_id = last_id.max(t.last_id);
+        named.extend(t.dirty);
+        if named.iter().any(|p| p.ends_with("/seed")) {
+            break;
+        }
+    }
+    assert!(named.iter().any(|p| p.ends_with("/seed")), "{named:?}");
+    assert!(last_id > 0);
+    let p = w.pass_events(&root_s, &named, &mut pacer);
+    assert_eq!(p.folders, 3);
+    let _ = fs::remove_dir_all(&root);
+}
