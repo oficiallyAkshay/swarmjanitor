@@ -66,9 +66,9 @@ pub fn parse_owner_settings(text: &str) -> Option<OwnerSettings> {
                         worktrees,
                         work: absolute(b.get("work")),
                     }),
-                    _ => out
-                        .refused
-                        .push(format!("boards[{i}]: not {{ db, worktrees }} as absolute paths")),
+                    _ => out.refused.push(format!(
+                        "boards[{i}]: not {{ db, worktrees }} as absolute paths"
+                    )),
                 }
             }
         }
@@ -138,11 +138,20 @@ mod tests {
         let s = parse_owner_settings(text).unwrap();
         assert_eq!(s.boards.len(), 1);
         assert_eq!(s.boards[0].work.as_deref(), Some("/b/w"));
-        assert_eq!(s.commands, vec![vec!["/bin/ask".to_string(), "-x".to_string()]]);
+        assert_eq!(
+            s.commands,
+            vec![vec!["/bin/ask".to_string(), "-x".to_string()]]
+        );
         assert_eq!(s.refused.len(), 4);
         assert!(parse_owner_settings("not json").is_none());
-        assert_eq!(parse_owner_settings("{}").unwrap(), OwnerSettings::default());
+        assert_eq!(
+            parse_owner_settings("{}").unwrap(),
+            OwnerSettings::default()
+        );
         let bad = parse_owner_settings(r#"{"boards":1,"ownerCommands":2}"#).unwrap();
-        assert_eq!(bad.refused, vec!["boards: not a list", "ownerCommands: not a list"]);
+        assert_eq!(
+            bad.refused,
+            vec!["boards: not a list", "ownerCommands: not a list"]
+        );
     }
 }
