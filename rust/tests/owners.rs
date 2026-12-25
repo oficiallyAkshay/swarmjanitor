@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use swarmjanitor::json::{parse, Json};
 use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
-use swarmjanitor::owners::command::{ask_command, command_answer};
+use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
@@ -290,4 +290,105 @@ fn a_list_cut_short_or_for_another_folder_is_not_used() {
         other.folders_read >= 3,
         "a list kept for another folder was used"
     );
+}
+
+fn sh(script: &str) -> Vec<String> {
+    ["sh", "-c", script, "owner"].map(String::from).to_vec()
+}
+
+#[test]
+fn an_owner_command_is_started_with_the_path_and_the_session_id() {
+    let argv = sh("printf '%s' \"$SWARMJANITOR_SESSION_ID\" >/dev/null; [ \"$1\" = /a/b ] && [ \"$SWARMJANITOR_SESSION_ID\" = s9 ] && echo yes || echo no");
+    let one = std::time::Duration::from_secs(5);
+    assert_eq!(
+        run_command(&argv, "/a/b", "s9", one).map(|s| s.trim().to_string()),
+        Ok("yes".to_string())
+    );
+    assert_eq!(
+        ask_program(&argv, "/other", Some("s9")),
+        Ok(Answer::no("an owner command says its session is not over"))
+    );
+}
+
+#[test]
+fn an_owner_command_that_fails_hangs_or_is_missing_keeps_the_item() {
+    let t = std::time::Duration::from_millis(300);
+    assert!(run_command(&sh("exit 3"), "/x", "", t).is_err());
+    let started = std::time::Instant::now();
+    assert_eq!(
+        run_command(&sh("sleep 5"), "/x", "", t),
+        Err("an owner command took too long".to_string())
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    assert!(run_command(&["/no/such/program".to_string()], "/x", "", t).is_err());
+    assert!(run_command(&[], "/x", "", t).is_err());
+}
+
+fn make_db(path: &Path, sql: &str) {
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(sys.argv[2]); c.commit()"])
+        .arg(path)
+        .arg(sql)
+        .output()
+        .expect("python3 builds the test records file");
+    assert!(out.status.success(), "{:?}", out);
+}
+
+#[test]
+fn a_board_is_read_from_its_records_file() {
+    let dir = temp("sqlite");
+    let db = dir.join("board.db");
+    make_db(
+        &db,
+        "create table runs(id text, state text, extra text); insert into runs values('OSS-1#9-2','running',null),('OSS-2#1','done','x');
+         create table tickets(id text, stage text); insert into tickets values('oss-7','done'),('oss-8','todo');",
+    );
+    let root = dir.to_str().unwrap();
+    let b = match Board::from_file(
+        db.to_str().unwrap(),
+        &format!("{root}/wt"),
+        Some(&format!("{root}/work")),
+    ) {
+        Ok(b) => b,
+        // A statically linked test build (musl) cannot load a library: the Mac and a dynamic Linux build can.
+        Err(e) if e.0 == "no sqlite library" => {
+            eprintln!("SKIPPED: {}", e.0);
+            return;
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    assert_eq!(
+        b.runs,
+        [
+            ("OSS-1#9-2".to_string(), "running".to_string()),
+            ("OSS-2#1".to_string(), "done".to_string())
+        ]
+    );
+    let o = BoardOwner::new(&[b]);
+    let item = |p: String| Item {
+        path: p,
+        ..Item::default()
+    };
+    assert_eq!(
+        o.ask(&item(format!("{root}/wt/OSS-1-9-2"))),
+        Answer::no("its board run is live")
+    );
+    assert_eq!(o.ask(&item(format!("{root}/wt/OSS-2-1/x"))), Answer::yes());
+    assert_eq!(o.ask(&item(format!("{root}/work/oss7-job"))), Answer::yes());
+    assert_eq!(
+        o.ask(&item(format!("{root}/work/oss8"))),
+        Answer::No("its ticket OSS-8 is open".into())
+    );
+    // No tickets table: no ticket is closed. A missing file or runs table is an error.
+    let db2 = dir.join("b2.db");
+    make_db(&db2, "create table runs(id text, state text);");
+    assert!(Board::from_file(db2.to_str().unwrap(), "/w", Some("/k"))
+        .unwrap()
+        .tickets
+        .is_empty());
+    let db3 = dir.join("b3.db");
+    make_db(&db3, "create table other(a text);");
+    assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
+    assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
+    let _ = fs::remove_dir_all(&dir);
 }

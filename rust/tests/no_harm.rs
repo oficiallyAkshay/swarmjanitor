@@ -51,6 +51,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     );
     // The trial programs under src/bin measure and are not the engine.
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    // The owner command reader starts the program a setting names, and ends it only when it hangs.
+    files.retain(|f| !f.ends_with("owners/command.rs"));
     assert!(files.len() >= 10, "the scan found too few files: {files:?}");
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
@@ -60,6 +62,25 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
             "{} holds a forbidden call",
             file.display()
         );
+    }
+}
+
+#[test]
+fn only_the_owner_command_reader_starts_a_program() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    let starters: Vec<_> = files
+        .iter()
+        .filter(|f| fs::read_to_string(f).unwrap().contains("Command::new"))
+        .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(starters, ["command.rs"]);
+    // It may end only its own child, and holds no removal or write.
+    let text = fs::read_to_string(src.join("owners/command.rs")).unwrap();
+    for w in ["remove_", "fs::write", "SIGKILL", "libc::", "unlink"] {
+        assert!(!text.contains(w), "{w}");
     }
 }
 

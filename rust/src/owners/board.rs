@@ -6,7 +6,8 @@
 //!   yes       the run is done, failed or cancelled; a closed ticket's folder
 //!   not mine  outside every board's folders, or no run has that name
 //!
-//! The board's SQLite file is read by the caller (the crate has no SQLite): it hands in the `runs` and `tickets` rows.
+//! `Board::from_file` reads the board's SQLite file read only through the system library (`sys::sqlite`); a caller may
+//! also hand in the `runs` and `tickets` rows itself.
 
 use super::{is_inside, path_key, path_keys, Answer, Item};
 use std::collections::HashMap;
@@ -20,6 +21,30 @@ pub struct Board {
     pub runs: Vec<(String, String)>,
     /// `tickets`: ticket id to stage.
     pub tickets: Vec<(String, String)>,
+}
+
+impl Board {
+    /// Reads the records file `db`. A file or `runs` table that cannot be read is an error, which keeps every item; a
+    /// board with no `tickets` table has no closed ticket.
+    pub fn from_file(
+        db: &str,
+        worktrees: &str,
+        work: Option<&str>,
+    ) -> Result<Board, super::OwnerError> {
+        if !std::path::Path::new(db).exists() {
+            return Err(super::OwnerError::new("no board records file"));
+        }
+        let runs = crate::sys::sqlite::read_pairs(db, "SELECT id, state FROM runs")
+            .map_err(super::OwnerError)?;
+        let tickets =
+            crate::sys::sqlite::read_pairs(db, "SELECT id, stage FROM tickets").unwrap_or_default();
+        Ok(Board {
+            worktrees: worktrees.to_string(),
+            work: work.map(str::to_string),
+            runs,
+            tickets,
+        })
+    }
 }
 
 /// The folder name a board gives the worktree of run `id`.

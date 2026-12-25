@@ -1,5 +1,7 @@
 //! Shared measuring helpers for the trial programs: CPU and memory read from the kernel.
 
+pub mod sqlite;
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct Timeval {
