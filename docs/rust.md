@@ -65,6 +65,7 @@ Budget for the engine, footprint in MB:
 | Floor | 1.2 | Measured. |
 | Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
 | Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
+| Owner readers: board records file (6,000 runs, 6,000 tickets, 400 asks) | 2.8 | **Measured** on a synthetic copy: 4.39 to 4.41 MB peak for one pass against a 1.57 MB floor (see "The board file reader on a Mac"). Over its share: the total below does not hold it, and with it the 5 MB bar is missed unless the rows are freed between parts. The process, command, desktop, headless and transcript readers are not measured. |
 | Walk, 40,000 folders | 0.6 | Measured. |
 | Log | 0.02 | **Estimate**. |
 | Wait (`kevent`) | 0.0 | Measured. |
@@ -321,3 +322,19 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 r
 Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "Process list and owners" and far inside the 5 MB bar. The footprint of 100 passes is 0.1 MB above one pass, so the memory does not grow with the number of passes. The CPU is about 2 ms each pass, which is 0.2 percent of one core when a pass runs every second; that is about 70 times the one-hundredth bar of 0.003 percent. Nearly all of it is the 400 `proc_pid_rusage` calls (the list itself costs about 0.18 ms, as measured above), so a pass each second does not meet the CPU bar; a pass must run on a change or every few minutes, or read the footprint only for processes the judge asks about. The judge here has no rules, so its real cost is still an estimate (0.15 MB).
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
+
+## The board file reader on a Mac (OSS-5499)
+
+Test: `cargo test --locked --release --test owners a_board_is_read_from_its_records_file` ran on the dev Mac (Apple silicon, macOS 26.4) and passed with no `SKIPPED` line, so the system `libsqlite3` was loaded with `dlopen` and a WAL-mode-free file with an extra column was read as the Node reader reads it.
+
+Program: `rust/src/bin/ownerbench.rs`, release profile. `ownerbench <file> <passes> <items>` reads the file with `Board::from_file`, builds the owner and asks it about `items` worktree folders, each pass. File: a synthetic copy made for the run (6,000 runs, 6,000 tickets, 0.6 MB); no live board file was opened. Peak memory is read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU inside by `getrusage`.
+
+| Run | Peak memory | CPU |
+|---|---|---|
+| Floor: start, read nothing (`0 0`) | 1.57 MB | 11.5 ms to start |
+| 1 pass, 400 asks (three runs) | 4.39 to 4.41 MB | read 8.3 to 8.7 ms, 400 asks 8.6 to 9.0 ms |
+| 20 passes | 5.21 MB | read 6.3 ms, asks 7.4 ms for each pass |
+| 100 passes | 5.36 MB | read 5.0 ms, asks 5.9 ms for each pass |
+
+Reading: one pass holds 2.8 MB over the floor, and repeated passes rise to 3.8 MB over (the allocator keeps freed rows), so the reader alone takes most of the 5 MB bar for a board of this size. The CPU is about 11 to 17 ms for each pass, which is far above the one-hundredth CPU bar when a pass runs each second; the 400 asks cost about as much as reading the file. The rows are two `String` pairs each, so memory and CPU grow with the board's row count: a smaller or pruned file costs less, and the real size of the board's file was not measured. The fix to try next is to read only the rows of runs not over, or to ask the file for one run at a time, instead of keeping every row.
+
