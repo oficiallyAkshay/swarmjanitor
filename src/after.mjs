@@ -13,12 +13,9 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { WINDOW_DAYS, duration, formatBefore, readLog } from "./before.mjs";
+import { WINDOW_DAYS, duration, formatBefore, least, most, readLog, span } from "./before.mjs";
 
 const DAY_MS = 86_400_000;
-// Lowest and highest of a list by loop: a spread of a long list overflows the call stack.
-const least = (xs) => xs.reduce((a, b) => (b < a ? b : a));
-const most = (xs) => xs.reduce((a, b) => (b > a ? b : a));
 const HOUR_MS = 3_600_000;
 const GIB = 1024 ** 3;
 const MB = 1048576;
@@ -56,7 +53,6 @@ const median = (xs) => {
 	return s.length % 2 ? s[(s.length - 1) / 2] : Math.round(((s[s.length / 2 - 1] + s[s.length / 2]) / 2) * 10) / 10;
 };
 
-
 /**
  * The act lines (`{ at, act }`, done ones, the whole log) whose thing came back within a day: a folder made again at
  * the same path and removed again, or a process of the same rule and name ended again. Such an act won nothing, so its
@@ -83,13 +79,7 @@ export function cameBack(lines) {
  */
 export function afterNumbers(lines, { from, to }) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
-	// One loop, never a spread: a full engine log holds far more lines than a call can take as arguments.
-	let first = Infinity;
-	let last = -Infinity;
-	for (const t of ts) {
-		if (t < first) first = t;
-		if (t > last) last = t;
-	}
+	const { first, last } = span(lines, timeOf) ?? { first: Infinity, last: -Infinity };
 	const covers = ts.length > 0 && first < to && last >= from;
 	const partial = covers && first > from + SLACK_MS ? first : null;
 	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
