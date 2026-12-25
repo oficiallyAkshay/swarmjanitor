@@ -12,11 +12,14 @@
  * Each state lists at most `STATUS_LIST_MAX` folders, the first the walk saw, and `counts` gives how many it holds, so
  * the file stays small on a Mac with tens of thousands of folders:
  *
+ * `alive` counts the folders kept because their owner (a session) is alive, so a reader can tell the agents that run from
+ * the ones that stopped and are not cleared yet.
+ *
  * `bytes` sums the sizes of the folders of each state, and `sized` counts the folders that had one. A folder left alone
  * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
  * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
- * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "bytes", "sized", "clearable": [paths],
+ * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "alive", "bytes", "sized", "clearable": [paths],
  * "backstop", "never", "kept" }] }`
  */
 
@@ -70,10 +73,11 @@ export function statusRows({ sizes = new Map() } = {}) {
 			const session = verdict.session ?? item.id ?? null;
 			const key = JSON.stringify([agent, session, item.rule]);
 			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
 			const state = stateOf(verdict);
+			if (state === "kept" && verdict.question === 2) row.alive++;
 			if (state === "clearable") {
-				// The size the walk already measured (a scratch walk lists it); none is guessed.
+				// The size the walk already measured (a scratch walk lists it); none is guessed and none starts a walk.
 				if (Number.isFinite(verdict.bytes)) {
 					row.bytes[state] += verdict.bytes;
 					row.sized[state]++;

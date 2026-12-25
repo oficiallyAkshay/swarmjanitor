@@ -103,9 +103,11 @@ import { SPELL, memorySpells } from "./spells.mjs";
 import { loadSizes, sizePass } from "./sizer.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
+import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
+import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -481,12 +483,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				since = performance.now();
 				handed({ pass: sofar });
 			};
-			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" }), () => since);
+			const whole = guarded(() => walk({ budgetMs: marks.passMs ?? MARKS.passMs, endMs: marks.passEndMs ?? MARKS.passEndMs, onPass, paced: reason === "every-15min" || reason === RUN_REASON }), () => since);
 			const first = await Promise.race([whole.then((out) => ({ out })), pass]);
 			return first.pass ? { ...first.pass, after: () => whole } : first.out;
 		},
 		onVerdict: (verdict) => {
 			writeVerdict(dir, verdict);
+			runNow.verdict(verdict);
 			const { memHot, cpuHot, reading } = engine.state;
 			hooks.observe?.({ memHot, cpuHot, cpuPct: reading?.cpuPct, pressure: reading?.pressure });
 		},
@@ -494,6 +497,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		marks,
 		log,
 	});
+	// The API's one action: a pass started now, held while the Mac is hot (src/run-now.mjs).
+	const runNow = createRunNow({ engine });
 	// One walk as the engine runs it: on record while it runs, and what it held let go at its end.
 	// `since()`: when the walk handed over to the clearing (null: it did not): its stages are then the clearing's.
 	async function guarded(run, since = () => null) {
@@ -719,9 +724,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			report.sawSlow(held);
 			await timed("status", () => writeStatus(dir, status.rows()));
 			// What the walk left alone and never measured is sized a little each pass, at low priority, and not while hot.
+			// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
 			const todo = status.unsized();
 			const wanted = new Set(status.leftPaths());
-			// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
 			if (!sizing) {
 				sizing = sizePass({ dir, sizes: keptSizes, unsized: todo, keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
 					.catch(() => 0)
@@ -738,7 +743,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
 	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
 	const startedAt = new Date().toISOString();
-	const api = createApi({ dir, state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	const api = createApi({ dir, run: () => runNow.ask(), state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
 	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));
@@ -755,8 +760,18 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
 	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => probe?.cpuMs(), 10_000);
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
 	helperTimer.unref();
+	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
+	const compare = compareMeter();
+	const starts = countStarts();
+	const sampleNode = async () => {
+		const total = (await probe?.cpuMs()) ?? null;
+		const own = ownCpuMs();
+		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
+		const preview = readRustReport(dir);
+		if (preview) compare.sample("rust", rustSample(preview), preview);
+	};
 	self.tick();
 	if (!stopped)
 		timer = setInterval(() => {
@@ -791,6 +806,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				const line = await hour();
 				if (line && !stopped) log({ selfHour: line });
 				self.hour();
+				await sampleNode().catch(() => {});
+				const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+				if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
 				const claimed = claims.line();
@@ -808,6 +826,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		clearInterval(timer);
 		clearInterval(hourTimer);
 		clearInterval(helperTimer);
+		starts.stop();
 		probe?.stop();
 		done();
 	}
