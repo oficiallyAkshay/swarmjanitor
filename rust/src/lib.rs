@@ -31,6 +31,7 @@ pub mod lookread;
 pub mod names;
 pub mod owners;
 pub mod ownlook;
+pub mod packed;
 pub mod proc;
 pub mod readings;
 pub mod report;

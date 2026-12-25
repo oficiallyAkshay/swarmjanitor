@@ -618,3 +618,27 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
+
+## The walk at 30,000 repositories: the cache read and the judge (OSS-6066, 2026-12-25)
+
+The cache read and the judge's own copies are cut; the 5 MB bar is still **not met** at 30,000 repositories.
+
+Cuts: when the loop does not own `cache.json`, `walk_once` no longer reads the whole file. `cachefile::each_chunk` hands over at most 100 verdicts at a time; each chunk answers the candidates it names (found by search in the packed, sorted list of found paths, `find::find_found`) and is dropped, and a folder the slow pass asks about is judged at once, so neither the kept verdicts nor the asked paths are held together. The judge's look is lent to each question and not copied for each folder (`lookread::judge_folder_asked`). The judged keeps are held for the rewrite only when a cache file is given.
+
+Measured on a Mac (Apple silicon, macOS 26.4, release build, `/usr/bin/time -l` "peak memory footprint", 30,000 made-up repositories, 60,001 folders, two runs each, load average 7 to 13, so not a quiet Mac; Mac numbers):
+
+| Case (empty home folder) | Before (main) | After |
+|---|---|---|
+| No cache, no judge | 11.0, 13.0 MB | 5.5, 5.6 MB |
+| No cache, counting judge | 28.4, 29.5 MB | 5.2, 5.8 MB |
+| No cache, real judge | 38.3, 40.5 MB | 7.6, 8.0 MB |
+| 30,000 kept verdicts, no judge | 33.7, 34.7 MB | 5.9, 5.9 MB |
+| 30,000 kept verdicts, real judge | 35.0, 35.8 MB | 6.0, 6.0 MB |
+
+Reading:
+
+- The cache read now adds about 0.4 MB (5.9 against 5.5). It added 22 MB before. This part is cut.
+- Judging 30,000 folders with a counting judge adds nothing now; before, the judged keeps held for the rewrite added 17 MB when no file was given.
+- The real judge adds about 2 MB with no cache file (7.6 against 5.5): the look it takes once, and the judge's per-folder state. It adds 0.1 MB when a cache file answers every folder.
+- With the real home folder of the machine (about 10,600 project folders of sessions) the real judge peaks at 12 MB: the look it takes is the session records of that home, which is the owner reader's cost and does not depend on the number of repositories.
+- The bar is missed by 0.5 MB with no judge and by 1 to 3 MB with the real judge. The floor of an idle loop is 2 MB (1.95 MB measured), so about 3.5 MB comes from the folder pass over 60,001 folders and the packed found list. Next cut to try: find the repositories in the same pass as the tree, and measure again on a quiet Mac (the load average here was 7 or more).

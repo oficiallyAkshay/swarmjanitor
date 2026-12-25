@@ -5,7 +5,7 @@
 //! other-format file is no cache (`None`), as in Node.
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
-use crate::json::{parse, Json};
+use crate::json::{self, parse, Json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -57,6 +57,42 @@ fn hit_of(v: &Json) -> Option<Hit> {
 /// again, which only costs time).
 pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
+}
+
+/// How many verdicts `each_chunk` hands over at once.
+pub const BATCH: usize = 100;
+
+/// The verdicts of the cache file at `file`, `BATCH` (at most) at a time: `each` gets them as the line is read and they
+/// are dropped when it returns, so no more than one line's text and one batch are in memory. Gives `None` for a file
+/// that is no format 4 cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of
+/// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
+/// about the rest again.
+pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let head = parse(&lines.next()?.ok()?)?;
+    if head.get("format")?.as_f64()? != FORMAT {
+        return None;
+    }
+    for line in lines {
+        let mut out = Verdicts::default();
+        let whole = line.ok().and_then(|l| {
+            json::each_pair(&l, &mut |dir, name, _, v| {
+                if let Some(hit) = hit_of(&v) {
+                    out.put(&joined(dir, name), hit);
+                }
+                if out.len() >= BATCH {
+                    each(std::mem::take(&mut out));
+                }
+            })
+        });
+        if whole.is_none() {
+            return Some(());
+        }
+        if !out.is_empty() {
+            each(out);
+        }
+    }
+    Some(())
 }
 
 /// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
