@@ -82,7 +82,7 @@ fn main() {
     // process list, the owner list (the desktop app's records and the headless session files; a board or an owner
     // command named in `settings.json` has no reader here, so the list is then unread and every item that asks its
     // session is kept), the boot time and whether space is low.
-    let owner_paths = swarmjanitor::lookread::OwnerPaths::under(
+    let owner_paths = swarmjanitor::ownlookread::OwnerPaths::under(
         home.as_deref().unwrap_or(""),
         &dir.to_string_lossy(),
     );
@@ -94,13 +94,13 @@ fn main() {
         });
         let user = std::fs::read_to_string(&rules_file).ok();
         swarmjanitor::ownlook::OwnLook {
-            registry: swarmjanitor::lookread::registry(user.as_deref()),
+            registry: swarmjanitor::ownlookread::registry(user.as_deref()),
             owners: home
                 .as_deref()
-                .and_then(|_| swarmjanitor::lookread::read_owners(&owner_paths, procs.as_deref())),
+                .and_then(|_| swarmjanitor::ownlookread::read_owners(&owner_paths, procs.as_deref())),
             procs,
             boot_ms,
-            low_space: swarmjanitor::lookread::is_low(swarmjanitor::free_pct()),
+            low_space: swarmjanitor::ownlookread::is_low(swarmjanitor::free_pct()),
         }
     };
     // The transcript reader is fed by the same stream: its history folder is watched too and the reader trusts every
@@ -118,6 +118,13 @@ fn main() {
         t.attach_events();
         t
     });
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -127,6 +134,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         look: Some(&mut own_look),
+        judge: Some(&mut judging),
         transcripts: transcripts.as_mut(),
     };
     run::run_jobs(

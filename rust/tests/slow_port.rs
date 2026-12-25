@@ -181,6 +181,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         rest: &mut rest,
         events: None,
         look: None,
+        judge: None,
         transcripts: None,
     };
     let mut log = Log::new(Vec::new());
@@ -238,6 +239,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             rest: &mut rest,
             events: None,
             look: None,
+            judge: None,
             transcripts: None,
         };
         let mut log = Log::new(Vec::new());
@@ -354,6 +356,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         rest: &mut rest,
         events: None,
         look: None,
+        judge: None,
         transcripts: None,
     };
     let mut log = Log::new(Vec::new());
