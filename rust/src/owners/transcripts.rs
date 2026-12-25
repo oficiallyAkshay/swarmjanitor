@@ -123,6 +123,23 @@ fn encode(name: &str, n: &Node, out: &mut Vec<u8>) {
     }
 }
 
+/// A folder with no folders below it: the same bytes `encode` makes for a `Node` with those files and no kids.
+fn encode_head(name: &str, ms: u64, ino: u64, files: &Files, out: &mut Vec<u8>) {
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&ms.to_le_bytes());
+    out.extend_from_slice(&ino.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    files.each(|uuid, other| match uuid {
+        Some(u) => {
+            out.push(0);
+            out.extend_from_slice(u);
+        }
+        None => push_file(out, other),
+    });
+}
+
 fn push_file(out: &mut Vec<u8>, f: &str) {
     match uuid_of(f) {
         Some(u) => {
@@ -842,16 +859,9 @@ impl Transcripts {
             *changed = true;
             let (names, files) = packed_entries(ents);
             let (ms, ino) = print_of(&md);
-            let node = Node {
-                ms,
-                ino,
-                subs: Vec::new(),
-                kids: Vec::new(),
-                files,
-            };
             let mut data = Vec::new();
-            encode(p, &node, &mut data);
-            kept.put(*i, head_known, &data, count_files(&node));
+            encode_head(p, ms, ino, &files, &mut data);
+            kept.put(*i, head_known, &data, files.len() as u32);
             subs = Some(names);
         }
         *i += 1;
@@ -957,7 +967,7 @@ impl Transcripts {
             kept.remove(i);
         }
         kept.root = Some(print);
-        kept.root_files = files;
+        kept.root_files = files.names();
         true
     }
 
@@ -1189,14 +1199,63 @@ impl Packed {
     }
 }
 
-/// Like `entries` with folders, but the folder names are packed.
-fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
+/// The `.jsonl` names in a folder (tens of thousands in a large one): a name `<uuid>.jsonl` is held as its 16 bytes and
+/// any other name as a string. Both lists are sorted, and `each` and `names` give the names in string order.
+#[derive(Default)]
+struct Files {
+    uuids: Vec<[u8; 16]>,
+    others: Vec<String>,
+}
+
+impl Files {
+    fn len(&self) -> usize {
+        self.uuids.len() + self.others.len()
+    }
+
+    /// Calls `f(Some(uuid), "")` for a uuid name and `f(None, name)` for another, in the order of the names. A canonical
+    /// lower case uuid sorts as its name does, so the two lists merge by comparing the name of the next uuid.
+    fn each(&self, mut f: impl FnMut(Option<&[u8; 16]>, &str)) {
+        let (mut u, mut o) = (0, 0);
+        let mut text = String::new();
+        while u < self.uuids.len() || o < self.others.len() {
+            let take_uuid = u < self.uuids.len() && {
+                text.clear();
+                push_uuid(&mut text, &self.uuids[u]);
+                o == self.others.len() || text < self.others[o]
+            };
+            if take_uuid {
+                f(Some(&self.uuids[u]), "");
+                u += 1;
+            } else {
+                f(None, &self.others[o]);
+                o += 1;
+            }
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.len());
+        let mut text = String::new();
+        self.each(|u, other| match u {
+            Some(u) => {
+                text.clear();
+                push_uuid(&mut text, u);
+                out.push(text.clone());
+            }
+            None => out.push(other.to_string()),
+        });
+        out
+    }
+}
+
+/// Like `entries` with folders, but the folder names are packed and the transcript names are `Files`.
+fn packed_entries(ents: fs::ReadDir) -> (Packed, Files) {
     let mut subs = Packed {
         bytes: Vec::new(),
         ends: Vec::new(),
         order: Vec::new(),
     };
-    let mut files = Vec::new();
+    let mut files = Files::default();
     for e in ents.flatten() {
         let (Ok(ft), Ok(name)) = (e.file_type(), e.file_name().into_string()) else {
             continue;
@@ -1205,10 +1264,14 @@ fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
             subs.bytes.extend_from_slice(name.as_bytes());
             subs.ends.push(subs.bytes.len() as u32);
         } else if ft.is_file() && name.ends_with(".jsonl") {
-            files.push(name);
+            match uuid_of(&name) {
+                Some(u) => files.uuids.push(u),
+                None => files.others.push(name),
+            }
         }
     }
-    files.sort();
+    files.uuids.sort_unstable();
+    files.others.sort();
     subs.sort();
     (subs, files)
 }
@@ -1442,4 +1505,48 @@ fn scratch_numbers(line: &[u8]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_folder_encodes_as_the_node_of_the_same_names_does() {
+        let uuids = [
+            "ffffffff-0000-4000-8000-000000000001.jsonl",
+            "00000000-0000-4000-8000-000000000002.jsonl",
+            "7b2c0e51-9a4d-4f10-b3aa-5d6e7f809102.jsonl",
+        ];
+        let others = [
+            "agent-x.jsonl",
+            "7b2c0e51-9a4d-4f10-b3aa-5d6e7f809102.JSONL.jsonl",
+            "zz.jsonl",
+        ];
+        let mut files = Files::default();
+        let mut want: Vec<String> = Vec::new();
+        for n in uuids.iter().chain(&others) {
+            match uuid_of(n) {
+                Some(u) => files.uuids.push(u),
+                None => files.others.push(n.to_string()),
+            }
+            want.push(n.to_string());
+        }
+        files.uuids.sort_unstable();
+        files.others.sort();
+        want.sort();
+        assert_eq!(files.names(), want);
+        let node = Node {
+            ms: 7,
+            ino: 9,
+            subs: Vec::new(),
+            kids: Vec::new(),
+            files: want,
+        };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        encode("p", &node, &mut a);
+        encode_head("p", 7, 9, &files, &mut b);
+        assert_eq!(a, b);
+        assert_eq!(files.len(), 6);
+    }
 }
