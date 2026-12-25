@@ -277,8 +277,11 @@ fn the_folder_turn_reads_the_real_look_and_owner_for_the_folders_a_walk_asked() 
         rest: &mut rest,
         level: &mut level,
         events: None,
+        look: None,
+        owns_cache: false,
         judge: None,
         transcripts: None,
+        look_rules: None,
     };
     let mut log = Log::new(Vec::new());
     run_jobs(
