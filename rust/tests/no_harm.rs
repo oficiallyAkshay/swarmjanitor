@@ -318,12 +318,22 @@ fn a_walk_turn_runs_the_live_ps_reader_and_logs_the_owners_line() {
     let root = dir.join("root");
     fs::create_dir_all(&root).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
-        .args(["--dir", dir.to_str().unwrap(), "--walk-root", root.to_str().unwrap(), "--turns", "1"])
+        .args([
+            "--dir",
+            dir.to_str().unwrap(),
+            "--walk-root",
+            root.to_str().unwrap(),
+            "--turns",
+            "1",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    let line = text.lines().find(|l| l.contains("\"event\":\"owners\"")).expect(&text);
+    let line = text
+        .lines()
+        .find(|l| l.contains("\"event\":\"owners\""))
+        .expect(&text);
     assert!(line.contains("\"ok\":true"), "{line}");
     assert!(!line.contains("\"processes\":0,"), "{line}");
     fs::remove_dir_all(&dir).unwrap();

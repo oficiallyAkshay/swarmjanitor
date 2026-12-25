@@ -112,7 +112,10 @@ fn main() {
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
-        owners: Some(run::OwnersJob { processes: &mut processes, read: &mut read }),
+        owners: Some(run::OwnersJob {
+            processes: &mut processes,
+            read: &mut read,
+        }),
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
         transcripts,
