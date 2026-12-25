@@ -53,11 +53,12 @@ fn main() {
     let rule = readings::orphan_of(uid);
     let mut read = || readings::processes_where(&rule);
     let home_dir = home.clone().unwrap_or_default();
-    let mut look = || {
+    let mut cache = readings::CommandCache::default();
+    let mut look = |cands: &[swarmjanitor::types::Process]| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        readings::process_look(uid, now, &home_dir)
+        readings::process_look(uid, now, &home_dir, cands, &mut cache)
     };
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,

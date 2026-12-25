@@ -391,20 +391,73 @@ pub fn command_line(pid: i32, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// The look of the process list: every process with its full command line, and the shipped protected entries with
-/// the home folder, so the judge can ask who is protected. `None` list parts stay `None` when the table is unread.
-pub fn process_look(uid: u32, now_ms: i64, home: &str) -> crate::judge::Look {
+/// The full command lines already read, by process (pid and start time name one process for good). A command line
+/// does not change while a process lives, so the kernel is asked once for each process that matters, not each turn.
+#[derive(Default)]
+pub struct CommandCache {
+    lines: std::collections::HashMap<(i32, i64), String>,
+}
+
+impl CommandCache {
+    /// How many command lines are held.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// The look of the process list for the judge. Full command lines are read (once, then from `cache`) only for the
+/// candidates and the processes above them, which are the only ones the judge matches against the protected entries;
+/// every other process keeps its short name. The cache keeps only the processes of this turn. `procs` stays `None`
+/// when the table is unread.
+pub fn process_look(
+    uid: u32,
+    now_ms: i64,
+    home: &str,
+    cands: &[Process],
+    cache: &mut CommandCache,
+) -> crate::judge::Look {
     let table = crate::sys::kern_proc_all();
     let procs = table.map(|t| {
-        parse_where(&t, &|_| true)
+        let all = parse_where(&t, &|_| true);
+        let mut wanted = std::collections::HashSet::new();
+        for c in cands {
+            let mut pid = c.pid;
+            while pid > 1 && wanted.insert(pid) {
+                match all.iter().find(|p| p.pid == pid) {
+                    Some(p) => pid = p.ppid,
+                    None => break,
+                }
+            }
+        }
+        let mut kept = std::collections::HashMap::new();
+        let list = all
             .into_iter()
-            .map(|p| crate::types::ProcRef {
-                pid: p.pid,
-                ppid: p.ppid,
-                uid: p.uid,
-                command: command_line(p.pid, &p.command),
+            .map(|p| {
+                let command = if wanted.contains(&p.pid) {
+                    let key = (p.pid, p.started_ms);
+                    let line = cache
+                        .lines
+                        .remove(&key)
+                        .unwrap_or_else(|| command_line(p.pid, &p.command));
+                    kept.insert(key, line.clone());
+                    line
+                } else {
+                    p.command
+                };
+                crate::types::ProcRef {
+                    pid: p.pid,
+                    ppid: p.ppid,
+                    uid: p.uid,
+                    command,
+                }
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        cache.lines = kept;
+        list
     });
     crate::judge::Look {
         read: procs.is_some(),
@@ -520,6 +573,38 @@ mod raw_tests {
         assert_eq!(parse_procargs(&buf).as_deref(), Some("node run.js --x"));
         assert_eq!(parse_procargs(&[1, 0]), None);
         assert_eq!(parse_procargs(&0i32.to_le_bytes()), None);
+    }
+
+    #[test]
+    fn the_look_reads_command_lines_only_for_candidates_and_their_parents_and_keeps_them() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let me = std::process::id() as i32;
+        let mine = processes_where(&|p| p.pid == me);
+        assert_eq!(mine.len(), 1);
+        let mut cache = CommandCache::default();
+        // No candidate: no command line is read.
+        let look = process_look(crate::current_uid(), 0, "/h", &[], &mut cache);
+        assert!(cache.is_empty());
+        assert!(look.procs.is_some_and(|p| p.len() > 1));
+        // A planted line stands for a read already made: the cache answers and the kernel is not asked again.
+        cache
+            .lines
+            .insert((me, mine[0].started_ms), "planted".into());
+        let look = process_look(crate::current_uid(), 0, "/h", &mine, &mut cache);
+        let procs = look.procs.unwrap();
+        let own = procs.iter().find(|p| p.pid == me).unwrap();
+        assert_eq!(own.command, "planted");
+        // Only this process and the ones above it were read; the rest of the table keeps short names.
+        assert!(
+            cache.len() >= 2 && cache.len() < procs.len() / 2,
+            "{}",
+            cache.len()
+        );
+        // A turn with no candidate lets the cache go.
+        process_look(crate::current_uid(), 0, "/h", &[], &mut cache);
+        assert!(cache.is_empty());
     }
 
     #[test]

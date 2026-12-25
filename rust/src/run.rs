@@ -85,6 +85,9 @@ pub trait Judge {
     }
 }
 
+/// Takes the look of the process list, given the candidates, so it reads command lines only for them.
+pub type LookFn<'a> = dyn FnMut(&[crate::types::Process]) -> crate::judge::Look + 'a;
+
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
 /// accepts (it never builds the others) and logs one `processes` line. `read` gives the list; the caller passes
 /// `readings::processes_where` with the candidate rule, and a test passes a fixed list.
@@ -93,7 +96,7 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
     /// Takes the look of the process list (full command lines, protected entries) and has the judge answer each
     /// candidate. `None`: the candidates are only counted. The answers are logged, never acted on.
-    pub look: Option<&'a mut dyn FnMut() -> crate::judge::Look>,
+    pub look: Option<&'a mut LookFn<'a>>,
 }
 
 /// What the judge answers for each candidate under `look`: (keeps, removes). A candidate takes its full command line
@@ -101,14 +104,16 @@ pub struct ProcessJob<'a> {
 pub fn judge_candidates(cands: &[crate::types::Process], look: &crate::judge::Look) -> (i64, i64) {
     use crate::types::{Item, OwnerAnswer, Verdict};
     let procs = look.procs.as_deref().unwrap_or(&[]);
+    let by_pid: std::collections::HashMap<i32, &str> =
+        procs.iter().map(|r| (r.pid, r.command.as_str())).collect();
     let (mut keeps, mut removes) = (0, 0);
     for c in cands {
         let mut p = c.clone();
-        if let Some(r) = procs.iter().find(|r| r.pid == p.pid) {
-            p.command = r.command.clone();
+        if let Some(command) = by_pid.get(&p.pid) {
+            p.command = (*command).to_string();
         }
         // The same parent test as `owners::process`: pid 1 or a parent not in the list means the session is over.
-        let over = p.ppid <= 1 || !procs.iter().any(|r| r.pid == p.ppid);
+        let over = p.ppid <= 1 || !by_pid.contains_key(&p.ppid);
         let who = String::new();
         let owner = if over {
             OwnerAnswer::Over { who }
@@ -548,7 +553,10 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
-                let judged = p.look.as_mut().map(|look| judge_candidates(&list, &look()));
+                let judged = p
+                    .look
+                    .as_mut()
+                    .map(|look| judge_candidates(&list, &look(&list)));
                 let mut fields = vec![
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
@@ -678,7 +686,7 @@ mod tests {
     fn the_process_job_logs_what_the_judge_would_do_when_it_has_a_look() {
         let mut log = Log::new(Vec::new());
         let mut read = || vec![crate::types::Process::default(); 2];
-        let mut look = crate::judge::Look::default;
+        let mut look = |_: &[crate::types::Process]| crate::judge::Look::default();
         let procs = ProcessJob {
             every_turns: 1,
             read: &mut read,
