@@ -236,3 +236,26 @@ Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured 
 | 40,401 folders | 100 | 8, 9, 8, 9 (four runs) | about 27 ms: met |
 
 On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long in wall time, so most touches landed while it ran and `opened` shows only 6 to 11 of the 100 named folders; the turn's cost is the copy of the known tree plus the named folders, and the 601-folder runs show every named folder opened. Peak memory footprint of the whole run on the 601-folder tree: 2.2 MB. A bug found by this run and fixed: the stream names real paths (`/private/tmp/...`), so a `--walk-root` given through a symlink (`/tmp/...`) matched no known folder and every turn opened 0 folders; `main` now resolves each root (`events::real_roots`) before the stream and the walk start.
+
+### Owner marks and the judge's question list (preview, OSS-5001 remainder)
+
+- `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
+- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
+- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+
+## A 400-process pass on a Mac (OSS-5570)
+
+Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it answers keep, as it has no rules yet) and logs one line. Run it as `pass400 <processes> <passes>`.
+
+Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 read), peak memory read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage` (user plus system):
+
+| Run | Peak memory | CPU |
+|---|---|---|
+| Floor: start, read nothing, end (`pass400 0 0`) | 1.02 to 1.07 MB | 5.7 ms to start |
+| One pass of 400 processes (three runs) | 1.85 to 1.87 MB | 12.8 to 14.1 ms in all; the first pass is about 7 ms over the floor, mostly the first owner lookups (22 owners) |
+| 20 passes | 1.88 MB | 59.6 ms in all |
+| 100 passes | 1.98 MB | 214.2 ms in all, so about 2.0 ms for each later pass |
+
+Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "Process list and owners" and far inside the 5 MB bar. The footprint of 100 passes is 0.1 MB above one pass, so the memory does not grow with the number of passes. The CPU is about 2 ms each pass, which is 0.2 percent of one core when a pass runs every second; that is about 70 times the one-hundredth bar of 0.003 percent. Nearly all of it is the 400 `proc_pid_rusage` calls (the list itself costs about 0.18 ms, as measured above), so a pass each second does not meet the CPU bar; a pass must run on a change or every few minutes, or read the footprint only for processes the judge asks about. The judge here has no rules, so its real cost is still an estimate (0.15 MB).
+
+The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
