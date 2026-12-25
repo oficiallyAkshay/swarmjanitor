@@ -91,6 +91,15 @@ impl Tree {
         self.mtime.len()
     }
 
+    /// Gives back the growth slack of the columns once a tree is built (a column that doubled holds up to twice its use).
+    fn shrink(&mut self) {
+        self.name_off.shrink_to_fit();
+        self.name_len.shrink_to_fit();
+        self.end.shrink_to_fit();
+        self.mtime.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+
     /// Bytes this tree holds, for the memory note.
     fn bytes(&self) -> usize {
         self.names.capacity()
@@ -202,6 +211,7 @@ impl Walker {
             on_changed,
         };
         visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
+        fresh.shrink();
         out.folders = fresh.len();
         self.tree = fresh;
         out
