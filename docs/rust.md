@@ -529,7 +529,7 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 
 ### The walk against a copy of the real cache (2026-12-25)
 
-Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --dir <copy> --turns 3` with a copy of the Node engine's own `cache.json` (3,003 verdicts, 6 of the 16 verdicts under the roots below carry a look print) so the live file is never rewritten. Roots: five backstop roots from the cache's `roots` list (a clones folder, two swarm and worktree folders, two build worktree folders), 7,241 folders.
+Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --dir <copy> --turns 3` with a copy of the Node engine's own `cache.json` (3,003 verdicts) so the live file is never rewritten. Roots: five backstop roots from the cache's `roots` list (a clones folder, two swarm and worktree folders, two build worktree folders), 7,241 folders.
 
 `walk` line: `folders 7241, opened 7241, changed 7241, cacheVerdicts 3003, candidates 2, cached 0, checked 2, differs 2, judged 2, wouldRemove 0, keptByJudge 2, cpuMs 5082`.
 
