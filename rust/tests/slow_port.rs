@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
-use swarmjanitor::cachefile::{read_cache, read_verdicts, rewrite_cache, write_cache};
+use swarmjanitor::cachefile::{
+    read_cache, read_cache_for, read_head, read_verdicts, rewrite_cache, write_cache,
+};
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
 use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
@@ -493,6 +495,62 @@ fn the_loop_reuses_look_keeps_only_under_its_own_look() {
 
 fn serde_text(s: &str) -> String {
     swarmjanitor::json::Json::Str(s.to_string()).render()
+}
+
+#[test]
+fn a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for() {
+    let dir = std::env::temp_dir().join(format!("sj-head-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    let mut cache = read_cache(&fixture()).unwrap();
+    for i in 0..2_500 {
+        cache.verdicts.put(
+            &format!("/scratch/repo-{}/item-{i}", i % 5),
+            Hit::Own(OwnKeep {
+                keep: "in use".into(),
+                question: 1,
+                print: format!("p{i}"),
+                until: 7,
+                extra: Vec::new(),
+            }),
+        );
+    }
+    write_cache(&file, &cache).unwrap();
+    let whole = read_cache(&file).unwrap();
+    let head = read_head(&file).unwrap();
+    assert_eq!(head.verdicts.len(), 0);
+    assert_eq!(head.keeps().len(), whole.keeps().len());
+    assert_eq!(head.head.len(), whole.head.len());
+    let one = read_cache_for(&file, &["/scratch/repo-3".to_string()]).unwrap();
+    assert_eq!(one.verdicts.len(), 500);
+    assert!(one
+        .verdicts
+        .iter()
+        .all(|(p, _)| p.starts_with("/scratch/repo-3/")));
+    assert_eq!(one.keeps().len(), whole.keeps().len());
+    // a folder whose name Node escapes is still found, and one that is not in the file gives nothing
+    let odd = "/scratch/q\"é\\x".to_string();
+    cache.verdicts.put(
+        &format!("{odd}/item"),
+        Hit::Own(OwnKeep {
+            keep: "k".into(),
+            question: 1,
+            print: "p".into(),
+            until: 7,
+            extra: Vec::new(),
+        }),
+    );
+    write_cache(&file, &cache).unwrap();
+    assert_eq!(read_cache_for(&file, &[odd]).unwrap().verdicts.len(), 1);
+    assert_eq!(
+        read_cache_for(&file, &["/nope".to_string()])
+            .unwrap()
+            .verdicts
+            .len(),
+        0
+    );
+    assert!(read_head(&dir.join("missing.json")).is_none());
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
