@@ -599,3 +599,40 @@ fn the_finder_hands_each_repository_over_and_keeps_none() {
     assert!(refused.is_empty() && old.refused.is_empty());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_cache_is_read_a_line_at_a_time_and_only_found_verdicts_are_handed_over() {
+    use swarmjanitor::cachefile::{each_found, FoundSet};
+    use swarmjanitor::slow::SlowRun;
+    let dir = std::env::temp_dir().join(format!("sj-rs-ef-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 4_500);
+    let mut set = FoundSet::default();
+    for r in (0..4_500).step_by(3) {
+        set.add(&format!("/w/r{r}/v{r}"));
+    }
+    // A found repository the cache holds nothing for.
+    set.add("/w/new/one");
+    set.seal();
+    let all = read_verdicts(&f).unwrap().len();
+    let mut got: Vec<String> = Vec::new();
+    let known = each_found(&f, &set, &mut |p, _| got.push(p)).unwrap();
+    assert_eq!(known, all);
+    assert_eq!(got.len(), 1_500);
+    assert!(got
+        .iter()
+        .all(|p| p.starts_with("/w/r") && p.contains("/v")));
+    assert!(each_found(&dir.join("none.json"), &set, &mut |_, _| {}).is_none());
+    // A counting run counts what it is given and keeps nothing.
+    let mut run = SlowRun::counting();
+    let mut one = Verdicts::default();
+    one.put("/w/a", Hit::Look(1));
+    run.step(cand("/w/a", None), &mut one, NOW, None);
+    run.unknown(2);
+    let mut kept = Verdicts::default();
+    let out = run.finish(&mut kept);
+    assert_eq!((out.candidates, out.checked, out.differs), (3, 3, 1));
+    assert!(out.asked.is_empty() && kept.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}

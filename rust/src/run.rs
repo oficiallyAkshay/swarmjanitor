@@ -4,7 +4,8 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping, FoundSet};
+use crate::cache::Verdicts;
+use crate::cachefile::{each_found, rewrite_keeping, FoundSet};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_each;
@@ -88,35 +89,45 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    // The finder hands each repository over as it meets it: the slow pass takes it at once and the found set keeps
-    // only its hash, so no list of paths is held.
-    let mut verdicts = job
-        .cache_file
-        .as_deref()
-        .and_then(read_verdicts)
-        .unwrap_or_default();
-    let known = verdicts.len();
+    // The finder hands each repository over as it meets it and the found set keeps only its hash, so no list of paths
+    // is held. The cache file is then read a line at a time and only the verdicts of found repositories reach the slow
+    // pass, one at a time: the table of every verdict of the file is never built.
     let now = now_ms();
     let mut found = FoundSet::default();
-    let mut run = SlowRun::new(false);
+    let mut seen = 0usize;
     {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
         find_each(
             &job.roots,
             &mut |p| {
                 found.add(p);
+                seen += 1;
                 pacer.before_folder();
-                let c = Candidate {
-                    path: p.to_string(),
-                    print: Box::new(|| None),
-                };
-                run.step(c, &mut verdicts, now, None);
             },
             &mut |_| {},
         );
     }
-    let slow = run.finish(&mut verdicts);
     found.seal();
+    let mut run = SlowRun::counting();
+    let mut matched = 0usize;
+    let mut one = Verdicts::default();
+    let known = job
+        .cache_file
+        .as_deref()
+        .and_then(|file| {
+            each_found(file, &found, &mut |path, hit| {
+                matched += 1;
+                one.put(&path, hit);
+                let c = Candidate {
+                    path,
+                    print: Box::new(|| None),
+                };
+                run.step(c, &mut one, now, None);
+            })
+        })
+        .unwrap_or(0);
+    run.unknown(seen.saturating_sub(matched));
+    let slow = run.finish(&mut one);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;

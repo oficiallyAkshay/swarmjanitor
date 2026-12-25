@@ -71,6 +71,7 @@ pub struct SlowRun {
     fresh: Verdicts,
     out: SlowPass,
     keep_asked: bool,
+    keep_fresh: bool,
 }
 
 impl SlowRun {
@@ -79,7 +80,23 @@ impl SlowRun {
             fresh: Verdicts::default(),
             out: SlowPass::default(),
             keep_asked,
+            keep_fresh: true,
         }
+    }
+
+    /// A run that only counts: the paths that need asking and the verdicts it holds are not kept, so its memory does
+    /// not grow with the number of candidates.
+    pub fn counting() -> Self {
+        SlowRun {
+            keep_fresh: false,
+            ..SlowRun::new(false)
+        }
+    }
+
+    /// `n` candidates that the cache holds no verdict for: each is counted and asked.
+    pub fn unknown(&mut self, n: usize) {
+        self.out.candidates += n;
+        self.out.checked += n;
     }
 
     /// One candidate against the cached verdicts (the caller rests the walk, `pacer.before_folder()`, before it).
@@ -90,7 +107,9 @@ impl SlowRun {
         let reuse = match known {
             Some(Hit::Own(mut own)) => match reuse_own(&c.path, &mut own, now, c.print) {
                 Reuse::Hold => {
-                    self.fresh.put(&c.path, Hit::Own(own));
+                    if self.keep_fresh {
+                        self.fresh.put(&c.path, Hit::Own(own));
+                    }
                     Reuse::Hold
                 }
                 Reuse::Ask => Reuse::Ask,
@@ -101,7 +120,9 @@ impl SlowRun {
                     look_answer(l.keeps, &hit, rule.as_deref(), l.look, now, l.low).is_some()
                 });
                 if answers {
-                    self.fresh.put(&c.path, hit);
+                    if self.keep_fresh {
+                        self.fresh.put(&c.path, hit);
+                    }
                     Reuse::Hold
                 } else {
                     Reuse::Ask

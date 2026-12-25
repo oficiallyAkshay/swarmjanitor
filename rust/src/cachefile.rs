@@ -59,6 +59,48 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
+/// Reads the cache file at `file` a line at a time and hands each verdict of a path `found` has to `each`; no other
+/// verdict is kept, so memory does not grow with the file. Gives the number of verdicts of a shape this port knows
+/// (every one, found or not), or `None` for a missing, cut or other-format file.
+pub fn each_found<F: Found + ?Sized>(
+    file: &Path,
+    found: &F,
+    each: &mut dyn FnMut(String, Hit),
+) -> Option<usize> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let Json::Obj(head) = parse(&lines.next()?.ok()?)? else {
+        return None;
+    };
+    if head
+        .first()
+        .and_then(|(k, v)| (k == "format").then_some(v))
+        .and_then(Json::as_f64)
+        != Some(FORMAT)
+    {
+        return None;
+    }
+    let mut known = 0;
+    for line in lines {
+        let Json::Obj(dirs) = parse(&line.ok()?)? else {
+            return None;
+        };
+        for (dir, names) in dirs {
+            let Json::Obj(names) = names else {
+                return None;
+            };
+            for (name, v) in names {
+                let Some(hit) = hit_of(&v) else { continue };
+                known += 1;
+                let path = joined(&dir, &name);
+                if found.has(&path) {
+                    each(path, hit);
+                }
+            }
+        }
+    }
+    Some(known)
+}
+
 /// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
 /// the rest of what Node keeps there) and the verdicts.
 #[derive(Debug, Default)]

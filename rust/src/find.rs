@@ -37,11 +37,9 @@ fn subfolders(dir: &Path) -> Vec<(String, PathBuf)> {
 /// checkout. A name that starts with a dot and `node_modules` are skipped.
 pub fn find_code_repos(roots: &[String]) -> CodeRepos {
     let (mut found, mut plain) = (Vec::new(), Vec::new());
-    let refused = find_each(
-        roots,
-        &mut |p| found.push(p.to_string()),
-        &mut |p| plain.push(p.to_string()),
-    );
+    let refused = find_each(roots, &mut |p| found.push(p.to_string()), &mut |p| {
+        plain.push(p.to_string())
+    });
     CodeRepos {
         found,
         plain,
