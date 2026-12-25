@@ -20,7 +20,13 @@ MainActor.assumeIsolated {
     app.setActivationPolicy(.accessory)
     let get: ApiTransport
     if madeUp {
-        get = { path in path == Dashboard.statePath ? Dashboard.madeUpState : nil }
+        get = { path in
+            switch path {
+            case Dashboard.statePath: return Dashboard.madeUpState
+            case ScorecardView.path: return ScorecardView.madeUp
+            default: return nil
+            }
+        }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
     }
