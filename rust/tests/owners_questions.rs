@@ -197,3 +197,24 @@ fn the_folder_owner_is_one_no_over_any_yes_over_nothing() {
         OwnerAnswer::Unknown
     );
 }
+
+mod folder_owners {
+    use swarmjanitor::owners::board::BoardOwner;
+    use swarmjanitor::owners::{FolderOwners, OwnerError};
+    use swarmjanitor::types::{Folder, OwnerAnswer};
+
+    #[test]
+    fn a_reader_that_could_not_be_built_keeps_the_folder() {
+        let mut owners = FolderOwners {
+            board: BoardOwner::new(&[]),
+            desktop: Err(OwnerError::new("the app's records cannot be read")),
+            headless: Err(OwnerError::new("the session files cannot be listed")),
+            command: None,
+        };
+        let folder = Folder {
+            path: "/tmp/x".into(),
+            ..Folder::default()
+        };
+        assert_eq!(owners.owner_of(&folder, None, None), OwnerAnswer::Unknown);
+    }
+}

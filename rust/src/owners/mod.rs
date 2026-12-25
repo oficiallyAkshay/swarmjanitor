@@ -163,6 +163,57 @@ pub fn owner_of_folder_with(
     over.map_or(OwnerAnswer::NotMine, |who| OwnerAnswer::Over { who })
 }
 
+/// The readers a look builds once, asked in turn for each folder. A reader that could not be built answers with its
+/// error, so the folder is kept as `Unknown`.
+pub struct FolderOwners {
+    pub board: board::BoardOwner,
+    pub desktop: Result<desktop::DesktopOwner, OwnerError>,
+    pub headless: Result<headless::HeadlessOwner, OwnerError>,
+    /// The owner command, when the settings name one.
+    pub command: Option<Vec<String>>,
+}
+
+impl FolderOwners {
+    /// The owner of `folder` over the board, desktop, headless and command readers.
+    pub fn owner_of(
+        &mut self,
+        folder: &Folder,
+        id: Option<&str>,
+        short_scratch: Option<&str>,
+    ) -> OwnerAnswer {
+        let FolderOwners {
+            board,
+            desktop,
+            headless,
+            command,
+        } = self;
+        let mut ask_board = |i: &Item| Ok(board.ask(i));
+        let mut ask_desktop = |i: &Item| match desktop {
+            Ok(d) => Ok(d.ask(i)),
+            Err(e) => Err(e.clone()),
+        };
+        let mut ask_headless = |i: &Item| match headless {
+            Ok(h) => Ok(h.ask(i)),
+            Err(e) => Err(e.clone()),
+        };
+        let mut ask_cmd = |i: &Item| match command {
+            Some(argv) => command::ask_program(argv, &i.path, i.id.as_deref()),
+            None => Ok(Answer::NotMine),
+        };
+        owner_of_folder_with(
+            folder,
+            id,
+            short_scratch,
+            &mut [
+                ("board", &mut ask_board),
+                ("desktop", &mut ask_desktop),
+                ("headless", &mut ask_headless),
+                ("command", &mut ask_cmd),
+            ],
+        )
+    }
+}
+
 /// What git says about one folder, read without starting a program.
 pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown
