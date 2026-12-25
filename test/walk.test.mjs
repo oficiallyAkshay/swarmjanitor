@@ -93,7 +93,6 @@ const EXEMPT = {
 	"spotlight.mjs": "queries the Spotlight index; no rule or finder",
 	"rules.mjs": "the rule loader, not a rule",
 	"daemon.mjs": "the long-running process loop, not a rule or finder",
-	"act.mjs": "holdsSharedFiles is a budgeted early-exit recursion that predates this guard; a later change moves it onto walkDirs",
 	"platform/darwin.mjs": "reads macOS system folders for the platform layer",
 	"owners/desktop.mjs": "reads app folders; no rule or finder",
 };
@@ -116,4 +115,16 @@ test("every src file reads folders only through walk.mjs, except the named exemp
 test("one findCodeRepos definition in src", () => {
 	const defs = srcFiles().filter((f) => definesFindCodeRepos(readFileSync(join(SRC, f), "utf8")));
 	assert.equal(defs.length, 1, defs.join(","));
+});
+
+test("holdsSharedFiles finds a hard link in a nested folder and gives up past its budget", async () => {
+	const { holdsSharedFiles } = await import("../src/act.mjs");
+	const { linkSync } = await import("node:fs");
+	const d = mkdtempSync(join(tmpdir(), "walk-"));
+	mkdirSync(join(d, "a", "b"), { recursive: true });
+	writeFileSync(join(d, "a", "b", "f"), "x");
+	assert.equal(holdsSharedFiles(join(d, "a")), false);
+	linkSync(join(d, "a", "b", "f"), join(d, "a", "g"));
+	assert.equal(holdsSharedFiles(join(d, "a")), true);
+	assert.equal(holdsSharedFiles(join(d, "a"), { left: 1 }), false);
 });
