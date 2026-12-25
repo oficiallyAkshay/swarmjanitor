@@ -87,6 +87,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
     // The owner command reader starts the program a setting names, and ends it only when it hangs.
     files.retain(|f| !f.ends_with("owners/command.rs"));
+    // The git runner starts `git` with the guarded flags and ends it only when it hangs (checked below).
+    files.retain(|f| !f.ends_with("gitrun.rs"));
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
     files.retain(|f| f.file_name().is_some_and(|n| n != CACHE_SOURCE));
@@ -105,7 +107,7 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
 }
 
 #[test]
-fn only_the_owner_command_reader_starts_a_program() {
+fn only_the_owner_command_reader_and_the_git_runner_start_a_program() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
@@ -115,7 +117,20 @@ fn only_the_owner_command_reader_starts_a_program() {
         .filter(|f| fs::read_to_string(f).unwrap().contains("Command::new"))
         .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
         .collect();
-    assert_eq!(starters, ["command.rs"]);
+    let mut starters = starters;
+    starters.sort();
+    assert_eq!(starters, ["command.rs", "gitrun.rs"]);
+    let git = fs::read_to_string(src.join("gitrun.rs")).unwrap();
+    for w in [
+        "remove_dir",
+        "remove_file",
+        "fs::write",
+        "SIGKILL",
+        "libc::",
+        "unlink",
+    ] {
+        assert!(!git.contains(w), "{w}");
+    }
     // It may end only its own child, and holds no removal or write.
     let text = fs::read_to_string(src.join("owners/command.rs")).unwrap();
     for w in ["remove_", "fs::write", "SIGKILL", "libc::", "unlink"] {

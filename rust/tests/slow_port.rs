@@ -185,6 +185,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         judge: None,
         transcripts: None,
         look_rules: None,
+        plain: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -245,6 +246,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             judge: None,
             transcripts: None,
             look_rules: None,
+            plain: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -364,6 +366,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         judge: None,
         transcripts: None,
         look_rules: None,
+        plain: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -631,6 +634,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             judge: None,
             transcripts: None,
             look_rules: if with_look { Some(&mut rules_of) } else { None },
+            plain: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));

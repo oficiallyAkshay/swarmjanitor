@@ -52,6 +52,39 @@ pub struct WalkJob<'a> {
     /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
     /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
     pub look_rules: Option<&'a mut dyn FnMut() -> String>,
+    /// Git's answers for the remote's top-level names: with it, a folder with no `.git` that copies a known
+    /// repository is a loop candidate; `None` finds no plain copy.
+    pub plain: Option<PlainAsk<'a>>,
+}
+
+/// How a walk asks git for the top-level names of each known repository's remote branch, and the memo it keeps.
+pub struct PlainAsk<'a> {
+    /// Runs git with the arguments after the guarded flags and gives what it printed (empty when it failed).
+    pub run: &'a mut dyn FnMut(&[String]) -> String,
+    pub memo: &'a mut crate::gitq::TopMemo,
+}
+
+/// The plain copies of the repositories found, as loop candidates. Git is asked only when a plain folder exists, and
+/// an answer is kept in the memo while the remote branch it was read from is unchanged.
+fn plain_copy_paths(repos: &crate::find::CodeRepos, ask: &mut PlainAsk, now: i64) -> Vec<String> {
+    if repos.plain.is_empty() {
+        return Vec::new();
+    }
+    let known: Vec<crate::find::KnownRepo> = repos
+        .found
+        .iter()
+        .map(|p| {
+            let real = std::fs::canonicalize(p)
+                .map(|r| r.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| p.clone());
+            let top_names = crate::gitq::remote_top_names(&real, ask.memo, now, &mut *ask.run);
+            crate::find::KnownRepo { real, top_names }
+        })
+        .collect();
+    crate::find::plain_copies(&repos.plain, &known)
+        .into_iter()
+        .map(|c| c.path)
+        .collect()
 }
 
 /// The look of a walk as the cache records it (see `cache::LookNote`).
@@ -160,8 +193,14 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let repos = find_code_repos(&job.roots);
+    let mut repos = find_code_repos(&job.roots);
     let owns = job.owns_cache;
+    let copies = match job.plain.as_mut() {
+        Some(ask) => plain_copy_paths(&repos, ask, now_ms()),
+        None => Vec::new(),
+    };
+    let plain_found = copies.len();
+    repos.found.extend(copies);
     let cache = if owns {
         job.cache_file.as_deref().and_then(read_cache)
     } else {
@@ -320,6 +359,7 @@ fn walk_once<W: Write>(
         ("cacheVerdicts", Value::Int(known as i64)),
         ("cacheKept", Value::Int(kept as i64)),
         ("cacheDropped", Value::Int(dropped as i64)),
+        ("plainCopies", Value::Int(plain_found as i64)),
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
@@ -578,6 +618,7 @@ mod tests {
             judge: None,
             transcripts: None,
             look_rules: None,
+            plain: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -633,6 +674,7 @@ mod tests {
             judge: None,
             transcripts: Some(t.clone()),
             look_rules: None,
+            plain: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -702,6 +744,7 @@ mod tests {
             judge: Some(&mut judge),
             transcripts: None,
             look_rules: Some(&mut rules),
+            plain: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));

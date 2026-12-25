@@ -108,6 +108,8 @@ fn main() {
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
+    let mut git_run = |a: &[String]| swarmjanitor::gitrun::run_git(a, swarmjanitor::gitrun::GIT_TIMEOUT);
+    let mut top_memo = swarmjanitor::gitq::TopMemo::default();
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -121,6 +123,7 @@ fn main() {
         judge: Some(&mut judging),
         transcripts,
         look_rules: Some(&mut look_rules),
+        plain: Some(swarmjanitor::run::PlainAsk { run: &mut git_run, memo: &mut top_memo }),
     };
     run::run_jobs(
         &mut log,

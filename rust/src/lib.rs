@@ -16,6 +16,7 @@ pub mod consts;
 pub mod events;
 pub mod find;
 pub mod gitq;
+pub mod gitrun;
 pub mod json;
 pub mod judge;
 pub mod listeners;
