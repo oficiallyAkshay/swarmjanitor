@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
 use swarmjanitor::cachefile::{
-    read_cache, read_cache_for, read_head, read_verdicts, rewrite_cache, write_cache,
+    each_chunk, read_cache, read_cache_for, read_head, read_verdicts, rewrite_cache, write_cache,
 };
 use swarmjanitor::log::Log;
-use swarmjanitor::run::{run_with, WalkJob};
+use swarmjanitor::run::{run_with, Judge, WalkJob};
 use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
 use swarmjanitor::walk::Pacer;
 
@@ -176,12 +176,15 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
         cache_file: Some(cache.clone()),
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
         judge: None,
         transcripts: None,
+        look_rules: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -233,12 +236,15 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             roots: vec![root.to_string_lossy().into_owned()],
             every_turns: 100,
             cache_file: None,
+            owns_cache: false,
+            look: None,
             hot: &mut hot,
             level: &mut level,
             rest: &mut rest,
             events: None,
             judge: None,
             transcripts: None,
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -349,12 +355,15 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
         judge: None,
         transcripts: None,
+        look_rules: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -366,6 +375,40 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     assert_eq!(lines.len(), 1, "{text}");
     assert!(lines[0].contains("\"level\":\"warn\""));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn only_a_judged_own_keep_with_an_unchanged_print_is_recorded() {
+    use swarmjanitor::slow::record_judged;
+    use swarmjanitor::types::Verdict;
+    let mut verdicts = Verdicts::default();
+    let kept = (Verdict::Keep("protected".to_string()), 6u8);
+    assert!(record_judged(
+        &mut verdicts,
+        "/w/p",
+        &kept,
+        Some("a"),
+        Some("a"),
+        NOW
+    ));
+    assert!(!record_judged(
+        &mut verdicts,
+        "/w/q",
+        &kept,
+        Some("a"),
+        Some("b"),
+        NOW
+    ));
+    let removed = (Verdict::Remove("idle".to_string()), 0u8);
+    assert!(!record_judged(
+        &mut verdicts,
+        "/w/r",
+        &removed,
+        Some("a"),
+        Some("a"),
+        NOW
+    ));
+    assert_eq!(verdicts.len(), 1);
 }
 
 fn gen_cache(file: &Path, repos: usize) {
@@ -424,6 +467,27 @@ fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
         fs::read_to_string(&cut).unwrap(),
         "{\"format\":4}\n{\"/w\":{\"a\":"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rewrite_that_keeps_nine_verdicts_in_ten_keeps_each_one_and_no_line_passes_a_chunk() {
+    use swarmjanitor::cachefile::rewrite_keeping;
+    let dir = std::env::temp_dir().join(format!("sj-rs-rw90-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 45_000);
+    // The loop found nine repositories in ten: 81,000 of the 90,000 verdicts are kept.
+    let found: std::collections::HashSet<String> = (0..45_000)
+        .filter(|r| r % 10 != 0)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let r = rewrite_keeping(&f, &found).unwrap();
+    assert_eq!((r.kept, r.dropped), (81_000, 9_000));
+    assert_eq!(read_verdicts(&f).unwrap().len(), 81_000);
+    let text = fs::read_to_string(&f).unwrap();
+    // 1,000 verdicts to a line: 81 lines after the head, none longer than a chunk's worth of text.
+    assert_eq!(text.lines().count(), 82);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -554,6 +618,54 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
 }
 
 #[test]
+fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
+    let root = tree_with_repos("lookwalk");
+    let state = std::env::temp_dir().join(format!("sj-rs-lookwalk-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let rules = "[[],0]";
+    let print = swarmjanitor::lookprint::look_print(false, false, Some(rules), false);
+    let dir = root.to_string_lossy().into_owned();
+    let names: Vec<String> = (0..5).map(|g| format!("\"g{g}\":0")).collect();
+    let cache_text = |look: &str| {
+        format!(
+            "{{\"format\":4,\"keeps\":[{{\"look\":\"{look}\",\"rule\":null,\"verdict\":{{\"keep\":\"space is not low\"}}}}]}}\n{{\"{dir}\":{{{}}}}}",
+            names.join(",")
+        )
+    };
+    let walk = |look: &str, with_look: bool| {
+        let cache = state.join("cache.json");
+        fs::write(&cache, cache_text(look)).unwrap();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut level = || None;
+        let mut rules_of = || rules.to_string();
+        let job = WalkJob {
+            roots: vec![dir.clone()],
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            level: &mut level,
+            rest: &mut rest,
+            events: None,
+            look: None,
+            owns_cache: false,
+            judge: None,
+            transcripts: None,
+            look_rules: if with_look { Some(&mut rules_of) } else { None },
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        String::from_utf8(log.into_inner()).unwrap()
+    };
+    // Under the walk's own look the five keeps answer; under another look, or with no look, none does.
+    assert!(walk(&print, true).contains("\"cached\":5"));
+    assert!(walk("other", true).contains("\"cached\":0"));
+    assert!(walk(&print, false).contains("\"cached\":0"));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
 fn the_rewrite_writes_the_keeps_the_walk_judged_and_replaces_an_old_one() {
     use swarmjanitor::cache::{record_judged, Verdicts};
     use swarmjanitor::cachefile::rewrite_keeping_with;
@@ -607,4 +719,159 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(by_set, by_fn);
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cache_is_read_a_line_at_a_time_and_none_for_a_file_that_is_no_cache() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-chunks-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 1_250);
+    let mut sizes = Vec::new();
+    assert!(each_chunk(&f, |v| sizes.push(v.len())).is_some());
+    // 500 repositories, two verdicts each, in every line but the last, handed over 100 at a time.
+    assert_eq!(sizes.iter().sum::<usize>(), 2_500);
+    assert!(sizes.iter().all(|n| *n <= swarmjanitor::cachefile::BATCH));
+    assert_eq!(sizes.len(), 25);
+    // A line that is cut ends the read; the lines before it were handed over whole.
+    let cut = dir.join("cut.json");
+    fs::write(&cut, "{\"format\":4}\n{\"/w\":{\"a\":1}}\n{\"/w\":{\"b\":").unwrap();
+    let mut seen = 0;
+    assert!(each_chunk(&cut, |v| seen += v.len()).is_some());
+    assert_eq!(seen, 1);
+    fs::write(&cut, "{\"format\":3}\n{\"/w\":{\"a\":1}}").unwrap();
+    assert!(each_chunk(&cut, |_| panic!("no chunk of a file that is no cache")).is_none());
+    assert!(each_chunk(&dir.join("none.json"), |_| panic!("no file")).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+struct Counting {
+    begun: u32,
+    asked: Vec<String>,
+}
+
+impl Judge for Counting {
+    fn begin(&mut self) {
+        self.begun += 1;
+    }
+    fn ask(&mut self, path: &str) -> swarmjanitor::types::Verdict {
+        self.asked.push(path.to_string());
+        swarmjanitor::types::Verdict::keep("counted")
+    }
+}
+
+#[test]
+fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
+    let root = tree_with_repos("lines");
+    let state = std::env::temp_dir().join(format!("sj-rs-lines-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    let dir = root.to_string_lossy().into_owned();
+    let own = |name: &str| {
+        format!("\"{name}\":{{\"keep\":\"k\",\"print\":\"p\",\"until\":9000000000000000}}")
+    };
+    // The folders g0, g1, g3 and g4 are named in three different lines, with 2,000 verdicts of other folders
+    // between them; g2 is named in none.
+    let mut text = String::from("{\"format\":4}");
+    let filler = |from: usize| {
+        let body: Vec<String> = (from..from + 1_000)
+            .map(|i| format!("\"/elsewhere/r{i}\":{{\"a\":1}}"))
+            .collect();
+        format!("\n{{{}}}", body.join(","))
+    };
+    text.push_str(&format!("\n{{\"{dir}\":{{{}}}}}", own("g0")));
+    text.push_str(&filler(0));
+    text.push_str(&format!("\n{{\"{dir}\":{{{},{}}}}}", own("g1"), own("g3")));
+    text.push_str(&filler(1_000));
+    text.push_str(&format!("\n{{\"{dir}\":{{{}}}}}", own("g4")));
+    fs::write(&cache, text).unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let mut judge = Counting {
+        begun: 0,
+        asked: Vec::new(),
+    };
+    let job = WalkJob {
+        roots: vec![dir.clone()],
+        every_turns: 1,
+        cache_file: Some(cache.clone()),
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        look: None,
+        owns_cache: false,
+        judge: Some(&mut judge),
+        transcripts: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    for want in [
+        "\"cacheVerdicts\":2004",
+        "\"candidates\":5",
+        "\"cached\":4",
+        "\"checked\":1",
+        "\"differs\":0",
+        "\"judged\":1",
+        "\"keptByJudge\":1",
+        "\"cacheKept\":5",
+        "\"cacheDropped\":2000",
+    ] {
+        assert!(walk.contains(want), "{want} in {walk}");
+    }
+    // One look for the walk, and only the folder no line named was asked.
+    assert_eq!((judge.begun, judge.asked), (1, vec![format!("{dir}/g2")]));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repositories() {
+    let root = tree_with_repos("otherrules");
+    // A folder some other rule judged: it exists, it is no repository, so the loop never finds it.
+    let other = root.join("g0/sub/deep");
+    let state = std::env::temp_dir().join(format!("sj-rs-other-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    let gone = format!("{}/vanished", root.display());
+    let body = format!(
+        "{{\"format\":4}}\n{{\"{}\":{{\"deep\":3}},\"{}\":{{\"vanished\":4}}}}",
+        other.parent().unwrap().display(),
+        root.display()
+    );
+    fs::write(&cache, body).unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 3,
+        cache_file: Some(cache.clone()),
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: None,
+        transcripts: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    assert!(
+        walk.contains("\"cacheKept\":1") && walk.contains("\"cacheDropped\":1"),
+        "{walk}"
+    );
+    let mut v = read_verdicts(&cache).unwrap();
+    assert!(v.get_mut(&other.to_string_lossy()).is_some());
+    assert!(v.get_mut(&gone).is_none());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
 }
