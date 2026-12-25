@@ -8,11 +8,14 @@ use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
+use crate::judge::{judge_with, Look};
 use crate::log::{Log, Value};
+use crate::owners::{owner_of_folder, NamedOwners};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Verdict};
 use crate::walk::{Pacer, Walker};
 use std::collections::HashSet;
 use std::io::Write;
@@ -34,6 +37,9 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The boards and owner commands of `settings.json`, asked as extra owner readers for each folder the slow pass
+    /// asks about. `None` asks no one: every owner is then unknown.
+    pub owners: Option<&'a NamedOwners>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -106,6 +112,7 @@ fn walk_once<W: Write>(
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
+    let judged = judge_asked(&slow.asked, job.owners);
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
@@ -128,8 +135,52 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
+        ("judged", Value::Int(judged.judged as i64)),
+        ("owned", Value::Int(judged.owned as i64)),
+        ("kept", Value::Int(judged.kept as i64)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
+}
+
+/// What the judge made of the folders the slow pass asked about.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Judged {
+    judged: usize,
+    /// Folders whose owner an extra reader named (alive or over); the rest are unknown.
+    owned: usize,
+    kept: usize,
+}
+
+/// Asks the owner readers, then the judge, for each folder the slow pass asked about. The judge takes no look here, so
+/// it keeps every folder and says so; nothing is removed. A folder that cannot be read is not asked.
+fn judge_asked(asked: &[String], owners: Option<&NamedOwners>) -> Judged {
+    let none = NamedOwners::default();
+    let owners = owners.unwrap_or(&none);
+    let look = Look::default();
+    let mut out = Judged::default();
+    for path in asked {
+        let Ok(m) = std::fs::metadata(path) else {
+            continue;
+        };
+        let folder = Folder {
+            path: path.clone(),
+            mtime_ms: m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64),
+            size_bytes: m.len(),
+        };
+        let owner = owner_of_folder(owners, &folder);
+        out.owned += usize::from(matches!(
+            owner,
+            OwnerAnswer::Mine { .. } | OwnerAnswer::Over { .. }
+        ));
+        let verdict = judge_with(&Item::Folder(folder, owner, GitAnswer::Unknown), &look);
+        out.judged += 1;
+        out.kept += usize::from(matches!(verdict, Verdict::Keep(_)));
+    }
+    out
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -297,6 +348,51 @@ pub fn run_jobs<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::OwnerSettings;
+
+    #[test]
+    fn the_slow_pass_asks_the_named_owners_and_the_judge_for_each_folder_it_asked_about() {
+        let dir = std::env::temp_dir().join(format!("sj-rs-judge-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        let asked = vec![path, "/no/such/folder".to_string()];
+        // No reader named: the owner is unknown, the judge keeps the folder, and the missing folder is not asked.
+        let none = judge_asked(&asked, None);
+        assert_eq!(
+            none,
+            Judged {
+                judged: 1,
+                owned: 0,
+                kept: 1
+            }
+        );
+        // An owner command that says its session is not over: the owner is known and the folder is kept.
+        let named = NamedOwners::new(&OwnerSettings {
+            owner_commands: vec![vec!["/bin/echo".to_string(), "no".to_string()]],
+            ..OwnerSettings::default()
+        });
+        // `echo no <path>` prints "no <path>", which is no answer: the reader fails and the owner stays unknown.
+        assert_eq!(judge_asked(&asked, Some(&named)).owned, 0);
+        let script = dir.join("owner.sh");
+        std::fs::write(&script, "#!/bin/sh\necho no\n").unwrap();
+        let named = NamedOwners::new(&OwnerSettings {
+            owner_commands: vec![vec![
+                "/bin/sh".to_string(),
+                script.to_string_lossy().into_owned(),
+            ]],
+            ..OwnerSettings::default()
+        });
+        assert_eq!(
+            judge_asked(&asked, Some(&named)),
+            Judged {
+                judged: 1,
+                owned: 1,
+                kept: 1
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_process_job_logs_the_candidates_every_its_turns() {
@@ -364,6 +460,7 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            owners: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));

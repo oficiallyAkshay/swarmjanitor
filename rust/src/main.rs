@@ -103,6 +103,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        owners: Some(&named_owners),
     };
     run::run_jobs(
         &mut log,
