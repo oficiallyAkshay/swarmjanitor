@@ -29,6 +29,42 @@ test("the app is a front end: it reads the API socket and none of the engine's f
 	}
 });
 
+// What a scanner of its own would call: opening files, walking folders, listing processes, starting programs.
+const SCANNER_CALLS = [
+	["opens a file", /\b(FileManager|FileHandle|fopen|fdopen|NSData\(contentsOf|Data\(contentsOf|String\(contentsOf|contentsOfFile|InputStream)\b|(?<![.\w])open\(/],
+	["walks folders", /\b(contentsOfDirectory|enumerator|subpathsOfDirectory|opendir|readdir|fts_open|ftw|nftw|scandir|glob)\b/],
+	["lists processes", /\b(sysctl|proc_listpids|proc_pidinfo|proc_pidpath|runningApplications|kinfo_proc|task_info|libproc)\b/],
+	["starts a program", /\b(Process\(\)|NSTask|posix_spawn|popen|execv\w*|system)\(|\bProcess\(\)/],
+];
+export function scannerCalls(text) {
+	const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+	return SCANNER_CALLS.filter(([, re]) => re.test(code)).map(([what]) => what);
+}
+
+test("the scan of the app source tells a scanner from a front end", () => {
+	assert.deepEqual(scannerCalls("let d = try Data(contentsOf: url)"), ["opens a file"]);
+	assert.deepEqual(scannerCalls("FileManager.default.contentsOfDirectory(atPath: p)"), ["opens a file", "walks folders"]);
+	assert.deepEqual(scannerCalls("sysctl(&mib, 4, &buf, &n, nil, 0)"), ["lists processes"]);
+	assert.deepEqual(scannerCalls("let p = Process()"), ["starts a program"]);
+	assert.deepEqual(scannerCalls("// FileManager is never used\nlet fd = socket(AF_UNIX, SOCK_STREAM, 0)"), []);
+});
+
+test("the app source opens no file, walks no folder, lists no process and starts no program", () => {
+	for (const [file, text] of front) assert.deepEqual(scannerCalls(text), [], file);
+});
+
+test("the app's own Swift tests run on the stand-in of the contract, with no engine", () => {
+	const dir = new URL("../mac/Tests/SwarmJanitorCoreTests/", import.meta.url);
+	const dash = readFileSync(new URL("AppFlagsTests.swift", dir), "utf8");
+	assert.ok(dash.includes("Dashboard.madeUpState"), "the dashboard tests read the made-up state");
+	assert.ok(!/Dashboard\.get\(/.test(dash), "no dashboard test reads a real socket");
+	for (const f of readdirSync(dir)) {
+		const t = readFileSync(new URL(f, dir), "utf8");
+		if (!t.includes("Dashboard")) continue;
+		assert.ok(!/swarmjanitor\b.*engine|bin\/swarmjanitor|api\.sock|Process\(\)/.test(t), `${f} starts or reaches an engine`);
+	}
+});
+
 test("the app runs as a menu bar item with no Dock icon", () => {
 	const main = read("Sources/App/main.swift");
 	assert.match(main, /\.accessory/);
