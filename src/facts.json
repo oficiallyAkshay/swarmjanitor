@@ -20,6 +20,15 @@
 			"rebuildable": false,
 			"marks": {}
 		},
+		"closed-ticket-folders": {
+			"about": "a board folder for a ticket that is closed, that nothing uses and no unsaved git work sits in",
+			"subject": "folder",
+			"owner": "session",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {}
+		},
 		"dead-test-runs": {
 			"about": "a node --test run left by a Claude Code session that has ended, with its session's marks on every process above it",
 			"subject": "process",

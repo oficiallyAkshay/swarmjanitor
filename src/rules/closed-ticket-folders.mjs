@@ -6,8 +6,10 @@
  * so the report names it. With no `work` folder set the rule finds nothing.
  */
 
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { listDirStrict } from "../walk.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const isDir = (p) => {
 	try {
@@ -19,14 +21,7 @@ const isDir = (p) => {
 };
 
 export default {
-	name: "closed-ticket-folders",
-	about: "a board's folder for a ticket that is closed, that nothing uses and no unsaved git work sits in",
-	subject: "folder",
-	owner: "session",
-	rebuildable: false,
-	act: "remove",
-	on: true,
-	marks: {},
+	...ruleFacts("closed-ticket-folders"),
 	find(ctx) {
 		const found = [];
 		for (const { work } of ctx.boards ?? []) {
@@ -37,7 +32,7 @@ export default {
 			} catch {
 				continue;
 			}
-			for (const name of readdirSync(root)) if (isDir(join(root, name))) found.push({ path: join(root, name) });
+			for (const { name } of listDirStrict(root)) if (isDir(join(root, name))) found.push({ path: join(root, name) });
 		}
 		return found;
 	},
