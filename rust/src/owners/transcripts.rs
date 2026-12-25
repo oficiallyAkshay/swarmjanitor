@@ -433,7 +433,10 @@ impl Transcripts {
 
     /// The listing of this look, made once per look.
     fn list(&mut self, now: i64) {
-        if self.listing.is_some() && (self.fresh || now - self.listed_at < LISTING_KEEP_MS) {
+        // In event mode the stream tells what changed, so a kept listing is not trusted by age: each look walks the
+        // kept tree, which reads only the folders named and trusts the rest with no `lstat`.
+        let kept = !self.events && now - self.listed_at < LISTING_KEEP_MS;
+        if self.listing.is_some() && (self.fresh || kept) {
             return;
         }
         self.load_kept();
