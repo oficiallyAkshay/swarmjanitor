@@ -803,23 +803,34 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				job("canary", () => engine.runSlow("canary")).catch(() => {});
 			}
 		}, marks.tickMs);
-	if (!stopped)
-		hourTimer = setInterval(async () => {
-			await job("hour", async () => {
-				const line = await hour();
-				if (line && !stopped) log({ selfHour: line });
-				self.hour();
-				await sampleNode().catch(() => {});
-				const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
-				if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
-				const free = disk.line();
-				if (free && !stopped) log({ diskHour: free });
-				const claimed = claims.line();
-				if (claimed && !stopped) log({ claimHour: claimed });
-				rotateLog(join(dir, "engine.log"));
-				if (!stopped) await checkTickets();
-			});
-		}, marks.selfHourMs);
+	// When the last hour line was due is kept in the cache (`hourAt`), so an engine that restarts more often than hourly
+	// still writes it: a restart waits only for what is left of the hour, and never starts a new one.
+	const hourMs = marks.selfHourMs;
+	if (!(Number.isFinite(cache.data.hourAt) && cache.data.hourAt <= Date.now())) cache.data.hourAt = Date.now();
+	const hourJob = () =>
+		job("hour", async () => {
+			cache.data.hourAt = Date.now();
+			const line = await hour();
+			if (line && !stopped) log({ selfHour: line });
+			self.hour();
+			await sampleNode().catch(() => {});
+			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
+			const free = disk.line();
+			if (free && !stopped) log({ diskHour: free });
+			const claimed = claims.line();
+			if (claimed && !stopped) log({ claimHour: claimed });
+			rotateLog(join(dir, "engine.log"));
+			if (!stopped) await checkTickets();
+		});
+	const hourNext = () => {
+		if (stopped) return;
+		hourTimer = setTimeout(async () => {
+			await hourJob();
+			hourNext();
+		}, Math.max(0, cache.data.hourAt + hourMs - Date.now()));
+	};
+	if (!stopped) hourNext();
 
 	function stop(c, why) {
 		if (stopped) return;
