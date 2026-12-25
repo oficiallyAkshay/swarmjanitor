@@ -35,9 +35,45 @@ struct Node {
     /// The change print: modified time (ns) and inode.
     ms: u64,
     ino: u64,
+    /// The folders below, when there are any (most folders have none, so a folder with none holds no more than this).
+    below: Option<Box<Below>>,
+    /// The transcript names, joined with a NUL, which no file name holds.
+    files: Box<str>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Below {
     subs: Vec<String>,
     kids: Vec<Option<Node>>,
-    files: Vec<String>,
+}
+
+impl Node {
+    fn new(ms: u64, ino: u64, subs: Vec<String>, kids: Vec<Option<Node>>, files: Box<str>) -> Node {
+        let below = (!subs.is_empty()).then(|| {
+            let mut subs = subs;
+            subs.shrink_to_fit();
+            let mut kids = kids;
+            kids.shrink_to_fit();
+            Box::new(Below { subs, kids })
+        });
+        Node {
+            ms,
+            ino,
+            below,
+            files,
+        }
+    }
+
+    fn subs(&self) -> &[String] {
+        self.below.as_ref().map_or(&[], |b| &b.subs)
+    }
+
+    fn files(&self) -> impl Iterator<Item = &str> {
+        (!self.files.is_empty())
+            .then(|| self.files.split('\0'))
+            .into_iter()
+            .flatten()
+    }
 }
 
 fn print_of(md: &fs::Metadata) -> (u64, u64) {
@@ -47,21 +83,58 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
+/// Strings kept end to end in one text, so each costs its bytes and four more, not a heap block of its own.
+#[derive(Default)]
+struct Arena {
+    text: String,
+    ends: Vec<u32>,
+}
+
+impl Arena {
+    fn push(&mut self, s: &str) {
+        self.text.push_str(s);
+        self.ends.push(self.text.len() as u32);
+    }
+
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn get(&self, i: usize) -> &str {
+        let from = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        &self.text[from..self.ends[i] as usize]
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    fn shrink(&mut self) {
+        self.text.shrink_to_fit();
+        self.ends.shrink_to_fit();
+    }
+}
+
 /// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
 #[derive(Default)]
 struct Listing {
-    bases: Vec<String>,
-    names: Vec<String>,
+    /// The history folder with its trailing slash; `bases[i]` is a folder below it, as `a/b/`, or empty for itself.
+    root: String,
+    bases: Arena,
+    names: Arena,
     dir_of: Vec<u32>,
-    by_name: Option<HashMap<String, Vec<u32>>>,
+    /// `(hash of the name, index)`, sorted: a name is found by its hash and then checked.
+    by_name: Option<Vec<(u64, u32)>>,
     stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
 impl Listing {
     fn file(&self, i: u32) -> String {
         format!(
-            "{}{}",
-            self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
+            "{}{}{}",
+            self.root,
+            self.bases.get(self.dir_of[i as usize] as usize),
+            self.names.get(i as usize)
         )
     }
 
@@ -76,6 +149,13 @@ impl Listing {
         self.stats.insert(i, st);
         st
     }
+}
+
+fn name_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 fn mtime_ms(m: &fs::Metadata) -> f64 {
@@ -163,19 +243,19 @@ impl Transcripts {
         let mut out = format!("{HEADER}\t{}\t{now}\n", self.history_dir);
         fn rows(rel: &str, node: &Node, out: &mut String) -> bool {
             let bad = |s: &String| s.contains(['\t', '\n', SEP]);
-            if node.subs.iter().chain(node.files.iter()).any(bad) {
+            if node.subs().iter().any(bad) || node.files().any(|f| bad(&f.to_string())) {
                 return false;
             }
-            let join = |v: &Vec<String>| v.join(&SEP.to_string());
+            let sep = SEP.to_string();
             out.push_str(&format!(
                 "{rel}\t{}:{}\t{}\t{}\n",
                 node.ms,
                 node.ino,
-                join(&node.subs),
-                join(&node.files)
+                node.subs().join(&sep),
+                node.files().collect::<Vec<_>>().join(&sep)
             ));
-            for (k, sub) in node.subs.iter().enumerate() {
-                if let Some(kid) = &node.kids[k] {
+            for (k, sub) in node.subs().iter().enumerate() {
+                if let Some(kid) = node.below.as_ref().and_then(|b| b.kids[k].as_ref()) {
                     let at = if rel.is_empty() {
                         sub.clone()
                     } else {
@@ -243,19 +323,19 @@ impl Transcripts {
         subs.sort();
         files.sort();
         let mut was: HashMap<String, Option<Node>> = HashMap::new();
-        if let Some(k) = known {
-            for (name, kid) in k.subs.into_iter().zip(k.kids) {
+        if let Some(Some(b)) = known.map(|k| k.below) {
+            for (name, kid) in b.subs.into_iter().zip(b.kids) {
                 was.insert(name, kid);
             }
         }
         let kids = subs.iter().map(|s| was.remove(s).flatten()).collect();
-        Some(Node {
+        Some(Node::new(
             ms,
             ino,
             subs,
             kids,
-            files,
-        })
+            files.join("\0").into_boxed_str(),
+        ))
     }
 
     fn walk(
@@ -268,17 +348,21 @@ impl Transcripts {
         l: &mut Listing,
     ) -> Option<Node> {
         let mut node = self.read_folder(dir, known, depth, changed)?;
-        for k in 0..node.subs.len() {
-            let sub = dir.join(&node.subs[k]);
-            let sub_base = format!("{base}{}/", node.subs[k]);
-            let kid = node.kids[k].take();
-            node.kids[k] = self.walk(&sub, &sub_base, kid, depth - 1, changed, l);
+        for k in 0..node.subs().len() {
+            let name = node.subs()[k].clone();
+            let sub = dir.join(&name);
+            let sub_base = format!("{base}{name}/");
+            let kid = node.below.as_mut().and_then(|b| b.kids[k].take());
+            let walked = self.walk(&sub, &sub_base, kid, depth - 1, changed, l);
+            if let Some(b) = node.below.as_mut() {
+                b.kids[k] = walked;
+            }
         }
         if !node.files.is_empty() {
-            l.bases.push(base.to_string());
+            l.bases.push(base);
             let at = (l.bases.len() - 1) as u32;
-            for name in &node.files {
-                l.names.push(name.clone());
+            for name in node.files() {
+                l.names.push(name);
                 l.dir_of.push(at);
             }
         }
@@ -292,18 +376,17 @@ impl Transcripts {
         }
         self.load_kept();
         let dir = self.history_dir.clone();
-        let mut l = Listing::default();
+        let mut l = Listing {
+            root: under(&dir),
+            ..Listing::default()
+        };
         let mut changed = false;
         let known = self.tree.take();
-        self.tree = self.walk(
-            Path::new(&dir),
-            &under(&dir),
-            known,
-            DEPTH,
-            &mut changed,
-            &mut l,
-        );
+        self.tree = self.walk(Path::new(&dir), "", known, DEPTH, &mut changed, &mut l);
         self.keep(changed, now);
+        l.bases.shrink();
+        l.names.shrink();
+        l.dir_of.shrink_to_fit();
         self.listing = Some(l);
     }
 
@@ -329,19 +412,25 @@ impl Transcripts {
             return direct;
         }
         let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
-            }
-            l.by_name = Some(m);
-        }
-        let found = l
-            .by_name
-            .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
-            .cloned()
-            .unwrap_or_default();
+        let want = format!("{id}.jsonl");
+        let h = name_hash(&want);
+        let by_name = l.by_name.get_or_insert_with(|| {
+            let mut v: Vec<(u64, u32)> = l
+                .names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (name_hash(n), i as u32))
+                .collect();
+            v.sort_unstable();
+            v
+        });
+        let from = by_name.partition_point(|&(k, _)| k < h);
+        let found: Vec<u32> = by_name[from..]
+            .iter()
+            .take_while(|&&(k, _)| k == h)
+            .map(|&(_, i)| i)
+            .filter(|&i| l.names.get(i as usize) == want)
+            .collect();
         found.into_iter().map(|i| l.file(i)).collect()
     }
 
@@ -527,6 +616,26 @@ fn read_names<R: BufRead>(r: &mut R, buf: &mut Vec<u8>, last: u8) -> Option<Vec<
     }
 }
 
+/// As `read_names`, but the names are kept joined with a NUL in one string, not one string each.
+fn read_packed<R: BufRead>(r: &mut R, buf: &mut Vec<u8>, last: u8) -> Option<Box<str>> {
+    let mut out = String::new();
+    loop {
+        let (name, d) = next_piece(r, buf)?;
+        if !name.is_empty() {
+            if !out.is_empty() {
+                out.push('\0');
+            }
+            out.push_str(&name);
+        }
+        if d == last {
+            return Some(out.into_boxed_str());
+        }
+        if d != 0x1f {
+            return None;
+        }
+    }
+}
+
 /// Reads the kept list a piece at a time and joins each folder to its parent as it goes (a folder is written right
 /// after its parent). `None` when the list is cut short, is for another history folder or is out of order.
 fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
@@ -552,13 +661,15 @@ fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
         let (rel, kid) = path.pop()?;
         let parent = &mut path.last_mut()?.1;
         let name = rel.rsplit('/').next().unwrap_or(&rel);
-        let k = parent
-            .subs
-            .binary_search_by(|s| s.as_str().cmp(name))
-            .ok()
-            .or_else(|| parent.subs.iter().position(|s| s == name));
-        if let Some(k) = k {
-            parent.kids[k] = Some(kid);
+        if let Some(b) = parent.below.as_mut() {
+            let k = b
+                .subs
+                .binary_search_by(|s| s.as_str().cmp(name))
+                .ok()
+                .or_else(|| b.subs.iter().position(|s| s == name));
+            if let Some(k) = k {
+                b.kids[k] = Some(kid);
+            }
         }
         Some(())
     }
@@ -582,7 +693,7 @@ fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
             return None;
         }
         let subs = read_names(&mut r, &mut buf, b'\t')?;
-        let files = read_names(&mut r, &mut buf, b'\n')?;
+        let files = read_packed(&mut r, &mut buf, b'\n')?;
         // A folder at the lowest level listed has no folders below it in the tree.
         let subs = if depth < DEPTH { subs } else { Vec::new() };
         let kids = subs.iter().map(|_| None).collect();
@@ -596,16 +707,7 @@ fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
         if path.len() != depth || (depth > 0 && !parent_ok) {
             return None;
         }
-        path.push((
-            rel,
-            Node {
-                ms,
-                ino,
-                subs,
-                kids,
-                files,
-            },
-        ));
+        path.push((rel, Node::new(ms, ino, subs, kids, files)));
     }
     while path.len() > 1 {
         close(&mut path)?;

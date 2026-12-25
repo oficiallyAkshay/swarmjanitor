@@ -66,3 +66,41 @@ fn loading_the_kept_list_peaks_close_to_what_it_keeps() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_folder_with_very_many_transcripts_is_not_held_twice_while_loading() {
+    let dir = std::env::temp_dir().join(format!("sj-tmem-big-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let hist = dir.join("history");
+    let big = hist.join("-scratch-big");
+    fs::create_dir_all(&big).unwrap();
+    for i in 0..20_000 {
+        fs::write(
+            big.join(format!("{i:08}-aaaa-bbbb-cccc-dddddddddddd.jsonl")),
+            "",
+        )
+        .unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+    {
+        let mut first = Transcripts::new(h, Some(store));
+        let _ = first.short_scratches_of("none", &[]);
+    }
+    let size = fs::metadata(store).unwrap().len() as usize;
+    let before = LIVE.load(Relaxed);
+    PEAK.store(before, Relaxed);
+    let mut fresh = Transcripts::new(h, Some(store));
+    let _ = fresh.short_scratches_of("none", &[]);
+    assert_eq!(fresh.folders_read, 0);
+    let peak = PEAK.load(Relaxed) - before;
+    println!("file {size}, peak {peak}");
+    // The names are kept joined, not one string each (a string and its block cost 72 bytes, twice over in the tree
+    // and the listing, and again in a map by name): under 200 bytes for each of the 20,000 names.
+    assert!(
+        peak < 200 * 20_000,
+        "the load peaked at {peak} bytes for {size} bytes of list"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
