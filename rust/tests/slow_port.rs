@@ -360,8 +360,8 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn owned_run(owns: bool, read: bool) -> (String, String, Vec<u8>) {
-    let root = tree_with_repos(&format!("own{owns}{read}"));
+fn owned_run(name: &str, owns: bool, read: bool) -> (String, String, Vec<u8>) {
+    let root = tree_with_repos(&format!("own-{name}-{owns}{read}"));
     let file = root.join("cache.json");
     fs::copy(fixture(), &file).unwrap();
     let before = fs::read(&file).unwrap();
@@ -394,19 +394,26 @@ fn owned_run(owns: bool, read: bool) -> (String, String, Vec<u8>) {
 
 #[test]
 fn the_loop_judges_what_the_cache_could_not_answer() {
-    let (text, _, _) = owned_run(false, true);
+    let (text, _, _) = owned_run("judge", false, true);
     let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
-    assert!(walk.contains("\"checked\":5") && walk.contains("\"judged\":5"), "{walk}");
+    assert!(
+        walk.contains("\"checked\":5") && walk.contains("\"judged\":5"),
+        "{walk}"
+    );
     assert!(walk.contains("\"cacheWritten\":false"), "{walk}");
 }
 
 #[test]
 fn the_cache_is_written_only_when_rust_owns_it_and_the_look_was_read() {
-    let (_, before, after) = owned_run(false, true);
-    assert_eq!(before.as_bytes(), &after[..], "node owns the file: untouched");
-    let (_, before, after) = owned_run(true, false);
+    let (_, before, after) = owned_run("node", false, true);
+    assert_eq!(
+        before.as_bytes(),
+        &after[..],
+        "node owns the file: untouched"
+    );
+    let (_, before, after) = owned_run("noread", true, false);
     assert_eq!(before.as_bytes(), &after[..], "no look was read: untouched");
-    let (text, before, after) = owned_run(true, true);
+    let (text, before, after) = owned_run("owns", true, true);
     assert!(text.contains("\"cacheWritten\":true"));
     assert_ne!(before.as_bytes(), &after[..]);
     let dir = std::env::temp_dir().join(format!("sj-rs-own-read-{}", std::process::id()));

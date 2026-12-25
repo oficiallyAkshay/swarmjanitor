@@ -6,16 +6,16 @@
 
 use crate::cache::{Hit, OwnKeep};
 use crate::cachefile::{read_cache, write_cache};
-use crate::judge::{judge_with, lifts_at, Look};
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Verdict};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
+use crate::judge::{judge_with, lifts_at, Look};
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Verdict};
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -133,7 +133,10 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
-        ("judged", Value::Int(judged.kept as i64 + judged.removed as i64)),
+        (
+            "judged",
+            Value::Int(judged.kept as i64 + judged.removed as i64),
+        ),
         ("wouldRemove", Value::Int(judged.removed as i64)),
         ("cacheWritten", Value::Bool(writes)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
