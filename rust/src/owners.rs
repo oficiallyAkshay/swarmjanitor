@@ -43,7 +43,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
+pub(crate) fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
     let end = rest.find(char::is_whitespace)?;
     let f = &rest[..end];
     *rest = rest[end..].trim_start();
@@ -52,7 +52,7 @@ fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
 
 /// Splits "pid Www Mmm dd hh:mm:ss yyyy rest" into the pid, the start in ms (read as UTC: the reader runs `ps` with
 /// `TZ=UTC`) and the rest of the line.
-fn split_line(line: &str) -> Option<(i32, i64, &str)> {
+pub(crate) fn split_line(line: &str) -> Option<(i32, i64, &str)> {
     // `ps` pads a day under 10 with a second space, so read fields by whitespace and keep the tail.
     let mut rest = line.trim_start();
     let rest = &mut rest;

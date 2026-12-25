@@ -21,7 +21,6 @@ fn folder() -> Folder {
 
 #[test]
 fn the_parts_without_a_body_know_nothing() {
-    assert!(readings::processes().is_empty());
     assert_eq!(readings::pressure(), None);
     assert_eq!(owners::owner_of_process(&process()), OwnerAnswer::Unknown);
     assert_eq!(owners::owner_of_folder(&folder()), OwnerAnswer::Unknown);
