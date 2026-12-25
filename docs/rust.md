@@ -94,7 +94,7 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 ## Still owed
 
-1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
+1. A memory pressure event seen to arrive: still not seen (see the Mac measurement below). No simulation will be run; the side-by-side run records a real event when one happens: the loop logs one `pressure` line (time and level: normal, warn or critical) each time the level it reads changes (test: `a_made_up_pressure_event_logs_one_line_with_time_and_level`).
 2. Meeting the CPU and memory bars with the folder-times walk: the trial measured 117 to 133 ms and 6.2 MB, so neither bar is met yet. The event-fed pass meets the CPU bar on a Mac (5.7 ms against Node's 2,670 ms) and not the memory bar (6.8 MB after the cache fill); see the OSS-5608 section. Cadence stays as today (owner ruling in the trial section); the cadence call above is settled by that ruling.
 3. Judge and log measured once the engine has them.
 4. Licence read of `ripgrep`, `fd` and `ignore`.
