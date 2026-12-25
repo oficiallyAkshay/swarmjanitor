@@ -3,7 +3,7 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder. The Node engine's `cache.json` is read, and written only when the job says the Rust engine owns
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
-//! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
+//! file is rewritten a line at a time to keep the verdicts of the repositories the walk found and of any folder that still exists.
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
@@ -425,9 +425,11 @@ fn walk_once<W: Write>(
             written = write_cache(file, &cache).is_ok();
             None
         }
-        Some(file) if any_found => {
-            rewrite_keeping_with(file, |p| found.find(p).is_some(), &recorded)
-        }
+        Some(file) if any_found => rewrite_keeping_with(
+            file,
+            |p| found.find(p).is_some() || std::fs::symlink_metadata(p).is_ok(),
+            &recorded,
+        ),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
