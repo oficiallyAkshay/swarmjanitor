@@ -469,6 +469,22 @@ fn a_board_is_read_from_its_records_file() {
         o.ask(&item(format!("{root}/work/oss8"))),
         Answer::No("its ticket OSS-8 is open".into())
     );
+    // The streaming read gives the same answers and keeps only hashes.
+    let streamed = BoardOwner::from_files(&[(
+        db.to_str().unwrap(),
+        &format!("{root}/wt"),
+        Some(&format!("{root}/work")),
+    )])
+    .unwrap();
+    assert_eq!(streamed.kept_bytes(), 8 * 4);
+    assert_eq!(
+        streamed.ask(&item(format!("{root}/wt/OSS-2-1/x"))),
+        Answer::yes()
+    );
+    assert_eq!(
+        streamed.ask(&item(format!("{root}/work/oss7-job"))),
+        Answer::yes()
+    );
     // No tickets table: no ticket is closed. A missing file or runs table is an error.
     let db2 = dir.join("b2.db");
     make_db(&db2, "create table runs(id text, state text);");
@@ -744,4 +760,47 @@ fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_i
     fs::write(hist.join("p3/s99.jsonl"), "{\"sessionId\":\"s99\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/99/scratchpad\"}\n").unwrap();
     t.end_look();
     assert_eq!(t.short_scratches_of("s99", &[]).1, ["99"]);
+}
+
+#[test]
+fn a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows() {
+    let runs: Vec<(String, String)> = (0..20_000)
+        .map(|i| {
+            (
+                format!("OSS-{i}#17000000{i}-1"),
+                (if i % 3 == 0 { "running" } else { "done" }).to_string(),
+            )
+        })
+        .collect();
+    let tickets: Vec<(String, String)> = (0..7_000)
+        .map(|i| {
+            (
+                format!("OSS-{i}"),
+                (if i % 2 == 0 { "done" } else { "todo" }).to_string(),
+            )
+        })
+        .collect();
+    let (n_runs, n_tickets) = (runs.len(), tickets.len());
+    let o = BoardOwner::new(&[Board {
+        worktrees: "/wt".into(),
+        work: Some("/work".into()),
+        runs,
+        tickets,
+    }]);
+    assert!(
+        o.kept_bytes() <= 8 * (n_runs + n_tickets),
+        "{}",
+        o.kept_bytes()
+    );
+    let item = |p: &str| Item {
+        path: p.to_string(),
+        ..Item::default()
+    };
+    assert_eq!(o.ask(&item("/wt/OSS-3-17000000")), Answer::NotMine);
+    assert_eq!(
+        o.ask(&item("/wt/OSS-3-170000003-1")),
+        Answer::no("its board run is live")
+    );
+    assert_eq!(o.ask(&item("/wt/OSS-4-170000004-1")), Answer::yes());
+    assert_eq!(o.ask(&item("/work/oss6-x")), Answer::yes());
 }

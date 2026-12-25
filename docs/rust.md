@@ -559,6 +559,10 @@ Reading:
 - CPU is 11 to 12 ms for each pass (read about 5 ms, 400 asks about 6 ms). Against the bar of 0.03 ms each second: a pass every 2 minutes (120 s) is about 0.1 ms each second, 3 times the bar; a pass each second is 11 to 12 ms each second, far over.
 - The part that grows is the rows held as `String` pairs; the next change is to keep only the ids of runs not over, or to ask the file for one run at a time.
 
+#### The change (OSS-6252): no row is kept
+
+`BoardOwner::from_files` (the loop's look uses it) reads each row of `runs` and `tickets` through `sys::sqlite::for_each_pair` and keeps only an 8-byte hash of the run's folder name (in a live set or an over set) and of the ticket's id (an open set or a closed set), sorted. A run that is over is still kept as a hash, not dropped, because an over run must answer `yes` and not `not mine`; so for the real board (20,400 runs, 7,403 tickets) the kept names are 27,803 x 8 = 222 KB, against about 0.8 MB of text plus the `Vec` and `String` overhead before. If a live and an over run share a hash, the live one wins (the item is kept). Test: `a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows` (Linux, musl; `kept_bytes` is 8 bytes for each name). **Not measured on a Mac yet:** the peak memory and CPU against the 5 MB and one-hundredth bars need `ownerbench` rerun on the copy of the real board's two columns with `/usr/bin/time -l`; the numbers above are from before this change.
+
 
 ## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
 
