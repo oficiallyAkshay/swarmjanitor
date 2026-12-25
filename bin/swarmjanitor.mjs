@@ -30,7 +30,7 @@ const COMMANDS = [
 	{ name: "stats", usage: "stats [--days <n>]", description: "print what each rule found in the last days" },
 	{ name: "explain", usage: "explain <pid or folder>", description: "print the rule, owner and verdict for one thing" },
 	{ name: "preview", usage: "preview", description: "list what a run would do, and do nothing" },
-	{ name: "services", usage: "services [restore]", description: "show or restore what the services guard switched off" },
+	{ name: "services", usage: "services [restore] [--json]", description: "show or restore what the services guard switched off" },
 	{ name: "api-standin", usage: "api-standin [<socket>]", description: "serve the engine API examples on a socket, with no engine" },
 	{ name: "setup", usage: "setup", description: "move the old tools' settings in and install the jobs" },
 	{ name: "retire", usage: "retire", description: "remove the old tools, keeping their logs" },
@@ -129,9 +129,23 @@ if (no) {
 	const { readRecord, restoreAll } = await import("../src/services.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const dir = platform.settingsDir();
-	if (args[0] === "restore") process.stdout.write(`${JSON.stringify(await restoreAll(dir))}\n`);
-	else if (args[0] === undefined) process.stdout.write(`${JSON.stringify(readRecord(dir) ?? { acted: false })}\n`);
-	else {
+	const json = args.includes("--json");
+	const word = args.filter((a) => a !== "--json")[0];
+	const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+	if (word === "restore") {
+		const done = await restoreAll(dir);
+		process.stdout.write(json ? `${JSON.stringify(done)}\n` : done.restored ? `Restored ${plural(done.restored, "service")}.\n` : "Nothing to restore.\n");
+	} else if (word === undefined) {
+		const rec = readRecord(dir);
+		const n = (k) => rec?.[k]?.length ?? 0;
+		process.stdout.write(
+			json
+				? `${JSON.stringify(rec ?? { acted: false })}\n`
+				: rec
+					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed.\n`
+					: "The services guard has switched nothing off.\n",
+		);
+	} else {
 		process.stderr.write("swarmjanitor: services takes restore or nothing\n");
 		process.exitCode = 64;
 	}
@@ -165,9 +179,11 @@ if (no) {
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
 	if (problems.length) process.exitCode = 1;
 } else if (command === "resume") {
-	const { resume } = await import("../src/canary.mjs");
+	const { isHalted, resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
+	const was = isHalted(platform.settingsDir());
 	resume(platform.settingsDir());
+	process.stdout.write(was ? "Removals are no longer stopped.\n" : "Removals were not stopped, so there was nothing to resume.\n");
 } else if (first === "--version") {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else if (command === "help") {
