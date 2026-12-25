@@ -158,9 +158,13 @@ mod tests {
         let dir = temp("headless");
         let sessions = dir.join("sessions");
         fs::create_dir_all(&sessions).unwrap();
+        // A real folder: an item whose path cannot be read counts as named by another transcript.
+        let work = dir.join("work").join("a");
+        fs::create_dir_all(&work).unwrap();
+        let work = work.to_str().unwrap().to_string();
         fs::write(
             sessions.join("a.json"),
-            r#"{"pid":999,"sessionId":"s1","cwd":"/w/a","entrypoint":"sdk-cli"}"#,
+            format!(r#"{{"pid":999,"sessionId":"s1","cwd":"{work}","entrypoint":"sdk-cli"}}"#),
         )
         .unwrap();
         let history = dir.join("history");
@@ -173,7 +177,7 @@ mod tests {
         let mut set = OwnerSet::load(&paths, &[proc(1, 0)]);
         assert_eq!(set.loaded(), 2);
         let item = Item {
-            path: "/w/a".into(),
+            path: work,
             ..Item::default()
         };
         let mut board = |_: &Item| Answer::NotMine;
