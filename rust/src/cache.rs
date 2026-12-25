@@ -9,15 +9,16 @@ use crate::consts::{AGING_MS, FAILED_MAX_MS};
 use std::collections::HashMap;
 
 /// A kept verdict of the item's own, as cached.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OwnKeep {
     pub keep: String,
     /// The judge's question number, 0 when the keep names none.
     pub question: u8,
     pub print: String,
-    /// When the keep was made (`at` in the file); written back as it was read.
-    pub at: i64,
     pub until: i64,
+    /// Every other field of the verdict as Node wrote it (`liftsAt`, `at`, ...): `(name, JSON text)`, written back as
+    /// it was read, so Node reuses the verdict as it was.
+    pub extra: Vec<(String, String)>,
 }
 
 /// A keep held for a while (a recent change, an open file, a failed check): `[look keep number, until, hold?]`.
@@ -182,33 +183,9 @@ pub fn own_keep_after_check(
         keep: keep.to_string(),
         question,
         print: print.to_string(),
-        at: now,
+        extra: vec![("at".to_string(), now.to_string())],
         until: aging_until(path, now, AGING_MS),
     })
-}
-
-#[cfg(test)]
-mod own_keep_tests {
-    use super::*;
-
-    #[test]
-    fn a_plain_keep_is_cached_with_its_print_and_an_aging_time() {
-        let k = own_keep_after_check("/a/b", "protected", 6, Some("p"), Some("p"), 1000).unwrap();
-        assert_eq!((k.print.as_str(), k.at), ("p", 1000));
-        assert_eq!(k.until, aging_until("/a/b", 1000, AGING_MS));
-    }
-
-    #[test]
-    fn a_changed_print_a_missing_print_or_a_transient_keep_is_not_cached() {
-        assert!(own_keep_after_check("/a", "protected", 6, Some("p"), Some("q"), 0).is_none());
-        assert!(own_keep_after_check("/a", "protected", 6, None, None, 0).is_none());
-        assert!(own_keep_after_check("/a", "ps failed", 6, Some("p"), Some("p"), 0).is_none());
-        let same = (Some("p"), Some("p"));
-        assert!(own_keep_after_check("/a", "its owner is alive", 2, same.0, same.1, 0).is_none());
-        assert!(
-            own_keep_after_check("/a", "changed too recently", 4, same.0, same.1, 0).is_none()
-        );
-    }
 }
 
 /// The verdicts of one run, by path. After a whole walk only the paths it saw stay (`retain_seen`), so the cache
@@ -231,15 +208,76 @@ impl Verdicts {
     pub fn len(&self) -> usize {
         self.map.len()
     }
+    /// Every path with its verdict, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Hit)> {
+        self.map.iter()
+    }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
-    }
-    /// Every verdict with its path, in no order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Hit)> {
-        self.map.iter().map(|(k, v)| (k.as_str(), v))
     }
     /// After a whole walk: drop every verdict of a path the walk did not see.
     pub fn retain_seen(&mut self, seen: &std::collections::HashSet<String>) {
         self.map.retain(|k, _| seen.contains(k));
+    }
+}
+
+/// One look keep of the cache's first line (`keeps`): the verdict a walk's look decided, and the look and rule it holds
+/// for. `verdict` is kept as the text of its JSON, so it is written back as it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookKeep {
+    pub look: String,
+    pub rule: Option<String>,
+    pub verdict: String,
+    /// Found while space was low.
+    pub low: bool,
+}
+
+/// Port of `of` of `lookKeeps` in `src/slow.mjs`: the verdict a cached look keep gives for an item whose cached value is
+/// `hit` (a number, or a keep held for a while with its time), or `None` when it does not answer. It answers only under
+/// the walk's own `look` and for the item's `rule`, and a held one only before its `until`. A entry that was not whole
+/// is `None` in `keeps`, so every other number still names its own entry. When space is `low`, a keep found with room
+/// is asked again: that only costs a look and never keeps what Node would let go.
+pub fn look_answer<'a>(
+    keeps: &'a [Option<LookKeep>],
+    hit: &Hit,
+    rule: Option<&str>,
+    look: &str,
+    now: i64,
+    low: bool,
+) -> Option<&'a LookKeep> {
+    let number = match hit {
+        Hit::Look(n) => *n,
+        Hit::Held(h) if h.until > now => h.number,
+        _ => return None,
+    };
+    let k = keeps.get(number as usize)?.as_ref()?;
+    if k.look != look || k.rule.as_deref() != rule || (low && !k.low) {
+        return None;
+    }
+    Some(k)
+}
+
+#[cfg(test)]
+mod own_keep_tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_keep_is_cached_with_its_print_and_an_aging_time() {
+        let k = own_keep_after_check("/a/b", "protected", 6, Some("p"), Some("p"), 1000).unwrap();
+        assert_eq!(
+            (k.print.as_str(), k.extra.clone()),
+            ("p", vec![("at".to_string(), "1000".to_string())])
+        );
+        assert_eq!(k.until, aging_until("/a/b", 1000, AGING_MS));
+    }
+
+    #[test]
+    fn a_changed_print_a_missing_print_or_a_transient_keep_is_not_cached() {
+        assert!(own_keep_after_check("/a", "protected", 6, Some("p"), Some("q"), 0).is_none());
+        assert!(own_keep_after_check("/a", "protected", 6, None, None, 0).is_none());
+        assert!(own_keep_after_check("/a", "ps failed", 6, Some("p"), Some("p"), 0).is_none());
+        let same = (Some("p"), Some("p"));
+        assert!(own_keep_after_check("/a", "its owner is alive", 2, same.0, same.1, 0).is_none());
+        assert!(own_keep_after_check("/a", "changed too recently", 4, same.0, same.1, 0).is_none());
     }
 }

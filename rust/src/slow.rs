@@ -6,7 +6,7 @@
 //! The walk rests while memory is hot and after each slice, through the same `Pacer` as the disk walk.
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
-use crate::cache::{own_keep_after_check, reuse_own, Hit, Reuse, Verdicts};
+use crate::cache::{look_answer, own_keep_after_check, reuse_own, Hit, LookKeep, Reuse, Verdicts};
 use crate::types::Verdict;
 use crate::walk::Pacer;
 
@@ -29,12 +29,34 @@ pub struct SlowPass {
     pub differs: usize,
 }
 
-/// Runs the pass over `candidates` at `now` (ms). `verdicts` becomes the verdicts of the candidates seen.
+/// The walk's look and the cache's look keeps: a verdict that is the number of a look keep (or a keep held for a while)
+/// answers only under `look`, for the rule `rule_of` names for the item, and a held one only before its time.
+pub struct Look<'a> {
+    pub look: &'a str,
+    pub keeps: &'a [Option<LookKeep>],
+    /// Space is low: a keep found with room is asked again.
+    pub low: bool,
+    pub rule_of: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// Runs the pass over `candidates` at `now` (ms) with no look: only the keeps of the item's own are reused.
 pub fn slow_pass<'a>(
     candidates: impl IntoIterator<Item = Candidate<'a>>,
     verdicts: &mut Verdicts,
     now: i64,
     pacer: &mut Pacer,
+) -> SlowPass {
+    slow_pass_with(candidates, verdicts, now, pacer, None)
+}
+
+/// Runs the pass over `candidates` at `now` (ms). `verdicts` becomes the verdicts of the candidates seen. With a
+/// `look`, a look keep that answers under it keeps the item at once, as `slowPass` does when `look !== null`.
+pub fn slow_pass_with<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    verdicts: &mut Verdicts,
+    now: i64,
+    pacer: &mut Pacer,
+    look: Option<&Look>,
 ) -> SlowPass {
     let mut fresh = Verdicts::default();
     let mut out = SlowPass::default();
@@ -51,6 +73,18 @@ pub fn slow_pass<'a>(
                 }
                 Reuse::Ask => Reuse::Ask,
             },
+            Some(hit @ (Hit::Look(_) | Hit::Held(_))) => {
+                let rule = look.and_then(|l| (l.rule_of)(&c.path));
+                let answers = look.is_some_and(|l| {
+                    look_answer(l.keeps, &hit, rule.as_deref(), l.look, now, l.low).is_some()
+                });
+                if answers {
+                    fresh.put(&c.path, hit);
+                    Reuse::Hold
+                } else {
+                    Reuse::Ask
+                }
+            }
             _ => Reuse::Ask,
         };
         match reuse {

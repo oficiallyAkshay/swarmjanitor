@@ -331,9 +331,7 @@ fn judge_without_a_look_fails_closed() {
 #[test]
 fn a_keep_names_the_question_that_gave_it() {
     let (p, f) = old_dir("asked");
-    let ask = |o: OwnerAnswer, l: &Look| {
-        judge_asked(&folder_item(&f, o, GitAnswer::NotARepo), l)
-    };
+    let ask = |o: OwnerAnswer, l: &Look| judge_asked(&folder_item(&f, o, GitAnswer::NotARepo), l);
     // 2: a live owner. 7: a recent change. 4: unsaved work. 5: protected. Remove: none.
     let (_, q) = ask(OwnerAnswer::Mine { who: "s".into() }, &look());
     assert_eq!(q, 2);
