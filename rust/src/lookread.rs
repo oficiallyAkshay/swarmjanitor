@@ -15,7 +15,8 @@ use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
 use crate::owners::{Answer, Item as OwnerItem};
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
+use crate::readings::{orphan_of, read_command_line, CommandLines};
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Process, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -113,6 +114,8 @@ pub struct Kept {
     /// The loop's own transcript reader, when it has one: every look asks it, so its kept folders and the file event
     /// stream carry from one look to the next. `None` builds a fresh reader for each look.
     transcripts: Option<Rc<RefCell<Transcripts>>>,
+    /// The full command lines read so far, so a repeat look asks the kernel only for a process it has not seen.
+    lines: CommandLines,
 }
 
 impl Owners {
@@ -240,15 +243,34 @@ pub struct Processes {
     pub unreadable_may_be_in: bool,
 }
 
+/// Replaces the short name with the full command line for the candidates (this user's processes that `launchd`
+/// holds) and their ancestors only, not for every process: the protected entries and the home folder are matched in
+/// these lines, and a process outside them keeps its short name. Lines come from `lines` when it holds them.
+pub fn fill_command_lines(
+    table: &mut [Process],
+    uid: u32,
+    lines: &mut CommandLines,
+    read: &dyn Fn(i32) -> Option<String>,
+) {
+    let found: HashMap<i32, String> = lines
+        .lines_where(table, &orphan_of(uid), read)
+        .into_iter()
+        .collect();
+    for p in table.iter_mut() {
+        if let Some(line) = found.get(&p.pid) {
+            p.command.clone_from(line);
+        }
+    }
+}
+
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
-pub fn read_processes(uid: u32) -> Processes {
+pub fn read_processes(uid: u32, lines: &mut CommandLines) -> Processes {
     let mut table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
-    // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
-    crate::readings::command_lines_where(&mut table, &|p| p.uid == uid);
+    fill_command_lines(&mut table, uid, lines, &read_command_line);
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
@@ -415,7 +437,7 @@ pub fn take_look_with(
     claude_config: Option<&str>,
     conf: &LookConf,
 ) -> Taken {
-    let p = read_processes(uid);
+    let p = read_processes(uid, &mut kept.lines);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
     Taken {
@@ -597,6 +619,45 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn only_candidates_and_their_ancestors_get_a_full_command_line() {
+        let mk = |pid: i32, ppid: i32, uid: u32| Process {
+            pid,
+            ppid,
+            uid,
+            started_ms: 5,
+            command: format!("n{pid}"),
+            ..Process::default()
+        };
+        // 100 is an orphan of user 501 under 50; 60 is a bystander; 200 is another user's orphan.
+        let mut table = vec![
+            mk(1, 0, 0),
+            mk(50, 1, 501),
+            mk(100, 1, 501),
+            mk(60, 50, 501),
+            mk(200, 1, 7),
+        ];
+        table[2].ppid = 1;
+        table.push(mk(300, 100, 501));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |pid: i32| {
+            asked.borrow_mut().push(pid);
+            Some(format!("full {pid}"))
+        };
+        let mut lines = CommandLines::default();
+        fill_command_lines(&mut table, 501, &mut lines, &read);
+        let cmd = |pid: i32| table.iter().find(|p| p.pid == pid).unwrap().command.clone();
+        assert_eq!(cmd(100), "full 100");
+        assert_eq!(cmd(50), "full 50");
+        assert_eq!(cmd(60), "n60");
+        assert_eq!(cmd(300), "n300");
+        assert_eq!(cmd(200), "n200");
+        assert_eq!(asked.borrow().len(), 2);
+        // A second look reads nothing new.
+        fill_command_lines(&mut table, 501, &mut lines, &read);
+        assert_eq!(asked.borrow().len(), 2);
     }
 
     #[test]
