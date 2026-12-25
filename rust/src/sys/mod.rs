@@ -235,6 +235,21 @@ extern "C" {
     fn getuid() -> u32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
     fn getpid() -> i32;
+    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    fn proc_pidfdinfo(
+        pid: i32,
+        fd: i32,
+        flavor: i32,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
 }
 
 /// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
@@ -314,109 +329,6 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     None
 }
 
-/// Bytes of `struct proc_vnodepathinfo` (the working folder then the root folder, each 152 bytes of vnode info and 1,024
-/// of path) and where the working folder's path starts in it.
-#[cfg(target_os = "macos")]
-const VNODEPATH_SIZE: usize = 2 * (152 + 1024);
-#[cfg(target_os = "macos")]
-const CWD_PATH_AT: usize = 152;
-/// Bytes of one `proc_fdinfo` (fd, type) and of `struct vnode_fdinfowithpath` (24 of file info, then vnode info and path).
-#[cfg(target_os = "macos")]
-const FDINFO_SIZE: usize = 8;
-#[cfg(target_os = "macos")]
-const FD_VNODEPATH_SIZE: usize = 24 + 152 + 1024;
-#[cfg(target_os = "macos")]
-const FD_PATH_AT: usize = 24 + 152;
-
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn proc_pidinfo(
-        pid: i32,
-        flavor: i32,
-        arg: u64,
-        buffer: *mut std::ffi::c_void,
-        size: i32,
-    ) -> i32;
-    fn proc_pidfdinfo(
-        pid: i32,
-        fd: i32,
-        flavor: i32,
-        buffer: *mut std::ffi::c_void,
-        size: i32,
-    ) -> i32;
-}
-
-/// The NUL-ended text at `at` in `buf`, or `None` when it is empty.
-#[cfg(target_os = "macos")]
-fn text_at(buf: &[u8], at: usize) -> Option<String> {
-    let tail = buf.get(at..)?;
-    let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
-    (end > 0).then(|| String::from_utf8_lossy(&tail[..end]).into_owned())
-}
-
-/// The working folder of a process (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`), or `None` when it cannot be read (a
-/// process of another user, or one that ended).
-#[cfg(target_os = "macos")]
-pub fn proc_cwd(pid: i32) -> Option<String> {
-    let mut buf = vec![0u8; VNODEPATH_SIZE];
-    // SAFETY: `buf` is live and `VNODEPATH_SIZE` bytes, the size the kernel fills for flavor 9.
-    let got = unsafe { proc_pidinfo(pid, 9, 0, buf.as_mut_ptr().cast(), VNODEPATH_SIZE as i32) };
-    if got < VNODEPATH_SIZE as i32 {
-        return None;
-    }
-    text_at(&buf, CWD_PATH_AT)
-}
-
-/// The paths of the files a process holds open as vnodes (`PROC_PIDLISTFDS`, then `PROC_PIDFDVNODEPATHINFO` for each).
-/// `None` when the list cannot be read.
-#[cfg(target_os = "macos")]
-pub fn proc_open_paths(pid: i32) -> Option<Vec<String>> {
-    // SAFETY: a null buffer of size 0 asks only for the size of the list.
-    let need = unsafe { proc_pidinfo(pid, 1, 0, std::ptr::null_mut(), 0) };
-    if need <= 0 {
-        return None;
-    }
-    let mut list = vec![0u8; need as usize + 8 * FDINFO_SIZE];
-    // SAFETY: `list` is live and `list.len()` bytes; the kernel writes at most that many.
-    let got = unsafe { proc_pidinfo(pid, 1, 0, list.as_mut_ptr().cast(), list.len() as i32) };
-    if got <= 0 {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut one = vec![0u8; FD_VNODEPATH_SIZE];
-    for e in list[..got as usize].chunks_exact(FDINFO_SIZE) {
-        let fd = i32::from_ne_bytes([e[0], e[1], e[2], e[3]]);
-        let kind = u32::from_ne_bytes([e[4], e[5], e[6], e[7]]);
-        if kind != 1 {
-            continue; // 1 is PROX_FDTYPE_VNODE; sockets and pipes name no path
-        }
-        // SAFETY: `one` is live and `FD_VNODEPATH_SIZE` bytes, the size the kernel fills for flavor 2.
-        let n = unsafe {
-            proc_pidfdinfo(
-                pid,
-                fd,
-                2,
-                one.as_mut_ptr().cast(),
-                FD_VNODEPATH_SIZE as i32,
-            )
-        };
-        if n >= FD_VNODEPATH_SIZE as i32 {
-            out.extend(text_at(&one, FD_PATH_AT));
-        }
-    }
-    Some(out)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn proc_cwd(_pid: i32) -> Option<String> {
-    None
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn proc_open_paths(_pid: i32) -> Option<Vec<String>> {
-    None
-}
-
 /// What the file event stream has named since the last call; empty on a system with no stream.
 pub fn take_dirty() -> crate::events::Dirty {
     stream::take()
@@ -487,4 +399,77 @@ mod stream {
     pub fn start(_roots: &[String]) -> bool {
         false
     }
+}
+
+/// The ids of every process the caller may list (`proc_listpids`, all). `None` when it cannot be read, and always on
+/// another system.
+#[cfg(target_os = "macos")]
+pub fn proc_pids() -> Option<Vec<i32>> {
+    // SAFETY: a null buffer asks only for the size in bytes.
+    let need = unsafe { proc_listpids(1, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0i32; need as usize / 4 + 64];
+    // SAFETY: `buf` is live and the size given is its size in bytes.
+    let got = unsafe { proc_listpids(1, 0, buf.as_mut_ptr().cast(), (buf.len() * 4) as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize / 4);
+    buf.retain(|p| *p > 0);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_pids() -> Option<Vec<i32>> {
+    None
+}
+
+/// One `proc_pidinfo` answer (`flavor`, `arg`) for `pid`, as the bytes the kernel filled: `size` is the buffer size
+/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `None` when the process
+/// cannot be read (it ended, or belongs to another user), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>> {
+    let size = if size == 0 {
+        // SAFETY: a null buffer asks only for the size in bytes.
+        let need = unsafe { proc_pidinfo(pid, flavor, arg, std::ptr::null_mut(), 0) };
+        if need <= 0 {
+            return None;
+        }
+        need as usize + 8 * 16
+    } else {
+        size
+    };
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is live and the size given is its length.
+    let got = unsafe { proc_pidinfo(pid, flavor, arg, buf.as_mut_ptr().cast(), size as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Option<Vec<u8>> {
+    None
+}
+
+/// The vnode path information of one open file (`proc_pidfdinfo`, flavor 2) as the bytes the kernel filled.
+#[cfg(target_os = "macos")]
+pub fn proc_fd_path_info(pid: i32, fd: i32, size: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is live and the size given is its length.
+    let got = unsafe { proc_pidfdinfo(pid, fd, 2, buf.as_mut_ptr().cast(), size as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_fd_path_info(_pid: i32, _fd: i32, _size: usize) -> Option<Vec<u8>> {
+    None
 }

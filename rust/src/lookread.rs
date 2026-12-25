@@ -1,141 +1,521 @@
-//! The loop's look at the processes: the working folder and the open files of each process of this user, read
-//! natively (`sys::proc_cwd`, `sys::proc_open_paths`) and kept between reads.
+//! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
+//! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
+//! owner. It only reads and starts no program; the verdict is logged, never acted on.
 //!
-//! The open files are the dear part, so they are read lazily: `refresh` reads the working folders (and the open files
-//! of a process whose files were already read), and `ensure_files` reads the rest when a folder question gets as far
-//! as asking about open files.
-//!
-//! Reading every process in full costs 38 to 41 ms on a Mac (about 36 ms of it the open files of some 4,700
-//! descriptors), far over the one-hundredth bar. So a read is cut by what is already known, never by reading less
-//! of the machine: a process the reader has not met (a new pid, or a start time it has not seen) is read at once;
-//! a known process is read again only when its turn in the rotation comes (`ROTATE` reads, so each one is read
-//! again within `ROTATE` re-reads); a process that has ended leaves the cache. A process of this user that cannot be
-//! read at all sets `unreadable_may_be_in`, and the judge then keeps every folder, as it does for an unknown list.
-//! A process of another user is not read (the Node engine's `lsof` run as the user does not see it either).
+//! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
+//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
+//! folder. Not read here: the scratch-folder number of an item. The git
+//! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
+//! which keeps it, and only a folder with none answers `NotARepo`.
 
-use crate::judge::Look;
-use crate::types::{ProcRef, Process};
-use std::collections::HashMap;
+use crate::judge::{judge_with, Look};
+use crate::lookconf::{read_conf, LookConf};
+use crate::owners::board::{Board, BoardOwner};
+use crate::owners::desktop::{DesktopCache, DesktopOwner};
+use crate::owners::headless::HeadlessOwner;
+use crate::owners::transcripts::Transcripts;
+use crate::owners::{Answer, Item as OwnerItem};
+use crate::procread::LookReader;
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::rc::Rc;
 
-/// A known process is read again once in this many re-reads. A re-read runs every 60 s, so a known process's working
-/// folder and open files may be up to `ROTATE` minutes old (one hour). A new process is always read at once.
-pub const ROTATE: u64 = 60;
-
-struct Entry {
-    cwd: Option<String>,
-    /// Not read yet (`None`), read and unreadable (`Some(None)`) or read (`Some(Some(paths))`). The open files cost
-    /// four fifths of a read, so they are read only once a folder question needs them, and kept up after that.
-    files: Option<Option<Vec<String>>>,
+/// Where the session records are (`platform.appSessionsDir`, `historyDir`, `headlessSessionsDir`, the registry).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPaths {
+    pub sessions_dir: String,
+    pub registry: String,
+    pub history_dir: String,
+    pub headless_dir: String,
+    pub home: String,
 }
 
-/// What one re-read did, for the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Read {
-    pub processes: usize,
-    pub fresh: usize,
-    pub reread: usize,
+impl SessionPaths {
+    /// The places on a Mac, under `home`.
+    pub fn under(home: &str) -> SessionPaths {
+        let app = format!("{home}/Library/Application Support/Claude");
+        SessionPaths {
+            sessions_dir: format!("{app}/claude-code-sessions"),
+            registry: format!("{app}/git-worktrees.json"),
+            history_dir: format!("{home}/.claude/projects"),
+            headless_dir: format!("{home}/.claude/sessions"),
+            home: home.to_string(),
+        }
+    }
 }
 
-/// The cache of what each process of this user showed when it was last read.
+/// The folders no rule reaches, as (name, root): `neverReachedRoots` of `src/protected.mjs`.
+pub fn never_reached_roots(home: &str, claude_config: Option<&str>) -> Vec<(String, String)> {
+    let lib = format!("{home}/Library");
+    let mut out: Vec<(String, String)> = vec![
+        ("Downloads".into(), format!("{home}/Downloads")),
+        ("the Trash".into(), format!("{home}/.Trash")),
+    ];
+    for b in [
+        "Google/Chrome",
+        "Google/Chrome Beta",
+        "Google/Chrome Canary",
+        "Chromium",
+        "BraveSoftware",
+        "Microsoft Edge",
+        "Arc",
+        "Vivaldi",
+        "Firefox",
+        "zen",
+    ] {
+        out.push((
+            "a browser profile".into(),
+            format!("{lib}/Application Support/{b}"),
+        ));
+    }
+    for p in [
+        format!("{lib}/Safari"),
+        format!("{lib}/Containers/com.apple.Safari"),
+        format!("{lib}/Mozilla"),
+    ] {
+        out.push(("a browser profile".into(), p));
+    }
+    for p in [
+        format!("{lib}/Application Support"),
+        format!("{lib}/Containers"),
+        format!("{lib}/Group Containers"),
+        "/Library/Application Support".to_string(),
+    ] {
+        out.push(("app data".into(), p));
+    }
+    let mut configs = vec![format!("{home}/.claude")];
+    if let Some(c) = claude_config.filter(|c| !c.is_empty()) {
+        if !configs.iter().any(|x| x == c) {
+            configs.push(c.to_string());
+        }
+    }
+    for c in configs {
+        for f in ["projects", "history.jsonl", "sessions"] {
+            out.push(("Claude session history".into(), format!("{c}/{f}")));
+        }
+    }
+    out
+}
+
+/// The owner readers of one look: the desktop app's records and the headless session files, asked in that order.
+pub struct Owners {
+    desktop: DesktopOwner,
+    headless: HeadlessOwner,
+    boards: BoardOwner,
+}
+
+/// What stays between two looks: the readers' own caches.
 #[derive(Default)]
-pub struct LookReader {
-    known: HashMap<(i32, i64), Entry>,
-    count: u64,
+pub struct Kept {
+    desktop: DesktopCache,
+    headless: HashMap<String, Option<String>>,
+    /// What each process showed when it was last read, so the next look reads only the new and the due ones.
+    procs: LookReader,
 }
 
-impl LookReader {
-    /// Re-reads from `list` (every process): new ones at once, known ones in their turn, ended ones dropped.
-    /// `cwd` and `files` read one process; the caller passes `sys::proc_cwd` and `sys::proc_open_paths`.
-    pub fn refresh(
-        &mut self,
-        list: &[Process],
-        uid: u32,
-        cwd: &dyn Fn(i32) -> Option<String>,
-        files: &dyn Fn(i32) -> Option<Vec<String>>,
-    ) -> Read {
-        let slot = self.count % ROTATE;
-        self.count += 1;
-        let mut out = Read::default();
-        let mut next: HashMap<(i32, i64), Entry> = HashMap::new();
-        for p in list.iter().filter(|p| p.uid == uid) {
-            out.processes += 1;
-            let key = (p.pid, p.started_ms);
-            let old = self.known.remove(&key);
-            let due = old.is_none() || (p.pid.unsigned_abs() as u64 % ROTATE) == slot;
-            let entry = match old {
-                Some(e) if !due => e,
-                known => {
-                    if known.is_some() {
-                        out.reread += 1;
-                    } else {
-                        out.fresh += 1;
-                    }
-                    let loaded = known.as_ref().is_some_and(|e| e.files.is_some());
-                    Entry {
-                        cwd: cwd(p.pid),
-                        files: loaded.then(|| files(p.pid)),
-                    }
-                }
+impl Owners {
+    /// `None` when a reader cannot read its records: the judge then keeps every folder. A board that cannot be read,
+    /// or an owner command that cannot be run, is such a reader.
+    pub fn load(
+        paths: &SessionPaths,
+        kept: &mut Kept,
+        alive: &dyn Fn(i32) -> bool,
+        conf: &LookConf,
+    ) -> Option<Owners> {
+        if conf.commands > 0 {
+            return None;
+        }
+        let mut boards = Vec::new();
+        for b in &conf.boards {
+            boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
+        }
+        let transcripts = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
+        let registry = std::path::Path::new(&paths.registry)
+            .exists()
+            .then_some(paths.registry.as_str());
+        let desktop = DesktopOwner::new(
+            &paths.sessions_dir,
+            registry,
+            &mut kept.desktop,
+            transcripts.clone(),
+        )
+        .ok()?;
+        let headless =
+            HeadlessOwner::new(&paths.headless_dir, &mut kept.headless, alive, transcripts).ok()?;
+        Some(Owners {
+            desktop,
+            headless,
+            boards: BoardOwner::new(&boards),
+        })
+    }
+
+    /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
+    pub fn ask(&mut self, path: &str) -> OwnerAnswer {
+        let item = OwnerItem {
+            path: path.to_string(),
+            ..OwnerItem::default()
+        };
+        let mut over = false;
+        let answers = [
+            self.desktop.ask(&item),
+            self.headless.ask(&item),
+            self.boards.ask(&item),
+        ];
+        for a in answers {
+            match a {
+                Answer::No(why) => return OwnerAnswer::Mine { who: why },
+                Answer::Yes(_) => over = true,
+                Answer::NotMine => {}
+            }
+        }
+        if over {
+            OwnerAnswer::Over {
+                who: "its session".to_string(),
+            }
+        } else {
+            OwnerAnswer::NotMine
+        }
+    }
+}
+
+// ── processes, working folders, open files ──────────────────────────────────
+
+/// `proc_vnodepathinfo`: the current folder's path starts after its 152-byte `vnode_info`, 1024 bytes long.
+const CWD_AT: usize = 152;
+const PATH_LEN: usize = 1024;
+/// `PROC_PIDVNODEPATHINFO` and the size of `proc_vnodepathinfo` (two `vnode_info_path` of 1176 bytes).
+const PIDVNODEPATHINFO: i32 = 9;
+const VNODEPATHINFO_SIZE: usize = 2352;
+/// `PROC_PIDLISTFDS`, and the entry of `proc_fdinfo` (fd, type) with the type of a vnode.
+const PIDLISTFDS: i32 = 1;
+const FDINFO_SIZE: usize = 8;
+const FDTYPE_VNODE: u32 = 1;
+/// `vnode_fdinfowithpath`: a 24-byte `proc_fileinfo`, a 152-byte `vnode_info`, then the path.
+const FD_PATH_AT: usize = 24 + 152;
+const FD_PATH_SIZE: usize = FD_PATH_AT + PATH_LEN;
+
+fn c_str(b: &[u8]) -> Option<String> {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    (end > 0).then(|| String::from_utf8_lossy(&b[..end]).into_owned())
+}
+
+/// The current folder in a `proc_vnodepathinfo` answer.
+pub fn parse_cwd(buf: &[u8]) -> Option<String> {
+    c_str(buf.get(CWD_AT..CWD_AT + PATH_LEN)?)
+}
+
+/// The descriptors of vnodes (files and folders) in a `PROC_PIDLISTFDS` answer.
+pub fn parse_vnode_fds(buf: &[u8]) -> Vec<i32> {
+    buf.as_chunks::<FDINFO_SIZE>()
+        .0
+        .iter()
+        .filter_map(|c| {
+            let fd = i32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            let kind = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+            (kind == FDTYPE_VNODE).then_some(fd)
+        })
+        .collect()
+}
+
+/// The path in a `PROC_PIDFDVNODEPATHINFO` answer.
+pub fn parse_fd_path(buf: &[u8]) -> Option<String> {
+    c_str(buf.get(FD_PATH_AT..FD_PATH_AT + PATH_LEN)?)
+}
+
+/// What the kernel gives of every process, in the shape the judge reads.
+#[derive(Debug, Default)]
+pub struct Processes {
+    pub procs: Option<Vec<ProcRef>>,
+    pub cwds: Option<Vec<String>>,
+    pub open_paths: Option<Vec<String>>,
+    /// A process of this user could not be read: it may be inside any folder.
+    pub unreadable_may_be_in: bool,
+}
+
+/// The working folder of one process: `None` when the kernel refuses, an empty text when it names none.
+fn read_cwd(pid: i32) -> Option<String> {
+    let info = crate::sys::proc_info(pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)?;
+    Some(parse_cwd(&info).unwrap_or_default())
+}
+
+/// The paths of the open files of one process: `None` when the kernel refuses.
+fn read_open_files(pid: i32) -> Option<Vec<String>> {
+    let fds = crate::sys::proc_info(pid, PIDLISTFDS, 0, 0)?;
+    Some(
+        parse_vnode_fds(&fds)
+            .into_iter()
+            .filter_map(|fd| {
+                crate::sys::proc_fd_path_info(pid, fd, FD_PATH_SIZE)
+                    .as_deref()
+                    .and_then(parse_fd_path)
+            })
+            .collect(),
+    )
+}
+
+/// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
+/// user: only the ones of `uid` count as unreadable when they fail. `reader` keeps what each process showed: a process
+/// it has not met is read at once, a known one only in its turn in the rotation (`procread::ROTATE`), so a steady
+/// re-read costs a small part of the first full read.
+pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
+    let table = crate::readings::processes_where(&|_| true);
+    if table.is_empty() {
+        return Processes::default();
+    }
+    reader.refresh(&table, uid, &read_cwd, &read_open_files);
+    reader.ensure_files(&read_open_files);
+    let got = reader.gathered();
+    Processes {
+        procs: Some(
+            table
+                .iter()
+                .map(|p| ProcRef {
+                    pid: p.pid,
+                    ppid: p.ppid,
+                    uid: p.uid,
+                    command: p.command.clone(),
+                })
+                .collect(),
+        ),
+        cwds: Some(got.cwds),
+        open_paths: Some(got.open_paths),
+        unreadable_may_be_in: got.unreadable,
+    }
+}
+
+// ── git, file flags ─────────────────────────────────────────────────────────
+
+const SCAN_DEPTH: usize = 8;
+const SCAN_ENTRIES: usize = 20_000;
+
+/// What git says of `path` with no program started: `NotARepo` only when neither the folder, nor anything inside it,
+/// nor a folder above it holds a `.git` entry, and the scan was whole. Else `Unknown`, which keeps.
+pub fn git_of_folder(path: &str) -> GitAnswer {
+    let mut up = std::path::Path::new(path);
+    loop {
+        if up.join(".git").symlink_metadata().is_ok() {
+            return GitAnswer::Unknown;
+        }
+        match up.parent() {
+            Some(p) => up = p,
+            None => break,
+        }
+    }
+    let mut seen = 0;
+    let mut stack = vec![(std::path::PathBuf::from(path), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            return GitAnswer::Unknown;
+        };
+        for e in rd {
+            let Ok(e) = e else {
+                return GitAnswer::Unknown;
             };
-            next.insert(key, entry);
+            seen += 1;
+            if seen > SCAN_ENTRIES || e.file_name() == ".git" {
+                return GitAnswer::Unknown;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if depth + 1 >= SCAN_DEPTH {
+                    return GitAnswer::Unknown;
+                }
+                stack.push((e.path(), depth + 1));
+            }
         }
-        self.known = next;
-        out
     }
+    GitAnswer::NotARepo
+}
 
-    /// Reads the open files of each process whose files were not read yet. Gives how many were read.
-    pub fn ensure_files(&mut self, files: &dyn Fn(i32) -> Option<Vec<String>>) -> usize {
-        let mut n = 0;
-        for ((pid, _), e) in self.known.iter_mut() {
-            if e.files.is_none() {
-                e.files = Some(files(*pid));
-                n += 1;
+/// `uchg`, `uappnd` (user) and `schg`, `sappnd` (system) file flags: each forbids removal. `sunlnk` has no value
+/// on a Mac the standard library names, so it is read as bit `0x00100000`.
+const NO_REMOVE_FLAGS: u32 = 0x2 | 0x4 | 0x2_0000 | 0x4_0000 | 0x10_0000;
+
+/// True when `flags` forbid removal.
+pub fn forbids_removal(flags: u32) -> bool {
+    flags & NO_REMOVE_FLAGS != 0
+}
+
+#[cfg(target_os = "macos")]
+fn flags_of(m: &fs::Metadata) -> u32 {
+    use std::os::macos::fs::MetadataExt;
+    m.st_flags()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn flags_of(_m: &fs::Metadata) -> u32 {
+    0
+}
+
+/// The paths inside `path` (itself included) under a flag that forbids removal. A scan that cannot finish names
+/// `path` itself, which keeps the folder.
+pub fn flagged_in(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = 0;
+    let mut stack = vec![std::path::PathBuf::from(path)];
+    while let Some(p) = stack.pop() {
+        let Ok(m) = p.symlink_metadata() else {
+            return vec![path.to_string()];
+        };
+        if forbids_removal(flags_of(&m)) {
+            out.push(p.to_string_lossy().into_owned());
+        }
+        if m.is_dir() {
+            let Ok(rd) = fs::read_dir(&p) else {
+                return vec![path.to_string()];
+            };
+            for e in rd.flatten() {
+                seen += 1;
+                if seen > SCAN_ENTRIES {
+                    return vec![path.to_string()];
+                }
+                stack.push(e.path());
             }
         }
-        n
     }
+    out
+}
 
-    /// The look the judge needs from what was read: the working folders, the open files and the process list.
-    /// `list` is the same list given to `refresh`.
-    pub fn look(&self, list: &[Process], now_ms: i64, boot_ms: i64, uid: u32) -> Look {
-        let mut cwds = Vec::new();
-        let mut open = Vec::new();
-        let (mut unreadable, mut unread) = (false, false);
-        for e in self.known.values() {
-            match &e.cwd {
-                Some(c) => cwds.push(c.clone()),
-                None => unreadable = true,
-            }
-            match &e.files {
-                None => unread = true,
-                Some(None) => unreadable = true,
-                Some(Some(f)) => open.extend(f.iter().cloned()),
-            }
-        }
-        Look {
+// ── the look and the judge ──────────────────────────────────────────────────
+
+/// One look at the machine, taken once for the folders of one walk.
+pub struct Taken {
+    pub look: Look,
+    owners: Option<Owners>,
+}
+
+/// Takes the look with no settings (no board, no owner command, an empty protected list).
+pub fn take_look(
+    paths: &SessionPaths,
+    kept: &mut Kept,
+    now_ms: i64,
+    boot_ms: i64,
+    uid: u32,
+    claude_config: Option<&str>,
+) -> Taken {
+    let conf = LookConf {
+        protected: Some(Vec::new()),
+        ..LookConf::default()
+    };
+    take_look_with(paths, kept, now_ms, boot_ms, uid, claude_config, &conf)
+}
+
+/// Takes the look: the clock, the processes, the session readers, the boards, the protected list and the folders no
+/// rule reaches.
+pub fn take_look_with(
+    paths: &SessionPaths,
+    kept: &mut Kept,
+    now_ms: i64,
+    boot_ms: i64,
+    uid: u32,
+    claude_config: Option<&str>,
+    conf: &LookConf,
+) -> Taken {
+    let p = read_processes(uid, &mut kept.procs);
+    let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
+    let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    Taken {
+        look: Look {
             read: true,
             now_ms,
             boot_ms,
-            idle_days: 0,
+            idle_days: crate::judge::DEFAULT_IDLE_DAYS,
             low_space: false,
             user_id: uid,
-            owners_readable: true,
-            cwds: Some(cwds),
-            open_paths: (!unread).then_some(open),
-            unreadable_may_be_in: unreadable,
-            procs: Some(
-                list.iter()
-                    .map(|p| ProcRef {
-                        pid: p.pid,
-                        ppid: p.ppid,
-                        uid: p.uid,
-                        command: p.command.clone(),
-                    })
-                    .collect(),
-            ),
-            protected: None,
-            never_reached: Vec::new(),
+            owners_readable: owners.is_some(),
+            cwds: p.cwds,
+            open_paths: p.open_paths,
+            unreadable_may_be_in: p.unreadable_may_be_in,
+            procs: p.procs,
+            protected: conf.protected.clone(),
+            never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
+        },
+        owners,
+    }
+}
+
+/// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
+pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
+    let owner = taken
+        .owners
+        .as_mut()
+        .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
+    let mut look = taken.look.clone();
+    look.system_flagged = flagged_in(path);
+    let folder = Folder {
+        path: path.to_string(),
+        ..Folder::default()
+    };
+    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+}
+
+/// The judge of the loop: one look for each walk, then a verdict for each folder asked.
+pub struct Judging {
+    paths: SessionPaths,
+    claude_config: Option<String>,
+    uid: u32,
+    /// The settings folder, read again at each look.
+    dir: Option<std::path::PathBuf>,
+    kept: Kept,
+    taken: Option<Taken>,
+}
+
+impl Judging {
+    pub fn new(
+        paths: SessionPaths,
+        claude_config: Option<String>,
+        uid: u32,
+        dir: Option<std::path::PathBuf>,
+    ) -> Judging {
+        Judging {
+            paths,
+            claude_config,
+            uid,
+            dir,
+            kept: Kept::default(),
+            taken: None,
+        }
+    }
+}
+
+impl crate::run::Judge for Judging {
+    fn begin(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        // The boot time is left at 0: the backstop is then the idle days alone, which keeps at least as much.
+        let conf = match self.dir.as_deref() {
+            Some(dir) => read_conf(dir),
+            None => LookConf {
+                protected: Some(Vec::new()),
+                ..LookConf::default()
+            },
+        };
+        self.taken = Some(take_look_with(
+            &self.paths,
+            &mut self.kept,
+            now,
+            0,
+            self.uid,
+            self.claude_config.as_deref(),
+            &conf,
+        ));
+    }
+
+    fn ask(&mut self, path: &str) -> Verdict {
+        match self.taken.as_mut() {
+            Some(t) => judge_folder(t, path),
+            None => crate::judge::judge(&Item::Folder(
+                Folder {
+                    path: path.to_string(),
+                    ..Folder::default()
+                },
+                OwnerAnswer::Unknown,
+                GitAnswer::Unknown,
+            )),
         }
     }
 }
@@ -143,98 +523,75 @@ impl LookReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
-    fn proc(pid: i32, started: i64, uid: u32) -> Process {
-        Process {
-            pid,
-            uid,
-            started_ms: started,
-            command: format!("p{pid}"),
-            ..Process::default()
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("sj-look-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_working_folder_is_read_after_the_vnode_info_and_stops_at_the_nul() {
+        let mut b = vec![0u8; VNODEPATHINFO_SIZE];
+        b[CWD_AT..CWD_AT + 6].copy_from_slice(b"/a/b/c");
+        assert_eq!(parse_cwd(&b).as_deref(), Some("/a/b/c"));
+        assert_eq!(parse_cwd(&[0u8; 10]), None);
+        assert_eq!(parse_cwd(&vec![0u8; VNODEPATHINFO_SIZE]), None);
+    }
+
+    #[test]
+    fn only_the_vnode_descriptors_are_listed_and_a_path_is_read_after_its_header() {
+        let mut b = Vec::new();
+        for (fd, kind) in [(0i32, 1u32), (3, 2), (4, 1)] {
+            b.extend(fd.to_le_bytes());
+            b.extend(kind.to_le_bytes());
         }
+        assert_eq!(parse_vnode_fds(&b), vec![0, 4]);
+        let mut p = vec![0u8; FD_PATH_SIZE];
+        p[FD_PATH_AT..FD_PATH_AT + 4].copy_from_slice(b"/x/y");
+        assert_eq!(parse_fd_path(&p).as_deref(), Some("/x/y"));
     }
 
     #[test]
-    fn a_new_process_is_read_at_once_and_a_known_one_only_in_its_turn() {
-        let reads = Cell::new(0);
-        let cwd = |_: i32| {
-            reads.set(reads.get() + 1);
-            Some("/work".to_string())
-        };
-        let files = |_: i32| Some(vec!["/work/a".to_string()]);
-        let list: Vec<Process> = (120..130).map(|p| proc(p, 1, 7)).collect();
-        let mut r = LookReader::default();
-        let first = r.refresh(&list, 7, &cwd, &files);
-        assert_eq!((first.fresh, first.reread, reads.get()), (10, 0, 10));
-        // The next re-read is slot 1: only the pid that is 1 mod ROTATE is read again.
-        let second = r.refresh(&list, 7, &cwd, &files);
-        assert_eq!((second.fresh, second.reread), (0, 1));
-        assert_eq!(reads.get(), 11);
-        // Within ROTATE re-reads after the first, every process was read again once.
-        for _ in 0..ROTATE - 1 {
-            r.refresh(&list, 7, &cwd, &files);
+    fn git_is_unknown_with_a_git_entry_inside_and_not_a_repo_without() {
+        let plain = scratch("plain");
+        fs::create_dir_all(plain.join("a/b")).unwrap();
+        let with = scratch("with");
+        fs::create_dir_all(with.join("a/.git")).unwrap();
+        // The temp folder itself sits in no repository on a build machine.
+        let above = std::env::temp_dir().join(".git").exists();
+        if !above {
+            assert_eq!(git_of_folder(plain.to_str().unwrap()), GitAnswer::NotARepo);
         }
-        assert_eq!(reads.get(), 10 + 10);
+        assert_eq!(git_of_folder(with.to_str().unwrap()), GitAnswer::Unknown);
+        assert_eq!(git_of_folder("/no/such/folder"), GitAnswer::Unknown);
     }
 
     #[test]
-    fn a_steady_re_read_reads_about_one_process_in_sixty_so_it_stays_under_the_cpu_bar() {
-        let reads = Cell::new(0);
-        let cwd = |_: i32| {
-            reads.set(reads.get() + 1);
-            Some("/work".to_string())
-        };
-        let files = |_: i32| Some(Vec::new());
-        // 520 processes, as on the dev Mac: consecutive pids spread evenly over the rotation.
-        let list: Vec<Process> = (1000..1520).map(|p| proc(p, 1, 7)).collect();
-        let mut r = LookReader::default();
-        r.refresh(&list, 7, &cwd, &files);
-        reads.set(0);
-        let again = r.refresh(&list, 7, &cwd, &files);
-        assert!(
-            again.reread <= 520 / 60 + 1,
-            "{} known processes read again",
-            again.reread
-        );
-        assert_eq!(reads.get(), again.reread);
+    fn the_flags_that_forbid_removal_are_named_and_a_plain_folder_has_none() {
+        assert!(forbids_removal(0x2) && forbids_removal(0x2_0000) && forbids_removal(0x4));
+        assert!(!forbids_removal(0) && !forbids_removal(0x1));
+        let d = scratch("flags");
+        assert!(flagged_in(d.to_str().unwrap()).is_empty());
+        assert_eq!(flagged_in("/no/such/folder"), vec!["/no/such/folder"]);
     }
 
     #[test]
-    fn a_restarted_pid_is_a_new_process_and_an_ended_one_leaves() {
-        let cwd = |_: i32| Some("/w".to_string());
-        let files = |_: i32| Some(Vec::new());
-        let mut r = LookReader::default();
-        r.refresh(&[proc(5, 1, 7), proc(6, 1, 7)], 7, &cwd, &files);
-        let again = r.refresh(&[proc(5, 2, 7)], 7, &cwd, &files);
-        assert_eq!((again.fresh, again.processes), (1, 1));
-        assert_eq!(r.known.len(), 1);
+    fn the_roots_no_rule_reaches_name_the_downloads_and_the_session_history() {
+        let roots = never_reached_roots("/h", Some("/c"));
+        assert!(roots.contains(&("Downloads".to_string(), "/h/Downloads".to_string())));
+        assert!(roots.contains(&(
+            "Claude session history".to_string(),
+            "/c/projects".to_string()
+        )));
+        assert!(roots.contains(&("app data".to_string(), "/h/Library/Containers".to_string())));
     }
 
     #[test]
-    fn processes_of_another_user_are_not_read() {
-        let cwd = |_: i32| panic!("no read for another user");
-        let files = |_: i32| panic!("no read for another user");
-        let mut r = LookReader::default();
-        let got = r.refresh(&[proc(1, 1, 0)], 7, &cwd, &files);
-        assert_eq!(got.processes, 0);
-    }
-
-    #[test]
-    fn an_unreadable_process_of_this_user_keeps_every_folder() {
-        let cwd = |_: i32| None;
-        let files = |_: i32| Some(Vec::new());
-        let list = [proc(9, 1, 7)];
-        let mut r = LookReader::default();
-        r.refresh(&list, 7, &cwd, &files);
-        let look = r.look(&list, 10, 0, 7);
-        assert!(look.unreadable_may_be_in);
-        let ok = |_: i32| Some("/w".to_string());
-        let mut r = LookReader::default();
-        r.refresh(&list, 7, &ok, &files);
-        let look = r.look(&list, 10, 0, 7);
-        assert!(!look.unreadable_may_be_in);
-        assert_eq!(look.cwds, Some(vec!["/w".to_string()]));
-        assert_eq!(look.procs.unwrap().len(), 1);
+    fn session_places_sit_under_the_home() {
+        let p = SessionPaths::under("/h");
+        assert_eq!(p.history_dir, "/h/.claude/projects");
+        assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
     }
 }

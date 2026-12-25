@@ -8,14 +8,12 @@ use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
-use crate::judge::judge_with;
 use crate::log::{Log, Value};
-use crate::lookread::LookReader;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Process, Verdict};
+use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
 use std::collections::HashSet;
 use std::io::Write;
@@ -37,6 +35,18 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The judge for the folders the slow pass asks about; `None` leaves them asked and not judged.
+    pub judge: Option<&'a mut dyn Judge>,
+    /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
+    /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
+    pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
+}
+
+/// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
+/// the verdict for one folder. The verdicts are counted and logged, never acted on.
+pub trait Judge {
+    fn begin(&mut self);
+    fn ask(&mut self, path: &str) -> Verdict;
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -45,66 +55,6 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
-    /// The look at every process of this user, and the folder question asked with it. `None` reads no look.
-    pub look: Option<LookJob<'a>>,
-}
-
-/// The re-read of the processes' working folders and open files (`LookReader`), run on each tick of the process job,
-/// and the folder question the loop asks with what it read: the first folder the last slow pass had to ask about.
-pub struct LookJob<'a> {
-    pub reader: LookReader,
-    /// Every process, whatever its owner.
-    pub all: &'a mut dyn FnMut() -> Vec<Process>,
-    pub cwd: &'a dyn Fn(i32) -> Option<String>,
-    pub files: &'a dyn Fn(i32) -> Option<Vec<String>>,
-    pub uid: u32,
-}
-
-/// One re-read of the look and, when the slow pass named a folder, the judge's answer for it. Logs one `look` line and
-/// one `folder` line (the verdict and its reason, never the path).
-fn look_once<W: Write>(log: &mut Log<W>, job: &mut LookJob, first: Option<&str>) {
-    let cpu0 = crate::cpu_ms();
-    let list = (job.all)();
-    let read = job.reader.refresh(&list, job.uid, job.cwd, job.files);
-    log.write(&[
-        ("engine", Value::Str("rust")),
-        ("event", Value::Str("look")),
-        ("processes", Value::Int(read.processes as i64)),
-        ("fresh", Value::Int(read.fresh as i64)),
-        ("reread", Value::Int(read.reread as i64)),
-        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
-    ]);
-    let Some(path) = first else { return };
-    let cpu1 = crate::cpu_ms();
-    // The folder question reaches the open files, so the ones not read yet are read now and kept for the next re-read.
-    job.reader.ensure_files(job.files);
-    let now = now_ms();
-    let look = job.reader.look(&list, now, 0, job.uid);
-    let mtime_ms = std::fs::symlink_metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as i64);
-    let folder = Folder {
-        path: path.to_string(),
-        mtime_ms,
-        size_bytes: 0,
-    };
-    let verdict = judge_with(
-        &Item::Folder(folder, OwnerAnswer::NotMine, GitAnswer::Unknown),
-        &look,
-    );
-    let (answer, why) = match &verdict {
-        Verdict::Keep(why) => ("keep", why.as_str()),
-        Verdict::Remove(why) => ("remove", why.as_str()),
-    };
-    log.write(&[
-        ("engine", Value::Str("rust")),
-        ("event", Value::Str("folder")),
-        ("verdict", Value::Str(answer)),
-        ("why", Value::Str(why)),
-        ("cpuMs", Value::Int((crate::cpu_ms() - cpu1) as i64)),
-    ]);
 }
 
 fn now_ms() -> i64 {
@@ -142,7 +92,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
-) -> Option<String> {
+) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
@@ -169,6 +119,21 @@ fn walk_once<W: Write>(
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
+    // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
+    // the look cannot be read). Nothing is removed: the counts go in the walk line.
+    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
+        j.begin();
+        for path in &slow.asked {
+            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            pacer.before_folder();
+            judged += 1;
+            match j.ask(path) {
+                Verdict::Remove(_) => would_remove += 1,
+                Verdict::Keep(_) => kept_by_judge += 1,
+            }
+        }
+    }
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
@@ -191,9 +156,11 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
+        ("judged", Value::Int(judged)),
+        ("wouldRemove", Value::Int(would_remove)),
+        ("keptByJudge", Value::Int(kept_by_judge)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
-    slow.asked.into_iter().next()
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -205,6 +172,13 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
     let dirty = source();
     if dirty.folders.is_empty() && !dirty.rescan {
         return;
+    }
+    if let Some(t) = job.transcripts.as_mut() {
+        if dirty.rescan {
+            t.events_lost();
+        } else {
+            t.note_dirty(&dirty.folders);
+        }
     }
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -307,13 +281,11 @@ pub fn run_jobs<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
-    // The first folder the last slow pass had to ask about; the look job asks the judge about it.
-    let mut first_asked: Option<String> = None;
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                first_asked = walk_once(log, &mut walker, j, &mut report).or(first_asked);
+                walk_once(log, &mut walker, j, &mut report);
             } else {
                 events_once(log, &mut walker, j);
             }
@@ -328,9 +300,6 @@ pub fn run_jobs<W: Write>(
                     ("candidates", Value::Int(list.len() as i64)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
-                if let Some(l) = p.look.as_mut() {
-                    look_once(log, l, first_asked.as_deref());
-                }
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -374,7 +343,6 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
-            look: None,
         };
         run_jobs(
             &mut log,
@@ -388,60 +356,6 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
-    }
-
-    #[test]
-    fn the_look_job_re_reads_and_asks_the_folder_question_with_the_open_files() {
-        let dir = std::env::temp_dir().join(format!("sj-run-look-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.to_str().unwrap().to_string();
-        let held = path.clone();
-        let mut all = || {
-            vec![Process {
-                pid: 77,
-                uid: 5,
-                started_ms: 1,
-                command: "tool".into(),
-                ..Process::default()
-            }]
-        };
-        let cwd = |_: i32| Some("/elsewhere".to_string());
-        let opened = std::cell::Cell::new(0);
-        let files = |_: i32| {
-            opened.set(opened.get() + 1);
-            Some(vec![format!("{held}/open.txt")])
-        };
-        let mut look = LookJob {
-            reader: LookReader::default(),
-            all: &mut all,
-            cwd: &cwd,
-            files: &files,
-            uid: 5,
-        };
-        let mut log = Log::new(Vec::new());
-        look_once(&mut log, &mut look, None);
-        assert_eq!(
-            opened.get(),
-            0,
-            "a re-read with no folder question reads no open files"
-        );
-        look_once(&mut log, &mut look, Some(&path));
-        assert_eq!(
-            opened.get(),
-            1,
-            "the folder question reads the open files once"
-        );
-        let text = String::from_utf8(log.into_inner()).unwrap();
-        assert_eq!(text.matches("\"event\":\"look\"").count(), 2, "{text}");
-        let folder: Vec<&str> = text
-            .lines()
-            .filter(|l| l.contains("\"event\":\"folder\""))
-            .collect();
-        assert_eq!(folder.len(), 1, "{text}");
-        // A file is open inside the folder, so the answer is keep, and it is a read answer, not an unread look.
-        assert!(folder[0].contains("\"verdict\":\"keep\""), "{text}");
-        assert!(!text.contains(&path), "the log never holds the path");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -488,6 +402,8 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            judge: None,
+            transcripts: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -497,6 +413,58 @@ mod tests {
         assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_event_stream_also_feeds_the_transcript_reader() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-tr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/s1.jsonl"), "{}\n").unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let mut t = Transcripts::new(&r, None);
+        t.attach_events();
+        assert!(t.short_scratches_of("s1", &[]).1.is_empty());
+        let first = t.folders_read;
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut turn = 0;
+        let rr = r.clone();
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                1 => {
+                    std::thread::sleep(Duration::from_millis(30));
+                    std::fs::write(std::path::Path::new(&rr).join("a/s2.jsonl"), "{}\n").unwrap();
+                    Dirty {
+                        folders: vec![format!("{rr}/a")],
+                        rescan: false,
+                    }
+                }
+                _ => Dirty::default(),
+            }
+        };
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+            judge: None,
+            transcripts: Some(&mut t),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(3), Duration::ZERO, Some(job));
+        t.end_look();
+        let _ = t.short_scratches_of("s2", &[]);
+        assert_eq!(
+            t.folders_read,
+            first + 1,
+            "only the folder the stream named is read"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
