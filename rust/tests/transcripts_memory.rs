@@ -1,0 +1,68 @@
+//! Loading the kept list of transcript folders holds the list and little else: the file is read a piece at a time, so
+//! the peak of the load is close to what stays. A counting allocator measures bytes in use (a Linux number, not a Mac one).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use swarmjanitor::owners::transcripts::Transcripts;
+
+struct Counting;
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
+        PEAK.fetch_max(now, Relaxed);
+        System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        LIVE.fetch_sub(l.size(), Relaxed);
+        System.dealloc(p, l)
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        let now = LIVE.fetch_add(new, Relaxed) + new;
+        PEAK.fetch_max(now, Relaxed);
+        let q = System.realloc(p, l, new);
+        LIVE.fetch_sub(l.size(), Relaxed);
+        q
+    }
+}
+
+#[global_allocator]
+static A: Counting = Counting;
+
+#[test]
+fn loading_the_kept_list_peaks_close_to_what_it_keeps() {
+    let dir = std::env::temp_dir().join(format!("sj-tmem-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let hist = dir.join("history");
+    for i in 0..20_000 {
+        let d = hist.join(format!("-scratch-clone-worktrees-folder-{i:05}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(format!("s{i}.jsonl")), "{}\n").unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+    {
+        let mut first = Transcripts::new(h, Some(store));
+        let _ = first.short_scratches_of("none", &[]);
+    }
+    let size = fs::metadata(store).unwrap().len() as usize;
+
+    let before = LIVE.load(Relaxed);
+    PEAK.store(before, Relaxed);
+    let mut fresh = Transcripts::new(h, Some(store));
+    let _ = fresh.short_scratches_of("none", &[]);
+    assert_eq!(fresh.folders_read, 0, "the list held every folder");
+    let kept = LIVE.load(Relaxed) - before;
+    let peak = PEAK.load(Relaxed) - before;
+    println!("file {size}, kept {kept}, peak {peak}");
+    // The list file is not held whole, and no copy of its rows is held beside the tree.
+    assert!(
+        peak < kept + size / 2,
+        "the load peaked at {peak} bytes for {kept} kept (file {size})"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

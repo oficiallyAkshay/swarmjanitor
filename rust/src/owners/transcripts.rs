@@ -30,9 +30,6 @@ pub fn claude_scratch_name(p: &str) -> String {
         .collect()
 }
 
-/// One row of the kept list: folder, print (time, inode), folders below, transcripts.
-type KeptRow = (String, u64, u64, Vec<String>, Vec<String>);
-
 #[derive(Debug, Clone, PartialEq)]
 struct Node {
     /// The change print: modified time (ns) and inode.
@@ -140,97 +137,16 @@ impl Transcripts {
         }
         self.loaded = true;
         let Some(store) = &self.store else { return };
-        let Ok(text) = fs::read_to_string(store) else {
+        let Ok(file) = fs::File::open(store) else {
             return;
         };
-        let mut lines = text.lines();
-        let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-        if head.len() != 3 || head[0] != HEADER || head[1] != self.history_dir {
-            return;
-        }
-        let Ok(at) = head[2].parse::<i64>() else {
-            return;
-        };
-        let mut rows: Vec<KeptRow> = Vec::new();
-        let mut complete = false;
-        for line in lines {
-            if line == "end" {
-                complete = true;
-                break;
-            }
-            let f: Vec<&str> = line.split('\t').collect();
-            let print: Vec<&str> = f.get(1).copied().unwrap_or("").split(':').collect();
-            let (Some(rel), 4, 2) = (f.first(), f.len(), print.len()) else {
-                return;
-            };
-            let (Ok(ms), Ok(ino)) = (print[0].parse(), print[1].parse()) else {
-                return;
-            };
-            let split = |s: &str| -> Vec<String> {
-                s.split(SEP)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            };
-            rows.push((rel.to_string(), ms, ino, split(f[2]), split(f[3])));
-        }
-        if !complete {
-            return;
-        }
-        let depth_of = |rel: &str| {
-            if rel.is_empty() {
-                0
-            } else {
-                rel.split('/').count()
-            }
-        };
-        let mut nodes: HashMap<String, Node> = rows
-            .into_iter()
-            .map(|(rel, ms, ino, subs, files)| {
-                // A folder at the lowest level listed has no folders below it in the tree.
-                let subs = if depth_of(&rel) < DEPTH {
-                    subs
-                } else {
-                    Vec::new()
-                };
-                let kids = subs.iter().map(|_| None).collect();
-                (
-                    rel,
-                    Node {
-                        ms,
-                        ino,
-                        subs,
-                        kids,
-                        files,
-                    },
-                )
-            })
-            .collect();
-        // Join each folder to its parent, deepest first.
-        let mut rels: Vec<String> = nodes.keys().cloned().collect();
-        rels.sort_by_key(|r| std::cmp::Reverse(depth_of(r)));
-        for rel in rels {
-            if rel.is_empty() {
-                continue;
-            }
-            let (parent, name) = match rel.rfind('/') {
-                Some(i) => (rel[..i].to_string(), rel[i + 1..].to_string()),
-                None => (String::new(), rel.clone()),
-            };
-            if let Some(kid) = nodes.remove(&rel) {
-                if let Some(p) = nodes.get_mut(&parent) {
-                    if let Some(k) = p.subs.iter().position(|s| *s == name) {
-                        p.kids[k] = Some(kid);
-                    }
-                }
-            }
-        }
-        if let Some(root) = nodes.remove("") {
+        if let Some((root, at)) = read_kept(BufReader::with_capacity(8192, file), &self.history_dir)
+        {
             if self.tree.is_none() {
                 self.tree = Some(root);
             }
+            self.kept_at = Some(at);
         }
-        self.kept_at = Some(at);
     }
 
     /// Writes the folders to the list: the first listing with no list, then at most once in `KEEP_EVERY_MS`, when one changed.
@@ -563,6 +479,138 @@ impl Transcripts {
         self.mentions.insert(file.to_string(), hit);
         self.mentions.get(file).map(|h| &h.names)
     }
+}
+
+/// One piece of the kept list: the text up to the next tab, unit separator or line end, and which one ended it.
+/// `None` at the end of the file. Nothing larger than one name is held, however long a line is.
+fn next_piece<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> Option<(String, u8)> {
+    buf.clear();
+    loop {
+        let (used, end) = {
+            let chunk = r.fill_buf().ok()?;
+            if chunk.is_empty() {
+                return None;
+            }
+            match chunk.iter().position(|b| matches!(b, b'\t' | b'\n' | 0x1f)) {
+                Some(i) => {
+                    buf.extend_from_slice(&chunk[..i]);
+                    (i + 1, Some(chunk[i]))
+                }
+                None => {
+                    buf.extend_from_slice(chunk);
+                    (chunk.len(), None)
+                }
+            }
+        };
+        r.consume(used);
+        if let Some(d) = end {
+            return std::str::from_utf8(buf).ok().map(|t| (t.to_string(), d));
+        }
+    }
+}
+
+/// The names of one field, up to the tab or line end `last` that closes it.
+fn read_names<R: BufRead>(r: &mut R, buf: &mut Vec<u8>, last: u8) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    loop {
+        let (name, d) = next_piece(r, buf)?;
+        if !name.is_empty() {
+            names.push(name);
+        }
+        if d == last {
+            names.shrink_to_fit();
+            return Some(names);
+        }
+        if d != 0x1f {
+            return None;
+        }
+    }
+}
+
+/// Reads the kept list a piece at a time and joins each folder to its parent as it goes (a folder is written right
+/// after its parent). `None` when the list is cut short, is for another history folder or is out of order.
+fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
+    let mut buf = Vec::new();
+    let mut head = Vec::new();
+    loop {
+        let (t, d) = next_piece(&mut r, &mut buf)?;
+        head.push(t);
+        if d == b'\n' {
+            break;
+        }
+        if d != b'\t' {
+            return None;
+        }
+    }
+    if head.len() != 3 || head[0] != HEADER || head[1] != history_dir {
+        return None;
+    }
+    let at = head[2].parse::<i64>().ok()?;
+    // The folders from the root down to the one read last, each with its path.
+    let mut path: Vec<(String, Node)> = Vec::new();
+    fn close(path: &mut Vec<(String, Node)>) -> Option<()> {
+        let (rel, kid) = path.pop()?;
+        let parent = &mut path.last_mut()?.1;
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        let k = parent
+            .subs
+            .binary_search_by(|s| s.as_str().cmp(name))
+            .ok()
+            .or_else(|| parent.subs.iter().position(|s| s == name));
+        if let Some(k) = k {
+            parent.kids[k] = Some(kid);
+        }
+        Some(())
+    }
+    loop {
+        let (rel, d) = next_piece(&mut r, &mut buf)?;
+        if d == b'\n' && rel == "end" {
+            break;
+        }
+        let depth = if rel.is_empty() {
+            0
+        } else {
+            rel.split('/').count()
+        };
+        if d != b'\t' {
+            return None;
+        }
+        let (print, d) = next_piece(&mut r, &mut buf)?;
+        let (ms, ino) = print.split_once(':')?;
+        let (ms, ino): (u64, u64) = (ms.parse().ok()?, ino.parse().ok()?);
+        if d != b'\t' {
+            return None;
+        }
+        let subs = read_names(&mut r, &mut buf, b'\t')?;
+        let files = read_names(&mut r, &mut buf, b'\n')?;
+        // A folder at the lowest level listed has no folders below it in the tree.
+        let subs = if depth < DEPTH { subs } else { Vec::new() };
+        let kids = subs.iter().map(|_| None).collect();
+        while path.len() > depth && path.len() > 1 {
+            close(&mut path)?;
+        }
+        let parent_ok = match rel.rfind('/') {
+            Some(i) => path.last().is_some_and(|(p, _)| *p == rel[..i]),
+            None => depth == 0 || path.last().is_some_and(|(p, _)| p.is_empty()),
+        };
+        if path.len() != depth || (depth > 0 && !parent_ok) {
+            return None;
+        }
+        path.push((
+            rel,
+            Node {
+                ms,
+                ino,
+                subs,
+                kids,
+                files,
+            },
+        ));
+    }
+    while path.len() > 1 {
+        close(&mut path)?;
+    }
+    path.pop().map(|(_, root)| (root, at))
 }
 
 fn now_ms() -> i64 {
