@@ -29,12 +29,12 @@ test("act-log: each act is logged with what, why and the space or memory it free
 	const report = createReport({ log: (o) => lines.push(o), notify: async () => assert.fail("no alert") });
 	const item = { path, check: async () => null };
 	const r = await logAct({ act: "remove", item, judged: folderPrint(path), rule: "test-folders", why: "its owner is gone" }, { report, size: async () => 3 * GB });
-	assert.deepEqual(r, { act: "remove", subject: "folder", target: path, rule: "test-folders", why: "its owner is gone", done: true, freedBytes: 3 * GB });
+	assert.deepEqual(r, { act: "remove", subject: "folder", target: path, rule: "test-folders", why: "its owner is gone", maker: { app: "unknown", company: "unknown", type: "test folder", source: "unknown", agent: "unknown", session: "unknown" }, done: true, freedBytes: 3 * GB });
 	assert.equal(existsSync(path), false);
 
 	const proc = { pid: 4242, startKey: "1", rssKb: 512 * 1024, command: "/opt/tool/orphan --serve" };
 	const ended = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: async () => [], kill: () => assert.fail("not signalled") });
-	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", done: false, refused: "its id now belongs to another process, or it is gone" });
+	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", maker: { app: "unknown", company: "unknown", type: "process", source: "unknown", agent: "unknown", session: "unknown" }, done: false, refused: "its id now belongs to another process, or it is gone" });
 
 	let calls = 0;
 	const procs = async () => (calls++ === 0 ? [{ pid: 4242, startKey: "1" }] : []);

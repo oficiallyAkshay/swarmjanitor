@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { guardedGit, protectedBranches } from "./judge.mjs";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
 import { git } from "./probes.mjs";
+import { walkDirs } from "./walk.mjs";
 import { isInside, platform } from "./platform/index.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 
@@ -50,7 +51,7 @@ function statPrint(path) {
  * judges). Nor is whether a worktree's own folder is still there (git calls it prunable once it is gone): that would
  * be one read of every worktree on every walk, and a folder that is gone is kept by the judge's first look at it.
  */
-export function gitStamp(realRepo) {
+function gitStamp(realRepo) {
 	const dotGit = join(realRepo, ".git");
 	try {
 		if (!lstatSync(dotGit).isDirectory()) return null;
@@ -112,7 +113,7 @@ export async function repoAnswers(realRepo, execImpl, memo = null, now = Date.no
 }
 
 /** The `repoRoots` mark as a list: "" means the known repositories' parent folders (null), "none" means no search. */
-export function rootsOf(mark) {
+function rootsOf(mark) {
 	if (typeof mark !== "string" || !mark.trim()) return null;
 	return mark.trim() === "none" ? [] : mark.split(":").filter((p) => isAbsolute(p));
 }
@@ -142,28 +143,23 @@ export function findCodeRepos(repoRoots = []) {
 	const found = [];
 	const plain = [];
 	const refused = [];
-	const walk = (dir, depth, inCheckout = false) => {
-		let ents;
+	const checkouts = new Set();
+	const visit = (p) => {
+		let dotGit = null;
 		try {
-			ents = readdirSync(dir, { withFileTypes: true });
+			dotGit = lstatSync(join(p, ".git"));
 		} catch {
-			return;
+			// not a checkout
 		}
-		for (const ent of ents) {
-			if (!ent.isDirectory() || ent.name.startsWith(".") || ent.name === "node_modules") continue;
-			const p = join(dir, ent.name);
-			let dotGit = null;
-			try {
-				dotGit = lstatSync(join(p, ".git"));
-			} catch {
-				// not a checkout
-			}
-			if (dotGit?.isDirectory()) found.push(p);
-			else {
-				if (!dotGit && !inCheckout) plain.push(p);
-				if (depth < 2) walk(p, depth + 1, inCheckout || dotGit !== null);
-			}
+		if (dotGit?.isDirectory()) {
+			found.push(p);
+			return false;
 		}
+		if (dotGit) checkouts.add(p);
+		const parent = dirname(p);
+		if (checkouts.has(parent)) checkouts.add(p);
+		else if (!dotGit) plain.push(p);
+		return true;
 	};
 	for (const root of repoRoots) {
 		let st;
@@ -175,7 +171,7 @@ export function findCodeRepos(repoRoots = []) {
 		}
 		if (st.isSymbolicLink()) refused.push(`${root} (a link)`);
 		else if (!st.isDirectory()) refused.push(`${root} (not a folder)`);
-		else walk(root, 1);
+		else walkDirs(root, { maxDepth: 2, skip: (n) => n.startsWith(".") || n === "node_modules", visit });
 	}
 	return { found, plain, refused };
 }
@@ -281,7 +277,7 @@ async function remoteTopNames(repo, execImpl) {
  * The known repository a folder with no `.git` is a copy of, or null: the first whose remote default branch has
  * every one of its top-level names in the folder. A copy with changed files is still found, and judged.
  */
-export async function copyOf(dir, repos, execImpl) {
+async function copyOf(dir, repos, execImpl) {
 	let names;
 	try {
 		names = new Set(readdirSync(dir));

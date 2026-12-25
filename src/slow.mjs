@@ -75,7 +75,7 @@ function heldOpen(open, path) {
  * item: it holds no longer than the fault, so it is never cached. Cached, it would outlive the fault, and on a Mac with tens of
  * thousands of such items it fills the cache past the engine's memory mark.
  */
-export const transientKeep = (keep) => /unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
+const transientKeep = (keep) => /^(ps|lsof) failed$|unreadable|could not be (read|checked)|cannot be read|is unknown/.test(keep);
 
 // A keep that says the look could not read the owners: the same for every item while that lasts.
 const OWNER_RE = /^(its owner cannot be read: )?(session records unreadable|the process list is unknown)$/;
@@ -84,7 +84,7 @@ const OWNER_RE = /^(its owner cannot be read: )?(session records unreadable|the 
  * A keep that only the walk's look decides, never the item: a transient one (session records, the process list), or
  * the one a developer cache's first check gives while space is not low (asked again once space is low, see lowHolds).
  */
-export const lookKeep = (keep) => OWNER_RE.test(keep) || keep === "space is not low";
+const lookKeep = (keep) => OWNER_RE.test(keep) || keep === "space is not low";
 
 /**
  * What a look keep holds on: which of the owner records and the process list the look could read, and the rules that
@@ -215,7 +215,7 @@ function lookKeeps(cache, look, low = false, lowLook = null) {
  * for as long as the item does not change, and the tens of thousands of recent temp folders would carry the cache past the
  * engine's memory mark. A walk with a look caches a recent change's keep as a look keep number with a time instead.
  */
-export const passingKeep = (verdict) => verdict.question === 2 || verdict.question === 7;
+const passingKeep = (verdict) => verdict.question === 2 || verdict.question === 7;
 
 /**
  * A keep that ends while the item stays the same: a process ends (question 3, in use), time passes (question 7, a

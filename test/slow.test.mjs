@@ -194,6 +194,17 @@ test("slow-transient-keep: a keep that only says something could not be read is 
 	assert.deepEqual([two.cached, two.checked, unread.checks, failed.checks, real.checks], [1, 2, 2, 2, 1]);
 });
 
+test("slow-ps-failed-judged-again: a copy kept for a failed process or open-file list is asked again on the next pass", async () => {
+	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
+	const ps = { print: "a1", keep: "ps failed", checks: 0 };
+	const lsof = { print: "b1", keep: "lsof failed", checks: 0 };
+	const finders = [async () => [item("/w/a", ps), item("/w/b", lsof)]];
+	await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual(Object.keys(cache.data.verdicts), []);
+	const two = await slowPass({ finders, cache, openFiles: async () => [] });
+	assert.deepEqual([two.cached, two.checked, ps.checks, lsof.checks], [0, 2, 2, 2]);
+});
+
 test("slow-transient-cached: a transient keep an older engine cached is asked again and dropped", async () => {
 	const cache = openCache(mkdtempSync(join(tmpdir(), "c-")));
 	cache.data.verdicts["/w/a"] = { print: "a1", keep: "session records unreadable", at: 1 };
@@ -633,21 +644,8 @@ test("slow-part-walk: a walk of some rules only keeps the cached verdicts of eve
 	assert.deepEqual([whole.cached, whole.checked, b.checks], [2, 0, 1]);
 });
 
-test("slow-paced: a paced walk rests after each slice in place of the event loop's turn, and an unpaced walk never does", async () => {
-	const finder = async () => Array.from({ length: 40 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
-	let rests = 0;
-	// A slice of 0 ms is over at every item: 40 items, 40 slices.
-	const paced = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0, pause: async () => void rests++ });
-	assert.equal(paced.candidates, 40);
-	assert.equal(rests, 40);
-	rests = 0;
-	const free = await slowPass({ finders: [finder], cache: openCache(mkdtempSync(join(tmpdir(), "c-"))), sliceMs: 0 });
-	assert.equal(free.candidates, 40);
-	assert.equal(rests, 0);
-});
-
 test("slow-paced-cpu: one burst before and after: the longest stretch of CPU between rests falls from the whole walk to one slice", async () => {
-	const finder = async () => Array.from({ length: 4000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
+	const finder = async () => Array.from({ length: 20000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
 	const burst = async (rest) => {
 		let from = process.cpuUsage();
 		let longest = 0;
@@ -664,8 +662,14 @@ test("slow-paced-cpu: one burst before and after: the longest stretch of CPU bet
 		longest = Math.max(longest, spent());
 		return longest;
 	};
+	// One throwaway walk first, so the code is warm for both measured walks.
+	await burst(false);
 	const before = await burst(false);
 	const after = await burst(true);
 	console.log(`burst before: ${Math.round(before)} ms of CPU in one stretch; after: ${Math.round(after)} ms in the longest stretch between rests`);
-	assert.ok(after < before / 2 || before < 20);
+	// A walk with no pause given never rests: its one stretch is the whole walk, far over the bound below.
+	// A paced walk rests each slice: its longest stretch stays within a small multiple of the slice plus one item's cost.
+	const bound = 4 * 5 + 10;
+	assert.ok(before > bound, `the unpaced walk is one stretch of ${before} ms, too short to tell pacing from none`);
+	assert.ok(after < bound, `the paced walk's longest stretch was ${after} ms, over ${bound} ms`);
 });

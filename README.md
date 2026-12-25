@@ -179,7 +179,7 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
   process is paused, and keeps its things.
 - **Headless sessions:** Claude's per-process session files (`claude -p` jobs).
 - **Board runs:** the setting `boards` in `~/.swarmjanitor/settings.json`, a list of
-  `{ "db": <the board's records file>, "worktrees": <its run worktrees> }` (absolute paths). The engine reads it again
+  `{ "db": <the board's records file>, "worktrees": <its run worktrees>, "work": <optional, its folder per ticket> }` (absolute paths). The engine reads it again
   whenever it changes and gives it to the process rules on each fast-loop pass; an entry that is not two absolute
   paths is refused and named in the log.
   A running or waiting run keeps its worktree; a done, failed or cancelled run is over.
@@ -221,6 +221,11 @@ records (the `boards` setting). A run that is done, failed or cancelled lets its
 git work in it is saved only there; a running or waiting run keeps its folder, and so does a folder no run names. It
 looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
 it finds nothing.
+
+`closed-ticket-folders` clears the folders a board keeps per ticket (the `work` of a `boards` entry, folders named by
+ticket id such as `oss4507` or `oss-4507-job`). A folder whose ticket is closed (stage `done` in the board's `tickets`
+table) goes once nothing uses it and no git work in it is saved only there. A folder of an open ticket stays, and so
+does one whose ticket the board does not know; the report names it. With no `work` folder set it finds nothing.
 
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
@@ -273,7 +278,7 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
 - **Never reached, in code:** the Downloads folder, the Trash, browser profiles, app data (`~/Library/Application
   Support`, `Containers`, `Group Containers`) and Claude's session history. A folder inside one, or holding one, is
   kept, and no setting changes this.
-- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`src/protected.json`)
+- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`protected` in `src/facts.json`)
   holds the owner's apps (a program in an Applications folder, not started headless), open Claude sessions and the
   Outcome Factory engine, each session and the engine with every process under it. In a memory spell only, a rule
   marked `inSessions` (idle tool servers) reaches under a session, as a rebuildable thing; the session, the engine
@@ -329,7 +334,10 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
   "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went (cloned files on a Mac count in full, so the disk can get back
   less; `test/clone-free-space.test.mjs` measures it); a process's memory
-  is its resident size (`src/act.mjs` `logAct`).
+  is its resident size (`src/act.mjs` `logAct`). Each act line and each kept item also carries `maker`: `{app, company, type,
+  source, agent, session}`, `unknown` where nothing shows it (`src/makers.mjs`; the public apps are the data file
+  `src/makers.json`, one line each). The source and session stay in this Mac's log; metrics count only known or unknown.
+  The day line gives `unknownShare`, the share of cleared bytes whose app is unknown.
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
   moment CPU went over, the processes slowed and paused in it, and the hand step asked (the stays-hot alert) or null.
@@ -393,3 +401,15 @@ npm test                          # Node tests (test/*.test.mjs); the engine tes
 ```
 
 CI runs both on macOS, Swift first.
+
+## The API for the dashboard
+
+The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
+1.1.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+open it; there is no network port. Reads only (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
+`/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
+or by maker) and `/v1/totals` (the help so far today). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
+answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,
+`history.jsonl`): a read starts no walk. The files stay as they are for their readers. `swarmjanitor api-standin [<socket>]` serves the
+examples with no engine. `test/_lib/openapi.mjs` holds the contract tests, which run against any engine on a socket: a field added to an
+answer passes them, a field removed or renamed fails them.

@@ -81,10 +81,12 @@ import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
+import { readTop, realMb, withRealMemory } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
+import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -99,8 +101,10 @@ import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
+import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
+import { claimMeter } from "./claims.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -122,7 +126,7 @@ const rulesPrint = (view) => [...(view?.rules?.values() ?? [])].filter((a) => a.
 const bootMinute = () => Math.round((Date.now() - uptime() * 1000) / 600_000);
 
 /** How long a walk uses the backstop roots last found before they are looked for again. */
-export const ROOTS_EVERY_MS = 60 * 60_000;
+const ROOTS_EVERY_MS = 60 * 60_000;
 
 /**
  * The backstop roots for a walk, without waiting for `find()`: finding the code folders walks the home folder and
@@ -164,7 +168,10 @@ export async function engineLook({ processes = readProcesses, dir = platform.set
 	let procs = null;
 	try {
 		procs = await processes();
-	} catch {}
+	} catch (e) {
+		// How often the list fails, and why, goes to the log: every folder is kept and asked again on the next pass.
+		log({ procs: "unreadable", error: String(e?.killed ? `ps killed after ${e.signal ?? "timeout"}` : (e?.message ?? e)).split("\n")[0].slice(0, 200) });
+	}
 	const { boards, ownerCommands } = settings.current();
 	const answers = newAnswers();
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
@@ -253,7 +260,7 @@ export function endedSessions(dir, { alive = isAlive, now = Date.now() } = {}) {
 }
 
 /** The commit of the checkout at `root` the engine runs, or null when it is no git checkout (a package install). */
-export function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
+function runningCommit(root = fileURLToPath(new URL("..", import.meta.url))) {
 	try {
 		return execFileSync("git", ["--no-optional-locks", "-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
 	} catch {
@@ -271,7 +278,9 @@ const writeLines = Object.assign((o) => process.stdout.write(lineOf(o)), { many:
  */
 export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES_DIR, look = engineLook, roots = backstopRoots, marks = MARKS, log: write = writeLines, notify = platform.notify, metrics = createMetrics({ dir, version: VERSION }), guards, canary, report, act, actDeps = {}, ticketsWatch, codeCommit = runningCommit, commit = codeCommit(), updateJob = refreshUpdateJob } = {}) {
 	// Every line goes to the log and to the counts (metrics.mjs), so the two never differ.
+	let lastSelf = null;
 	const log = (o) => {
+		if (o.self) lastSelf = o.self;
 		write(o);
 		metrics.see(o);
 	};
@@ -300,7 +309,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		return 0;
 	}
 	// Made once the lock is held: the saved day and alert hours are read after the engine before this one has written them.
-	report ??= createReport({ log, notify, dir, onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	const claims = claimMeter({ freeBytes: () => platform.diskSpace().freeBytes });
+	report ??= createReport({ log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and leaves it to restart itself while `walkSince` names a running walk.
 	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
@@ -343,6 +353,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	let reading = false;
 	let known = false;
 	const memMark = coolMark();
+	// One `top` reading at most every 10 seconds, shared by the passes of a memory spell (a test passes `topText`).
+	let topAt = -Infinity;
+	let topText = null;
+	const topReader = async () => {
+		if (Date.now() - topAt >= 10_000) {
+			topAt = Date.now();
+			topText = await (actDeps.topText ?? readTop)();
+		}
+		return topText;
+	};
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
 	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
@@ -359,7 +379,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if ((stopped || canary.halted()) && item.act !== "resume") return {};
 			const r = await act(item);
 			if (item.act === "slow" || item.act === "pause") spells.acted(item);
-			if (r?.ended && item.rssKb) memSpells.freed(item.rssKb / 1024);
+			if (r?.ended && realMb(item) > 0) memSpells.freed(realMb(item));
 			return r;
 		},
 	});
@@ -378,6 +398,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		endedSessions: () => endedSessions(dir),
 		lastSlowAt: cache.data.walkedAt ?? null,
 		onFast: async ({ processes }) => {
+			// While memory is short every process is ranked and logged by the memory macOS counts (compressed memory
+			// included), not its resident size, which a compressed or swapped process shows far too small.
+			if (memMark.pressed()) withRealMemory(processes, await topReader());
 			const seen = { kept: [], unmatched: [] };
 			const onSeen = (p, v, kind) => {
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
@@ -596,7 +619,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
-		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
+		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
 		// Only what may go is held past its verdict, and only until its batch was acted on, so a walk of 70,000 kept
 		// folders holds none of them and one of 43,000 idle folders holds 1,000.
 		const verdicts = new Map();
@@ -612,7 +635,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!item.rule) return;
 			asked[item.rule] = (asked[item.rule] ?? 0) + 1;
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
-			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
+			if (v.keep) hold(held.kept, () => ({ path: item.path, rule: item.rule, why: v.keep, maker: makerOf({ subject: "folder", path: item.path, rule: item.rule, agent: v.agent, session: v.session }) }));
 		};
 		// Waste the walk's time ran out on before it was removed.
 		let waiting = 0;
@@ -701,6 +724,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const disk = diskMeter({ marks });
 	await hour();
 	// `cpuMs`: what the start cost, the engine's own CPU time from the process's first instruction to this line.
+	// The read-only API for the dashboard (api.mjs): a socket in the settings folder, only this user can open it.
+	const startedAt = new Date().toISOString();
+	const api = createApi({ dir, state: () => ({ version: VERSION, commit: tested, startedAt, verdict: engine.state.verdict, reading: engine.state.reading, diskLow: engine.state.diskLow, self: lastSelf }) });
+	if (!(await api.listen())) log({ warn: "api socket not opened" });
 	log({ start: process.pid, commit, probe: probe?.pid ?? null, node: process.execArgv, cpuMs: Math.round(ownCpuMs()) });
 	rotateLog(join(dir, "engine.log"));
 	updateJob({ home: dirname(dir), dir })
@@ -754,6 +781,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				self.hour();
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
+				const claimed = claims.line();
+				if (claimed && !stopped) log({ claimHour: claimed });
 				rotateLog(join(dir, "engine.log"));
 				if (!stopped) await checkTickets();
 			});
@@ -794,6 +823,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));
 	canary.stop();
+	await api.close();
 	await settle("metrics", metrics.flush().then(() => {}));
 	clearTimeout(late);
 	memSpells.stop();

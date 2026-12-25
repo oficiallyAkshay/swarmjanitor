@@ -23,7 +23,7 @@ export const systemName = "macOS";
 // Absolute, because scheduled jobs run with a PATH that has no /usr/sbin: by
 // bare name the lookup failed there and every pass read "could not verify".
 export const LSOF_BIN = "/usr/sbin/lsof";
-export const TOP_BIN = "/usr/bin/top";
+const TOP_BIN = "/usr/bin/top";
 const DU_BIN = "/usr/bin/du";
 const RM_BIN = "/bin/rm";
 const NICE_BIN = "/usr/bin/nice";
@@ -135,7 +135,7 @@ export async function removeTree(path, { remove = rmTree, uid = process.getuid?.
 }
 
 /** How many folders one `rm` deletes: its argument list stays far under the system's limit. */
-export const TREES_AT_ONCE = 200;
+const TREES_AT_ONCE = 200;
 
 /**
  * Deletes every folder of `paths` with one `rm -rf` for each TREES_AT_ONCE of them, not one each: a clearing that
@@ -370,7 +370,7 @@ export const LABEL = "io.github.swarmjanitor.engine";
 export const APP_LABEL = "io.github.swarmjanitor.app";
 // The update job: `swarmjanitor update --auto` every 5 minutes, which does nothing while `autoUpdate` is off.
 export const UPDATE_LABEL = "io.github.swarmjanitor.update";
-export const UPDATE_EVERY_SEC = 300;
+const UPDATE_EVERY_SEC = 300;
 // Runs with $0 = node and $1 = script; when either is gone it logs one line to its log and stops.
 const jobScript = (command) => `m=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" ${command}`;
 
@@ -491,7 +491,7 @@ const uidOf = (o) => o.uid ?? userId();
  * So a bootstrap is tried BOOTSTRAP_TRIES times, BOOTSTRAP_WAIT_MS apart: about 10 seconds in all.
  */
 export const BOOTSTRAP_TRIES = 20;
-export const BOOTSTRAP_WAIT_MS = 500;
+const BOOTSTRAP_WAIT_MS = 500;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function bootstrap(file, opts) {
 	for (let i = 1; ; i++) {

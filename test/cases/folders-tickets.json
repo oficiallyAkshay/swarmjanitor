@@ -1,0 +1,66 @@
+[
+	{
+		"id": "closed-ticket-folders: a closed ticket folder goes, an open ticket folder, a folder with no ticket and an unknown ticket stay",
+		"rule": "closed-ticket-folders",
+		"boards": [
+			{
+				"tickets": {
+					"ABC-1": "done",
+					"ABC-2": "running"
+				}
+			}
+		],
+		"tree": [
+			{
+				"path": "work",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "work/abc-1-job",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "work/abc-2-job",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "work/notes",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "work/abc9",
+				"type": "dir",
+				"ageDays": 60
+			}
+		],
+		"expect": [
+			{
+				"path": "work/abc-1-job",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "work/abc-2-job",
+				"verdict": "keep",
+				"reason": "its owner is alive: its ticket ABC-2 is open"
+			},
+			{
+				"path": "work/abc9",
+				"verdict": "keep",
+				"reason": "its owner is alive: no known ticket for the folder abc9"
+			},
+			{
+				"path": "work/notes",
+				"verdict": "keep",
+				"reason": "its owner is alive: no known ticket for the folder notes"
+			}
+		],
+		"left": [
+			"work"
+		]
+	}
+]

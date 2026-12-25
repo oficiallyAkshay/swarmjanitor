@@ -8,14 +8,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { readWorktreeRegistry } from "./owners/desktop.mjs";
 import { platform, isInside } from "./platform/index.mjs";
 import { pathKeys } from "./probes.mjs";
-import { repoAnswers } from "./worktrees-find.mjs";
+import { findCodeRepos, repoAnswers } from "./worktrees-find.mjs";
 
 export const execFileP = promisify(execFile);
 
@@ -35,7 +35,7 @@ export function fromLook(it) {
 export const listed = (mark) => String(mark ?? "").split(":").map((s) => s.trim()).filter(Boolean);
 
 /** Why a listed folder is refused, or null: it must be an absolute, existing, real directory. */
-export function refuseListed(dir) {
+function refuseListed(dir) {
 	if (!isAbsolute(dir)) return "not an absolute path";
 	let st;
 	try {
@@ -62,8 +62,8 @@ export function notPlainFolder(it) {
 /** The real folder of each listed folder that passes `refuseListed`. */
 export const realListed = (dirs) => dirs.filter((d) => refuseListed(d) === null).map((d) => realpathSync(d));
 
-export const bootOf = (ctx) => ctx.bootMs ?? Date.now() - uptime() * 1000;
-export const execOf = (ctx) => ctx.execImpl ?? execFileP;
+const bootOf = (ctx) => ctx.bootMs ?? Date.now() - uptime() * 1000;
+const execOf = (ctx) => ctx.execImpl ?? execFileP;
 
 // ── the repositories to visit ───────────────────────────────────────────────
 
@@ -76,39 +76,6 @@ async function resolveRepo(baseRepo, { home, execImpl, gitMemo }) {
 	} catch {
 		return null;
 	}
-}
-
-/** Git repositories (a `.git` directory, never a worktree's `.git` file) up to two levels under each root. */
-function findCodeRepos(roots) {
-	const found = [];
-	const walk = (dir, depth) => {
-		let ents;
-		try {
-			ents = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const ent of ents) {
-			if (!ent.isDirectory() || ent.name.startsWith(".") || ent.name === "node_modules") continue;
-			const p = join(dir, ent.name);
-			let dotGit = null;
-			try {
-				dotGit = lstatSync(join(p, ".git"));
-			} catch {
-				// not a checkout
-			}
-			if (dotGit?.isDirectory()) found.push(p);
-			else if (depth < 2) walk(p, depth + 1);
-		}
-	};
-	for (const root of roots) {
-		try {
-			if (lstatSync(root).isDirectory()) walk(root, 1);
-		} catch {
-			// a missing root or a link is not walked
-		}
-	}
-	return found;
 }
 
 /** The parent folder of each known repository, inside the home folder and never the home folder itself. */
@@ -144,7 +111,7 @@ export async function visited(ctx = {}) {
 			const repo = await resolveRepo(base, { home, execImpl, gitMemo: ctx.gitMemo });
 			if (repo) repos.set(repo.realRepo, repo);
 		}
-		for (const p of findCodeRepos(ctx.repoRoots ?? defaultRepoRoots([...repos.values()], home))) {
+		for (const p of findCodeRepos(ctx.repoRoots ?? defaultRepoRoots([...repos.values()], home)).found) {
 			const repo = await resolveRepo(p, { home, execImpl, gitMemo: ctx.gitMemo });
 			if (repo && !repos.has(repo.realRepo)) repos.set(repo.realRepo, repo);
 		}
@@ -155,7 +122,7 @@ export async function visited(ctx = {}) {
 }
 
 /** True when the app lists `wt` (any spelling of it) in its worktree registry. */
-export const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
+const isOwned = (wt, listedKeys) => Boolean(listedKeys) && pathKeys(wt).some((k) => listedKeys.has(k));
 
 /**
  * The `node_modules` and Swift `.build` folders of the linked worktrees (never a repository's main checkout) of the

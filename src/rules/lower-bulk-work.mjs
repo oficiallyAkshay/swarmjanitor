@@ -6,16 +6,10 @@
  */
 
 import { anyHot, bulkRuns, listenersUnread, untouchable, inRun, listsOf, runIn, sameProcess } from "../virama.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 export default {
-	name: "lower-bulk-work",
-	about: "a process of a bulk run (the bulk list) that holds no never-touch process, lowered while the Mac is hot",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "lower",
-	on: true,
-	marks: { bulk: "", neverTouch: "" },
+	...ruleFacts("lower-bulk-work"),
 	async find(ctx, marks) {
 		if (!anyHot(ctx) || listenersUnread(ctx)) return [];
 		const { runs } = await bulkRuns(ctx, marks);

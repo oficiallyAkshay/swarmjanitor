@@ -4,7 +4,7 @@
  *   Never reached, in code: no setting changes it. The Downloads folder, the Trash, browser profiles, app data and
  *   Claude's session history. A rule's folder inside one of them, or holding one, is kept.
  *
- *   The protected list, in the rules config: processes no rule ends or pauses. The shipped list (src/protected.json)
+ *   The protected list, in the rules config: processes no rule ends or pauses. The shipped list (`protected` in src/facts.json)
  *   holds the owner's apps, open sessions and the Outcome Factory engine. The user adds apps under `protected` in
  *   rules.json, read again whenever it changes (src/rules.mjs). The user's file only adds to the shipped list, so
  *   quitting the owner's own apps is never an act.
@@ -29,7 +29,7 @@ import { pidMap } from "./proc.mjs";
 const BROWSERS = ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware", "Microsoft Edge", "Arc", "Vivaldi", "Firefox", "zen"];
 
 /** The folders no rule reaches, each with its name; the more exact first. */
-export function neverReachedRoots({ home = homedir(), env = process.env } = {}) {
+function neverReachedRoots({ home = homedir(), env = process.env } = {}) {
 	const lib = join(home, "Library");
 	const claude = [...new Set([join(home, ".claude"), env.CLAUDE_CONFIG_DIR].filter(Boolean))];
 	return [
@@ -92,7 +92,7 @@ export function neverReached(path, opts = {}) {
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The shipped protected list. */
-export const DEFAULT_PROTECTED = Object.freeze(JSON.parse(readFileSync(new URL("./protected.json", import.meta.url), "utf8")).map((e) => Object.freeze(e)));
+export const DEFAULT_PROTECTED = Object.freeze(JSON.parse(readFileSync(new URL("./facts.json", import.meta.url), "utf8")).protected.map((e) => Object.freeze(e)));
 
 /**
  * The user's `protected` part of rules.json as list entries: `{ entries, refused: [why] }`. Each entry is an app name;

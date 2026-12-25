@@ -9,13 +9,14 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
+import { readJobPids } from "./launchd.mjs";
 import { label, splitExe } from "./names.mjs";
 import { childMap, isAlive, matches, subtree } from "./proc.mjs";
 
 // ── the lists, as marks ─────────────────────────────────────────────────────
 
 /** Always kept, whatever the user's list says: the system, the engine itself, virtual machines. */
-export const BUILT_IN_NEVER_TOUCH = Object.freeze([
+const BUILT_IN_NEVER_TOUCH = Object.freeze([
 	"^/System/",
 	"^/usr/libexec/",
 	"^/sbin/",
@@ -31,7 +32,7 @@ export const BUILT_IN_NEVER_TOUCH = Object.freeze([
 export const LOWER_ONLY = "(^|/)git( |$)";
 
 /** The entries of a list mark: a JSON array of strings when it starts with "[", else one entry a line. */
-export function listOf(text) {
+function listOf(text) {
 	const t = String(text ?? "").trim();
 	if (!t) return [];
 	if (t.startsWith("[")) {
@@ -81,10 +82,10 @@ export function listsOf(marks) {
 // ── who is never ended ──────────────────────────────────────────────────────
 
 /** An agent session, by its program's name: `claude`, `codex`. */
-export const AGENT = /(^| )(claude|codex)$/;
+const AGENT = /(^| )(claude|codex)$/;
 
 // Always kept from ending. Patterns on the full command line, so a path with a space still matches.
-export const NEVER_END = Object.freeze({
+const NEVER_END = Object.freeze({
 	"an agent session": [/\.app\/Contents\/MacOS\/(claude|codex)( |$)/], // a desktop app's session, beside AGENT
 	"an app": [/^\/Applications\//, /^\/Users\/[^/]+\/Applications\//], // installed apps, their helpers and servers
 	"the Outcome Factory engine": [/\/Outcome Factory\/engine\//, /(^|\/)outcome-factory( |$)/],
@@ -129,7 +130,7 @@ const TEMP_DIRS = [/^\/private\/var\/folders\//, /^\/var\/folders\//, /^\/privat
  * else needs, so it does not stop a pause (test suites run git there); without it every match counts.
  * `foreground` is a Set of pids that a terminal's foreground group holds (a person is watching them).
  */
-export function findRuns(procs, lists, { selfPid = process.pid, cwdOf, alive = () => true, foreground = new Set() } = {}) {
+function findRuns(procs, lists, { selfPid = process.pid, cwdOf, alive = () => true, foreground = new Set() } = {}) {
 	const byPid = new Map(procs.map((p) => [p.pid, p]));
 	const kids = childMap(procs);
 	const isBulk = (p) => matches(lists.bulkRe, p.command);
@@ -224,15 +225,14 @@ export async function readOwners(procs, run = runText) {
 /** The pids launchd runs as jobs; null when unknown (then nothing counts as adopted). */
 export async function readLaunchdPids(run = runText) {
 	try {
-		const out = await run(LAUNCHCTL, ["list"]);
-		return new Set(out.split("\n").map((l) => Number(l.split(/\s+/)[0])).filter((n) => n > 0));
+		return await readJobPids(() => run(LAUNCHCTL, ["list"]));
 	} catch {
 		return null;
 	}
 }
 
 /** Each pid's working folder, from one lsof call; an unreadable pid is left out. */
-export async function readCwds(pids, run = runText) {
+async function readCwds(pids, run = runText) {
 	const out = new Map();
 	if (pids.length === 0) return out;
 	try {
@@ -246,7 +246,7 @@ export async function readCwds(pids, run = runText) {
 }
 
 /** Which of these pids a terminal's foreground group holds (state with "+"), from one ps call. */
-export async function readForeground(pids, run = runText) {
+async function readForeground(pids, run = runText) {
 	const out = new Set();
 	if (pids.length === 0) return out;
 	try {
