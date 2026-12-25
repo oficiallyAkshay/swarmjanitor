@@ -91,6 +91,17 @@ impl OwnLook {
     }
 }
 
+/// The rule that asks for a folder the walk found in a backstop root, as the keep stores it: Node names a folder of a
+/// root that no rule found `no-rule-folder` (`unruled` of `src/rules.mjs`, one level under each root). A folder deeper
+/// than that has no rule here, so a keep for it is asked again; that costs time and never removes anything.
+pub fn rule_of_root_folder(path: &str, roots: &[String]) -> Option<String> {
+    let parent = std::path::Path::new(path).parent()?;
+    roots
+        .iter()
+        .any(|r| std::path::Path::new(r) == parent)
+        .then(|| "no-rule-folder".to_string())
+}
+
 /// Reads the process list once for a walk: the list the judge asks about (`ProcRef`), and the boot time as the start of
 /// process 1, which the system starts at boot (no program is run). `None` list when the kernel table cannot be read.
 pub fn read_processes(

@@ -157,8 +157,9 @@ fn walk_once<W: Write>(
     } else {
         job.judge.as_deref_mut().and_then(|j| j.look_print())
     };
-    // The rule registry is not ported: no item has a rule here, so only a keep found with no rule answers.
-    let no_rule = |_: &str| None;
+    // The rule of a found folder: one that sits directly in a root is the unruled folder of Node's walk.
+    let roots = &job.roots;
+    let no_rule = |p: &str| crate::ownlook::rule_of_root_folder(p, roots);
     let look = print.as_deref().map(|p| Look {
         look: p,
         keeps: &keeps,

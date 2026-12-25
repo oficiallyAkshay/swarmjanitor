@@ -92,3 +92,15 @@ fn the_process_list_gives_the_boot_time_from_process_one() {
     assert_eq!((list.map(|l| l.len()), boot), (Some(2), 40));
     assert_eq!(read_processes(|| None), (None, 0));
 }
+
+#[test]
+fn a_folder_directly_in_a_root_is_asked_by_the_no_rule_folder_rule() {
+    use swarmjanitor::ownlook::rule_of_root_folder;
+    let roots = vec!["/w".to_string()];
+    assert_eq!(
+        rule_of_root_folder("/w/app", &roots).as_deref(),
+        Some("no-rule-folder")
+    );
+    assert_eq!(rule_of_root_folder("/w/a/b", &roots), None);
+    assert_eq!(rule_of_root_folder("/x/app", &roots), None);
+}
