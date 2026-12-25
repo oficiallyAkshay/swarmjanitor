@@ -47,11 +47,7 @@ fn git_entry<'a>(head: &'a [(String, Json)], repo: &str) -> Option<&'a Json> {
 
 /// The names kept for `repo` under `stamp`: `Some(None)` is a kept "no remote branch", `None` is nothing kept (or a
 /// kept answer under another stamp).
-pub fn kept_names(
-    head: &[(String, Json)],
-    repo: &str,
-    stamp: &str,
-) -> Option<Option<Vec<String>>> {
+pub fn kept_names(head: &[(String, Json)], repo: &str, stamp: &str) -> Option<Option<Vec<String>>> {
     let top = git_entry(head, repo)?.get("top")?;
     if top.get("stamp")?.as_str()? != stamp {
         return None;
@@ -116,33 +112,35 @@ pub fn remote_top_names(
         }
     }
     let text = |args: &[&str]| ask(args).map(|t| t.trim().to_string());
-    let reference = text(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
-        .filter(|r| !r.is_empty())
-        .or_else(|| {
-            text(&[
-                "for-each-ref",
-                "--count=1",
-                "--sort=-committerdate",
-                "--format=%(refname)",
-                "refs/remotes",
-            ])
-            .filter(|r| !r.is_empty())
-        });
-    let (names, sure) = match reference {
-        None => (None, true),
-        Some(r) => match ask(&["ls-tree", "--name-only", &r]) {
-            Some(out) => (
-                Some(
-                    out.split('\n')
-                        .filter(|n| !n.is_empty())
-                        .map(String::from)
-                        .collect::<Vec<_>>(),
-                ),
-                true,
-            ),
+    let symbolic =
+        text(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).filter(|r| !r.is_empty());
+    // A failed git is not "no remote branch": only an answer that is empty is.
+    let (reference, mut sure) = match symbolic {
+        Some(r) => (Some(r), true),
+        None => match text(&[
+            "for-each-ref",
+            "--count=1",
+            "--sort=-committerdate",
+            "--format=%(refname)",
+            "refs/remotes",
+        ]) {
+            Some(r) if !r.is_empty() => (Some(r), true),
+            Some(_) => (None, true),
             None => (None, false),
         },
     };
+    let names = reference.and_then(|r| match ask(&["ls-tree", "--name-only", &r]) {
+        Some(out) => Some(
+            out.split('\n')
+                .filter(|n| !n.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        ),
+        None => {
+            sure = false;
+            None
+        }
+    });
     if let (Some(s), true) = (&stamp, sure) {
         keep_names(head, &key, s, names.as_deref());
     }

@@ -36,6 +36,7 @@ fn the_real_stream_names_the_folder_that_changed_and_the_event_pass_reads_only_i
         root.to_str().unwrap(),
         SINCE_NOW,
         0.1,
+        false,
         Box::new(move |evs| {
             for e in evs {
                 let _ = tx
