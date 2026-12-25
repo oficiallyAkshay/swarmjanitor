@@ -720,3 +720,58 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_walk_that_judges_more_folders_than_one_batch_writes_every_keep_into_the_cache() {
+    struct Keeps;
+    impl swarmjanitor::run::Judge for Keeps {
+        fn begin(&mut self) {}
+        fn ask(&mut self, _: &str) -> swarmjanitor::types::Verdict {
+            swarmjanitor::types::Verdict::keep("protected branch")
+        }
+        fn print(&mut self, _: &str) -> Option<String> {
+            Some("p".to_string())
+        }
+    }
+    let root = std::env::temp_dir().join(format!("sj-rs-batches-{}", std::process::id()));
+    let state = std::env::temp_dir().join(format!("sj-rs-batches-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+    // 2,300 repositories: two full batches of the judge's keeps and a rest.
+    for g in 0..2300 {
+        fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+    }
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    fs::write(&cache, "{\"format\":4}\n").unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let mut judge = Keeps;
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: Some(cache.clone()),
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut judge),
+        transcripts: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    assert!(text.contains("\"judged\":2300"), "{text}");
+    assert!(text.contains("\"cacheKept\":2300"), "{text}");
+    let mut v = read_verdicts(&cache).unwrap();
+    assert_eq!(v.len(), 2300);
+    let first = root.join("g0").to_string_lossy().into_owned();
+    let last = root.join("g2299").to_string_lossy().into_owned();
+    assert!(matches!(v.get_mut(&first), Some(Hit::Own(_))));
+    assert!(matches!(v.get_mut(&last), Some(Hit::Own(_))));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}

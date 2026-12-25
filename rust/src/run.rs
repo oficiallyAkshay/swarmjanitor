@@ -137,6 +137,9 @@ pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>)
 }
 
 /// A 64-bit hash of a path, for the set of repositories the walk found.
+/// Verdicts the judge's loop holds before it writes them into the cache file.
+const FLUSH_VERDICTS: usize = 1000;
+
 fn path_hash(p: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     p.hash(&mut h);
@@ -235,8 +238,15 @@ fn walk_once<W: Write>(
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
     let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own) =
         (0i64, 0i64, 0i64, 0i64);
-    // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
+    // The keeps worth caching when the Node engine owns the file, written into it with the rewrite. A batch is written
+    // as it fills (`FLUSH_VERDICTS`) and dropped: held whole, 30,000 of them were 21 MB of the loop's footprint.
     let mut recorded = Verdicts::default();
+    // The found set is one sorted 64-bit hash for each repository, not its path, so a batch can be written at once.
+    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    found.sort_unstable();
+    found.dedup();
+    let any_found = !repos.found.is_empty();
+    let (mut flushed_kept, mut flushed_dropped) = (None::<usize>, 0usize);
     if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
         j.begin();
         for path in &slow.asked {
@@ -252,6 +262,20 @@ fn walk_once<W: Write>(
             if !owns {
                 let print = j.print(path);
                 record_judged(&mut recorded, path, &answer.0, print, now);
+                if recorded.len() >= FLUSH_VERDICTS && any_found {
+                    if let Some(file) = job.cache_file.as_deref() {
+                        let r = rewrite_keeping_with(
+                            file,
+                            |p| found.binary_search(&path_hash(p)).is_ok(),
+                            &recorded,
+                        );
+                        if let Some(r) = r {
+                            flushed_kept = Some(r.kept);
+                            flushed_dropped += r.dropped;
+                        }
+                        recorded = Verdicts::default();
+                    }
+                }
             }
             match answer.0 {
                 Verdict::Remove(_) => would_remove += 1,
@@ -282,14 +306,9 @@ fn walk_once<W: Write>(
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
-    // The found set is one sorted 64-bit hash for each repository, not its path: the paths and the asked list are freed
-    // first, so the rewrite holds 8 bytes for each repository found.
-    let any_found = !repos.found.is_empty();
-    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    // The paths and the asked list are freed first, so the rewrite holds 8 bytes for each repository found.
     drop(repos);
     drop(std::mem::take(&mut slow.asked));
-    found.sort_unstable();
-    found.dedup();
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if owns && any_found => {
             // The head line is kept as it was read; the verdicts are what this walk saw and judged.
@@ -310,7 +329,8 @@ fn walk_once<W: Write>(
         ),
         _ => None,
     };
-    let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
+    let (kept, dropped) = rewrite.map_or((flushed_kept.unwrap_or(0), 0), |r| (r.kept, r.dropped));
+    let dropped = dropped + flushed_dropped;
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
