@@ -160,12 +160,14 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 #[test]
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
+    let cache = root.join("cache.json");
+    fs::copy(fixture(), &cache).unwrap();
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
-        cache_file: Some(fixture()),
+        cache_file: Some(cache.clone()),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
@@ -190,6 +192,16 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     );
     assert!(walks[0].contains("\"cacheVerdicts\":7"));
     assert!(walks[0].contains("\"candidates\":5"));
+    // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
+    // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
+    assert!(
+        walks[0].contains("\"cacheKept\":0") && walks[0].contains("\"cacheDropped\":7"),
+        "{}",
+        walks[0]
+    );
+    let after = fs::read_to_string(&cache).unwrap();
+    assert_eq!(after.lines().count(), 1, "{after}");
+    assert!(read_verdicts(&cache).is_some_and(|v| v.is_empty()));
     let _ = fs::remove_dir_all(&root);
 }
 
