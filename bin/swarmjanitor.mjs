@@ -9,7 +9,7 @@ import { refusal } from "../src/platform/index.mjs";
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const no = refusal();
 // The one table of commands: `help` prints from it, and a test checks every dispatched command has a row.
-// Usage column width in help: a longer usage runs over it, so no row grows to the longest usage.
+// Usage column width in help: a usage longer than it prints alone, and its description follows on the next line at the column.
 const HELP_USAGE_WIDTH = 24;
 const COMMANDS = [
 	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
@@ -92,7 +92,10 @@ if (no) {
 	if (window.error) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
-	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+	} else {
+		const numbers = beforeNumbers(readOldLogs(homedir()), window);
+		process.stdout.write(args.includes("--json") ? `${JSON.stringify(numbers)}\n` : formatBefore(numbers));
+	}
 } else if (command === "stats") {
 	const { formatStats, historyStats, readHistory } = await import("../src/history.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
@@ -124,7 +127,13 @@ if (no) {
 	const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 	if (word === "restore") {
 		const done = await restoreAll(dir);
-		process.stdout.write(json ? `${JSON.stringify(done)}\n` : done.restored ? `Restored ${plural(done.restored, "service")}.\n` : "Nothing to restore.\n");
+		const sys = done.system ?? 0;
+		const failed = sys > 0 && done.helper !== "done";
+		if (failed) process.exitCode = 1;
+		const parts = [];
+		if (done.restored) parts.push(`Restored ${plural(done.restored, "service")}`);
+		if (sys) parts.push(`${plural(sys, "system service")} went to the helper, which answered: ${done.helper}${failed ? ", so they may still be off" : ""}`);
+		process.stdout.write(json ? `${JSON.stringify(done)}\n` : parts.length ? `${parts.join("; ")}.\n` : "Nothing to restore.\n");
 	} else if (word === undefined) {
 		const rec = readRecord(dir);
 		const n = (k) => rec?.[k]?.length ?? 0;
@@ -132,7 +141,7 @@ if (no) {
 			json
 				? `${JSON.stringify(rec ?? { acted: false })}\n`
 				: rec
-					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed.\n`
+					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed${n("system") ? `, ${plural(n("system"), "system service")} switched off through the helper` : ""}.\n`
 					: "The services guard has switched nothing off.\n",
 		);
 	} else {
@@ -177,7 +186,7 @@ if (no) {
 } else if (first === "--version") {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else if (command === "help") {
-	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => `  ${c.usage.padEnd(HELP_USAGE_WIDTH)} ${c.description}`).join("\n")}\n`);
+	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => (c.usage.length > HELP_USAGE_WIDTH ? `  ${c.usage}\n  ${"".padEnd(HELP_USAGE_WIDTH)} ${c.description}` : `  ${c.usage.padEnd(HELP_USAGE_WIDTH)} ${c.description}`)).join("\n")}\n`);
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\nRun "swarmjanitor help" to list the commands.\n`);
 } else {
