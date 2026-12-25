@@ -6,10 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
-use swarmjanitor::cachefile::read_verdicts;
+use swarmjanitor::cachefile::{read_cache, read_verdicts, write_cache};
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
-use swarmjanitor::slow::{slow_pass, Candidate};
+use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
 use swarmjanitor::walk::Pacer;
 
 const NOW: i64 = 1_000_000;
@@ -119,6 +119,7 @@ fn a_repeat_slow_pass_over_the_same_items_asks_nothing_new() {
                 question: 5,
                 print: "p".into(),
                 until: NOW + 1,
+                ..Default::default()
             }),
         );
     }
@@ -235,6 +236,98 @@ fn the_loop_walk_rests_while_memory_is_hot() {
 }
 
 #[test]
+fn a_written_cache_reads_back_the_same_and_keeps_the_rest_of_the_first_line() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-cw-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    let mut cache = read_cache(&fixture()).unwrap();
+    cache.head.push((
+        "walkedAt".into(),
+        swarmjanitor::json::parse("1790000000000").unwrap(),
+    ));
+    write_cache(&file, &cache).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("{\"format\":4,\"records\":{}"));
+    assert!(text
+        .lines()
+        .next()
+        .unwrap()
+        .contains("\"walkedAt\":1790000000000"));
+    // The fields Node keeps beside a keep (`at`) are written back, and no temporary file stays.
+    assert!(text.contains("\"at\":1000"));
+    assert!(text.contains("\"/w\":{") && text.contains("\"\\u0000\":{\"top\":2}"));
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 1);
+    let mut back = read_cache(&file).unwrap();
+    assert_eq!(back.verdicts.len(), 7);
+    assert!(
+        matches!(back.verdicts.get_mut("/w/own"), Some(Hit::Own(o)) if o.print == "p1" && o.extra.len() == 1)
+    );
+    assert!(
+        matches!(back.verdicts.get_mut("/w/failed"), Some(Hit::Held(h)) if h.hold == Some(900_000))
+    );
+    assert!(matches!(back.verdicts.get_mut("top"), Some(Hit::Look(2))));
+    assert!(matches!(back.verdicts.get_mut("/w/café"), Some(Hit::Own(o)) if o.keep == "k\"q"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn look_keeps_answer_only_under_the_walks_look_and_rule_and_before_their_time() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-lk-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    fs::write(
+        &file,
+        "{\"format\":4,\"keeps\":[{\"look\":\"L1\",\"rule\":\"temp\",\"verdict\":{\"keep\":\"session records unreadable\"}},{\"look\":\"L1\",\"rule\":null,\"verdict\":{\"keep\":\"space is not low\"},\"low\":true},{\"look\":\"L1\"}]}\n{\"/w\":{\"a\":0,\"b\":[0,5000000,1],\"c\":[0,10],\"d\":0,\"e\":2,\"f\":9}}",
+    )
+    .unwrap();
+    let cache = read_cache(&file).unwrap();
+    let keeps = cache.keeps();
+    assert_eq!(keeps.len(), 3);
+    assert!(keeps[2].is_none());
+    let rule = |p: &str| {
+        if p == "/w/d" {
+            None
+        } else {
+            Some("temp".to_string())
+        }
+    };
+    let run = |look: &str, low: bool| {
+        let mut verdicts = read_cache(&file).unwrap().verdicts;
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut pacer = quiet(&mut hot, &mut rest);
+        let l = Look {
+            look,
+            keeps: &keeps,
+            low,
+            rule_of: &rule,
+        };
+        let cands = ["a", "b", "c", "d", "e", "f"].map(|n| cand(&format!("/w/{n}"), None));
+        let out = slow_pass_with(cands, &mut verdicts, NOW, &mut pacer, Some(&l));
+        (out.cached, out.asked)
+    };
+    // a: look and rule match. b: held, before its time. c: held, past its time. d: the rule is none, the keep's is "temp".
+    // e: the keep is not whole. f: no such keep.
+    let (cached, asked) = run("L1", false);
+    assert_eq!(cached, 2);
+    assert_eq!(asked, ["/w/c", "/w/d", "/w/e", "/w/f"]);
+    // Another look answers nothing.
+    assert_eq!(run("L2", false).0, 0);
+    // Space is low: a keep found with room (a, b) is asked again.
+    assert_eq!(run("L1", true).0, 0);
+    // With no look the pass reuses no look keep.
+    let mut verdicts = read_cache(&file).unwrap().verdicts;
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut pacer = quiet(&mut hot, &mut rest);
+    let out = slow_pass(vec![cand("/w/a", None)], &mut verdicts, NOW, &mut pacer);
+    assert_eq!(out.cached, 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let root = tree_with_repos("pressure");
     let (mut hot, mut rest) = (|| false, || ());
@@ -317,5 +410,17 @@ fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
         fs::read_to_string(&cut).unwrap(),
         "{\"format\":4}\n{\"/w\":{\"a\":"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-fx-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    write_cache(&file, &read_cache(&fixture()).unwrap()).unwrap();
+    let pinned =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
+    assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }
