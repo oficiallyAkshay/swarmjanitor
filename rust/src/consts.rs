@@ -11,6 +11,10 @@ pub const WATCH_MS: u64 = 1_000;
 pub const PROCESS_LIST_EVERY_S: u64 = 30;
 /// The disk walk runs every 15 minutes.
 pub const WALK_EVERY_S: u64 = 900;
+/// The gap `Transcripts::limit_misses` is given when the loop calls the headless reader: one full look over every
+/// transcript for one path in each walk pass, not more (docs/rust.md, "Full-miss question"). A question inside the gap
+/// answers "named", which keeps the item.
+pub const FULL_MISS_GAP_S: u64 = WALK_EVERY_S;
 /// Memory bar of the whole engine at its highest, in bytes (docs/rust.md, 5 MB).
 pub const MEMORY_BAR_BYTES: u64 = 5 * 1024 * 1024;
 /// Memory bar of the idle binary, in bytes (2 MB).
