@@ -59,6 +59,24 @@ struct Tree {
 }
 
 impl Tree {
+    /// Empties the tree and keeps what it allocated, so the next pass fills the same memory.
+    fn clear(&mut self) {
+        self.name_off.clear();
+        self.name_len.clear();
+        self.end.clear();
+        self.mtime.clear();
+        self.names.clear();
+    }
+
+    /// Room for as many folders as `like` holds, so the new tree grows by no doubling and leaves no spare copy behind.
+    fn reserve_like(&mut self, like: &Tree) {
+        self.name_off.reserve_exact(like.len());
+        self.name_len.reserve_exact(like.len());
+        self.end.reserve_exact(like.len());
+        self.mtime.reserve_exact(like.len());
+        self.names.reserve_exact(like.names.len());
+    }
+
     fn push(&mut self, name: &str, mtime: i64) -> usize {
         let i = self.mtime.len();
         let b = name.as_bytes();
@@ -118,6 +136,9 @@ pub struct Pass {
 #[derive(Debug, Default)]
 pub struct Walker {
     tree: Tree,
+    /// The tree of the pass before the last one. A pass builds the new tree in it and swaps, so a repeat pass
+    /// allocates nothing (a new tree each pass grew the footprint with every pass on a Mac).
+    spare: Tree,
 }
 
 fn mtime_ns(m: &fs::Metadata) -> i64 {
@@ -133,7 +154,7 @@ impl Walker {
 
     /// Bytes the cache holds now.
     pub fn bytes(&self) -> usize {
-        self.tree.bytes()
+        self.tree.bytes() + self.spare.bytes()
     }
 
     pub fn folders(&self) -> usize {
@@ -178,9 +199,11 @@ impl Walker {
         pacer: &mut Pacer,
         on_changed: &mut dyn FnMut(&std::path::Path),
     ) -> Pass {
-        let mut fresh = Tree::default();
+        let mut fresh = std::mem::take(&mut self.spare);
+        fresh.clear();
         let mut out = Pass::default();
         let old = std::mem::take(&mut self.tree);
+        fresh.reserve_like(&old);
         let old_root = if old.len() > 0 && old.name(0) == root.as_bytes() {
             Some(0)
         } else {
@@ -198,6 +221,7 @@ impl Walker {
         visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
         out.folders = fresh.len();
         self.tree = fresh;
+        self.spare = old;
         out
     }
 
@@ -228,7 +252,9 @@ impl Walker {
             }
         }
         let old = std::mem::take(&mut self.tree);
-        let mut fresh = Tree::default();
+        let mut fresh = std::mem::take(&mut self.spare);
+        fresh.clear();
+        fresh.reserve_like(&old);
         let mut out = Pass::default();
         let mut path = PathBuf::from(root);
         let k = Known {
@@ -246,6 +272,7 @@ impl Walker {
         out.changed = changed;
         out.folders = fresh.len();
         self.tree = fresh;
+        self.spare = old;
         out
     }
 }
@@ -333,6 +360,38 @@ mod tests {
 
     fn no_rest(p: &mut Pacer) {
         p.slice_ms = u64::MAX;
+    }
+
+    #[test]
+    fn repeat_passes_fill_the_same_two_buffers() {
+        let root = std::env::temp_dir().join(format!("sj-reuse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["a/x", "a/y", "b/z"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        let buffers = |w: &Walker| {
+            let mut p = [
+                w.tree.mtime.as_ptr() as usize,
+                w.spare.mtime.as_ptr() as usize,
+            ];
+            p.sort();
+            p
+        };
+        w.pass(&r, &mut pacer);
+        w.pass(&r, &mut pacer);
+        let after_two = buffers(&w);
+        for _ in 0..3 {
+            assert_eq!(w.pass(&r, &mut pacer).folders, 6);
+            assert_eq!(buffers(&w), after_two);
+        }
+        let _ = w.apply(&r, &[format!("{r}/a")], &mut pacer);
+        assert_eq!(buffers(&w), after_two);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
