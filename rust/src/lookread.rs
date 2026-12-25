@@ -532,6 +532,14 @@ impl Judging {
         self.kept.transcripts = Some(transcripts);
         self
     }
+
+    /// Whether the owner list (the session records, the boards and owner commands of `settings.json`) could be read
+    /// in a look taken now. The look is kept for the next `begin`, so the walk does not take it twice.
+    pub fn owners_readable(&mut self) -> bool {
+        self.begin();
+        self.fresh = true;
+        self.taken.as_ref().is_some_and(|t| t.look.owners_readable)
+    }
 }
 
 impl crate::run::Judge for Judging {

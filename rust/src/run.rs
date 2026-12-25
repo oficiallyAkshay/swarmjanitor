@@ -61,6 +61,22 @@ pub struct LookSpec {
     pub low: bool,
 }
 
+/// The look of the loop's own judge as the cache records it: whether the owner list was read (the session records and
+/// the boards and owner commands of `settings.json`), a process list, the rules as `rules.json` left them at start,
+/// and a boot time of 0 (the loop's look takes none). The print differs from Node's for the same machine, so each
+/// engine reuses only the look keeps it wrote itself.
+pub fn own_look_spec(dir: &Path, owners_read: bool) -> LookSpec {
+    let user = std::fs::read_to_string(dir.join("rules.json"))
+        .ok()
+        .and_then(|t| crate::json::parse(&t));
+    let (entries, _) = crate::rules::folder_entries(user.as_ref());
+    LookSpec {
+        print: crate::lookprint::look_print_rules(owners_read, true, &entries, 0, false),
+        rule: None,
+        low: false,
+    }
+}
+
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
 /// the verdict for one folder. The verdicts are counted and logged, never acted on.
 pub trait Judge {
@@ -562,6 +578,22 @@ mod tests {
         assert_eq!((set.boards.len(), set.commands.len(), set.refused.len()), (1, 1, 1));
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert!(text.contains("\"boards\":1,\"commands\":1,\"refused\":1"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_own_look_print_says_whether_the_owner_list_was_read() {
+        let dir = std::env::temp_dir().join(format!("sj-run-spec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = own_look_spec(&dir, true).print;
+        let unread = own_look_spec(&dir, false).print;
+        assert_ne!(read, unread);
+        let (entries, _) = crate::rules::folder_entries(None);
+        assert_eq!(
+            read,
+            crate::lookprint::look_print_rules(true, true, &entries, 0, false)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

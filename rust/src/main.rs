@@ -108,12 +108,14 @@ fn main() {
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
+    // The look print says whether the owner list was read, as Node's does; taken once, before the walk borrows the judge.
+    let own_read = own_cache.then(|| judging.owners_readable());
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         owns_cache: own_cache,
-        look: own_cache.then(|| look_spec(&dir)),
+        look: own_read.map(|read| run::own_look_spec(&dir, read)),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
@@ -136,19 +138,4 @@ fn main() {
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     log.write(&[("engine", Value::Str("rust")), ("error", Value::Str(why))]);
     std::process::exit(2);
-}
-
-/// The look of the loop's own judge as the cache records it: no owner list (the loop reads none as Node does), a
-/// process list, the rules as `rules.json` left them at start, and a boot time of 0 (the loop's look takes none). The
-/// print differs from Node's for the same machine, so each engine reuses only the look keeps it wrote itself.
-fn look_spec(dir: &std::path::Path) -> run::LookSpec {
-    let user = std::fs::read_to_string(dir.join("rules.json"))
-        .ok()
-        .and_then(|t| swarmjanitor::json::parse(&t));
-    let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
-    run::LookSpec {
-        print: swarmjanitor::lookprint::look_print_rules(false, true, &entries, 0, false),
-        rule: None,
-        low: false,
-    }
 }
