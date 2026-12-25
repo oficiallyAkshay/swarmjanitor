@@ -35,13 +35,40 @@ pub struct Dirty {
 }
 
 /// Folders named by the stream and not yet taken.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Queue {
     folders: BTreeSet<String>,
     rescan: bool,
+    limit: usize,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Queue::with_limit(MAX_DIRTY)
+    }
 }
 
 impl Queue {
+    /// A queue that asks for a full pass past `limit` folders.
+    pub fn with_limit(limit: usize) -> Queue {
+        Queue {
+            folders: BTreeSet::new(),
+            rescan: false,
+            limit,
+        }
+    }
+
+    /// The queue the stream feeds: the limit is `MAX_DIRTY`, or the number in `SWARMJANITOR_MAX_DIRTY` (a measure
+    /// forces the rescan turn with a small flood, since the stream folds a big one into the parent folder).
+    pub fn from_env() -> Queue {
+        let limit = std::env::var("SWARMJANITOR_MAX_DIRTY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(MAX_DIRTY);
+        Queue::with_limit(limit)
+    }
+
     /// One event of the stream: a folder path and its flags.
     pub fn push(&mut self, path: &str, flags: u32) {
         if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
@@ -49,7 +76,7 @@ impl Queue {
         }
         if self.rescan {
             self.folders.clear();
-        } else if self.folders.len() >= MAX_DIRTY {
+        } else if self.folders.len() >= self.limit {
             self.rescan = true;
             self.folders.clear();
         } else {
@@ -122,5 +149,20 @@ mod tests {
             q.push(&format!("/r/{i}"), 0);
         }
         assert!(q.take().rescan);
+    }
+
+    #[test]
+    fn a_smaller_limit_asks_for_the_full_pass_sooner() {
+        let mut q = Queue::with_limit(3);
+        for i in 0..3 {
+            q.push(&format!("/r/{i}"), 0);
+        }
+        assert!(!q.take().rescan);
+        for i in 0..4 {
+            q.push(&format!("/r/{i}"), 0);
+        }
+        let d = q.take();
+        assert!(d.rescan);
+        assert!(d.folders.is_empty());
     }
 }
