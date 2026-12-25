@@ -42,6 +42,7 @@ fn look() -> Look {
         open_paths: Some(vec![]),
         procs: Some(vec![]),
         protected: Some(vec![]),
+        protected_entries: Some(vec![]),
         ..Look::default()
     }
 }
@@ -326,4 +327,69 @@ fn judge_without_a_look_fails_closed() {
     let v = judge(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo));
     assert!(v.is_keep());
     assert!(why(&v).contains("could not be read"));
+}
+
+fn cmd_item(pid: i32, ppid: i32, command: &str) -> Item {
+    Item::Process(
+        Process {
+            pid,
+            ppid,
+            uid: plook().user_id,
+            command: command.into(),
+            ..Process::default()
+        },
+        OwnerAnswer::Over { who: "p".into() },
+    )
+}
+
+#[test]
+fn the_shipped_entries_keep_apps_sessions_and_the_engine() {
+    use swarmjanitor::protected::default_entries;
+    use swarmjanitor::types::ProcRef;
+    let mut l = plook();
+    l.protected_entries = Some(default_entries());
+    l.home = "/Users/me".into();
+    l.procs = Some(vec![
+        ProcRef {
+            pid: 900,
+            ppid: 1,
+            uid: l.user_id,
+            command: "/usr/local/bin/claude --resume".into(),
+        },
+        ProcRef {
+            pid: 901,
+            ppid: 900,
+            uid: l.user_id,
+            command: "node build.js".into(),
+        },
+    ]);
+    let keeps =
+        |c: &str, pid, ppid, l: &Look| why(&judge_with(&cmd_item(pid, ppid, c), l)).to_string();
+    // An app path with arguments (spaces in the path), but not a headless one.
+    assert!(keeps(
+        "/Applications/Notes Plus.app/Contents/MacOS/Notes Plus --x",
+        500,
+        1,
+        &l
+    )
+    .contains("protected list: apps"));
+    assert!(keeps("/Users/me/Applications/A.app/Contents/MacOS/A", 500, 1, &l).contains("apps"));
+    assert!(!keeps(
+        "/Applications/Chrome.app/Contents/MacOS/Chrome --headless=new",
+        500,
+        1,
+        &l
+    )
+    .contains("protected list"));
+    // The program or its first argument is claude; a process under it is protected too.
+    assert!(keeps("node /opt/bin/claude --flag", 502, 1, &l).contains("open sessions"));
+    assert!(keeps("node build.js", 501, 900, &l).contains("open sessions"));
+    // The engine, by a path inside its command line.
+    assert!(
+        keeps("node /Users/me/Outcome Factory/engine/run.mjs", 503, 1, &l)
+            .contains("Outcome Factory engine")
+    );
+    // An unread entry list keeps.
+    l.protected_entries = None;
+    assert!(keeps("runner", 504, 1, &l).contains("protected list cannot be read"));
 }
