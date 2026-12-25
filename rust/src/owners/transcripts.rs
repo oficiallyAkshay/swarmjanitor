@@ -510,22 +510,31 @@ impl Transcripts {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
-            let trusted = self.is_trusted(&file);
-            let size = if trusted {
-                0
-            } else {
-                let Ok(md) = fs::metadata(&file) else {
+            if self.is_trusted(&file) {
+                // The stream has not named the file since it was read: no `stat`, no copy of what it holds.
+                if let Some(h) = self.short.get(&file) {
+                    for n in &h.all {
+                        if !all.contains(n) {
+                            all.push(n.clone());
+                        }
+                    }
+                    if h.own.is_some() {
+                        last_own = h.own.clone();
+                    }
                     continue;
-                };
-                md.len()
+                }
+            }
+            let Ok(md) = fs::metadata(&file) else {
+                continue;
             };
+            let size = md.len();
             let mut hit = self
                 .short
                 .get(&file)
                 .cloned()
-                .filter(|h| trusted || h.at <= size)
+                .filter(|h| h.at <= size)
                 .unwrap_or_default();
-            if !trusted && hit.at < size {
+            if hit.at < size {
                 let mut found: Vec<String> = hit.all.clone();
                 let mut last = hit.own.clone();
                 let marker = format!("\"sessionId\":\"{id}\"");
@@ -550,7 +559,7 @@ impl Transcripts {
                     hit.trusted = self.events;
                     self.short.insert(file.clone(), hit.clone());
                 }
-            } else if self.events && !trusted {
+            } else if self.events {
                 // Nothing was added: the file is as the stream will say it stays.
                 if let Some(h) = self.short.get_mut(&file) {
                     h.trusted = true;
