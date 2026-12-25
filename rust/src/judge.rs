@@ -17,8 +17,9 @@ use crate::types::{GitAnswer, Item, Kind, OwnerAnswer, Process, Verdict};
 const FACTS: &str = include_str!("../../src/facts.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a rule says about its owner: a session, a parent process, or none.
 pub enum OwnerKind {
-    None,
+    NoOwner,
     Parent,
     Session,
 }
@@ -56,7 +57,7 @@ pub fn rules() -> &'static [Rule] {
                     .to_string(),
                 folder: v.get("subject").and_then(Value::str) == Some("folder"),
                 owner: match v.get("owner").and_then(Value::str) {
-                    Some("none") => OwnerKind::None,
+                    Some("none") => OwnerKind::NoOwner,
                     Some("parent") => OwnerKind::Parent,
                     _ => OwnerKind::Session,
                 },
@@ -152,7 +153,7 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     };
     // 2: owner alive.
     let owner = match rule.owner {
-        OwnerKind::None => Owner::None,
+        OwnerKind::NoOwner => Owner::None,
         OwnerKind::Session if !look.sessions_readable => {
             return Verdict::keep("its owner cannot be read: session records unreadable")
         }
@@ -332,14 +333,6 @@ pub const QUESTIONS: [Step; 12] = [
     step(6, "system flags", true),
     step(0, "remove", false),
 ];
-
-/// What a rule says about its owner: a session, a parent process, or none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OwnerKind {
-    Session,
-    Parent,
-    NoOwner,
-}
 
 /// Question 1: can the owner be read at all? `readable` says whether the session records (or the process list) are known.
 pub fn owner_readable(owner: OwnerKind, readable: bool) -> Option<&'static str> {
