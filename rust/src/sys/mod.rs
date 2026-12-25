@@ -1,5 +1,8 @@
 //! Shared measuring helpers for the trial programs: CPU and memory read from the kernel.
 
+#[cfg(target_os = "macos")]
+pub mod fsevents;
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct Timeval {
@@ -308,4 +311,76 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 #[cfg(not(target_os = "macos"))]
 pub fn footprint_bytes() -> Option<(u64, u64)> {
     None
+}
+
+/// What the file event stream has named since the last call; empty on a system with no stream.
+pub fn take_dirty() -> crate::events::Dirty {
+    stream::take()
+}
+
+/// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
+/// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
+/// another system. Started once; a second call does nothing and gives true.
+pub fn start_events(roots: &[String]) -> bool {
+    stream::start(roots)
+}
+
+#[cfg(target_os = "macos")]
+mod stream {
+    use super::fsevents::{Stream, SINCE_NOW};
+    use crate::events::{Dirty, Queue};
+    use std::sync::{Mutex, OnceLock};
+
+    static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    /// The running streams, one for each root; they live for the whole process.
+    static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
+
+    const LATENCY_SECONDS: f64 = 1.0;
+
+    pub fn take() -> Dirty {
+        QUEUE
+            .lock()
+            .ok()
+            .and_then(|mut q| q.as_mut().map(Queue::take))
+            .unwrap_or_default()
+    }
+
+    pub fn start(roots: &[String]) -> bool {
+        *STARTED.get_or_init(|| {
+            let streams: Vec<Stream> = roots
+                .iter()
+                .filter_map(|r| {
+                    Stream::start(
+                        r,
+                        SINCE_NOW,
+                        LATENCY_SECONDS,
+                        Box::new(|events| {
+                            if let Ok(mut q) = QUEUE.lock() {
+                                let q = q.get_or_insert_with(Queue::default);
+                                for e in events {
+                                    q.push(e.path, e.flags);
+                                }
+                            }
+                        }),
+                    )
+                })
+                .collect();
+            let any = !streams.is_empty();
+            if let Ok(mut all) = STREAMS.lock() {
+                all.extend(streams);
+            }
+            any
+        })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod stream {
+    pub fn take() -> crate::events::Dirty {
+        crate::events::Dirty::default()
+    }
+    pub fn start(_roots: &[String]) -> bool {
+        false
+    }
 }
