@@ -620,6 +620,43 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
 }
 
 #[test]
+fn the_rewrite_writes_the_keeps_the_walk_judged_and_replaces_an_old_one() {
+    use swarmjanitor::cache::{record_judged, Verdicts};
+    use swarmjanitor::cachefile::rewrite_keeping_with;
+    use swarmjanitor::types::Verdict;
+    let dir = std::env::temp_dir().join(format!("sj-rs-add-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    fs::write(&f, "{\"format\":4}\n{\"/w\":{\"old\":3,\"gone\":4}}").unwrap();
+    let mut added = Verdicts::default();
+    let keep = Verdict::keep("protected branch");
+    assert!(record_judged(
+        &mut added,
+        "/w/old",
+        &keep,
+        Some("p".into()),
+        5
+    ));
+    assert!(record_judged(
+        &mut added,
+        "/w/new",
+        &keep,
+        Some("q".into()),
+        5
+    ));
+    let found: std::collections::HashSet<String> =
+        ["/w/old", "/w/new"].iter().map(|s| s.to_string()).collect();
+    let r = rewrite_keeping_with(&f, |p| found.contains(p), &added).unwrap();
+    assert_eq!((r.kept, r.dropped), (2, 1));
+    let mut v = read_verdicts(&f).unwrap();
+    assert_eq!(v.len(), 2);
+    assert!(matches!(v.get_mut("/w/old"), Some(Hit::Own(_))));
+    assert!(matches!(v.get_mut("/w/new"), Some(Hit::Own(_))));
+    assert!(v.get_mut("/w/gone").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     use swarmjanitor::cachefile::{rewrite_keeping, rewrite_keeping_by};
     let dir = std::env::temp_dir().join(format!("sj-rs-by-{}", std::process::id()));

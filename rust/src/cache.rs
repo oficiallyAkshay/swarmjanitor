@@ -174,6 +174,9 @@ impl Verdicts {
     pub fn put(&mut self, path: &str, hit: Hit) {
         self.map.insert(path.to_string(), hit);
     }
+    pub fn contains(&self, path: &str) -> bool {
+        self.map.contains_key(path)
+    }
     pub fn len(&self) -> usize {
         self.map.len()
     }
