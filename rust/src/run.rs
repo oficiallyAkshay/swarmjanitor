@@ -361,16 +361,17 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
         return;
     };
     let dirty = source();
-    if dirty.folders.is_empty() && !dirty.rescan {
-        return;
-    }
     if let Some(t) = job.transcripts.as_ref() {
         let mut t = t.borrow_mut();
-        if dirty.rescan {
+        if dirty.rescan || dirty.files_lost {
             t.events_lost();
         } else {
             t.note_dirty(&dirty.folders);
+            t.note_dirty_files(&dirty.files);
         }
+    }
+    if dirty.folders.is_empty() && !dirty.rescan {
+        return;
     }
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -610,11 +611,13 @@ mod tests {
                     Dirty {
                         folders: vec![format!("{rr}/a")],
                         rescan: false,
+                        ..Dirty::default()
                     }
                 }
                 2 => Dirty {
                     folders: vec![],
                     rescan: true,
+                    ..Dirty::default()
                 },
                 _ => Dirty::default(),
             }
@@ -669,6 +672,7 @@ mod tests {
                     Dirty {
                         folders: vec![format!("{rr}/a")],
                         rescan: false,
+                        ..Dirty::default()
                     }
                 }
                 _ => Dirty::default(),
