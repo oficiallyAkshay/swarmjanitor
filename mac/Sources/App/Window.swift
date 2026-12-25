@@ -9,6 +9,7 @@ import SwarmJanitorCore
 final class Model: ObservableObject {
     @Published var reading: Dashboard.Reading?
     @Published var card: ScorecardView.Reading?
+    @Published var window = "1d"
     private let get: ApiTransport
 
     init(get: @escaping ApiTransport) { self.get = get }
@@ -25,14 +26,13 @@ final class Model: ObservableObject {
 
 struct DashboardView: View {
     @ObservedObject var model: Model
-    @State private var window = "1d"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(model.reading.map(Dashboard.headline) ?? "Reading Swarm Janitor…").font(.headline)
             ForEach(model.reading.map(Dashboard.lines) ?? [], id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
             Divider()
-            ScorecardSection(card: model.card, window: $window)
+            ScorecardSection(card: model.card, window: $model.window)
             Divider()
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
         }
