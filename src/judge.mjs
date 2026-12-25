@@ -203,12 +203,12 @@ const lastYoung = new Map();
 const LAST_YOUNG_MAX = 5000;
 
 /** The time of the entry held for `key` when it is still after `since` (or at it, with `orAt`), else null: the entry is then let go. */
-function stillYoung(key, since, orAt = false) {
+function stillYoung(key, since, orAt = false, ctime = true) {
 	const entry = lastYoung.get(key);
 	if (entry === undefined) return null;
 	try {
 		const st = lstatSync(entry);
-		const at = Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs);
+		const at = ctime ? Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs) : st.mtimeMs;
 		if (orAt ? at >= since : at > since) return at;
 	} catch {}
 	lastYoung.delete(key);
@@ -236,16 +236,16 @@ function changedAtTop(path, since) {
  * The time (ms) of the first change after `since` found in `path` or anything inside it but `skip`, Infinity when it
  * could not be read, or null when nothing changed after `since`. No link is followed.
  */
-function changeAfter(path, since, skip) {
-	const key = skip ? `${path}\0${skip}` : path;
-	const held = stillYoung(key, since);
+function changeAfter(path, since, skip, ctime = true) {
+	const key = `${skip ? `${path}\0${skip}` : path}${ctime ? "" : "\0mtime"}`;
+	const held = stillYoung(key, since, false, ctime);
 	if (held !== null) return held;
 	try {
 		const stack = [path];
 		while (stack.length) {
 			const cur = stack.pop();
 			const st = lstatSync(cur);
-			const at = Math.max(st.mtimeMs, st.ctimeMs);
+			const at = ctime ? Math.max(st.mtimeMs, st.ctimeMs) : st.mtimeMs;
 			if (at > since) {
 				holdYoung(key, path, cur);
 				return at;
@@ -322,6 +322,11 @@ const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnp
 // A developer cache downloads or builds again; it is worth removing only under the low mark.
 /** A folder under 1 MB frees nothing worth the act, and a tool often makes it again at once. */
 const worthRemoving = ({ path }) => (holdsBytes(path, RELIEF.backMinBytes) ? null : "it is under 1 MB, too small to free anything");
+// A tool in daily use makes its cache again within minutes of its removal, so a cache whose newest file changed within this time stays.
+export const DEV_CACHE_USED_MS = 60 * 60 * 1000;
+function usedLately({ path, now = Date.now() }) {
+	return changeAfter(path, now - DEV_CACHE_USED_MS, undefined, false) === null ? null : "a file in it changed within the last hour, or that could not be checked";
+}
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
 const moduleListsKnown = ({ cwds, open }) => (!Array.isArray(cwds) || !Array.isArray(open) ? OPEN_FILES_FAILED : null);
@@ -1236,7 +1241,7 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths)],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), usedLately],
 	uvEntry: [spaceIsLow, plainDir, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],
