@@ -64,7 +64,7 @@ Budget for the engine, footprint in MB:
 |---|---|---|
 | Floor | 1.2 | Measured. |
 | Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
-| Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
+| Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate** for the rules alone. The judging of each candidate with a real look is **measured** on a Mac (see "The judging of each candidate on a Mac"): 3.2 MB peak with the look and 393 process verdicts, 4.0 to 4.3 MB with 400 to 2,000 folder verdicts too, under the 5 MB bar; the CPU bar is not met for folders. |
 | Owner readers: board records file (6,000 runs, 6,000 tickets, 400 asks) | 2.8 | **Measured** on a synthetic copy: 4.39 to 4.41 MB peak for one pass against a 1.57 MB floor (see "The board file reader on a Mac"). Over its share: the total below does not hold it, and with it the 5 MB bar is missed unless the rows are freed between parts. The other readers have rows below. |
 | Owner reader: process (400 asks) | 0.1 | **Measured**: 1.62 to 1.66 MB peak against the 1.57 MB floor, about 0.1 MB over; 0.2 to 0.4 ms CPU for each pass (list build and 400 asks). The list itself is the "Process list and owners" row. |
 | Owner reader: command (`ownerCommands`) | 0.5 | **Measured**: 2.05 to 2.15 MB peak, 0.5 to 0.6 MB over the floor; about 1.1 s of wall time and 1.1 CPU ms for each ask, because each ask starts a program. |
@@ -342,7 +342,7 @@ Measured (2026-12-25, Apple silicon Mac, release build, `/usr/bin/time -l`), a c
 
 - Idle days: 7, or 1 while space is low; the backstop is the later of the last restart and now minus the idle days.
 - Tests: `rust/tests/judge_port.rs` (each question, both subjects), `rust/tests/parts.rs`.
-- Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). No Mac measurement of the judge's memory or CPU yet; the 0.15 MB budget above stays an estimate.
+- Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). The Mac measurement of the judging of each candidate is in "The judging of each candidate on a Mac".
 - Not run: this change was written on a machine with no Rust toolchain, so `cargo test`, `clippy` and `fmt` were not run here; CI runs them.
 
 ### The memory spell file (preview, OSS-5530)
@@ -532,3 +532,20 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 - Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
 
 Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release build, the `swarmjanitor-rs` loop itself with an empty home folder so no transcript reader runs, one turn, `--walk-root` on a synthetic tree of 30,000 repositories each with a `.git` folder: 60,031 folders, no cache file). `/usr/bin/time -l` "peak memory footprint": 10,371,480 bytes (the engine with the real history folder: 17,416,624 bytes). This is the loop with its judge, not the `cacherw` trial program, and it does not meet the 5 MB bar. Peak resident size after each step of `walk_once` (a temporary print, taken out again): after the walk pass 7.44 MB, after `find_code_repos` 9.86 MB (+2.4 MB for the 30,000 found paths), after the slow pass 11.89 MB (+2.0 MB: the verdicts and the asked list), after the judge and the freed paths 12.98 MB, after the rewrite 12.98 MB (the rewrite adds nothing; the floor is 1.57 MB). So the hash set of found paths (the cut built in b46a78e) is not where the memory is: the walk tree and its pass hold about 6 MB over the floor, and the path strings of `find_code_repos` and the slow pass 4.4 MB more, all alive at once. Next cuts to try: walk the folders for repositories in the same pass as the tree, instead of a second walk that keeps a path string for each repository; hand each found path to the slow pass and the judge one at a time and keep none; find out why the pass alone holds 6 MB for a tree of 1.1 MB of columns. The bar stays open.
+
+## The judging of each candidate on a Mac (OSS-6076, 2026-12-25)
+
+Program: `lookreads judge <folders> <passes>` (`rust/src/bin/lookreads.rs`, release profile, ad-hoc signed). It takes one look with `take_look` (the real process list, working folders and open files of this user; an empty home, so no session records), then in each pass asks the judge about `folders` made-up folders, each with a `.git` entry (`judge_folder`: owner, git answer, file flags, the full question list), and about every process the candidate rule `orphan_of` picks (`judge_with` on `Item::Process`). Nothing is removed; a verdict is only counted. `/usr/bin/time -l` gives "peak memory footprint"; the judging CPU is user plus system of the verdict loops alone, read with `getrusage` inside the program (the look and the folder setup are outside it). Apple silicon, macOS 26.4, Rust 1.101.0, three runs each.
+
+| Run | Peak memory footprint (MB) | Judging CPU | Look |
+|---|---|---|---|
+| floor (`lookreads floor`) | 1.57 | | |
+| 0 folders, 393 process verdicts | 3.20 to 3.29 | 1.2 to 1.3 ms (3 microseconds each) | 38 ms wall |
+| 400 folders and 393 processes, 1 pass | 4.00 to 4.06 | 376 to 379 ms | 24 to 38 ms wall |
+| 400 folders and 393 processes, 20 passes (15,860 verdicts) | 4.13 to 4.21 | 6.7 to 7.1 s, 0.85 ms for each folder | 23 to 39 ms wall |
+| 2,000 folders and 394 processes, 1 pass | 4.28 to 4.29 | 1.66 to 1.74 s, 0.85 ms for each folder | 37 to 38 ms wall |
+
+Reading:
+- Memory: the look holds 1.6 MB over the floor (the process list, working folders and open files), and the folder verdicts add about 0.8 MB for 400 folders and 1.1 MB for 2,000. Twenty passes add 0.1 to 0.2 MB over one, so it does not grow with the passes. Every row is under the 5 MB bar. The 0.15 MB budget row was for the rules alone; the look is the larger part and is now measured.
+- CPU: a process verdict costs about 3 microseconds, so judging the candidates of the process list is cheap. A folder verdict costs about 0.85 ms, because each one reads the folder for a `.git` entry and for file flags; it is linear in the folders asked. The loop asks only the folders the walk could not keep from its cache, so the cost follows that count (400 folders is about 0.34 s once, not each second). The one-hundredth CPU bar is not met if a pass asks hundreds of folders each second; it holds when the walk asks few, as the cache is meant to leave it.
+- Not covered: the real session records (the home is empty, so no desktop, headless or transcript reader runs here; their costs are in "The owner readers on a Mac"), board files, and owner commands. The folders are made-up and hold only a `.git` folder.
