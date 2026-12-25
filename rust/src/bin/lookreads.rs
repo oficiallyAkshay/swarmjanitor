@@ -282,6 +282,54 @@ fn main() {
             gen_sessions(root, arg(&args, 3));
             println!("gensessions {}", arg(&args, 3));
         }
+        "repeat" => {
+            let (Some(root), Some(mode)) = (args.get(2), args.get(5)) else {
+                eprintln!("usage: lookreads repeat <root> <folders> <looks> <events|stat>");
+                std::process::exit(2);
+            };
+            let (folders, looks) = (arg(&args, 3), arg(&args, 4));
+            let history = format!("{root}/history");
+            if !Path::new(&history).is_dir() {
+                for i in 0..folders {
+                    let dir = format!("{history}/-scratch-work-item-{i}");
+                    std::fs::create_dir_all(&dir).expect("history");
+                    let line = format!("{{\"sessionId\":\"cli-{i:06}\"}}\n");
+                    std::fs::write(format!("{dir}/cli-{i:06}.jsonl"), line.repeat(20))
+                        .expect("transcript");
+                }
+            }
+            // The stream names paths with every link resolved.
+            let history = std::fs::canonicalize(&history)
+                .expect("history")
+                .to_string_lossy()
+                .into_owned();
+            let mut t = Transcripts::new(&history, None);
+            if mode == "events" {
+                t.attach_events();
+            }
+            let started = std::time::Instant::now();
+            let _ = t.short_scratches_of("cli-000000", &[]);
+            let first = started.elapsed();
+            let mut total = std::time::Duration::ZERO;
+            let mut worst = std::time::Duration::ZERO;
+            for i in 0..looks {
+                let started = std::time::Instant::now();
+                t.end_look();
+                let _ = t.short_scratches_of(&format!("cli-{:06}", i % folders), &[]);
+                let took = started.elapsed();
+                total += took;
+                worst = worst.max(took);
+            }
+            println!(
+                "repeat {mode} folders {folders} first_ms {:.2} looks {looks} mean_ms {:.3} worst_ms {:.3} folders_read {} folders_trusted {}",
+                first.as_secs_f64() * 1e3,
+                total.as_secs_f64() * 1e3 / looks as f64,
+                worst.as_secs_f64() * 1e3,
+                t.folders_read,
+                t.folders_trusted
+            );
+            done("repeat", mode);
+        }
         "transcripts" | "desktop" | "headless" => {
             let Some(root) = args.get(2) else {
                 eprintln!("usage: lookreads {part} <root> <passes>");
