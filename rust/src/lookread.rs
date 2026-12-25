@@ -249,6 +249,22 @@ fn compact(mut paths: Vec<String>) -> Vec<String> {
     paths
 }
 
+/// Adds `more` to `paths`, and compacts the list once it has grown past twice what the last compaction left (and a
+/// floor), so a read of every process holds each path about once at its peak and not once for each process that names it.
+fn extend_compact(
+    paths: &mut Vec<String>,
+    more: impl IntoIterator<Item = String>,
+    floor: &mut usize,
+) {
+    paths.extend(more);
+    if paths.len() > *floor {
+        *paths = compact(std::mem::take(paths));
+        *floor = (paths.len() * 2).max(COMPACT_FLOOR);
+    }
+}
+
+const COMPACT_FLOOR: usize = 512;
+
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
@@ -257,13 +273,14 @@ pub fn read_processes(uid: u32) -> Processes {
         return Processes::default();
     }
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
+    let (mut cwd_floor, mut open_floor) = (COMPACT_FLOOR, COMPACT_FLOOR);
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
         else {
             unreadable = true;
             continue;
         };
-        cwds.extend(parse_cwd(&info));
+        extend_compact(&mut cwds, parse_cwd(&info), &mut cwd_floor);
         let Some(fds) = crate::sys::proc_info(p.pid, PIDLISTFDS, 0, 0) else {
             unreadable = true;
             continue;
@@ -273,7 +290,7 @@ pub fn read_processes(uid: u32) -> Processes {
                 .as_deref()
                 .and_then(parse_fd_path)
             {
-                open.push(path);
+                extend_compact(&mut open, Some(path), &mut open_floor);
             }
         }
     }
@@ -545,6 +562,28 @@ impl crate::run::Judge for Judging {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_built_by_extend_compact_holds_each_path_once_and_never_much_over_its_distinct_count()
+    {
+        let (mut paths, mut floor) = (Vec::new(), COMPACT_FLOOR);
+        let mut most = 0;
+        for round in 0..400 {
+            for i in 0..50 {
+                extend_compact(
+                    &mut paths,
+                    Some(format!("/work/{}", (round + i) % 100)),
+                    &mut floor,
+                );
+                most = most.max(paths.len());
+            }
+        }
+        let got = compact(paths);
+        assert_eq!(got.len(), 100);
+        assert!(got.windows(2).all(|w| w[0] < w[1]));
+        // 20,000 pushes of 100 distinct paths: the list never passed the floor by more than one push.
+        assert!(most <= COMPACT_FLOOR + 1, "peak {most}");
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("sj-look-{}-{name}", std::process::id()));
