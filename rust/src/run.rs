@@ -146,7 +146,7 @@ fn path_hash(p: &str) -> u64 {
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
 thread_local! {
-    /// The top-level names of each known repository, kept while its remote branch is unchanged.
+    // The top-level names of each known repository, kept while its remote branch is unchanged.
     static TOP_MEMO: std::cell::RefCell<crate::find::TopMemo> = std::cell::RefCell::new(Default::default());
 }
 
