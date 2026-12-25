@@ -105,6 +105,10 @@ test("before-unknown: a number no log holds prints as unknown, never as zero", (
 	const none = formatBefore(beforeNumbers({ virama: [], runs: [], removals: [], events: [] }, WINDOW));
 	assert.doesNotMatch(none, /unknown/);
 	assert.match(none, /^No history exists yet: the old tools' logs have no entries\.$/m);
+	// Logs that end before the window hold entries, so they are not "no history".
+	const ended = formatBefore(beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(ended, /^The old tools' logs have no entries in this window; they began \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/m);
+	assert.doesNotMatch(ended, /No history exists yet/);
 	// A log that ends before the window holds nothing for it.
 	const old = beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: RUNS.slice(0, 1), removals: REMOVALS.slice(0, 1), events: [] }, WINDOW);
 	assert.equal(old.memory, null);

@@ -286,9 +286,10 @@ export async function setPriority(pid, how, { execImpl = execFileP } = {}) {
 }
 
 /** The listed size of `path` in bytes; 0 when it cannot be read. */
-export async function duBytes(path, { execImpl = execFileP } = {}) {
+export async function duBytes(path, { execImpl = execFileP, lowPriority = false, signal } = {}) {
 	try {
-		const { stdout } = await execImpl(DU_BIN, ["-sk", path], { timeout: 120_000 });
+		const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-sk", path];
+		const { stdout } = await execImpl(bin, args, { timeout: 120_000, signal });
 		const kb = Number.parseInt(String(stdout).split(/\s/)[0], 10);
 		return Number.isFinite(kb) ? kb * 1024 : 0;
 	} catch {
