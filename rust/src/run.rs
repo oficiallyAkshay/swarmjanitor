@@ -5,10 +5,13 @@
 
 use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
+use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
+use crate::spell::{open_text, parse_open, Closed, Open, Spells};
+use crate::spellfile;
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,12 @@ pub struct WalkJob<'a> {
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
     pub hot: &'a mut dyn FnMut() -> bool,
+    /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
     pub rest: &'a mut dyn FnMut(),
+    /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
+    /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
+    pub events: Option<&'a mut dyn FnMut() -> Dirty>,
 }
 
 fn now_ms() -> i64 {
@@ -31,6 +39,27 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The handler of a memory pressure change: logs one `pressure` line with the level name. `last` is the level
+/// logged before; a first normal reading and a repeat of the last level log nothing. Gives the level to keep.
+pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>) -> i32 {
+    let Some(now) = level else { return last };
+    if now == last {
+        return last;
+    }
+    let name = match now {
+        1 => "normal",
+        2 => "warn",
+        4 => "critical",
+        _ => "unknown",
+    };
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("pressure")),
+        ("level", Value::Str(name)),
+    ]);
+    now
 }
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
@@ -45,10 +74,10 @@ fn walk_once<W: Write>(
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-        let pass = walker.pass(root, &mut pacer);
+        let pass = walker.pass_with(root, &mut pacer, &mut |_| {});
         folders += pass.folders;
         opened += pass.opened;
-        changed += pass.changed.len();
+        changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
     let mut verdicts = job
@@ -82,6 +111,41 @@ fn walk_once<W: Write>(
     ]);
 }
 
+/// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
+/// events were lost. Logs one `events` line, only when the stream named something.
+fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
+    let Some(source) = job.events.as_mut() else {
+        return;
+    };
+    let dirty = source();
+    if dirty.folders.is_empty() && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let (mut folders, mut opened, mut changed) = (0, 0, 0);
+    for root in &job.roots {
+        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        let pass = if dirty.rescan {
+            walker.pass(root, &mut pacer)
+        } else {
+            walker.apply(root, &dirty.folders, &mut pacer)
+        };
+        folders += pass.folders;
+        opened += pass.opened;
+        changed += pass.changed.len();
+    }
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("events")),
+        ("named", Value::Int(dirty.folders.len() as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("folders", Value::Int(folders as i64)),
+        ("opened", Value::Int(opened as i64)),
+        ("changed", Value::Int(changed as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+}
+
 /// Runs `turns` turns (forever when `None`), each `wait` long, and logs one start line and one stop line.
 /// Gives the number of turns run.
 pub fn run<W: Write>(log: &mut Log<W>, turns: Option<u64>, wait: Duration) -> u64 {
@@ -95,15 +159,50 @@ pub fn run_with<W: Write>(
     wait: Duration,
     job: Option<WalkJob>,
 ) -> u64 {
-    run_reported(log, turns, wait, job, None)
+    run_spells(log, turns, wait, job, None)
 }
 
-/// As `run_with`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
+/// The memory spell as a job of the loop: `dir` is the settings folder that holds `spell.json`, and `level` reads the
+/// kernel's pressure level (2 warn, 4 critical) once each turn.
+pub struct SpellJob<'a> {
+    pub dir: PathBuf,
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
+}
+
+fn log_spell<W: Write>(log: &mut Log<W>, c: &Closed) {
+    let mut fields = vec![
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("memorySpell")),
+        ("start", Value::Int(c.start)),
+        ("end", Value::Int(c.end)),
+        ("sec", Value::Int((c.end - c.start + 500) / 1000)),
+        ("peak", Value::Str(&c.peak)),
+    ];
+    if let Some(cut) = c.cut {
+        fields.push(("cut", Value::Str(cut)));
+    }
+    log.write(&fields);
+}
+
+/// As `run_with`, with the memory spell when `spell` is given: a spell open at the stop is kept in `spell.json` and the
+/// next start goes on with it, as the Node engine does.
+pub fn run_spells<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
+    job: Option<WalkJob>,
+    spell: Option<SpellJob>,
+) -> u64 {
+    run_reported(log, turns, wait, job, spell, None)
+}
+
+/// As `run_spells`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
 pub fn run_reported<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
     mut job: Option<WalkJob>,
+    mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
@@ -114,11 +213,25 @@ pub fn run_reported<W: Write>(
     ]);
     let mut done = 0;
     let mut walker = Walker::new();
+    let mut spells = Spells::default();
+    let mut carried: Option<Open> = spell
+        .as_ref()
+        .and_then(|s| spellfile::take(&s.dir))
+        .and_then(|text| parse_open(&text));
+    let mut last_level = 1;
     let mut report = Report::default();
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
+            last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
+            } else {
+                events_once(log, &mut walker, j);
+            }
+        }
+        if let Some(s) = spell.as_mut() {
+            if let Some(c) = spells.update((s.level)(), now_ms(), &mut carried) {
+                log_spell(log, &c);
             }
         }
         std::thread::sleep(wait);
@@ -126,6 +239,16 @@ pub fn run_reported<W: Write>(
         report.turns = done;
         if let Some(file) = report_file {
             report.write(file, now_ms());
+        }
+    }
+    if let Some(s) = spell.as_ref() {
+        let now = now_ms();
+        // A spell still carried (no reading came) is kept as it was; an open one was hot up to the stop.
+        let text = spells
+            .stop_text(now)
+            .or_else(|| carried.as_ref().map(|c| open_text(c, c.last_hot)));
+        if let Some(text) = text {
+            let _ = spellfile::save(&s.dir, &text);
         }
     }
     log.write(&[
@@ -147,5 +270,68 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("\"turns\":3"));
+    }
+
+    #[test]
+    fn turns_between_walks_feed_apply_from_the_event_stream() {
+        let root = std::env::temp_dir().join(format!("sj-run-ev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut turn = 0;
+        let (a, rr) = (root.join("a"), r.clone());
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                // Turn 2: a folder appears and the stream names its parent. Turn 3: lost events.
+                1 => {
+                    std::fs::create_dir(a.join("n")).unwrap();
+                    Dirty {
+                        folders: vec![format!("{rr}/a")],
+                        rescan: false,
+                    }
+                }
+                2 => Dirty {
+                    folders: vec![],
+                    rescan: true,
+                },
+                _ => Dirty::default(),
+            }
+        };
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(4), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("\"events\"")).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
+        assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
+        assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_made_up_pressure_event_logs_one_line_with_time_and_level() {
+        let mut log = Log::new(Vec::new());
+        let mut last = 1;
+        for level in [Some(1), Some(2), Some(2), None, Some(4), Some(1)] {
+            last = pressure_event(&mut log, last, level);
+        }
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("{\"at\":\"20"));
+        assert!(lines[0].contains("\"event\":\"pressure\",\"level\":\"warn\""));
+        assert!(lines[1].contains("\"level\":\"critical\""));
+        assert!(lines[2].contains("\"level\":\"normal\""));
     }
 }
