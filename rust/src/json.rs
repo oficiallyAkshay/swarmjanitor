@@ -1,5 +1,6 @@
-//! A small JSON reader: the owner readers read a few records and files, and the crate has no `serde` (docs/rust.md).
-//! It reads what it is given and never writes.
+//! A small JSON reader for the Node engine's `cache.json` (no `serde`, docs/rust.md). It reads what `JSON.stringify`
+//! writes: objects keep their order, numbers are `f64`, and `\uXXXX` escapes (with surrogate pairs) are decoded.
+//! Depth is capped so a hostile file cannot overflow the stack.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -11,24 +12,21 @@ pub enum Json {
     Obj(Vec<(String, Json)>),
 }
 
+const MAX_DEPTH: u32 = 64;
+
 impl Json {
-    /// The value under `key` of an object.
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
-            Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            Json::Obj(o) => o.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
-
-    /// The text of a string value, or `None`.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
         }
     }
-
-    /// The value of a number that holds a whole number.
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Json::Num(n) if n.fract() == 0.0 && n.abs() < 9e15 => Some(*n as i64),
@@ -47,150 +45,177 @@ impl Json {
     /// The values of an object, in file order; empty for anything else.
     pub fn values(&self) -> Vec<&Json> {
         match self {
-            Json::Obj(fields) => fields.iter().map(|(_, v)| v).collect(),
+            Json::Obj(o) => o.iter().map(|(_, v)| v).collect(),
             _ => Vec::new(),
         }
     }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
 }
 
-/// Reads one JSON document; `None` when the text is not one.
+/// Parses one JSON value that fills `text` (spaces around it are allowed). `None` on any fault.
 pub fn parse(text: &str) -> Option<Json> {
-    let mut p = Parser {
+    let mut p = P {
         b: text.as_bytes(),
-        at: 0,
+        i: 0,
     };
     let v = p.value(0)?;
-    p.space();
-    (p.at == p.b.len()).then_some(v)
+    p.ws();
+    (p.i == p.b.len()).then_some(v)
 }
 
-struct Parser<'a> {
+struct P<'a> {
     b: &'a [u8],
-    at: usize,
+    i: usize,
 }
 
-impl Parser<'_> {
-    fn space(&mut self) {
-        while self.at < self.b.len() && matches!(self.b[self.at], b' ' | b'\t' | b'\n' | b'\r') {
-            self.at += 1;
+impl P<'_> {
+    fn ws(&mut self) {
+        while matches!(self.b.get(self.i), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.i += 1;
         }
     }
 
-    fn eat(&mut self, word: &str) -> bool {
-        if self.b[self.at..].starts_with(word.as_bytes()) {
-            self.at += word.len();
-            true
-        } else {
-            false
-        }
+    fn eat(&mut self, c: u8) -> Option<()> {
+        self.ws();
+        (self.b.get(self.i) == Some(&c)).then(|| self.i += 1)
+    }
+
+    fn word(&mut self, w: &str, v: Json) -> Option<Json> {
+        let end = self.i + w.len();
+        (self.b.get(self.i..end)? == w.as_bytes()).then(|| {
+            self.i = end;
+            v
+        })
     }
 
     fn value(&mut self, depth: u32) -> Option<Json> {
-        if depth > 64 {
+        if depth > MAX_DEPTH {
             return None;
         }
-        self.space();
-        match *self.b.get(self.at)? {
+        self.ws();
+        match *self.b.get(self.i)? {
             b'{' => {
-                self.at += 1;
-                let mut fields = Vec::new();
-                self.space();
-                if self.eat("}") {
-                    return Some(Json::Obj(fields));
+                self.i += 1;
+                let mut out = Vec::new();
+                self.ws();
+                if self.b.get(self.i) == Some(&b'}') {
+                    self.i += 1;
+                    return Some(Json::Obj(out));
                 }
                 loop {
-                    self.space();
-                    let key = self.string()?;
-                    self.space();
-                    if !self.eat(":") {
-                        return None;
+                    self.ws();
+                    let k = self.string()?;
+                    self.eat(b':')?;
+                    out.push((k, self.value(depth + 1)?));
+                    self.ws();
+                    match self.b.get(self.i)? {
+                        b',' => self.i += 1,
+                        b'}' => {
+                            self.i += 1;
+                            return Some(Json::Obj(out));
+                        }
+                        _ => return None,
                     }
-                    let v = self.value(depth + 1)?;
-                    fields.push((key, v));
-                    self.space();
-                    if self.eat(",") {
-                        continue;
-                    }
-                    return self.eat("}").then_some(Json::Obj(fields));
                 }
             }
             b'[' => {
-                self.at += 1;
-                let mut items = Vec::new();
-                self.space();
-                if self.eat("]") {
-                    return Some(Json::Arr(items));
+                self.i += 1;
+                let mut out = Vec::new();
+                self.ws();
+                if self.b.get(self.i) == Some(&b']') {
+                    self.i += 1;
+                    return Some(Json::Arr(out));
                 }
                 loop {
-                    items.push(self.value(depth + 1)?);
-                    self.space();
-                    if self.eat(",") {
-                        continue;
+                    out.push(self.value(depth + 1)?);
+                    self.ws();
+                    match self.b.get(self.i)? {
+                        b',' => self.i += 1,
+                        b']' => {
+                            self.i += 1;
+                            return Some(Json::Arr(out));
+                        }
+                        _ => return None,
                     }
-                    return self.eat("]").then_some(Json::Arr(items));
                 }
             }
             b'"' => self.string().map(Json::Str),
-            b't' => self.eat("true").then_some(Json::Bool(true)),
-            b'f' => self.eat("false").then_some(Json::Bool(false)),
-            b'n' => self.eat("null").then_some(Json::Null),
+            b't' => self.word("true", Json::Bool(true)),
+            b'f' => self.word("false", Json::Bool(false)),
+            b'n' => self.word("null", Json::Null),
             _ => self.number(),
         }
     }
 
     fn number(&mut self) -> Option<Json> {
-        let start = self.at;
-        while self.at < self.b.len()
-            && matches!(
-                self.b[self.at],
-                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
-            )
-        {
-            self.at += 1;
+        let s = self.i;
+        while matches!(
+            self.b.get(self.i),
+            Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+        ) {
+            self.i += 1;
         }
-        std::str::from_utf8(&self.b[start..self.at])
+        std::str::from_utf8(&self.b[s..self.i])
             .ok()?
-            .parse()
+            .parse::<f64>()
             .ok()
             .map(Json::Num)
     }
 
     fn hex4(&mut self) -> Option<u32> {
-        let s = std::str::from_utf8(self.b.get(self.at..self.at + 4)?).ok()?;
-        self.at += 4;
-        u32::from_str_radix(s, 16).ok()
+        let h = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
+        self.i += 4;
+        u32::from_str_radix(h, 16).ok()
     }
 
     fn string(&mut self) -> Option<String> {
-        if !self.eat("\"") {
+        self.ws();
+        if self.b.get(self.i) != Some(&b'"') {
             return None;
         }
+        self.i += 1;
         let mut out: Vec<u8> = Vec::new();
         loop {
-            let c = *self.b.get(self.at)?;
-            self.at += 1;
+            let c = *self.b.get(self.i)?;
+            self.i += 1;
             match c {
                 b'"' => return String::from_utf8(out).ok(),
                 b'\\' => {
-                    let e = *self.b.get(self.at)?;
-                    self.at += 1;
+                    let e = *self.b.get(self.i)?;
+                    self.i += 1;
                     let ch = match e {
-                        b'n' => '\n',
-                        b't' => '\t',
-                        b'r' => '\r',
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
                         b'b' => '\u{8}',
                         b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
                         b'u' => {
-                            let mut code = self.hex4()?;
-                            if (0xD800..0xDC00).contains(&code) && self.eat("\\u") {
-                                let low = self.hex4()?;
-                                code = 0x10000
-                                    + ((code - 0xD800) << 10)
-                                    + (low.wrapping_sub(0xDC00) & 0x3FF);
-                            }
-                            char::from_u32(code).unwrap_or('\u{fffd}')
+                            let hi = self.hex4()?;
+                            let code = if (0xD800..0xDC00).contains(&hi) {
+                                if self.b.get(self.i..self.i + 2)? != b"\\u" {
+                                    return None;
+                                }
+                                self.i += 2;
+                                let lo = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return None;
+                                }
+                                0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                            } else {
+                                hi
+                            };
+                            char::from_u32(code)?
                         }
-                        other => other as char,
+                        _ => return None,
                     };
                     let mut buf = [0u8; 4];
                     out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
@@ -198,5 +223,32 @@ impl Parser<'_> {
                 _ => out.push(c),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_node_writes() {
+        let v = parse(r#"{"a":[1,2.5,"xé😀\n"],"b":{"c":null,"d":true}}"#).unwrap();
+        let a = v.get("a").unwrap();
+        assert_eq!(
+            a,
+            &Json::Arr(vec![
+                Json::Num(1.0),
+                Json::Num(2.5),
+                Json::Str("xé😀\n".into())
+            ])
+        );
+        assert_eq!(v.get("b").unwrap().get("d"), Some(&Json::Bool(true)));
+    }
+
+    #[test]
+    fn a_cut_or_deep_text_is_refused() {
+        assert!(parse(r#"{"a":[1,"#).is_none());
+        assert!(parse("{} x").is_none());
+        assert!(parse(&"[".repeat(200)).is_none());
     }
 }

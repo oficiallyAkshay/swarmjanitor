@@ -3,7 +3,7 @@
  * data a Rust engine can read too: a folder tree planted under a made-up root, the seams the rule reads (`ctx`, `marks`),
  * what the judge sees (`openFiles`, `cwds`, `processes`, `lowSpace`) and, for each item the rule finds, the verdict it must give.
  *
- *   { id, rule, tree: [{ path, type?: "dir"|"file"|"link"|"repo", to?, ageDays?, content?, ignore?, tracked? }], ctx?, marks?, now?,
+ *   { id, rule, tree: [{ path, type?: "dir"|"file"|"link"|"repo", to?, ageDays?, content?, bytes?, ignore?, tracked? }], ctx?, marks?, now?,
  *     alive?: [pid], openFiles?: [path], cwds?: [path], processes?: [{ pid, command }], lowSpace?: bool, boards?: [{ runs: { id: state } } | { tickets: { id: stage } }] (tickets: a board whose `work` folder is `work` under the root),
  *     expect: [{ path, verdict: "go", act } | { path, verdict: "keep", reason }], left: [path] }
  *
@@ -86,7 +86,7 @@ function plant(root, tree, now) {
 				git(path, "fetch", "-q", "origin");
 			}
 			if (e.worktrees) plantWorktrees(root, e, e.worktrees);
-		} else if (e.type === "file") writeFileSync(path, (e.content ?? "x").replaceAll("$ROOT", root));
+		} else if (e.type === "file") writeFileSync(path, e.bytes ? "x".repeat(e.bytes) : (e.content ?? "x").replaceAll("$ROOT", root));
 		else mkdirSync(path, { recursive: true });
 	}
 	// Ages last, so a folder keeps the time set for it after its children are written.

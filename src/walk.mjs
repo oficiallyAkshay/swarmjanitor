@@ -26,11 +26,11 @@ export function listDirStrict(dir) {
 /**
  * The one recursive walk: the folders under `root` down to `maxDepth` levels (1 = the folders right inside `root`),
  * skipping a folder `skip(name)` names. `visit(path, entry, depth)` is called for each folder; a return of `false`
- * stops the walk going into it. An unreadable folder is skipped, or with `failClosed` it throws.
+ * stops the walk going into it. An unreadable folder is skipped.
  */
-export function walkDirs(root, { maxDepth = 1, skip = () => false, failClosed = false, visit = () => true } = {}) {
+export function walkDirs(root, { maxDepth = 1, skip = () => false, visit = () => true } = {}) {
 	const walk = (dir, depth) => {
-		for (const ent of failClosed ? listDirStrict(dir) : listDir(dir, { types: true })) {
+		for (const ent of listDir(dir, { types: true })) {
 			if (!ent.isDirectory() || skip(ent.name)) continue;
 			const path = join(dir, ent.name);
 			if (visit(path, ent, depth) !== false && depth < maxDepth) walk(path, depth + 1);
