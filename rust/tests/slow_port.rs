@@ -341,3 +341,15 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     assert!(lines[0].contains("\"level\":\"warn\""));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-fx-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    write_cache(&file, &read_cache(&fixture()).unwrap()).unwrap();
+    let pinned =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-written-by-rust.json");
+    assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
