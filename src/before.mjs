@@ -52,9 +52,17 @@ export function readOldLogs(home) {
 const timeOf = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
 
 /** The first and last time a log holds, or null for an empty log. */
-function span(lines) {
+export function span(lines) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
-	return ts.length ? { first: Math.min(...ts), last: Math.max(...ts) } : null;
+	if (!ts.length) return null;
+	// A loop, never a spread: a full engine log holds more lines than a call can take as arguments.
+	let first = Infinity;
+	let last = -Infinity;
+	for (const t of ts) {
+		if (t < first) first = t;
+		if (t > last) last = t;
+	}
+	return { first, last };
 }
 
 /**
@@ -131,7 +139,10 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 			.map((s) => ({ cause: s.cause, sec: Math.round((Math.min(s.end, to) - Math.max(s.start, from)) / 1000) }));
 		const of = (cause) => {
 			const these = spells.filter((s) => s.cause === cause);
-			return { count: these.length, longestSec: these.length ? Math.max(...these.map((s) => s.sec)) : null };
+			// A loop, never a spread: a long log holds far more spells than a call can take as arguments.
+			let longestSec = null;
+			for (const s of these) if (longestSec === null || s.sec > longestSec) longestSec = s.sec;
+			return { count: these.length, longestSec };
 		};
 		memory = of("memory");
 		cpu = of("cpu");
@@ -141,7 +152,7 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 
 	// Free space is known only from a reading inside the window.
 	const free = [...runs.filter(inside).flatMap((r) => [r.freeBefore, r.freeAfter]), ...events.filter(inside).map((e) => e.freeBytes)].filter(Number.isFinite);
-	const lowestFreeBytes = free.length ? Math.min(...free) : null;
+	const lowestFreeBytes = free.length ? free.reduce((a, b) => (b < a ? b : a)) : null;
 	let freedBytes = null;
 	let unsized = null;
 	let removed = null;

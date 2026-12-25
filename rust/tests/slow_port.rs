@@ -626,3 +626,22 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
+    use swarmjanitor::cachefile::{rewrite_keeping, rewrite_keeping_by};
+    let dir = std::env::temp_dir().join(format!("sj-rs-by-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.json"), dir.join("b.json"));
+    gen_cache(&a, 300);
+    fs::copy(&a, &b).unwrap();
+    let found: std::collections::HashSet<String> = (0..300)
+        .step_by(3)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let by_set = rewrite_keeping(&a, &found).unwrap();
+    let by_fn = rewrite_keeping_by(&b, |p| found.contains(p)).unwrap();
+    assert_eq!(by_set, by_fn);
+    assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
