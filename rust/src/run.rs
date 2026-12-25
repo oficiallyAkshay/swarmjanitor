@@ -4,17 +4,16 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping};
+use crate::cachefile::{read_verdicts, rewrite_keeping, FoundSet};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::find_each;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{Candidate, SlowRun};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::walk::{Pacer, Walker};
-use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -89,7 +88,8 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let repos = find_code_repos(&job.roots);
+    // The finder hands each repository over as it meets it: the slow pass takes it at once and the found set keeps
+    // only its hash, so no list of paths is held.
     let mut verdicts = job
         .cache_file
         .as_deref()
@@ -97,21 +97,32 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
-        path: p.clone(),
-        print: Box::new(|| None),
-    });
-    let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let mut found = FoundSet::default();
+    let mut run = SlowRun::new(false);
+    {
+        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        find_each(
+            &job.roots,
+            &mut |p| {
+                found.add(p);
+                pacer.before_folder();
+                let c = Candidate {
+                    path: p.to_string(),
+                    print: Box::new(|| None),
+                };
+                run.step(c, &mut verdicts, now, None);
+            },
+            &mut |_| {},
+        );
+    }
+    let slow = run.finish(&mut verdicts);
+    found.seal();
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
-        Some(file) if !repos.found.is_empty() => {
-            let found: HashSet<String> = repos.found.iter().cloned().collect();
-            rewrite_keeping(file, &found)
-        }
+        Some(file) if !found.is_empty() => rewrite_keeping(file, &found),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));

@@ -320,6 +320,64 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
     })()
 }
 
+/// Which paths the loop found. `rewrite_keeping` asks it about each verdict.
+pub trait Found {
+    fn has(&self, path: &str) -> bool;
+}
+
+impl Found for HashSet<String> {
+    fn has(&self, path: &str) -> bool {
+        self.contains(path)
+    }
+}
+
+/// The paths the loop found, as 64-bit hashes in one sorted list: 8 bytes for each path, never the paths. A hash
+/// clash (one in a billion at this size) keeps one verdict that should go; the next walk drops it, and a kept
+/// verdict is asked again at its own time, so nothing is removed by it.
+#[derive(Debug, Default)]
+pub struct FoundSet {
+    hashes: Vec<u64>,
+    sorted: bool,
+}
+
+fn fnv(path: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+impl FoundSet {
+    pub fn add(&mut self, path: &str) {
+        self.hashes.push(fnv(path));
+        self.sorted = false;
+    }
+
+    pub fn len(&self) -> usize {
+        self.hashes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hashes.is_empty()
+    }
+
+    /// Sorts the list; call it once after the last `add` and before the first `has`.
+    pub fn seal(&mut self) {
+        self.hashes.sort_unstable();
+        self.hashes.dedup();
+        self.hashes.shrink_to_fit();
+        self.sorted = true;
+    }
+}
+
+impl Found for FoundSet {
+    fn has(&self, path: &str) -> bool {
+        debug_assert!(self.sorted, "seal the set before asking it");
+        self.hashes.binary_search(&fnv(path)).is_ok()
+    }
+}
+
 /// What `rewrite_keeping` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rewrite {
@@ -331,7 +389,7 @@ pub struct Rewrite {
 /// repositories the loop found). The head line is copied as it is; kept verdicts are written `CHUNK` to a line into a
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
-pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+pub fn rewrite_keeping<F: Found + ?Sized>(file: &Path, found: &F) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
@@ -348,11 +406,11 @@ pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> 
     }
 }
 
-fn write_kept(
+fn write_kept<F: Found + ?Sized>(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &HashSet<String>,
+    found: &F,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(
@@ -390,7 +448,7 @@ fn write_kept(
                 return None;
             };
             for (name, v) in names {
-                if !found.contains(&joined(&dir, &name)) {
+                if !found.has(&joined(&dir, &name)) {
                     dropped += 1;
                     continue;
                 }

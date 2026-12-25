@@ -546,3 +546,56 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_found_set_keeps_hashes_of_paths_and_answers_like_a_set_of_paths() {
+    use swarmjanitor::cachefile::{rewrite_keeping, FoundSet};
+    let dir = std::env::temp_dir().join(format!("sj-rs-fs-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 4_500);
+    let mut set = FoundSet::default();
+    for r in (0..4_500).step_by(3) {
+        set.add(&format!("/w/r{r}/v{r}"));
+        set.add(&format!("/w/r{r}/é\"q{r}"));
+        // A path added twice counts once.
+        set.add(&format!("/w/r{r}/v{r}"));
+    }
+    set.seal();
+    assert_eq!(set.len(), 3_000);
+    // The set holds 8 bytes for each path, never the path: no list of strings is kept.
+    assert_eq!(std::mem::size_of::<FoundSet>(), 32);
+    let r = rewrite_keeping(&f, &set).unwrap();
+    assert_eq!((r.kept, r.dropped), (3_000, 6_000));
+    let mut v = read_verdicts(&f).unwrap();
+    assert!(matches!(v.get_mut("/w/r3/v3"), Some(Hit::Look(3))));
+    assert!(v.get_mut("/w/r1/v1").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_finder_hands_each_repository_over_and_keeps_none() {
+    use swarmjanitor::find::{find_code_repos, find_each};
+    let root = std::env::temp_dir().join(format!("sj-rs-fe-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for n in ["a", "b", "c"] {
+        fs::create_dir_all(root.join(n).join(".git")).unwrap();
+    }
+    fs::create_dir_all(root.join("plain/x")).unwrap();
+    let r = root.to_string_lossy().into_owned();
+    let (mut found, mut plain) = (Vec::new(), Vec::new());
+    let refused = find_each(
+        std::slice::from_ref(&r),
+        &mut |p| found.push(p.to_string()),
+        &mut |p| plain.push(p.to_string()),
+    );
+    let old = find_code_repos(std::slice::from_ref(&r));
+    found.sort();
+    let mut old_found = old.found.clone();
+    old_found.sort();
+    assert_eq!(found, old_found);
+    assert_eq!(found.len(), 3);
+    assert_eq!(plain.len(), old.plain.len());
+    assert!(refused.is_empty() && old.refused.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}

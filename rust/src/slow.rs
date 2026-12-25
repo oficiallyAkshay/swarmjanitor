@@ -57,17 +57,40 @@ pub fn slow_pass_with<'a>(
     pacer: &mut Pacer,
     look: Option<&Look>,
 ) -> SlowPass {
-    let mut fresh = Verdicts::default();
-    let mut out = SlowPass::default();
+    let mut run = SlowRun::new(true);
     for c in candidates {
         pacer.before_folder();
-        out.candidates += 1;
+        run.step(c, verdicts, now, look);
+    }
+    run.finish(verdicts)
+}
+
+/// The pass one candidate at a time, so a caller that finds its candidates as it walks never holds them as a list.
+/// With `keep_asked` false the paths that need asking are counted and not kept (`SlowPass::asked` stays empty).
+pub struct SlowRun {
+    fresh: Verdicts,
+    out: SlowPass,
+    keep_asked: bool,
+}
+
+impl SlowRun {
+    pub fn new(keep_asked: bool) -> Self {
+        SlowRun {
+            fresh: Verdicts::default(),
+            out: SlowPass::default(),
+            keep_asked,
+        }
+    }
+
+    /// One candidate against the cached verdicts (the caller rests the walk, `pacer.before_folder()`, before it).
+    pub fn step(&mut self, c: Candidate, verdicts: &mut Verdicts, now: i64, look: Option<&Look>) {
+        self.out.candidates += 1;
         let known = verdicts.take(&c.path);
         let had_verdict = known.is_some();
         let reuse = match known {
             Some(Hit::Own(mut own)) => match reuse_own(&c.path, &mut own, now, c.print) {
                 Reuse::Hold => {
-                    fresh.put(&c.path, Hit::Own(own));
+                    self.fresh.put(&c.path, Hit::Own(own));
                     Reuse::Hold
                 }
                 Reuse::Ask => Reuse::Ask,
@@ -78,7 +101,7 @@ pub fn slow_pass_with<'a>(
                     look_answer(l.keeps, &hit, rule.as_deref(), l.look, now, l.low).is_some()
                 });
                 if answers {
-                    fresh.put(&c.path, hit);
+                    self.fresh.put(&c.path, hit);
                     Reuse::Hold
                 } else {
                     Reuse::Ask
@@ -87,14 +110,20 @@ pub fn slow_pass_with<'a>(
             _ => Reuse::Ask,
         };
         match reuse {
-            Reuse::Hold => out.cached += 1,
+            Reuse::Hold => self.out.cached += 1,
             Reuse::Ask => {
-                out.checked += 1;
-                out.differs += usize::from(had_verdict);
-                out.asked.push(c.path);
+                self.out.checked += 1;
+                self.out.differs += usize::from(had_verdict);
+                if self.keep_asked {
+                    self.out.asked.push(c.path);
+                }
             }
         }
     }
-    *verdicts = fresh;
-    out
+
+    /// `verdicts` becomes the verdicts of the candidates seen.
+    pub fn finish(self, verdicts: &mut Verdicts) -> SlowPass {
+        *verdicts = self.fresh;
+        self.out
+    }
 }
