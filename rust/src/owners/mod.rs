@@ -6,6 +6,7 @@
 //! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who
 //! hands the answer in (`command`, `board`); the preview never starts a program (`tests/no_harm.rs`).
 
+use crate::settings::OwnerSettings;
 use crate::types::{Folder, GitAnswer, OwnerAnswer, Process};
 use std::fs;
 
@@ -114,14 +115,105 @@ pub fn under(dir: &str) -> String {
     format!("{}/", dir.trim_end_matches('/'))
 }
 
-/// The owner of one process. The engine wires the readers in a later step; until then it knows nothing.
-pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
-    OwnerAnswer::Unknown
+/// How an owner command is started: its program and arguments, the item's path and the session id; it gives what
+/// the command printed. The loop passes `command::run_command`; a test passes a fake.
+pub type Run<'a> = dyn Fn(&[String], &str, &str) -> Result<String, String> + 'a;
+
+/// The owner readers the user names in `settings.json`: each board and each owner command. The desktop and headless
+/// readers are not wired into the loop yet, so a reader set that only says `not mine` leaves the owner unknown.
+#[derive(Default)]
+pub struct NamedOwners {
+    board: Option<board::BoardOwner>,
+    commands: Vec<Vec<String>>,
+    unreadable: Option<String>,
 }
 
-/// The owner of one folder.
-pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
-    OwnerAnswer::Unknown
+impl NamedOwners {
+    /// Reads the records file of each board once. A board that cannot be read makes every answer `Unknown`, as the
+    /// Node engine keeps every item when a reader cannot load.
+    pub fn new(settings: &OwnerSettings) -> NamedOwners {
+        let mut boards = Vec::new();
+        let mut unreadable = None;
+        for b in &settings.boards {
+            match board::Board::from_file(&b.db, &b.worktrees, b.work.as_deref()) {
+                Ok(read) => boards.push(read),
+                Err(e) => {
+                    unreadable = Some(e.0);
+                    break;
+                }
+            }
+        }
+        NamedOwners {
+            board: (!boards.is_empty()).then(|| board::BoardOwner::new(&boards)),
+            commands: settings.owner_commands.clone(),
+            unreadable,
+        }
+    }
+
+    /// Why a board could not be read, when one could not.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// What the named readers say of `item`: one `no` keeps it (`Mine`), a `yes` with no `no` says `Over`, and a
+    /// reader that fails, or readers that all say `not mine`, leave it `Unknown`.
+    pub fn ask(&self, item: &Item, run: &Run) -> OwnerAnswer {
+        if self.unreadable.is_some() {
+            return OwnerAnswer::Unknown;
+        }
+        let mut over: Option<String> = None;
+        if let Some(b) = &self.board {
+            match b.ask(item) {
+                Answer::No(_) => return mine("board"),
+                Answer::Yes(_) => over = Some("board".to_string()),
+                Answer::NotMine => {}
+            }
+        }
+        for (i, argv) in self.commands.iter().enumerate() {
+            let name = format!("command {}", i + 1);
+            match command::ask_command(&|p, id| run(argv, p, id), &item.path, item.id.as_deref()) {
+                Err(_) => return OwnerAnswer::Unknown,
+                Ok(Answer::No(_)) => return mine(&name),
+                Ok(Answer::Yes(_)) => {
+                    over.get_or_insert(name);
+                }
+                Ok(Answer::NotMine) => {}
+            }
+        }
+        match over {
+            Some(who) => OwnerAnswer::Over { who },
+            None => OwnerAnswer::Unknown,
+        }
+    }
+}
+
+fn mine(who: &str) -> OwnerAnswer {
+    OwnerAnswer::Mine {
+        who: who.to_string(),
+    }
+}
+
+fn start(argv: &[String], path: &str, id: &str) -> Result<String, String> {
+    command::run_command(argv, path, id, command::TIMEOUT)
+}
+
+/// The owner of one process, asked of the named readers with its command as the path.
+pub fn owner_of_process(named: &NamedOwners, process: &Process) -> OwnerAnswer {
+    let item = Item {
+        path: process.command.clone(),
+        pid: Some(process.pid),
+        ..Item::default()
+    };
+    named.ask(&item, &start)
+}
+
+/// The owner of one folder, asked of the named readers.
+pub fn owner_of_folder(named: &NamedOwners, folder: &Folder) -> OwnerAnswer {
+    let item = Item {
+        path: folder.path.clone(),
+        ..Item::default()
+    };
+    named.ask(&item, &start)
 }
 
 /// What git says about one folder, read without starting a program.

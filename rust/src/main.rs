@@ -53,6 +53,14 @@ fn main() {
             ("refused", Value::Str(why)),
         ]);
     }
+    let named_owners = swarmjanitor::owners::NamedOwners::new(named);
+    if let Some(why) = named_owners.unreadable() {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("owners", Value::Str("board")),
+            ("unreadable", Value::Str(why)),
+        ]);
+    }
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();

@@ -392,3 +392,87 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn named_commands(commands: &[&[&str]]) -> swarmjanitor::owners::NamedOwners {
+    let settings = swarmjanitor::settings::OwnerSettings {
+        owner_commands: commands
+            .iter()
+            .map(|c| c.iter().map(|s| s.to_string()).collect())
+            .collect(),
+        ..Default::default()
+    };
+    swarmjanitor::owners::NamedOwners::new(&settings)
+}
+
+#[test]
+fn the_named_owner_commands_answer_for_a_folder_and_a_process() {
+    use swarmjanitor::owners::{owner_of_folder, owner_of_process};
+    use swarmjanitor::types::{Folder, OwnerAnswer};
+    let named = named_commands(&[&["/bin/first"], &["/bin/second"]]);
+    let says = |first: &'static str, second: &'static str| {
+        move |argv: &[String], _path: &str, _id: &str| -> Result<String, String> {
+            match argv[0].as_str() {
+                "/bin/first" => Ok(first.to_string()),
+                _ => Ok(second.to_string()),
+            }
+        }
+    };
+    let item = Item {
+        path: "/x/folder".into(),
+        id: Some("s1".into()),
+        ..Item::default()
+    };
+    let who = |w: &str| OwnerAnswer::Mine { who: w.into() };
+    assert_eq!(named.ask(&item, &says("no", "yes")), who("command 1"));
+    assert_eq!(named.ask(&item, &says("yes", "no")), who("command 2"));
+    assert_eq!(
+        named.ask(&item, &says("not mine", "yes")),
+        OwnerAnswer::Over {
+            who: "command 2".into()
+        }
+    );
+    // Nothing claims it, or a command fails or answers off: no reader could say.
+    assert_eq!(
+        named.ask(&item, &says("not mine", "not mine")),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(named.ask(&item, &says("yes", "maybe")), OwnerAnswer::Unknown);
+    let fails = |_: &[String], _: &str, _: &str| -> Result<String, String> { Err("failed".into()) };
+    assert_eq!(named.ask(&item, &fails), OwnerAnswer::Unknown);
+    // The public functions start the program itself: a program that does not exist keeps the item.
+    let missing = named_commands(&[&["/nonexistent/owner-command"]]);
+    let folder = Folder {
+        path: "/x/folder".into(),
+        ..Folder::default()
+    };
+    assert_eq!(owner_of_folder(&missing, &folder), OwnerAnswer::Unknown);
+    let process = Process {
+        pid: 7,
+        command: "/x/tool".into(),
+        ..Process::default()
+    };
+    assert_eq!(owner_of_process(&missing, &process), OwnerAnswer::Unknown);
+}
+
+#[test]
+fn a_named_board_that_cannot_be_read_keeps_every_item() {
+    use swarmjanitor::settings::{BoardSetting, OwnerSettings};
+    use swarmjanitor::types::OwnerAnswer;
+    let settings = OwnerSettings {
+        boards: vec![BoardSetting {
+            db: "/nonexistent/board.db".into(),
+            worktrees: "/nonexistent/wt".into(),
+            work: None,
+        }],
+        owner_commands: vec![vec!["/bin/ask".into()]],
+        ..Default::default()
+    };
+    let named = swarmjanitor::owners::NamedOwners::new(&settings);
+    assert_eq!(named.unreadable(), Some("no board records file"));
+    let yes = |_: &[String], _: &str, _: &str| -> Result<String, String> { Ok("yes".into()) };
+    let item = Item {
+        path: "/x".into(),
+        ..Item::default()
+    };
+    assert_eq!(named.ask(&item, &yes), OwnerAnswer::Unknown);
+}
