@@ -77,17 +77,29 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
-    // The loop's own look: the process list is read for each walk; the owner readers are not wired, so the owner list is
-    // unread and every item whose rule asks its session is kept.
+    // The loop's own look, read once for each walk: the rule registry (shipped facts with the user's `rules.json`), the
+    // process list, the owner list (the desktop app's records and the headless session files; a board or an owner
+    // command named in `settings.json` has no reader here, so the list is then unread and every item that asks its
+    // session is kept), the boot time and whether space is low.
+    let owner_paths = swarmjanitor::lookread::OwnerPaths::under(
+        home.as_deref().unwrap_or(""),
+        &dir.to_string_lossy(),
+    );
+    let rules_file = dir.join("rules.json");
     let mut own_look = || {
         let (procs, boot_ms) = swarmjanitor::ownlook::read_processes(|| {
             swarmjanitor::sys::kern_proc_all()
                 .map(|t| swarmjanitor::readings::parse_where(&t, &|_| true))
         });
+        let user = std::fs::read_to_string(&rules_file).ok();
         swarmjanitor::ownlook::OwnLook {
+            registry: swarmjanitor::lookread::registry(user.as_deref()),
+            owners: home
+                .as_deref()
+                .and_then(|_| swarmjanitor::lookread::read_owners(&owner_paths, procs.as_deref())),
             procs,
             boot_ms,
-            ..Default::default()
+            low_space: swarmjanitor::lookread::is_low(swarmjanitor::free_pct()),
         }
     };
     let streaming = swarmjanitor::start_events(&roots);

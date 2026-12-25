@@ -314,6 +314,44 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     None
 }
 
+/// Free space of the data volume in percent of its size (as Node's `diskSpace`: available blocks over all blocks, to
+/// one decimal), read with `statfs`. `None` when it cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn free_pct() -> Option<f64> {
+    extern "C" {
+        #[cfg_attr(target_arch = "x86_64", link_name = "statfs$INODE64")]
+        fn statfs(path: *const std::ffi::c_char, buf: *mut u64) -> i32;
+    }
+    let path = b"/System/Volumes/Data\0";
+    // `struct statfs` is 2168 bytes; the buffer is larger and 8-byte aligned.
+    let mut buf = [0u64; 400];
+    // SAFETY: `path` ends in a zero byte; `buf` is live, aligned and 3200 bytes, more than the kernel writes.
+    let rc = unsafe { statfs(path.as_ptr().cast(), buf.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    let bytes: Vec<u8> = buf.iter().take(4).flat_map(|w| w.to_ne_bytes()).collect();
+    parse_statfs(&bytes)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn free_pct() -> Option<f64> {
+    None
+}
+
+/// Free percent from the first 32 bytes of a macOS `struct statfs`: `f_bsize` (u32), `f_iosize` (i32), then
+/// `f_blocks`, `f_bfree` and `f_bavail` (u64 each). The block size cancels out.
+pub fn parse_statfs(head: &[u8]) -> Option<f64> {
+    let word = |at: usize| -> Option<u64> {
+        Some(u64::from_ne_bytes(head.get(at..at + 8)?.try_into().ok()?))
+    };
+    let (blocks, avail) = (word(8)?, word(24)?);
+    if blocks == 0 {
+        return None;
+    }
+    Some((avail as f64 / blocks as f64 * 1000.0).round() / 10.0)
+}
+
 /// What the file event stream has named since the last call; empty on a system with no stream.
 pub fn take_dirty() -> crate::events::Dirty {
     stream::take()
