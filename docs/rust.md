@@ -534,3 +534,7 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 - Cause: both spend the repeat pass in system calls, a file existence check and a size read for each session, so the kept answer does not remove the cost. Rust is far smaller in memory (2 MB against 21 MB), but not in repeat CPU.
 - The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
 - Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
+
+### How to measure the command-line read on a Mac (OSS-6050)
+
+`lookreads cmdlines <all|orphan> <passes>` reads the process table and then the full command lines through `KERN_PROCARGS2`, for every process (`all`) or for the candidates and their ancestors only (`orphan`). Run each under `/usr/bin/time -l target/release/lookreads cmdlines orphan 100` and again with `all`, then read the "peak memory footprint" line and the `cpu_ms` it prints; the `orphan` figure over 100 passes, divided by 100, is the cost of one pass to set against the one-hundredth bar. No Mac number exists yet: this part was written on Linux with no Rust toolchain, so it was not compiled there.
