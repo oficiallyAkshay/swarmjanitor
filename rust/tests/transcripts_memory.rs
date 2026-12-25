@@ -104,3 +104,32 @@ fn a_folder_with_very_many_transcripts_is_not_held_twice_while_loading() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_look_over_many_folders_holds_each_folder_once() {
+    let dir = std::env::temp_dir().join(format!("sj-tmem-many-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let hist = dir.join("history");
+    for i in 0..20_000 {
+        let d = hist.join(format!("-scratch-work-folder-{i:05}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join(format!("s{i}-aaaa-bbbb-cccc-dddddddddddd.jsonl")),
+            "",
+        )
+        .unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let before = LIVE.load(Relaxed);
+    let mut t = Transcripts::new(h, None);
+    let _ = t.short_scratches_of("none", &[]);
+    let held = LIVE.load(Relaxed) - before;
+    println!("held {held}");
+    // The tree holds a folder's name, print and transcript name; the listing copies none of them.
+    assert!(
+        held < 20_000 * 140,
+        "the look held {held} bytes for 20,000 folders"
+    );
+    drop(t);
+    let _ = fs::remove_dir_all(&dir);
+}

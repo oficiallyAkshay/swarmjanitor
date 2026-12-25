@@ -43,15 +43,49 @@ struct Node {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Below {
-    subs: Vec<String>,
+    subs: Packed,
     kids: Vec<Option<Node>>,
+}
+
+/// Folder names end to end in one text with the end of each, so a name costs its bytes and four, not a heap block.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Packed {
+    text: Box<str>,
+    ends: Box<[u32]>,
+}
+
+impl Packed {
+    fn from(names: &[String]) -> Packed {
+        let mut text = String::with_capacity(names.iter().map(String::len).sum());
+        let mut ends = Vec::with_capacity(names.len());
+        for n in names {
+            text.push_str(n);
+            ends.push(text.len() as u32);
+        }
+        Packed {
+            text: text.into_boxed_str(),
+            ends: ends.into_boxed_slice(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn get(&self, i: usize) -> &str {
+        let from = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        &self.text[from..self.ends[i] as usize]
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.len()).map(|i| self.get(i))
+    }
 }
 
 impl Node {
     fn new(ms: u64, ino: u64, subs: Vec<String>, kids: Vec<Option<Node>>, files: Box<str>) -> Node {
         let below = (!subs.is_empty()).then(|| {
-            let mut subs = subs;
-            subs.shrink_to_fit();
+            let subs = Packed::from(&subs);
             let mut kids = kids;
             kids.shrink_to_fit();
             Box::new(Below { subs, kids })
@@ -64,8 +98,12 @@ impl Node {
         }
     }
 
-    fn subs(&self) -> &[String] {
-        self.below.as_ref().map_or(&[], |b| &b.subs)
+    fn subs(&self) -> impl Iterator<Item = &str> {
+        self.below.iter().flat_map(|b| b.subs.iter())
+    }
+
+    fn sub_count(&self) -> usize {
+        self.below.as_ref().map_or(0, |b| b.subs.len())
     }
 
     fn files(&self) -> impl Iterator<Item = &str> {
@@ -83,72 +121,46 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
-/// Strings kept end to end in one text, so each costs its bytes and four more, not a heap block of its own.
-#[derive(Default)]
-struct Arena {
-    text: String,
-    ends: Vec<u32>,
-}
-
-impl Arena {
-    fn push(&mut self, s: &str) {
-        self.text.push_str(s);
-        self.ends.push(self.text.len() as u32);
-    }
-
-    fn len(&self) -> usize {
-        self.ends.len()
-    }
-
-    fn get(&self, i: usize) -> &str {
-        let from = if i == 0 { 0 } else { self.ends[i - 1] as usize };
-        &self.text[from..self.ends[i] as usize]
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &str> {
-        (0..self.len()).map(|i| self.get(i))
-    }
-
-    fn shrink(&mut self) {
-        self.text.shrink_to_fit();
-        self.ends.shrink_to_fit();
-    }
-}
-
-/// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
+/// The transcripts of one look, numbered in the order `each_file` meets them. The names and folders are not copied
+/// here: they are read from the tree, which holds them already.
 #[derive(Default)]
 struct Listing {
-    /// The history folder with its trailing slash; `bases[i]` is a folder below it, as `a/b/`, or empty for itself.
+    /// The history folder with its trailing slash.
     root: String,
-    bases: Arena,
-    names: Arena,
-    dir_of: Vec<u32>,
-    /// `(hash of the name, index)`, sorted: a name is found by its hash and then checked.
+    count: u32,
+    /// `(hash of the name, number)`, sorted: a name is found by its hash and then checked.
     by_name: Option<Vec<(u64, u32)>>,
     stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
 impl Listing {
-    fn file(&self, i: u32) -> String {
-        format!(
-            "{}{}{}",
-            self.root,
-            self.bases.get(self.dir_of[i as usize] as usize),
-            self.names.get(i as usize)
-        )
-    }
-
-    /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
-    fn stat(&mut self, i: u32) -> Option<(f64, u64)> {
+    /// `(mtime in ms, size)` of file `i` at `file`, read once; `None` when it is gone.
+    fn stat(&mut self, i: u32, file: &str) -> Option<(f64, u64)> {
         if let Some(st) = self.stats.get(&i) {
             return *st;
         }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
+        let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
         self.stats.insert(i, st);
         st
     }
+}
+
+/// Meets each transcript of `node` and below, the folders below first, as `(base, name)`: `base` is the folder under the
+/// history folder as `a/b/` (empty for the history folder itself). Stops when `f` says so; `false` then.
+fn each_file(node: &Node, base: &mut String, f: &mut dyn FnMut(&str, &str) -> bool) -> bool {
+    for (k, sub) in node.subs().enumerate() {
+        if let Some(kid) = node.below.as_ref().and_then(|b| b.kids[k].as_ref()) {
+            let len = base.len();
+            base.push_str(sub);
+            base.push('/');
+            let go = each_file(kid, base, f);
+            base.truncate(len);
+            if !go {
+                return false;
+            }
+        }
+    }
+    node.files().all(|name| f(base, name))
 }
 
 fn name_hash(s: &str) -> u64 {
@@ -277,7 +289,8 @@ impl Transcripts {
         let mut out = format!("{HEADER}\t{}\t{now}\n", self.history_dir);
         fn rows(rel: &str, node: &Node, out: &mut String) -> bool {
             let bad = |s: &String| s.contains(['\t', '\n', SEP]);
-            if node.subs().iter().any(bad) || node.files().any(|f| bad(&f.to_string())) {
+            if node.subs().any(|s| bad(&s.to_string())) || node.files().any(|f| bad(&f.to_string()))
+            {
                 return false;
             }
             let sep = SEP.to_string();
@@ -285,13 +298,13 @@ impl Transcripts {
                 "{rel}\t{}:{}\t{}\t{}\n",
                 node.ms,
                 node.ino,
-                node.subs().join(&sep),
+                node.subs().collect::<Vec<_>>().join(&sep),
                 node.files().collect::<Vec<_>>().join(&sep)
             ));
-            for (k, sub) in node.subs().iter().enumerate() {
+            for (k, sub) in node.subs().enumerate() {
                 if let Some(kid) = node.below.as_ref().and_then(|b| b.kids[k].as_ref()) {
                     let at = if rel.is_empty() {
-                        sub.clone()
+                        sub.to_string()
                     } else {
                         format!("{rel}/{sub}")
                     };
@@ -367,8 +380,8 @@ impl Transcripts {
         files.sort();
         let mut was: HashMap<String, Option<Node>> = HashMap::new();
         if let Some(Some(b)) = known.map(|k| k.below) {
-            for (name, kid) in b.subs.into_iter().zip(b.kids) {
-                was.insert(name, kid);
+            for (name, kid) in b.subs.iter().zip(b.kids) {
+                was.insert(name.to_string(), kid);
             }
         }
         let kids = subs.iter().map(|s| was.remove(s).flatten()).collect();
@@ -391,8 +404,11 @@ impl Transcripts {
         l: &mut Listing,
     ) -> Option<Node> {
         let mut node = self.read_folder(dir, known, depth, changed)?;
-        for k in 0..node.subs().len() {
-            let name = node.subs()[k].clone();
+        for k in 0..node.sub_count() {
+            let name = node
+                .below
+                .as_ref()
+                .map_or(String::new(), |b| b.subs.get(k).to_string());
             let sub = dir.join(&name);
             let sub_base = format!("{base}{name}/");
             let kid = node.below.as_mut().and_then(|b| b.kids[k].take());
@@ -401,14 +417,7 @@ impl Transcripts {
                 b.kids[k] = walked;
             }
         }
-        if !node.files.is_empty() {
-            l.bases.push(base);
-            let at = (l.bases.len() - 1) as u32;
-            for name in node.files() {
-                l.names.push(name);
-                l.dir_of.push(at);
-            }
-        }
+        l.count += node.files().count() as u32;
         Some(node)
     }
 
@@ -432,9 +441,6 @@ impl Transcripts {
             self.synced = true;
             self.dirty.clear();
         }
-        l.bases.shrink();
-        l.names.shrink();
-        l.dir_of.shrink_to_fit();
         self.listing = Some(l);
     }
 
@@ -459,27 +465,37 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
-        let l = self.listing();
+        self.listing();
         let want = format!("{id}.jsonl");
         let h = name_hash(&want);
+        let (Some(l), Some(tree)) = (self.listing.as_mut(), self.tree.as_ref()) else {
+            return Vec::new();
+        };
         let by_name = l.by_name.get_or_insert_with(|| {
-            let mut v: Vec<(u64, u32)> = l
-                .names
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (name_hash(n), i as u32))
-                .collect();
+            let mut v: Vec<(u64, u32)> = Vec::with_capacity(l.count as usize);
+            each_file(tree, &mut String::new(), &mut |_, n| {
+                v.push((name_hash(n), v.len() as u32));
+                true
+            });
             v.sort_unstable();
             v
         });
         let from = by_name.partition_point(|&(k, _)| k < h);
-        let found: Vec<u32> = by_name[from..]
+        let found: HashSet<u32> = by_name[from..]
             .iter()
             .take_while(|&&(k, _)| k == h)
             .map(|&(_, i)| i)
-            .filter(|&i| l.names.get(i as usize) == want)
             .collect();
-        found.into_iter().map(|i| l.file(i)).collect()
+        let mut out = Vec::new();
+        let mut i = 0u32;
+        each_file(tree, &mut String::new(), &mut |base, n| {
+            if found.contains(&i) && n == want {
+                out.push(format!("{}{base}{n}", l.root));
+            }
+            i += 1;
+            true
+        });
+        out
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -564,21 +580,35 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
-            let count = self.listing().names.len() as u32;
-            for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
-                    continue;
+            self.listing();
+            let Some(tree) = self.tree.take() else {
+                return false;
+            };
+            let mut i = 0u32;
+            let mut verdict = None;
+            each_file(&tree, &mut String::new(), &mut |base, n| {
+                let at = i;
+                i += 1;
+                let Some(l) = self.listing.as_mut() else {
+                    return false;
                 };
-                let file = l.file(i);
+                let file = format!("{}{base}{n}", l.root);
+                let Some((mtime, size)) = l.stat(at, &file) else {
+                    return true;
+                };
                 if mtime < since || skip(&file) {
-                    continue;
+                    return true;
                 }
                 match self.names_of(&file, size, &key, roots) {
-                    None => return true,
-                    Some(names) if names.contains(&want) => return true,
+                    None => verdict = Some(true),
+                    Some(names) if names.contains(&want) => verdict = Some(true),
                     Some(_) => {}
                 }
+                verdict.is_none()
+            });
+            self.tree = Some(tree);
+            if let Some(v) = verdict {
+                return v;
             }
             return false;
         }
@@ -710,11 +740,23 @@ fn read_kept<R: BufRead>(mut r: R, history_dir: &str) -> Option<(Node, i64)> {
         let parent = &mut path.last_mut()?.1;
         let name = rel.rsplit('/').next().unwrap_or(&rel);
         if let Some(b) = parent.below.as_mut() {
-            let k = b
-                .subs
-                .binary_search_by(|s| s.as_str().cmp(name))
-                .ok()
-                .or_else(|| b.subs.iter().position(|s| s == name));
+            let k = {
+                let (mut lo, mut hi) = (0, b.subs.len());
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    match b.subs.get(mid).cmp(name) {
+                        std::cmp::Ordering::Less => lo = mid + 1,
+                        std::cmp::Ordering::Greater => hi = mid,
+                        std::cmp::Ordering::Equal => {
+                            lo = mid;
+                            hi = mid;
+                        }
+                    }
+                }
+                (lo < b.subs.len() && b.subs.get(lo) == name)
+                    .then_some(lo)
+                    .or_else(|| b.subs.iter().position(|s| s == name))
+            };
             if let Some(k) = k {
                 b.kids[k] = Some(kid);
             }
