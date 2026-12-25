@@ -727,4 +727,16 @@ mod tests {
             "{other}"
         );
     }
+
+    #[test]
+    fn the_folder_print_is_mtime_ctime_inode_as_node_writes_it() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("sj-print-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = folder_print(dir.to_str().unwrap()).unwrap();
+        let m = std::fs::symlink_metadata(&dir).unwrap();
+        assert_eq!(p.rsplit(':').next().unwrap(), m.ino().to_string());
+        assert_eq!(p.split(':').count(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
