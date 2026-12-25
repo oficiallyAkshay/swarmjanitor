@@ -6,7 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use swarmjanitor::foldrules::{
-    find_dev_caches, find_vm_images, judge_dev_cache, judge_vm_image, FOLDER_PORTED,
+    find_dev_caches, find_uv_entries, find_vm_images, judge_dev_cache, judge_uv_entry,
+    judge_vm_image, FOLDER_PORTED,
 };
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::Look;
@@ -39,16 +40,38 @@ fn root(tag: &str) -> PathBuf {
     fs::canonicalize(&d).unwrap()
 }
 
-fn plant(root: &std::path::Path, tree: &[Value]) {
+/// The clock of the cases: a fixed day, so every `ageDays` is relative to it.
+const NOW_MS: i64 = 1_800_000_000_000;
+const DAY_MS: i64 = 86_400_000;
+
+fn plant(root: &std::path::Path, tree: &[Value], now_ms: i64) {
+    let rs = root.to_string_lossy().to_string();
     for e in tree {
         let p = root.join(e.get("path").and_then(Value::str).unwrap());
-        if e.get("type").and_then(Value::str) == Some("file") {
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            let n = e.get("bytes").and_then(Value::num).unwrap_or(1.0) as usize;
-            fs::write(&p, vec![b'x'; n]).unwrap();
-        } else {
-            fs::create_dir_all(&p).unwrap();
+        match e.get("type").and_then(Value::str) {
+            Some("file") => {
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                let n = e.get("bytes").and_then(Value::num).unwrap_or(1.0) as usize;
+                fs::write(&p, vec![b'x'; n]).unwrap();
+            }
+            Some("link") => {
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                let to = fill(e.get("to").and_then(Value::str).unwrap(), &rs);
+                std::os::unix::fs::symlink(to, &p).unwrap();
+            }
+            _ => fs::create_dir_all(&p).unwrap(),
         }
+    }
+    // Ages last, deepest first, so planting a child does not move its folder's time.
+    for e in tree.iter().rev() {
+        if e.get("type").and_then(Value::str) == Some("link") {
+            continue;
+        }
+        let days = e.get("ageDays").and_then(Value::num).unwrap_or(60.0);
+        let at = std::time::UNIX_EPOCH
+            + std::time::Duration::from_millis((now_ms - (days * DAY_MS as f64) as i64) as u64);
+        let p = root.join(e.get("path").and_then(Value::str).unwrap());
+        fs::File::open(&p).unwrap().set_modified(at).unwrap();
     }
 }
 
@@ -70,6 +93,21 @@ fn uid() -> u32 {
         .unwrap()
 }
 
+fn case_procs(c: &Value, root: &std::path::Path) -> Vec<swarmjanitor::types::ProcRef> {
+    let rs = root.to_string_lossy().to_string();
+    c.get("processes")
+        .map(Value::arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|p| swarmjanitor::types::ProcRef {
+            pid: p.get("pid").and_then(Value::num).unwrap() as i32,
+            ppid: 1,
+            uid: uid(),
+            command: fill(p.get("command").and_then(Value::str).unwrap(), &rs),
+        })
+        .collect()
+}
+
 fn look(c: &Value, root: &std::path::Path) -> Look {
     let open = c
         .get("openFiles")
@@ -80,12 +118,12 @@ fn look(c: &Value, root: &std::path::Path) -> Look {
         .collect();
     Look {
         read: true,
-        now_ms: 1_800_000_000_000,
+        now_ms: NOW_MS,
         user_id: uid(),
         owners_readable: true,
         cwds: Some(Vec::new()),
         open_paths: Some(open),
-        procs: Some(Vec::new()),
+        procs: Some(case_procs(c, root)),
         low_space: c.get("lowSpace").and_then(Value::bool).unwrap_or(true),
         ..Look::default()
     }
@@ -102,7 +140,7 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
         let id = c.get("id").and_then(Value::str).unwrap();
         let r = root(&format!("c{ran}"));
         let rs = r.to_string_lossy().to_string();
-        plant(&r, c.get("tree").unwrap().arr());
+        plant(&r, c.get("tree").unwrap().arr(), NOW_MS);
         let l = look(c, &r);
         let ctx = c.get("ctx");
         let found: Vec<(String, Verdict)> = if name == "dev-caches" {
@@ -118,6 +156,21 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             find_dev_caches(&dirs, gomod.as_deref(), gobin.as_deref(), uid())
                 .iter()
                 .map(|d| (d.path.clone(), judge_dev_cache(d, &l)))
+                .collect()
+        } else if name == "uv-cache-entries" {
+            let uv = c.get("uv").unwrap();
+            let dir = r.join(uv.get("cacheDir").and_then(Value::str).unwrap());
+            let holders: Vec<i32> = uv
+                .get("holders")
+                .map(Value::arr)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|x| x.num().map(|n| n as i32))
+                .collect();
+            let procs = l.procs.clone().unwrap();
+            find_uv_entries(&dir.to_string_lossy(), Some(&holders), &procs)
+                .iter()
+                .map(|e| (e.path.clone(), judge_uv_entry(e, &l)))
                 .collect()
         } else {
             let roots = strings(ctx.and_then(|x| x.get("vmRoots")), &rs);
@@ -229,6 +282,14 @@ fn each_state_that_cannot_be_read_keeps_a_folder_rule_item() {
             judge_vm_image(&path, &l).is_keep(),
             "{what} keeps a vm image"
         );
+        let entry = swarmjanitor::foldrules::UvEntry {
+            path: path.clone(),
+            links: Vec::new(),
+        };
+        assert!(
+            judge_uv_entry(&entry, &l).is_keep(),
+            "{what} keeps a uv entry"
+        );
     }
     let missing = find_dev_caches(&[format!("{path}/none")], None, None, uid());
     assert!(
@@ -236,5 +297,20 @@ fn each_state_that_cannot_be_read_keeps_a_folder_rule_item() {
         "a folder that cannot be read is not found"
     );
     assert!(find_vm_images(&["/nonexistent".into()], uid()).is_empty());
+    let uv = Some(&[7][..]);
+    let uv_proc = swarmjanitor::types::ProcRef {
+        pid: 7,
+        ppid: 1,
+        uid: uid(),
+        command: "/bin/uv run x".into(),
+    };
+    assert!(
+        find_uv_entries("/nonexistent", uv, std::slice::from_ref(&uv_proc)).is_empty(),
+        "an unreadable cache finds nothing"
+    );
+    assert!(
+        find_uv_entries(&path, None, std::slice::from_ref(&uv_proc)).is_empty(),
+        "no lock holder read finds nothing"
+    );
     let _ = fs::remove_dir_all(&r);
 }

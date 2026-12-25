@@ -9,10 +9,11 @@ use std::path::Path;
 
 use crate::judge::{in_use, Look};
 use crate::rulejudge::rule;
+use crate::types::ProcRef;
 use crate::types::Verdict;
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 2] = ["dev-caches", "claude-vm-images"];
+pub const FOLDER_PORTED: [&str; 3] = ["dev-caches", "claude-vm-images", "uv-cache-entries"];
 
 /// The least a developer cache must hold to be worth removing (`RELIEF.backMinBytes`).
 pub const BACK_MIN_BYTES: u64 = 1024 * 1024;
@@ -138,4 +139,122 @@ pub fn judge_vm_image(path: &str, look: &Look) -> Verdict {
         return keep("not a plain directory");
     }
     gone("claude-vm-images")
+}
+
+/// How long an archive entry of uv's cache must have stayed unchanged (`UV_ENTRY_IDLE_MS`): one day.
+pub const UV_ENTRY_IDLE_MS: i64 = 86_400_000;
+
+/// One archive entry of uv's cache, with the environment links that point to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UvEntry {
+    pub path: String,
+    pub links: Vec<String>,
+}
+
+/// A command line that runs uv or uvx, at any path (`UV_COMMAND`).
+fn runs_uv(command: &str) -> bool {
+    command.split_whitespace().next().is_some_and(|prog| {
+        let name = prog.rsplit('/').next().unwrap_or("");
+        name == "uv" || name == "uvx"
+    })
+}
+
+/// `find` of uv-cache-entries. `holders` are the pids that hold the cache lock; `None` (not read) or none gives nothing:
+/// with no holder `uv cache prune` is the way. A bucket of `environments-v*` that cannot be read gives nothing, as an
+/// entry a live process names could be offered otherwise.
+pub fn find_uv_entries(
+    cache_dir: &str,
+    holders: Option<&[i32]>,
+    procs: &[ProcRef],
+) -> Vec<UvEntry> {
+    if !procs.iter().any(|p| runs_uv(&p.command)) {
+        return Vec::new();
+    }
+    if holders.is_none_or(<[i32]>::is_empty) {
+        return Vec::new();
+    }
+    let Ok(archive) = fs::canonicalize(Path::new(cache_dir).join("archive-v0")) else {
+        return Vec::new();
+    };
+    let Some(links) = uv_env_links(cache_dir) else {
+        return Vec::new();
+    };
+    let Ok(rd) = fs::read_dir(&archive) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|n| {
+            let path = archive.join(&n).to_string_lossy().to_string();
+            let l = links
+                .iter()
+                .filter(|(t, _)| *t == path)
+                .map(|(_, l)| l.clone())
+                .collect();
+            UvEntry { path, links: l }
+        })
+        .collect()
+}
+
+/// (target, link) of each link in the cache's `environments-v*` folders; `None` when a bucket cannot be read.
+fn uv_env_links(cache_dir: &str) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for b in fs::read_dir(cache_dir).ok()?.flatten() {
+        let bucket = b.file_name().to_string_lossy().to_string();
+        let digits = bucket.strip_prefix("environments-v");
+        if !digits.is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit())) {
+            continue;
+        }
+        for e in fs::read_dir(b.path()).ok()?.flatten() {
+            if let Ok(t) = fs::canonicalize(e.path()) {
+                out.push((
+                    t.to_string_lossy().to_string(),
+                    e.path().to_string_lossy().to_string(),
+                ));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// uv-cache-entries: still there, space is low, a plain folder, not in use; then no live process names a linked
+/// environment and the entry has not changed in a day.
+pub fn judge_uv_entry(e: &UvEntry, look: &Look) -> Verdict {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    let Ok(meta) = fs::symlink_metadata(&e.path) else {
+        return keep("gone since it was listed");
+    };
+    if !look.low_space {
+        return keep("space is not low");
+    }
+    if let Some(w) = plain_dir(&e.path) {
+        return keep(w);
+    }
+    if let Some(w) = in_use(&e.path, look).or_else(|| unreadable_inside(look)) {
+        return keep(w);
+    }
+    for l in &e.links {
+        let open = look
+            .open_paths
+            .as_ref()
+            .is_some_and(|o| o.iter().any(|p| p == l || p.starts_with(&format!("{l}/"))));
+        let named = look
+            .procs
+            .as_ref()
+            .is_none_or(|ps| ps.iter().any(|p| p.command.contains(l.as_str())));
+        if open || named {
+            return keep("a live process names an environment linked to it");
+        }
+    }
+    if look.now_ms - meta.mtime() * 1000 - meta.mtime_nsec() / 1_000_000 < UV_ENTRY_IDLE_MS {
+        return keep("changed in the last day");
+    }
+    gone("uv-cache-entries")
 }
