@@ -73,7 +73,11 @@ export function statusRows() {
 					row.bytes[state] += verdict.bytes;
 					row.sized[state]++;
 				}
-			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
+			if (row.counts[state]++ < STATUS_LIST_MAX) {
+				row[state].push(item.path);
+				const why = reasonOf(verdict);
+				if (why) row.why[item.path] = why;
+			}
 		},
 		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
 	};
