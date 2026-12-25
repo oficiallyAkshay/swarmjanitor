@@ -44,6 +44,15 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    let mut owners = settings::OwnerSettingsReader::default();
+    let named = owners.current(&dir);
+    for why in &named.refused {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("settings", Value::Str("settings.json")),
+            ("refused", Value::Str(why)),
+        ]);
+    }
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
