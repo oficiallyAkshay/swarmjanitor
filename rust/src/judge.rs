@@ -205,6 +205,16 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
             return Verdict::Keep(format!("started less than {} minutes ago", minutes(g)));
         }
     }
+    if rule_name == "idle-simulator" {
+        let idle = rule.idle_minutes.unwrap_or(30.0);
+        let quiet = look.quiet_ms.get(&p.pid).copied().unwrap_or(0);
+        if crate::shapes::simulator_used(procs, p) || quiet < (idle * 60_000.0) as i64 {
+            return Verdict::Keep(format!(
+                "a session used it within {} minutes",
+                minutes(idle)
+            ));
+        }
+    }
     if rule_name == "idle-dev-server" {
         let idle = rule.idle_minutes.unwrap_or(60.0);
         if look.quiet_ms.get(&p.pid).copied().unwrap_or(0) < (idle * 60_000.0) as i64 {

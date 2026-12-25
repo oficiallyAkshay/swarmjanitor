@@ -139,13 +139,13 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
             .collect();
         assert_eq!(left, want, "{id}: the processes the rule leaves");
     }
-    assert!(ran >= 9, "the cases ran: {ran}");
+    assert!(ran >= 11, "the cases ran: {ran}");
 }
 
 #[test]
 fn a_rule_not_ported_keeps_every_process_it_is_given() {
     let names = not_ported();
-    assert!(names.contains(&"idle-simulator") && !names.contains(&"orphan-test-run"));
+    assert!(names.contains(&"idle-tool-servers") && !names.contains(&"idle-simulator"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
         if PORTED.contains(&name) {

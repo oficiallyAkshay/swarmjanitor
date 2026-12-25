@@ -304,6 +304,55 @@ pub fn headless_profile(command: &str, roots: &[String]) -> Option<String> {
 
 // ── find ────────────────────────────────────────────────────────────────────
 
+// ── idle-simulator ──────────────────────────────────────────────────────────
+
+fn is_hex(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The device id (upper case) a booted simulator's command names in `/Devices/<id>/`, or None.
+pub fn device_of(command: &str) -> Option<String> {
+    let mut rest = command;
+    while let Some(i) = rest.find("/Devices/") {
+        let after = &rest[i + 9..];
+        if let Some(id) = after.get(..36) {
+            let parts: Vec<&str> = id.split('-').collect();
+            let ok = parts.len() == 5
+                && [8, 4, 4, 4, 12]
+                    .iter()
+                    .zip(&parts)
+                    .all(|(n, p)| is_hex(p, *n));
+            if ok && after[36..].starts_with('/') {
+                return Some(id.to_uppercase());
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+/// True when a process outside the device's own tree names its id: a build, an install, a screenshot.
+pub fn simulator_used(procs: &[Process], root: &Process) -> bool {
+    let Some(device) = device_of(&root.command) else {
+        return false;
+    };
+    let mut own = vec![root.pid];
+    let mut i = 0;
+    while i < own.len() {
+        let at = own[i];
+        let kids: Vec<i32> = procs
+            .iter()
+            .filter(|q| q.ppid == at && !own.contains(&q.pid))
+            .map(|q| q.pid)
+            .collect();
+        own.extend(kids);
+        i += 1;
+    }
+    procs
+        .iter()
+        .any(|o| !own.contains(&o.pid) && o.command.to_uppercase().contains(&device))
+}
+
 /// What a rule's `find` reads besides the process list.
 #[derive(Debug, Clone, Default)]
 pub struct FindCtx {
@@ -312,7 +361,8 @@ pub struct FindCtx {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `judge::NOT_PORTED`.
-pub const PORTED: [&str; 5] = [
+pub const PORTED: [&str; 6] = [
+    "idle-simulator",
     "idle-dev-server",
     "orphan-test-run",
     "gone-session-leftover",
@@ -362,6 +412,13 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
             &procs
                 .iter()
                 .filter(|p| tool_server_shaped(&p.command))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        "idle-simulator" => roots(
+            &procs
+                .iter()
+                .filter(|p| device_of(&p.command).is_some())
                 .cloned()
                 .collect::<Vec<_>>(),
         ),
@@ -424,5 +481,16 @@ mod tests {
         assert!(headless_profile(&c.replace("/tmp/pw-1", "/home/x"), &roots).is_none());
         assert!(headless_profile(&format!("{c} --type=renderer"), &roots).is_none());
         assert!(headless_profile(&c.replace("--enable-automation", ""), &roots).is_none());
+    }
+
+    #[test]
+    fn simulator_device_id_is_read_from_its_folder() {
+        let id = "aaaaaaaa-1111-2222-3333-444444444444";
+        assert_eq!(
+            device_of(&format!("/opt/Sim/Devices/{id}/data/launchd_sim")).as_deref(),
+            Some("AAAAAAAA-1111-2222-3333-444444444444")
+        );
+        assert!(device_of(&format!("/opt/Sim/Devices/{id}")).is_none());
+        assert!(device_of("/opt/Sim/Devices/not-an-id/x").is_none());
     }
 }
