@@ -112,8 +112,9 @@ test("before-unknown: a number no log holds prints as unknown, never as zero", (
 	// Trash Panda's log reaches the window but holds no free-space reading in it: that one number is unknown.
 	const quiet = beforeNumbers({ virama: [], runs: [run(at("13T00:00:00.000")), run(at("22T00:00:00.000"))], removals: [item("13T00:00:00.000", "uv", 1), item("22T00:00:00.000", "uv", 1)], events: [] }, WINDOW);
 	assert.equal(quiet.lowestFreeBytes, null);
-	assert.equal(quiet.freedBytes, 0);
-	assert.deepEqual(quiet.alerts.trashPanda, 0);
+	// Those logs hold no line inside the window, so the numbers they would give are unknown, not zero.
+	assert.equal(quiet.freedBytes, null);
+	assert.equal(quiet.alerts.trashPanda, null);
 	// The mark events reach back further than the run history: the run numbers stay unknown, the reading counts.
 	const eventsOnly = beforeNumbers({ virama: [], runs: [run(at("22T00:00:00.000"))], removals: [], events: EVENTS }, WINDOW);
 	assert.equal(eventsOnly.lowestFreeBytes, 74 * GIB);
@@ -181,4 +182,19 @@ test("before-full-log: span reads 200,000 lines, and a 300,000-line log of 150,0
 	const n = beforeNumbers({ virama: lines, runs: [], removals: [], events: [] }, { from: t0, to: t0 + 7 * 864e5 });
 	assert.equal(n.memory.count, 150_000);
 	assert.equal(n.memory.longestSec, 1);
+});
+
+test("before-gap: a log with lines before and after the window but none inside it does not cover it", () => {
+	const v = (t) => ({ at: at(t), action: "verdict", verdict: "hot", cause: "memory" });
+	const gap = beforeNumbers(
+		{ virama: [v("01T00:00:00.000"), v("30T00:00:00.000")], runs: [run(at("01T00:00:00.000")), run(at("30T00:00:00.000"))], removals: [item("01T00:00:00.000", "uv", 1), item("30T00:00:00.000", "uv", 1)], events: [] },
+		WINDOW,
+	);
+	assert.equal(gap.memory, null);
+	assert.equal(gap.cpu, null);
+	assert.equal(gap.ended, null);
+	assert.equal(gap.freedBytes, null);
+	assert.equal(gap.removed, null);
+	assert.deepEqual(gap.alerts, { virama: null, trashPanda: null });
+	assert.deepEqual(gap.partial, []);
 });
