@@ -323,6 +323,42 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn a_repeat_look_in_event_mode_measures_only_the_files_of_folders_the_stream_named() {
+    let dir = temp("fstats");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/var/work".to_string(), 1usize)];
+    let skip = |_: &str| false;
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(!t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
+    let first = t.files_statted;
+    assert_eq!(first, 4, "the first look measures every file");
+
+    // Nothing named: no file is measured again.
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
+    assert_eq!(t.files_statted, first, "a repeat look measured a file");
+
+    // A file grows and its folder is named: only that folder's files are measured, and the new line is seen.
+    let line = "{\"cwd\":\"/var/work/proj/x\"}\n";
+    let mut text = fs::read_to_string(hist.join("a/c/s2.jsonl")).unwrap();
+    text.push_str(line);
+    fs::write(hist.join("a/c/s2.jsonl"), text).unwrap();
+    t.note_dirty(&[format!("{h}/a/c/")]);
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
+    assert_eq!(t.files_statted, first + 1, "only the named folder's file");
+
+    // And the new measure is kept for the look after.
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
+    assert_eq!(t.files_statted, first + 1);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");

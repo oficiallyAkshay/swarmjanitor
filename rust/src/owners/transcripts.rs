@@ -41,6 +41,9 @@ struct Node {
     subs: Vec<String>,
     kids: Vec<Option<Node>>,
     files: Vec<String>,
+    /// `(mtime in ms, size)` of each file in `files`, kept between looks; `None` until measured. Never written to the
+    /// list on disk. In event mode a look trusts it for every folder the stream did not name.
+    fstats: Vec<Option<(f64, u64)>>,
 }
 
 fn print_of(md: &fs::Metadata) -> (u64, u64) {
@@ -57,6 +60,7 @@ struct Listing {
     names: Vec<String>,
     dir_of: Vec<u32>,
     by_name: Option<HashMap<String, Vec<u32>>>,
+    /// Stats known in this look: kept ones of trusted folders, and each one measured since.
     stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
@@ -66,18 +70,6 @@ impl Listing {
             "{}{}",
             self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
         )
-    }
-
-    /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
-    fn stat(&mut self, i: u32) -> Option<(f64, u64)> {
-        if let Some(st) = self.stats.get(&i) {
-            return *st;
-        }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
-        self.stats.insert(i, st);
-        st
     }
 }
 
@@ -120,6 +112,8 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The files measured with `stat`, in all.
+    pub files_statted: u64,
 }
 
 impl Transcripts {
@@ -138,6 +132,7 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            files_statted: 0,
         }
     }
 
@@ -228,6 +223,7 @@ impl Transcripts {
                     Vec::new()
                 };
                 let kids = subs.iter().map(|_| None).collect();
+                let fstats = vec![None; files.len()];
                 (
                     rel,
                     Node {
@@ -236,6 +232,7 @@ impl Transcripts {
                         subs,
                         kids,
                         files,
+                        fstats,
                     },
                 )
             })
@@ -322,6 +319,16 @@ impl Transcripts {
         }
     }
 
+    /// True when the stream vouches for `dir`: a look ran whole, it holds a kept entry and the stream did not name it.
+    fn is_trusted(&self, dir: &Path, known: &Option<Node>) -> bool {
+        self.events
+            && self.synced
+            && known.is_some()
+            && !dir
+                .to_str()
+                .is_some_and(|d| self.dirty.contains(d.trim_end_matches('/')))
+    }
+
     /// The folder `dir` as it is now: `known` when its print still holds, else read again, keeping the folders below
     /// that are still there. `None` when it is no folder or cannot be read.
     fn read_folder(
@@ -331,14 +338,9 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
-        if self.events && self.synced && known.is_some() {
-            let named = dir
-                .to_str()
-                .is_some_and(|d| self.dirty.contains(d.trim_end_matches('/')));
-            if !named {
-                self.folders_trusted += 1;
-                return known;
-            }
+        if self.is_trusted(dir, &known) {
+            self.folders_trusted += 1;
+            return known;
         }
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
@@ -376,12 +378,14 @@ impl Transcripts {
             }
         }
         let kids = subs.iter().map(|s| was.remove(s).flatten()).collect();
+        let fstats = vec![None; files.len()];
         Some(Node {
             ms,
             ino,
             subs,
             kids,
             files,
+            fstats,
         })
     }
 
@@ -394,7 +398,12 @@ impl Transcripts {
         changed: &mut bool,
         l: &mut Listing,
     ) -> Option<Node> {
+        let trusted = self.is_trusted(dir, &known);
         let mut node = self.read_folder(dir, known, depth, changed)?;
+        if !trusted {
+            // A file's time and size can change while its folder's print holds: measure each file again.
+            node.fstats = vec![None; node.files.len()];
+        }
         for k in 0..node.subs.len() {
             let sub = dir.join(&node.subs[k]);
             let sub_base = format!("{base}{}/", node.subs[k]);
@@ -404,7 +413,10 @@ impl Transcripts {
         if !node.files.is_empty() {
             l.bases.push(base.to_string());
             let at = (l.bases.len() - 1) as u32;
-            for name in &node.files {
+            for (j, name) in node.files.iter().enumerate() {
+                if trusted && node.fstats[j].is_some() {
+                    l.stats.insert(l.names.len() as u32, node.fstats[j]);
+                }
                 l.names.push(name.clone());
                 l.dir_of.push(at);
             }
@@ -437,6 +449,41 @@ impl Transcripts {
             self.dirty.clear();
         }
         self.listing = Some(l);
+    }
+
+    /// The folder `rel` (below the history folder, no slashes at the ends) in the kept tree.
+    fn node_mut(&mut self, rel: &str) -> Option<&mut Node> {
+        let mut node = self.tree.as_mut()?;
+        for part in rel.split('/').filter(|p| !p.is_empty()) {
+            let k = node.subs.iter().position(|s| s == part)?;
+            node = node.kids[k].as_mut()?;
+        }
+        Some(node)
+    }
+
+    /// `(mtime in ms, size)` of file `i`: the kept one when its folder is trusted, else measured and kept.
+    fn file_stat(&mut self, i: u32) -> Option<(f64, u64)> {
+        let l = self.listing();
+        if let Some(st) = l.stats.get(&i) {
+            return *st;
+        }
+        let path = l.file(i);
+        let base = l.bases[l.dir_of[i as usize] as usize].clone();
+        let name = l.names[i as usize].clone();
+        let st = fs::metadata(path).ok().map(|m| (mtime_ms(&m), m.len()));
+        self.files_statted += 1;
+        self.listing().stats.insert(i, st);
+        let rel = base
+            .strip_prefix(&under(&self.history_dir))
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_string();
+        if let Some(node) = self.node_mut(&rel) {
+            if let Ok(j) = node.files.binary_search(&name) {
+                node.fstats[j] = st;
+            }
+        }
+        st
     }
 
     fn listing(&mut self) -> &mut Listing {
@@ -561,11 +608,10 @@ impl Transcripts {
                 .join("/");
             let count = self.listing().names.len() as u32;
             for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
+                let Some((mtime, size)) = self.file_stat(i) else {
                     continue;
                 };
-                let file = l.file(i);
+                let file = self.listing().file(i);
                 if mtime < since || skip(&file) {
                     continue;
                 }
