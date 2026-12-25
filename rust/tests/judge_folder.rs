@@ -259,7 +259,8 @@ fn a_process_of_an_open_session_is_kept_for_its_owner() {
     let p = Process {
         pid: 4242,
         uid: 0,
-        command: format!("{}/bin/tool", work.to_str().unwrap()),
+        // The desktop reader matches a path exactly, so the program path is the session's own folder.
+        command: work.to_str().unwrap().to_string(),
         ..Process::default()
     };
     let v = judge_process(&mut taken, &p);
