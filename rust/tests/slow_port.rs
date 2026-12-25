@@ -174,6 +174,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 3,
         cache_file: Some(cache.clone()),
         hot: &mut hot,
@@ -231,6 +233,8 @@ fn the_loop_walk_rests_while_memory_is_hot() {
         let mut level = || None;
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
@@ -347,6 +351,8 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let mut level = || readings.next();
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         hot: &mut hot,

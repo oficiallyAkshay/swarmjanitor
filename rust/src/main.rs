@@ -100,8 +100,13 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
+    let scratch_root = std::env::var("CLAUDE_CODE_TMPDIR")
+        .unwrap_or_else(|_| "/private/tmp".into())
+        + &format!("/claude-{uid}");
     let job = run::WalkJob {
         roots,
+        scratch_root: Some(scratch_root),
+        top_names: None,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         hot: &mut hot,

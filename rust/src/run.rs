@@ -7,7 +7,7 @@
 use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::{find_code_repos, plain_copies, scratch_candidates, TopNames};
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
@@ -24,6 +24,11 @@ use std::time::Duration;
 /// test runs with no clock and the engine gives the Mac's pressure level.
 pub struct WalkJob<'a> {
     pub roots: Vec<String>,
+    /// Claude's scratch root: each session folder in it is a candidate of the slow pass, as in Node.
+    pub scratch_root: Option<String>,
+    /// The top-level names of a repository's remote default branch, for the plain-copy finder. `None` finds no plain
+    /// copy: the names need a git program, which the preview does not start.
+    pub top_names: Option<&'a mut TopNames<'a>>,
     /// Turns between two walks (`WALK_EVERY_S` of one-second turns).
     pub every_turns: u64,
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
@@ -110,7 +115,16 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
+    // The slow pass asks about every candidate the Node rules find: the repositories, the plain copies of one and the
+    // session scratch folders; the cache keeps the verdicts of all of them.
+    let mut all: Vec<String> = repos.found.clone();
+    if let Some(top) = job.top_names.as_deref_mut() {
+        all.extend(plain_copies(&repos.plain, &repos.found, top));
+    }
+    if let Some(root) = job.scratch_root.as_deref() {
+        all.extend(scratch_candidates(root));
+    }
+    let candidates = all.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
     });
@@ -137,7 +151,7 @@ fn walk_once<W: Write>(
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
-            let found: HashSet<String> = repos.found.iter().cloned().collect();
+            let found: HashSet<String> = all.iter().cloned().collect();
             rewrite_keeping(file, &found)
         }
         _ => None,
@@ -396,6 +410,8 @@ mod tests {
         };
         let job = WalkJob {
             roots: vec![r],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
@@ -413,6 +429,39 @@ mod tests {
         assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_walk_asks_about_the_scratch_folders_and_the_plain_copies_too() {
+        let root = std::env::temp_dir().join(format!("sj-run-cands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["code/copy", "code/repo/.git", "scratch/-w/s1", "scratch/s/7"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("code/copy/a.txt"), "").unwrap();
+        let code = root.join("code").to_string_lossy().into_owned();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut level = || None;
+        let mut top = |_: &str| Some(vec!["a.txt".to_string()]);
+        let job = WalkJob {
+            roots: vec![code],
+            scratch_root: Some(root.join("scratch").to_string_lossy().into_owned()),
+            top_names: Some(&mut top),
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            judge: None,
+            transcripts: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        // One repository, one plain copy, two scratch folders.
+        assert!(text.contains("\"candidates\":4"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -447,6 +496,8 @@ mod tests {
         };
         let job = WalkJob {
             roots: vec![r],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             hot: &mut hot,
