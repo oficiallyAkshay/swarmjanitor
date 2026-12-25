@@ -27,8 +27,22 @@ const FORBIDDEN: &[&str] = &[
     "exit_group",
 ];
 
+/// The words of `FORBIDDEN` that only writing a file needs. `src/cache.rs` alone may use them, to write the Node
+/// `cache.json` through a temporary file and a rename; every other source file is scanned for all of them.
+const WRITING: &[&str] = &["fs::write", "File::create", "fs::rename"];
+const CACHE_WRITER: &str = "cache.rs";
+
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
+}
+
+fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
+    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    FORBIDDEN
+        .iter()
+        .filter(|w| !(writer && WRITING.contains(w)))
+        .find(|w| text.contains(**w))
+        .copied()
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -55,7 +69,7 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(
-            forbidden_in(&text),
+            forbidden_in_file(&file, &text),
             None,
             "{} holds a forbidden call",
             file.display()
@@ -144,4 +158,19 @@ fn a_second_engine_exits_while_the_first_holds_the_lock() {
         .contains("already running"));
     first.wait().unwrap();
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
+    let planted = "fn f() { std::fs::write(\"/x\", b\"\"); }";
+    assert_eq!(
+        forbidden_in_file(Path::new("src/walk.rs"), planted),
+        Some("fs::write")
+    );
+    assert_eq!(forbidden_in_file(Path::new("src/cache.rs"), planted), None);
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cache.rs")).unwrap();
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    // Every path it opens or renames to is the cache file or its temporary copy.
+    assert!(code.contains("dir.join(FILE_NAME)") && code.contains("{FILE_NAME}.tmp-"));
+    assert!(!code.contains("verdict\"") && !code.contains("status.json"));
 }

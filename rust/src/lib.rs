@@ -6,10 +6,11 @@
 //!
 //! Layout: `types` and `consts` are shared by every part; `readings`, `owners`, `judge` and `walk` are the four parts
 //! that are ported one by one (each has public functions and no body yet); `settings`, `lock`, `log` and `run` are the
-//! shell; `sys` holds every `unsafe` call, one small function each.
+//! shell; `cache` reads and writes the Node `cache.json` (the one part that writes a file); `sys` holds every `unsafe` call, one small function each.
 
 #![deny(unsafe_code)]
 
+pub mod cache;
 pub mod consts;
 pub mod judge;
 pub mod lock;

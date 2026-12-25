@@ -149,3 +149,7 @@ The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two tria
 Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
 
 Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
+
+### The Node cache file (`rust/src/cache.rs`)
+
+The crate reads and writes the Node `cache.json` (format 4: a first line of everything but the verdicts, then one line for each 1,000 verdicts) with no dependency, and reads the look keeps (`keeps`) under the walk's look: a number verdict answers only under its own look and rule, a held one only before its time, and a keep found with room is asked again while space is low. It is the one part allowed to write a file, and only `cache.json` through a temporary file and a rename; `tests/no_harm.rs` pins both. Not measured: this build had no Rust toolchain (Linux, no Mac), so no memory or CPU number is claimed; it reads a line at a time, and a measurement on a Mac is still to do.
