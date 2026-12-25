@@ -561,6 +561,10 @@ pub struct Transcripts {
     synced: bool,
     /// Folders the stream named since the last look (paths as the stream gives them, no trailing slash).
     dirty: HashSet<String>,
+    /// Files the stream named since their size was last read (paths as the stream gives them).
+    grown: HashSet<String>,
+    /// The size checks `mentioned` made, in all.
+    pub files_stat: u64,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
@@ -586,6 +590,8 @@ impl Transcripts {
             events: false,
             synced: false,
             dirty: HashSet::new(),
+            grown: HashSet::new(),
+            files_stat: 0,
             folders_trusted: 0,
             chunks_spilled: 0,
         }
@@ -624,10 +630,27 @@ impl Transcripts {
         }
     }
 
+    /// The file-level stream named these files as changed. In event mode a size is read again only for a file named
+    /// here; every other file keeps the size of its last check, also across looks. `lost` means the stream dropped
+    /// the list of files: every size is read again.
+    pub fn note_files(&mut self, files: &[String], lost: bool) {
+        if !self.events {
+            return;
+        }
+        if lost {
+            self.stats = Vec::new();
+            self.grown.clear();
+        } else {
+            self.grown.extend(files.iter().cloned());
+        }
+    }
+
     /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.grown.clear();
+        self.stats = Vec::new();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -642,7 +665,9 @@ impl Transcripts {
     /// Lets go of what a look holds, so the next look walks again (and reads only the folders that changed).
     pub fn end_look(&mut self) {
         self.listed = false;
-        self.stats = Vec::new();
+        if !(self.events && self.synced) {
+            self.stats = Vec::new();
+        }
     }
 
     fn load_kept(&mut self) {
@@ -1041,6 +1066,10 @@ impl Transcripts {
         }
         self.kept = kept;
         self.keep(changed, now);
+        if changed || !trusted {
+            // The ordinals of the transcripts may have moved: no size kept by ordinal holds.
+            self.stats = Vec::new();
+        }
         if self.events {
             // The stream has said everything since this look began, or it has not started: either way this look is whole.
             self.synced = true;
@@ -1174,14 +1203,20 @@ impl Transcripts {
                 kept,
                 stats,
                 mentions,
+                grown,
+                files_stat,
                 ..
             } = &mut *self;
-            if stats.is_empty() {
+            if stats.len() != kept.total() {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
+                if !grown.is_empty() && grown.remove(file) {
+                    stats[i] = (f64::NAN, 0);
+                }
                 if stats[i].0.is_nan() {
+                    *files_stat += 1;
                     stats[i] = match fs::metadata(file) {
                         Ok(m) => (mtime_ms(&m), m.len()),
                         Err(_) => (f64::NEG_INFINITY, 0),
@@ -1197,6 +1232,10 @@ impl Transcripts {
                 };
                 found
             });
+            if !found {
+                // Every transcript was visited, so every named file that is one has been read again.
+                self.grown.clear();
+            }
             if !found && self.miss_gap.is_some() {
                 self.missed
                     .insert(path.to_string(), std::time::Instant::now());

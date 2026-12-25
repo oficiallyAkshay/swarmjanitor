@@ -394,7 +394,7 @@ pub fn take_dirty() -> crate::events::Dirty {
     stream::take()
 }
 
-/// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
+/// Starts the file event stream (FSEvents, file level, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
 pub fn start_events(roots: &[String]) -> bool {
@@ -427,7 +427,7 @@ mod stream {
             let streams: Vec<Stream> = roots
                 .iter()
                 .filter_map(|r| {
-                    Stream::start(
+                    Stream::start_files(
                         r,
                         SINCE_NOW,
                         LATENCY_SECONDS,

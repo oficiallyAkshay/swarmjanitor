@@ -516,6 +516,47 @@ fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edg
 }
 
 #[test]
+fn a_repeat_question_checks_the_size_of_only_the_files_the_stream_named() {
+    let dir = temp("filestat");
+    let hist = dir.join("history");
+    history(&hist);
+    fs::write(
+        hist.join("d/s3.jsonl"),
+        "{\"cwd\":\"/work/root/alpha/src\"}\n",
+    )
+    .unwrap();
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+
+    // The first look checks the size of every transcript (four of them).
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(t.files_stat, 4);
+
+    // Nothing was named: a repeat question checks no size at all.
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(t.files_stat, 4, "a repeat question stat a file");
+
+    // One file grew and the stream named it: only that file is checked, and its new line is read.
+    let mut text = fs::read_to_string(hist.join("d/s3.jsonl")).unwrap();
+    text.push_str("{\"cwd\":\"/work/root/zeta/src\"}\n");
+    fs::write(hist.join("d/s3.jsonl"), text).unwrap();
+    t.note_files(&[format!("{h}/d/s3.jsonl")], false);
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(t.files_stat, 5, "only the named file is checked");
+
+    // A lost list of files checks every size again.
+    t.note_files(&[], true);
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert!(t.files_stat >= 6);
+}
+
+#[test]
 fn the_loop_reader_limits_full_misses_to_one_walk_pass() {
     let dir = temp("loopgap");
     let hist = dir.join("history");

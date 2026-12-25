@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 pub const MUST_SCAN_SUB_DIRS: u32 = 0x01;
 /// Flag `kFSEventStreamEventFlagUserDropped` and `KernelDropped`: events were lost.
 pub const DROPPED: u32 = 0x02 | 0x04;
-/// The most folders the queue keeps between two turns.
+/// Event flag `kFSEventStreamEventFlagItemIsFile`: a file-level event names a file, not a folder.
+pub const ITEM_IS_FILE: u32 = 0x0001_0000;
+/// The most folders (and the most files) the queue keeps between two turns.
 pub const MAX_DIRTY: usize = 10_000;
 
 /// The roots as the stream names paths: with every symlink resolved (the stream says `/private/tmp`, never `/tmp`).
@@ -32,18 +34,33 @@ pub struct Dirty {
     pub folders: Vec<String>,
     /// True when events were lost: the turn runs a full pass instead of `apply`.
     pub rescan: bool,
+    /// Files that changed, sorted, each once (file-level events only; each one's folder is also in `folders`).
+    pub files: Vec<String>,
+    /// True when more files changed than the queue keeps: the list is dropped, so a reader of single files must
+    /// check every file again.
+    pub files_lost: bool,
 }
 
-/// Folders named by the stream and not yet taken.
+/// Folders and files named by the stream and not yet taken.
 #[derive(Debug, Default)]
 pub struct Queue {
     folders: BTreeSet<String>,
+    files: BTreeSet<String>,
+    files_lost: bool,
     rescan: bool,
 }
 
 impl Queue {
     /// One event of the stream: a folder path and its flags.
     pub fn push(&mut self, path: &str, flags: u32) {
+        if flags & ITEM_IS_FILE != 0 {
+            // A file event names the file, and its folder as a folder-level event would.
+            self.push_file(path);
+            if let Some((dir, _)) = path.rsplit_once('/') {
+                self.push(dir, flags & !ITEM_IS_FILE);
+            }
+            return;
+        }
         if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
             self.rescan = true;
         }
@@ -57,11 +74,25 @@ impl Queue {
         }
     }
 
+    fn push_file(&mut self, path: &str) {
+        if self.files_lost {
+            return;
+        }
+        if self.files.len() >= MAX_DIRTY {
+            self.files_lost = true;
+            self.files.clear();
+        } else {
+            self.files.insert(path.to_string());
+        }
+    }
+
     /// Gives what was queued and empties the queue.
     pub fn take(&mut self) -> Dirty {
         Dirty {
             folders: std::mem::take(&mut self.folders).into_iter().collect(),
             rescan: std::mem::take(&mut self.rescan),
+            files: std::mem::take(&mut self.files).into_iter().collect(),
+            files_lost: std::mem::take(&mut self.files_lost),
         }
     }
 }
@@ -113,6 +144,30 @@ mod tests {
         let d = q.take();
         assert!(d.rescan);
         assert!(d.folders.is_empty());
+    }
+
+    #[test]
+    fn a_file_event_names_the_file_and_its_folder() {
+        let mut q = Queue::default();
+        q.push("/r/a/s1.jsonl", ITEM_IS_FILE | 0x1000);
+        q.push("/r/a/s1.jsonl", ITEM_IS_FILE | 0x1000);
+        q.push("/r/b", 0x20000);
+        let d = q.take();
+        assert_eq!(d.files, vec!["/r/a/s1.jsonl"]);
+        assert_eq!(d.folders, vec!["/r/a", "/r/b"]);
+        assert!(!d.rescan && !d.files_lost);
+    }
+
+    #[test]
+    fn a_flood_of_files_drops_the_file_list_and_keeps_the_folders() {
+        let mut q = Queue::default();
+        for i in 0..=MAX_DIRTY {
+            q.push(&format!("/r/a/{i}.jsonl"), ITEM_IS_FILE);
+        }
+        let d = q.take();
+        assert!(d.files_lost && d.files.is_empty() && !d.rescan);
+        assert_eq!(d.folders, vec!["/r/a"]);
+        assert!(!q.take().files_lost, "taking clears the loss");
     }
 
     #[test]
