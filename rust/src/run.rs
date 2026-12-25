@@ -39,10 +39,10 @@ fn walk_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob)
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-        let pass = walker.pass(root, &mut pacer);
+        let pass = walker.pass_with(root, &mut pacer, &mut |_| {});
         folders += pass.folders;
         opened += pass.opened;
-        changed += pass.changed.len();
+        changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
     let mut verdicts = job
