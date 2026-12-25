@@ -64,6 +64,41 @@ pub fn commands_of(parsed: &Json) -> usize {
         .count()
 }
 
+/// The shipped protected list of the Node engine, the one file both engines read.
+pub const FACTS: &str = include_str!("../../src/facts.json");
+
+/// The shipped protected list as names the judge matches inside a process command: the app mark `*` becomes the
+/// folder of the apps, a named app the folder of its bundle, and a `program` pattern loses its anchors. Each keeps at
+/// least what Node keeps; the `tree` mark is not ported. `None` when the facts cannot be read.
+pub fn shipped_protected(facts: &str) -> Option<Vec<String>> {
+    let list = parse(facts)?;
+    let Json::Arr(entries) = list.get("protected")? else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        if let Some(app) = e.get("app").and_then(Json::as_str) {
+            out.push(if app == "*" {
+                "/Applications/".to_string()
+            } else {
+                format!("{app}.app/Contents/")
+            });
+        } else if let Some(p) = e.get("program").and_then(Json::as_str) {
+            out.push(p.replace("(^|/)", "").replace(['$', '^'], ""));
+        } else {
+            out.push(e.get("command").and_then(Json::as_str)?.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// The user's list with the shipped one before it; `None` when either cannot be read.
+pub fn with_shipped(user: Option<Vec<String>>, facts: &str) -> Option<Vec<String>> {
+    let mut all = shipped_protected(facts)?;
+    all.extend(user?);
+    Some(all)
+}
+
 /// The app names in a parsed `rules.json`'s `protected` list; a part that is not a name is left out, and a `protected`
 /// that is no list adds nothing.
 pub fn protected_of(parsed: &Json) -> Vec<String> {
@@ -122,6 +157,17 @@ mod tests {
         let c = read_conf(&d);
         let _ = std::fs::remove_dir_all(&d);
         c
+    }
+
+    #[test]
+    fn the_shipped_list_comes_before_the_users_and_a_bad_one_is_unread() {
+        let facts = r#"{"protected":[{"app":"*"},{"app":"Mail"},{"program":"(^|/)node$"},{"command":"sshd"}]}"#;
+        let got = with_shipped(Some(vec!["Notes".into()]), facts).unwrap();
+        assert_eq!(got, ["/Applications/", "Mail.app/Contents/", "node", "sshd", "Notes"]);
+        assert_eq!(with_shipped(None, facts), None);
+        assert_eq!(with_shipped(Some(vec![]), "{nope"), None);
+        let shipped = shipped_protected(FACTS).unwrap();
+        assert!(!shipped.is_empty());
     }
 
     #[test]

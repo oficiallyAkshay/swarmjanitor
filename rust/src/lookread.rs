@@ -486,6 +486,12 @@ impl crate::run::Judge for Judging {
                 ..LookConf::default()
             },
         };
+        // The shipped protected list (`src/facts.json`) comes before the user's own.
+        let shipped = crate::lookconf::with_shipped(conf.protected.clone(), crate::lookconf::FACTS);
+        let conf = LookConf {
+            protected: shipped,
+            ..conf
+        };
         self.taken = Some(take_look_with(
             &self.paths,
             &mut self.kept,
