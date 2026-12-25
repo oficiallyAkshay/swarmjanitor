@@ -563,6 +563,8 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The transcripts `mentioned` measured with a `stat`, in all.
+    pub files_stat: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
     pub chunks_spilled: u64,
 }
@@ -587,6 +589,7 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            files_stat: 0,
             chunks_spilled: 0,
         }
     }
@@ -642,7 +645,9 @@ impl Transcripts {
     /// Lets go of what a look holds, so the next look walks again (and reads only the folders that changed).
     pub fn end_look(&mut self) {
         self.listed = false;
-        self.stats = Vec::new();
+        if !self.events {
+            self.stats = Vec::new();
+        }
     }
 
     fn load_kept(&mut self) {
@@ -1040,6 +1045,11 @@ impl Transcripts {
             kept = Kept::default();
         }
         self.kept = kept;
+        // In event mode the `(mtime, size)` of a transcript stays good while the stream named no folder and the list
+        // did not change: a look that cannot tell the files are the same ones reads them all again.
+        if !(trusted && !changed && named.as_ref().is_some_and(HashSet::is_empty)) {
+            self.stats = Vec::new();
+        }
         self.keep(changed, now);
         if self.events {
             // The stream has said everything since this look began, or it has not started: either way this look is whole.
@@ -1174,14 +1184,16 @@ impl Transcripts {
                 kept,
                 stats,
                 mentions,
+                files_stat,
                 ..
             } = &mut *self;
-            if stats.is_empty() {
+            if stats.len() != kept.total() {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
                 if stats[i].0.is_nan() {
+                    *files_stat += 1;
                     stats[i] = match fs::metadata(file) {
                         Ok(m) => (mtime_ms(&m), m.len()),
                         Err(_) => (f64::NEG_INFINITY, 0),

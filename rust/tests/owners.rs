@@ -360,6 +360,34 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn an_event_fed_repeat_look_measures_no_transcript_the_stream_did_not_name() {
+    let dir = temp("eventstat");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let roots = vec![(h.to_string(), 1usize)];
+    let path = format!("{h}/zz-none/x");
+    let skip = |_: &str| false;
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(!t.mentioned(&roots, &skip, &path, 0.0));
+    let first = t.files_stat;
+    assert!(first > 0, "the first look measures the transcripts");
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, &path, 0.0));
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, &path, 0.0));
+    assert_eq!(t.files_stat, first, "a repeat look measured a file again");
+
+    // A folder the stream names makes the next look measure again.
+    t.note_dirty(&[format!("{h}/a/c")]);
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, &path, 0.0));
+    assert!(t.files_stat > first);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
