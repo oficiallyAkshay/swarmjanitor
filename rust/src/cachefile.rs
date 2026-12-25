@@ -320,6 +320,39 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
     })()
 }
 
+/// The paths the loop found, held as sorted 64-bit hashes (8 bytes each, never the paths). A hash that collides
+/// keeps a verdict it should have dropped; the next walk drops it. It never drops a verdict of a found path.
+#[derive(Default)]
+pub struct FoundHashes(Vec<u64>);
+
+impl FoundHashes {
+    pub fn from_paths<I, S>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut v: Vec<u64> = paths.into_iter().map(|p| fnv1a(p.as_ref())).collect();
+        v.sort_unstable();
+        v.dedup();
+        FoundHashes(v)
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn contains(&self, path: &str) -> bool {
+        self.0.binary_search(&fnv1a(path)).is_ok()
+    }
+}
+
+fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// What `rewrite_keeping` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rewrite {
@@ -331,7 +364,7 @@ pub struct Rewrite {
 /// repositories the loop found). The head line is copied as it is; kept verdicts are written `CHUNK` to a line into a
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
-pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+pub fn rewrite_keeping(file: &Path, found: &FoundHashes) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
@@ -352,7 +385,7 @@ fn write_kept(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &HashSet<String>,
+    found: &FoundHashes,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(

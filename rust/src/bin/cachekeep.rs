@@ -2,9 +2,8 @@
 //! place with `rewrite_keeping`, keeping the verdicts of the paths in `<found-file>` (one path a line), then prints the
 //! counts, the CPU time and the peak footprint. Trial program: it is not the engine.
 
-use std::collections::HashSet;
 use std::path::Path;
-use swarmjanitor::cachefile::rewrite_keeping;
+use swarmjanitor::cachefile::{rewrite_keeping, FoundHashes};
 use swarmjanitor::{cpu_ms, peak_rss_bytes};
 
 fn main() {
@@ -17,7 +16,7 @@ fn main() {
         eprintln!("cachekeep: cannot read {list}");
         std::process::exit(1);
     };
-    let found: HashSet<String> = text.lines().map(String::from).collect();
+    let found = FoundHashes::from_paths(text.lines());
     let Some(r) = rewrite_keeping(Path::new(file), &found) else {
         eprintln!("cachekeep: {file} is not a format 4 cache file");
         std::process::exit(1);

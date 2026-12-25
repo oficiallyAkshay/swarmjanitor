@@ -2,9 +2,8 @@
 //! for each line) into a set, then, for `rewrite`, runs `cachefile::rewrite_keeping` on the file. `load` stops after
 //! the set, so the difference of the two runs is the cost of the rewrite. Trial program: it is not the engine.
 
-use std::collections::HashSet;
 use std::path::Path;
-use swarmjanitor::cachefile::rewrite_keeping;
+use swarmjanitor::cachefile::{rewrite_keeping, FoundHashes};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -12,11 +11,8 @@ fn main() {
         eprintln!("usage: cacherw <cache file> <found list> <load|rewrite>");
         std::process::exit(2);
     }
-    let found: HashSet<String> = std::fs::read_to_string(&a[2])
-        .unwrap()
-        .lines()
-        .map(String::from)
-        .collect();
+    let text = std::fs::read_to_string(&a[2]).unwrap();
+    let found = FoundHashes::from_paths(text.lines());
     if a[3] == "rewrite" {
         let r = rewrite_keeping(Path::new(&a[1]), &found);
         println!("{r:?}");

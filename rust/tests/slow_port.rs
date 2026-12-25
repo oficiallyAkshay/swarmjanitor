@@ -385,16 +385,17 @@ fn gen_cache(file: &Path, repos: usize) {
 
 #[test]
 fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
-    use swarmjanitor::cachefile::rewrite_keeping;
+    use swarmjanitor::cachefile::{rewrite_keeping, FoundHashes};
     let dir = std::env::temp_dir().join(format!("sj-rs-rw-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let f = dir.join("cache.json");
     // 45,000 repositories, two verdicts each, 90,000 in all; the loop found every third.
     gen_cache(&f, 45_000);
-    let found: std::collections::HashSet<String> = (0..45_000)
-        .step_by(3)
-        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
-        .collect();
+    let found = FoundHashes::from_paths(
+        (0..45_000)
+            .step_by(3)
+            .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")]),
+    );
     let before = read_verdicts(&f).unwrap().len();
     assert_eq!(before, 90_000);
     let r = rewrite_keeping(&f, &found);
@@ -530,15 +531,12 @@ fn a_streamed_rewrite_keeps_only_the_verdicts_asked_for_and_each_as_it_was() {
 
 #[test]
 fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
-    use swarmjanitor::cachefile::rewrite_keeping;
+    use swarmjanitor::cachefile::{rewrite_keeping, FoundHashes};
     let dir = std::env::temp_dir().join(format!("sj-rs-fxr-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("cache.json");
     fs::copy(fixture(), &file).unwrap();
-    let found: std::collections::HashSet<String> = ["/w/own", "/w/held", "/w/failed", "/w/café"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let found = FoundHashes::from_paths(["/w/own", "/w/held", "/w/failed", "/w/café"]);
     let r = rewrite_keeping(&file, &found).unwrap();
     assert_eq!((r.kept, r.dropped), (4, 3));
     let pinned =
@@ -548,4 +546,20 @@ fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
     }
     assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn found_paths_are_held_as_eight_byte_hashes_and_still_match_by_path() {
+    use swarmjanitor::cachefile::FoundHashes;
+    let paths: Vec<String> = (0..30_000).map(|i| format!("/w/r{i}/v{i}")).collect();
+    let f = FoundHashes::from_paths(&paths);
+    assert_eq!(f.len(), 30_000);
+    assert!(f.contains("/w/r7/v7"));
+    assert!(!f.contains("/w/r7/v8"));
+    assert_eq!(
+        FoundHashes::from_paths(["/a", "/a"]).len(),
+        1,
+        "a path found twice is held once"
+    );
+    assert!(FoundHashes::default().is_empty());
 }
