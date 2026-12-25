@@ -49,64 +49,118 @@ impl<'a> Pacer<'a> {
     }
 }
 
+/// Entries in one block of a column. A column grows by whole blocks that are never copied or freed, so a tree that
+/// is built leaves no vector that doubled and was given back: the heap above the finished tree is its last blocks.
+const BLOCK: usize = 8192;
+/// Bytes in one block of names. A name never crosses a block (a name is at most `u16::MAX` bytes).
+const NAME_BLOCK: usize = 1 << 16;
+
+#[derive(Debug, Default)]
+struct Col<T> {
+    blocks: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T: Copy> Col<T> {
+    fn push(&mut self, v: T) {
+        if self.len.is_multiple_of(BLOCK) {
+            self.blocks.push(Vec::with_capacity(BLOCK));
+        }
+        if let Some(b) = self.blocks.last_mut() {
+            b.push(v);
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, i: usize) -> T {
+        self.blocks[i / BLOCK][i % BLOCK]
+    }
+
+    fn set(&mut self, i: usize, v: T) {
+        self.blocks[i / BLOCK][i % BLOCK] = v;
+    }
+
+    /// Gives back the unused tail of the last block.
+    fn shrink(&mut self) {
+        if let Some(b) = self.blocks.last_mut() {
+            b.shrink_to_fit();
+        }
+        self.blocks.shrink_to_fit();
+    }
+
+    fn bytes(&self) -> usize {
+        self.blocks.iter().map(|b| b.capacity()).sum::<usize>() * std::mem::size_of::<T>()
+    }
+}
+
 #[derive(Debug, Default)]
 struct Tree {
-    name_off: Vec<u32>,
-    name_len: Vec<u16>,
-    end: Vec<u32>,
-    mtime: Vec<i64>,
-    names: Vec<u8>,
+    name_off: Col<u32>,
+    name_len: Col<u16>,
+    end: Col<u32>,
+    mtime: Col<i64>,
+    names: Vec<Vec<u8>>,
 }
 
 impl Tree {
     fn push(&mut self, name: &str, mtime: i64) -> usize {
-        let i = self.mtime.len();
+        let i = self.mtime.len;
         let b = name.as_bytes();
         // A name longer than a u16 cannot occur in a path component; the root is cut and is never compared.
         let len = b.len().min(u16::MAX as usize);
-        self.name_off.push(self.names.len() as u32);
+        if self.names.last().is_none_or(|l| l.len() + len > NAME_BLOCK) {
+            self.names.push(Vec::with_capacity(NAME_BLOCK));
+        }
+        let at = (self.names.len() - 1) * NAME_BLOCK + self.names.last().map_or(0, |l| l.len());
+        if let Some(l) = self.names.last_mut() {
+            l.extend_from_slice(&b[..len]);
+        }
+        self.name_off.push(at as u32);
         self.name_len.push(len as u16);
-        self.names.extend_from_slice(&b[..len]);
         self.end.push(0);
         self.mtime.push(mtime);
         i
     }
 
     fn name(&self, i: usize) -> &[u8] {
-        let o = self.name_off[i] as usize;
-        &self.names[o..o + self.name_len[i] as usize]
+        let o = self.name_off.get(i) as usize;
+        let n = self.name_len.get(i) as usize;
+        &self.names[o / NAME_BLOCK][o % NAME_BLOCK..o % NAME_BLOCK + n]
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
         let mut out = Vec::new();
         let mut j = i + 1;
-        while j < self.end[i] as usize {
+        while j < self.end.get(i) as usize {
             out.push(j);
-            j = self.end[j] as usize;
+            j = self.end.get(j) as usize;
         }
         out
     }
 
     fn len(&self) -> usize {
-        self.mtime.len()
+        self.mtime.len
     }
 
-    /// Gives back the growth slack of the columns once a tree is built (a column that doubled holds up to twice its use).
+    /// Gives back the unused tail of the last block of each column once a tree is built.
     fn shrink(&mut self) {
-        self.name_off.shrink_to_fit();
-        self.name_len.shrink_to_fit();
-        self.end.shrink_to_fit();
-        self.mtime.shrink_to_fit();
+        self.name_off.shrink();
+        self.name_len.shrink();
+        self.end.shrink();
+        self.mtime.shrink();
+        if let Some(l) = self.names.last_mut() {
+            l.shrink_to_fit();
+        }
         self.names.shrink_to_fit();
     }
 
     /// Bytes this tree holds, for the memory note.
     fn bytes(&self) -> usize {
-        self.names.capacity()
-            + self.name_off.capacity() * 4
-            + self.name_len.capacity() * 2
-            + self.end.capacity() * 4
-            + self.mtime.capacity() * 8
+        self.names.iter().map(|b| b.capacity()).sum::<usize>()
+            + self.name_off.bytes()
+            + self.name_len.bytes()
+            + self.end.bytes()
+            + self.mtime.bytes()
     }
 }
 
@@ -272,18 +326,18 @@ fn unchanged(t: &Tree, i: usize, path: &mut PathBuf, pacer: &mut Pacer) -> bool 
     let Ok(meta) = fs::symlink_metadata(&*path) else {
         return false;
     };
-    if !meta.is_dir() || mtime_ns(&meta) != t.mtime[i] {
+    if !meta.is_dir() || mtime_ns(&meta) != t.mtime.get(i) {
         return false;
     }
     let mut j = i + 1;
-    while j < t.end[i] as usize {
+    while j < t.end.get(i) as usize {
         path.push(String::from_utf8_lossy(t.name(j)).as_ref());
         let ok = unchanged(t, j, path, pacer);
         path.pop();
         if !ok {
             return false;
         }
-        j = t.end[j] as usize;
+        j = t.end.get(j) as usize;
     }
     true
 }
@@ -291,10 +345,12 @@ fn unchanged(t: &Tree, i: usize, path: &mut PathBuf, pacer: &mut Pacer) -> bool 
 /// Copies the known subtree at `o` into `fresh` as it stands, with no system call.
 fn copy_subtree(old: &Tree, fresh: &mut Tree, o: usize) {
     let base = fresh.len();
-    let end = old.end[o] as usize;
+    let end = old.end.get(o) as usize;
     for i in o..end {
-        let me = fresh.push(&String::from_utf8_lossy(old.name(i)), old.mtime[i]);
-        fresh.end[me] = (base + old.end[i] as usize - o) as u32;
+        let me = fresh.push(&String::from_utf8_lossy(old.name(i)), old.mtime.get(i));
+        fresh
+            .end
+            .set(me, (base + old.end.get(i) as usize - o) as u32);
     }
 }
 
@@ -335,7 +391,7 @@ fn visit(
     }
     let mt = mtime_ns(&meta);
     let me = fresh.push(name, mt);
-    let same = old_idx.is_some_and(|o| old.mtime[o] == mt);
+    let same = old_idx.is_some_and(|o| old.mtime.get(o) == mt);
     if same {
         // Nothing was added, removed or renamed here: the known children stand, and each is looked at.
         let o = old_idx.unwrap_or(0);
@@ -362,7 +418,7 @@ fn visit(
             path.pop();
         }
     }
-    fresh.end[me] = fresh.len() as u32;
+    fresh.end.set(me, fresh.len() as u32);
 }
 
 #[cfg(test)]
@@ -386,13 +442,13 @@ mod tests {
         let mut pacer = Pacer::new(&mut hot, &mut rest);
         no_rest(&mut pacer);
         assert_eq!(w.pass(&r, &mut pacer).folders, 4);
-        let before = w.tree.mtime.as_ptr();
+        let before = w.tree.mtime.blocks[0].as_ptr();
         let again = w.pass(&r, &mut pacer);
         assert_eq!(
             (again.folders, again.changed_count, again.opened),
             (4, 0, 0)
         );
-        assert_eq!(w.tree.mtime.as_ptr(), before);
+        assert_eq!(w.tree.mtime.blocks[0].as_ptr(), before);
         // A change is still found, by the rebuild.
         fs::create_dir(root.join("a/x/new")).unwrap();
         let got = w.pass(&r, &mut pacer);
