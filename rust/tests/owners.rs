@@ -342,7 +342,8 @@ fn a_repeat_look_in_event_mode_measures_only_the_files_of_folders_the_stream_nam
     assert!(!t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
     assert_eq!(t.files_statted, first, "a repeat look measured a file");
 
-    // A file grows and its folder is named: only that folder's files are measured, and the new line is seen.
+    // A file grows and its folder is named: only the files under that history folder's project `a` (two of the
+    // four) are measured, and the new line is seen.
     let line = "{\"cwd\":\"/var/work/proj/x\"}\n";
     let mut text = fs::read_to_string(hist.join("a/c/s2.jsonl")).unwrap();
     text.push_str(line);
@@ -350,12 +351,12 @@ fn a_repeat_look_in_event_mode_measures_only_the_files_of_folders_the_stream_nam
     t.note_dirty(&[format!("{h}/a/c/")]);
     t.end_look();
     assert!(t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
-    assert_eq!(t.files_statted, first + 1, "only the named folder's file");
+    assert_eq!(t.files_statted, first + 2, "only the named project's files");
 
     // And the new measure is kept for the look after.
     t.end_look();
     assert!(t.mentioned(&roots, &skip, "/var/work/proj/x", 0.0));
-    assert_eq!(t.files_statted, first + 1);
+    assert_eq!(t.files_statted, first + 2);
 }
 
 #[test]
