@@ -941,7 +941,11 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 	// No walk at start (no disk is under a 0 percent mark) and none for 15 minutes: only the API's start makes a pass.
 	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
 	try {
-		await waitFor(() => existsSync(join(dir, "api.sock")));
+		// A daemon that ends early is told at once, with its log, not as a timeout.
+		let died = null;
+		running.then(() => (died ??= new Error("the engine ended")), (e) => (died = e));
+		await waitFor(() => died || existsSync(join(dir, "api.sock"))).catch((e) => assert.fail(`${e.message}: ${JSON.stringify(lines).slice(0, 3000)}`));
+		assert.ifError(died);
 		const starts = await Promise.all([get(join(dir, "api.sock"), "/v1/run", "POST"), get(join(dir, "api.sock"), "/v1/run", "POST")]);
 		assert.deepEqual(starts.map((r) => [r.status, r.body.result]).sort(), [[202, "started"], [409, "running"]]);
 		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "run-now"));
