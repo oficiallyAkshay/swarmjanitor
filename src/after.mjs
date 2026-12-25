@@ -37,6 +37,16 @@ function spellNumbers(spells, { from, to }) {
 	return { count: secs.length, longestSec: secs.length ? Math.max(...secs) : null };
 }
 
+/** The spells of `kind` that touch the window as points `{ kind, start, end, seconds }`, the seconds cut to the window, oldest first. */
+export function spellPoints(lines, kind, { from, to }) {
+	return lines
+		.map((l) => l[`${kind}Spell`])
+		.filter(Boolean)
+		.map((s) => ({ kind, start: s.start, end: s.end, s: Date.parse(s.start), e: Date.parse(s.end) }))
+		.filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.s < to && p.e >= from)
+		.map((p) => ({ kind, start: p.start, end: p.end, seconds: Math.round((Math.min(p.e, to) - Math.max(p.s, from)) / 1000), at: p.s }));
+}
+
 const median = (xs) => {
 	const s = [...xs].sort((a, b) => a - b);
 	return s.length % 2 ? s[(s.length - 1) / 2] : Math.round(((s[s.length / 2 - 1] + s[s.length / 2]) / 2) * 10) / 10;
@@ -72,7 +82,7 @@ export function afterNumbers(lines, { from, to }) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	const covers = ts.length > 0 && Math.min(...ts) < to && Math.max(...ts) >= from;
 	const partial = covers && Math.min(...ts) > from + SLACK_MS ? Math.min(...ts) : null;
-	const none = { from, to, covered: false, coveredDays: 0, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, covered: false, coveredDays: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
 	const coveredDays = Math.round(((Math.min(Math.max(...ts), to) - Math.max(Math.min(...ts), from)) / DAY_MS) * 10) / 10;
 
@@ -98,6 +108,9 @@ export function afterNumbers(lines, { from, to }) {
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");
+	// A process the log says it ended more than once (same target) is one process.
+	const once = (list) => [...new Map(list.filter((a) => a.act === "end").map((a) => [a.target ?? a, a])).values()];
+	const endedOnce = once(acts);
 
 	const stays = inside.filter((l) => l.alert).length;
 	const canaryRuns = inside.map((l) => l.canary).filter((c) => Number.isFinite(c?.planted));
@@ -117,8 +130,10 @@ export function afterNumbers(lines, { from, to }) {
 		cpu,
 		lowestFreeBytes: free.length ? Math.min(...free) : null,
 		freedBytes: won.filter((a) => a.act === "remove").reduce((n, a) => n + (Number.isFinite(a.freedBytes) ? a.freedBytes : 0), 0),
-		freedMb: won.filter((a) => a.act === "end").reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
-		ended: acts.filter((a) => a.act === "end").length,
+		// The CPU the ended processes were using, in percent of one core, summed: null until some end line carries it.
+		freedCpuPct: lines.some((l) => l.act?.act === "end" && Number.isFinite(l.act.freedCpuPct)) ? Math.round(once(won).reduce((n, a) => n + (Number.isFinite(a.freedCpuPct) ? a.freedCpuPct : 0), 0) * 10) / 10 : null,
+		freedMb: once(won).reduce((n, a) => n + (Number.isFinite(a.freedMb) ? a.freedMb : 0), 0),
+		ended: endedOnce.length,
 		paused: acts.filter((a) => a.act === "pause").length,
 		removed: { total: removes.length, byKind },
 		alerts: { total: stays + lost.length, stays, canary: lost.length },

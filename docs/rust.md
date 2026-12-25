@@ -91,7 +91,7 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 ## Still owed
 
-1. A memory pressure event seen to arrive: still not seen (see the trial section; needs root to simulate).
+1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
 2. Meeting the CPU and memory bars with the folder-times walk: the trial measured 117 to 133 ms and 6.2 MB, so neither bar is met yet. Cadence stays as today (owner ruling in the trial section); the cadence call above is settled by that ruling.
 3. Judge and log measured once the engine has them.
 4. Licence read of `ripgrep`, `fd` and `ignore`.
@@ -138,5 +138,14 @@ Idle cost, measured after the program had waited: 0.01 s CPU in total, 1.4 MB re
 
 Event seen: no. `memory_pressure -S` (the system's own simulation) needs root on this Mac (`sysctl:
 kern.memorypressure_manual_trigger failed: Operation not permitted`) and no password-free sudo exists, so the
-event was neither simulated nor seen. The Mac was not pressed into real shortage. To finish: run `pressure`,
-then `sudo memory_pressure -S -l warn -s 3` once; the guide must say the event was simulated.
+event was neither simulated nor seen. The Mac was not pressed into real shortage. Owner ruling: no
+simulation is run with a password. The event stays unseen here; the side-by-side run records a real one when it
+happens.
+
+## The engine crate (`rust/`, preview)
+
+The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. It has no dependency, no thread and no runtime.
+
+Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
+
+Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.

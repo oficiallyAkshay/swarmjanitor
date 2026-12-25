@@ -232,7 +232,7 @@ test("claude-vm-images: an image that is a link stays, and a root another user o
 // ── dev-caches ──────────────────────────────────────────────────────────────
 
 const dirs = platform.devCacheDirs;
-const [npm, npx, preCommit, gh, goBuild, goMod, swiftpm, derived] = dirs;
+const [npm, npx, preCommit, gh, goBuild, goMod, swiftpm, derived, chromeCache, hfCache] = dirs;
 const GO = "/fake/go";
 
 /** Fill every cache again, under the test's HOME only. */
@@ -247,9 +247,9 @@ function fill() {
 
 const devCtx = { goBin: GO };
 
-test("dev-caches: the macOS list is the eight caches", () => {
+test("dev-caches: the macOS list is the ten caches", () => {
 	const at = (p) => join(process.env.HOME, p);
-	const want = [".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build", "go/pkg/mod", "Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData"];
+	const want = [".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build", "go/pkg/mod", "Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface"];
 	assert.deepEqual(dirs, want.map(at));
 	assert.equal(platform.goModCacheDir({ GOMODCACHE: "/m" }), "/m");
 	assert.equal(platform.goModCacheDir({ GOPATH: "/g:/h" }), join("/g", "pkg", "mod"));
@@ -309,8 +309,8 @@ test("dev-caches: a process inside, with a file open inside or naming it keeps t
 	assert.equal(v.get(derived).act, "remove");
 });
 
-test("dev-caches: npx, pre-commit, gh and the Go module cache each stay while a process has a file open in it", async () => {
-	for (const dir of [npx, preCommit, gh, goMod]) {
+test("dev-caches: npx, pre-commit, gh, the Go module cache, the Chrome cache and the Hugging Face cache each stay while a process has a file open in it", async () => {
+	for (const dir of [npx, preCommit, gh, goMod, chromeCache, hfCache]) {
 		fill();
 		const v = await sweep(devCaches, devCtx, quietLook({ openPaths: [join(dir, "sub", "f")] }));
 		assert.ok(existsSync(join(dir, "sub", "f")), dir);

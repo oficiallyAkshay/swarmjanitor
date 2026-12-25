@@ -226,7 +226,7 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 		// The memory it held alone, read before it ends; null when it cannot be read, never its resident size (shared pages).
 		const footprintMb = await readFootprint(proc.pid, footprint);
 		const r = await endProcess(proc, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb } : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb, freedCpuPct: Number.isFinite(proc.cpu) ? proc.cpu : 0 } : { refused: r.why }) };
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
