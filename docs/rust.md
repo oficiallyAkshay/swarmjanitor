@@ -230,6 +230,12 @@ Memory pressure: `pressure` (libdispatch memory pressure source) was started on 
 
 Measured on Linux (musl, release build, 40,000 folders, a file written in 100 folders, `cpu_ms` of one `apply` of those 100 folders; a Linux number, not a Mac number): 0.61, 0.79 and 0.93 ms over three runs, against 206 to 240 ms for the Node repeat pass over the same size of tree (one hundredth is 2.1 to 2.4 ms). Run by hand: `cargo test --release --test batch -- --ignored --nocapture`. Measured on a Mac (2026-12-25, release build, same test, one thread, three runs): 4.2, 6.4 and 7.9 ms of CPU for the 100 folders. Against the Mac's Node repeat pass over 40,215 folders (2,676 ms, one hundredth is about 27 ms) the batch is well under the bar; the Linux bar of 2.1 to 2.4 ms is for the Linux tree and is met there (0.61 to 0.93 ms). Not measured: wiring the engine's turn to feed `apply` from the stream.
 
+### Owner marks and the judge's question list (preview, OSS-5001 remainder)
+
+- `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
+- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
+- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+
 ## A 400-process pass on a Mac (OSS-5570)
 
 Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it answers keep, as it has no rules yet) and logs one line. Run it as `pass400 <processes> <passes>`.
