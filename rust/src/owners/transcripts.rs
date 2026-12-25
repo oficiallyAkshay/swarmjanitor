@@ -291,6 +291,23 @@ struct Kept {
     root_files: Vec<String>,
     chunks: Vec<Chunk>,
     map: Option<Mapped>,
+    spill: Option<Spill>,
+    /// True when a chunk could not be spilled: the spilled chunks are lost and the walk is made again in memory.
+    spill_failed: bool,
+}
+
+/// The first listing (no list kept) writes each chunk to a file of its own as it is made and keeps only where it lies,
+/// so the 3 MB of packed chunks are never held in memory beside the walk; the list is written from that file.
+struct Spill {
+    out: BufWriter<fs::File>,
+    path: String,
+    at: u64,
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 impl Kept {
@@ -323,6 +340,13 @@ impl Kept {
 
     /// Puts `new` in place of chunk `i` (`replace`), or in front of it.
     fn put(&mut self, i: usize, replace: bool, new: &[u8], files: u32) {
+        if self.spill.is_some() {
+            if !replace && i == self.chunks.len() && self.spill_chunk(new, files) {
+                return;
+            }
+            self.spill = None;
+            self.spill_failed = true;
+        }
         let rec = Chunk {
             at: 0,
             len: new.len() as u32,
@@ -333,6 +357,68 @@ impl Kept {
             self.chunks[i] = rec;
         } else {
             self.chunks.insert(i, rec);
+        }
+    }
+
+    /// Appends `new` to the spill file as the next chunk; `false` when it cannot be written.
+    fn spill_chunk(&mut self, new: &[u8], files: u32) -> bool {
+        let Some(s) = self.spill.as_mut() else {
+            return false;
+        };
+        let (Ok(at), Ok(len)) = (u32::try_from(s.at), u32::try_from(new.len())) else {
+            return false;
+        };
+        if s.out.write_all(new).is_err() {
+            return false;
+        }
+        s.at += u64::from(len);
+        self.chunks.push(Chunk {
+            at,
+            len,
+            files,
+            own: None,
+        });
+        true
+    }
+
+    /// Starts spilling to `path`; nothing is spilled when the file cannot be made.
+    fn start_spill(&mut self, path: String) {
+        if let Ok(f) = fs::File::create(&path) {
+            self.spill = Some(Spill {
+                out: BufWriter::new(f),
+                path,
+                at: 0,
+            });
+        }
+    }
+
+    /// Writes what is spilled to the file; `false` (and the chunks are lost) when it cannot.
+    fn finish_spill(&mut self) -> bool {
+        if self.spill.as_mut().is_some_and(|s| s.out.flush().is_err()) {
+            self.spill = None;
+            self.spill_failed = true;
+        }
+        !self.spill_failed
+    }
+
+    /// Reads the spilled chunks back into memory (the list could not be written from them).
+    fn unspill(&mut self) {
+        let Some(s) = self.spill.take() else { return };
+        let Ok(all) = fs::read(&s.path) else {
+            self.chunks.clear();
+            self.root = None;
+            return;
+        };
+        for c in &mut self.chunks {
+            let from = c.at as usize;
+            match all.get(from..from + c.len as usize) {
+                Some(b) => c.own = Some(b.into()),
+                None => {
+                    self.chunks.clear();
+                    self.root = None;
+                    return;
+                }
+            }
         }
     }
 
@@ -422,6 +508,7 @@ fn parse_list(map: Mapped, history_dir: &str) -> Option<(Kept, i64)> {
             root_files,
             chunks,
             map: Some(map),
+            ..Kept::default()
         },
         written,
     ))
@@ -470,6 +557,8 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The chunks of a first listing that went to the spill file as they were made, in all.
+    pub chunks_spilled: u64,
 }
 
 impl Transcripts {
@@ -489,6 +578,7 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            chunks_spilled: 0,
         }
     }
 
@@ -568,6 +658,7 @@ impl Transcripts {
             && fs::rename(&temp, &store).is_ok();
         if !written {
             let _ = fs::remove_file(&temp);
+            self.kept.unspill();
             return;
         }
         // Map what was written and let go of the chunks held in memory.
@@ -604,13 +695,16 @@ impl Transcripts {
         }
         out.write_all(&u32::try_from(self.kept.chunks.len()).ok()?.to_le_bytes())
             .ok()?;
-        for (i, c) in self.kept.chunks.iter().enumerate() {
-            out.write_all(&(self.kept.bytes(i).len() as u32).to_le_bytes())
-                .ok()?;
+        for c in &self.kept.chunks {
+            out.write_all(&c.len.to_le_bytes()).ok()?;
             out.write_all(&c.files.to_le_bytes()).ok()?;
         }
-        for i in 0..self.kept.chunks.len() {
-            out.write_all(self.kept.bytes(i)).ok()?;
+        if let Some(s) = &self.kept.spill {
+            std::io::copy(&mut fs::File::open(&s.path).ok()?, out).ok()?;
+        } else {
+            for i in 0..self.kept.chunks.len() {
+                out.write_all(self.kept.bytes(i)).ok()?;
+            }
         }
         out.write_all(LIST_END).ok()
     }
@@ -831,6 +925,42 @@ impl Transcripts {
         Some(out)
     }
 
+    /// Lists the history folder from `kept` (empty, or stale after a folder came or went). With `spill` and nothing
+    /// kept, each chunk goes to a file as it is made. `false` when the history folder cannot be read.
+    fn rebuild(
+        &mut self,
+        root: &Path,
+        kept: &mut Kept,
+        changed: &mut bool,
+        print: (u64, u64),
+        spill: bool,
+    ) -> bool {
+        let Ok(ents) = fs::read_dir(root) else {
+            return false;
+        };
+        self.folders_read += 1;
+        *changed = true;
+        let (subs, files) = entries(ents, true);
+        if spill && kept.chunks.is_empty() {
+            if let Some(store) = &self.store {
+                kept.start_spill(format!("{store}.body"));
+            }
+        }
+        let mut i = 0;
+        for p in subs {
+            while i < kept.chunks.len() && kept.project_of(i) < p.as_str() {
+                kept.remove(i);
+            }
+            self.project(root, &p, kept, &mut i, changed);
+        }
+        while i < kept.chunks.len() {
+            kept.remove(i);
+        }
+        kept.root = Some(print);
+        kept.root_files = files;
+        true
+    }
+
     /// The walk of this look, made once per look.
     fn list(&mut self, now: i64) {
         if self.listed {
@@ -864,22 +994,13 @@ impl Transcripts {
                     _ => self.project(root, &p, &mut kept, &mut i, &mut changed),
                 }
             }
-        } else if let Ok(ents) = fs::read_dir(root) {
-            self.folders_read += 1;
-            changed = true;
-            let (subs, files) = entries(ents, true);
-            let mut i = 0;
-            for p in subs {
-                while i < kept.chunks.len() && kept.project_of(i) < p.as_str() {
-                    kept.remove(i);
-                }
-                self.project(root, &p, &mut kept, &mut i, &mut changed);
+        } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
+            if !kept.finish_spill() {
+                kept = Kept::default();
+                self.rebuild(root, &mut kept, &mut changed, print, false);
+            } else if kept.spill.is_some() {
+                self.chunks_spilled += kept.chunks.len() as u64;
             }
-            while i < kept.chunks.len() {
-                kept.remove(i);
-            }
-            kept.root = Some(print);
-            kept.root_files = files;
         } else {
             kept = Kept::default();
         }

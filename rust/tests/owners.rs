@@ -524,3 +524,51 @@ fn transcripts_named_by_uuid_are_found_again_after_the_list_is_kept_and_loaded()
     assert_eq!(fresh.short_scratches_of(id, &[]).1, ["5"]);
     assert_eq!(fresh.folders_read, 0, "the kept list was not used");
 }
+
+#[test]
+fn a_first_listing_goes_to_a_spill_file_and_the_list_is_written_from_it() {
+    let dir = temp("spill");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, Some(store));
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert!(
+        t.chunks_spilled >= 4,
+        "the first listing was held in memory"
+    );
+    assert!(
+        !Path::new(&format!("{store}.body")).exists(),
+        "the spill file stays"
+    );
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+
+    let mut fresh = Transcripts::new(h, Some(store));
+    assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
+    assert_eq!(
+        fresh.folders_read, 0,
+        "the list written from the spill was not used"
+    );
+    assert_eq!(fresh.chunks_spilled, 0);
+}
+
+#[test]
+fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
+    let dir = temp("nospill");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+    fs::create_dir(format!("{store}.body")).unwrap();
+
+    let mut t = Transcripts::new(h, Some(store));
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.chunks_spilled, 0);
+    let mut fresh = Transcripts::new(h, Some(store));
+    assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
+    assert_eq!(fresh.folders_read, 0);
+}
