@@ -9,6 +9,7 @@ use swarmjanitor::consts::{
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
+use swarmjanitor::owners::transcripts::Transcripts;
 use swarmjanitor::{readings, run, settings};
 
 fn main() {
@@ -102,7 +103,21 @@ fn main() {
             low_space: swarmjanitor::lookread::is_low(swarmjanitor::free_pct()),
         }
     };
-    let streaming = swarmjanitor::start_events(&roots);
+    // The transcript reader is fed by the same stream: its history folder is watched too and the reader trusts every
+    // folder the stream did not name. No history folder (no Claude here) means no reader.
+    let claude = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let history = settings::history_dir(claude.as_deref(), home.as_deref())
+        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| h.to_str().map(str::to_string));
+    let mut watched = roots.clone();
+    watched.extend(history.iter().cloned());
+    let streaming = swarmjanitor::start_events(&watched);
+    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+        let list = dir.join("transcripts.list");
+        let mut t = Transcripts::new(h, list.to_str());
+        t.attach_events();
+        t
+    });
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -112,6 +127,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         look: Some(&mut own_look),
+        transcripts: transcripts.as_mut(),
     };
     run::run_jobs(
         &mut log,

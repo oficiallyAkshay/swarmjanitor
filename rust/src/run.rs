@@ -39,6 +39,9 @@ pub struct WalkJob<'a> {
     /// it the slow pass reuses the look keeps and the keeps held for a while of the cache; without it, only the
     /// item's own keeps.
     pub look: Option<&'a mut dyn FnMut() -> OwnLook>,
+    /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
+    /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
+    pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -154,6 +157,13 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
     let dirty = source();
     if dirty.folders.is_empty() && !dirty.rescan {
         return;
+    }
+    if let Some(t) = job.transcripts.as_mut() {
+        if dirty.rescan {
+            t.events_lost();
+        } else {
+            t.note_dirty(&dirty.folders);
+        }
     }
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -378,6 +388,7 @@ mod tests {
             level: &mut level,
             events: Some(&mut events),
             look: None,
+            transcripts: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -387,6 +398,58 @@ mod tests {
         assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_event_stream_also_feeds_the_transcript_reader() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-tr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/s1.jsonl"), "{}\n").unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let mut t = Transcripts::new(&r, None);
+        t.attach_events();
+        assert!(t.short_scratches_of("s1", &[]).1.is_empty());
+        let first = t.folders_read;
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut turn = 0;
+        let rr = r.clone();
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                1 => {
+                    std::thread::sleep(Duration::from_millis(30));
+                    std::fs::write(std::path::Path::new(&rr).join("a/s2.jsonl"), "{}\n").unwrap();
+                    Dirty {
+                        folders: vec![format!("{rr}/a")],
+                        rescan: false,
+                    }
+                }
+                _ => Dirty::default(),
+            }
+        };
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+            look: None,
+            transcripts: Some(&mut t),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(3), Duration::ZERO, Some(job));
+        t.end_look();
+        let _ = t.short_scratches_of("s2", &[]);
+        assert_eq!(
+            t.folders_read,
+            first + 1,
+            "only the folder the stream named is read"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
