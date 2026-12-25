@@ -3,7 +3,7 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder. The Node engine's `cache.json` is read, and written only when the job says the Rust engine owns
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
-//! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
+//! file is rewritten a line at a time to keep the verdicts of the repositories the walk found and of any folder that still exists.
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_cache};
@@ -303,9 +303,12 @@ fn walk_once<W: Write>(
             written = write_cache(file, &cache).is_ok();
             None
         }
+        // The loop finds repositories only. A verdict of another folder rule is out of its reach, not stale: it stays
+        // while its folder exists, and only the Node walk (which sees every rule) drops it. A repository that is gone
+        // has no folder, so its verdict still goes.
         Some(file) if any_found => rewrite_keeping_with(
             file,
-            |p| found.binary_search(&path_hash(p)).is_ok(),
+            |p| found.binary_search(&path_hash(p)).is_ok() || std::fs::symlink_metadata(p).is_ok(),
             &recorded,
         ),
         _ => None,

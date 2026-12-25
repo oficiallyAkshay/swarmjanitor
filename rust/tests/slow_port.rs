@@ -699,3 +699,50 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repositories() {
+    let root = tree_with_repos("otherrules");
+    // A folder some other rule judged: it exists, it is no repository, so the loop never finds it.
+    let other = root.join("g0/sub/deep");
+    let state = std::env::temp_dir().join(format!("sj-rs-other-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    let gone = format!("{}/vanished", root.display());
+    let body = format!(
+        "{{\"format\":4}}\n{{\"{}\":{{\"deep\":3}},\"{}\":{{\"vanished\":4}}}}",
+        other.parent().unwrap().display(),
+        root.display()
+    );
+    fs::write(&cache, body).unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 3,
+        cache_file: Some(cache.clone()),
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: None,
+        transcripts: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    assert!(
+        walk.contains("\"cacheKept\":1") && walk.contains("\"cacheDropped\":1"),
+        "{walk}"
+    );
+    let mut v = read_verdicts(&cache).unwrap();
+    assert!(v.get_mut(&other.to_string_lossy()).is_some());
+    assert!(v.get_mut(&gone).is_none());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
