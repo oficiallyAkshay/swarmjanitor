@@ -51,6 +51,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     );
     // The trial programs under src/bin measure and are not the engine.
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
+    // The two `ps` readers start one fixed read-only program, so they alone may name `Command`.
+    files.retain(|f| !f.ends_with("owners.rs") && !f.ends_with("readings.rs"));
     assert!(files.len() >= 10, "the scan found too few files: {files:?}");
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
@@ -155,5 +157,22 @@ fn a_second_engine_exits_while_the_first_holds_the_lock() {
         .unwrap()
         .contains("already running"));
     first.wait().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_walk_turn_runs_the_live_ps_reader_and_logs_the_owners_line() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-own-{}", std::process::id()));
+    let root = dir.join("root");
+    fs::create_dir_all(&root).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
+        .args(["--dir", dir.to_str().unwrap(), "--walk-root", root.to_str().unwrap(), "--turns", "1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text.lines().find(|l| l.contains("\"event\":\"owners\"")).expect(&text);
+    assert!(line.contains("\"ok\":true"), "{line}");
+    assert!(!line.contains("\"processes\":0,"), "{line}");
     fs::remove_dir_all(&dir).unwrap();
 }
