@@ -4,7 +4,6 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 
 **State of the evidence (2026-12-24).** The budget table is measured on the dev Mac (Rust 1.100.1, [mac.rs](rust-experiments/mac.rs)). Numbers marked Linux come from an earlier run on a Linux machine (musl, [walk.rs](rust-experiments/walk.rs)); a Linux number is a proxy and never a Mac number.
 **Linux test run (2026-12-25, Rust 1.101.0, target `x86_64-unknown-linux-musl`, linker `rust-lld`; no C linker on the machine).** `cargo test --locked`: all tests pass, including the cache, slow-pass and walk ports. `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing. A Linux result, not a Mac result.
-**Loop look (2026-12-25, Linux musl).** The loop look code (`loop_look.rs`, the `sys` readers of working folders and open files) builds, passes its tests, and passes `cargo fmt --check`. Clippy with `-D warnings` is clean on the library apart from dead-code notes for four macOS-only constants, which are silenced off macOS. The `events` binary needs FSEvents and does not build on Linux, so Linux test runs move it aside. Peak memory and CPU of the loop look on a Mac are measured in "The loop's own look" below (3.2 MB footprint, 13 to 36 ms for each look).
 
 - **Source** means a link to the primary text.
 - **Estimate** means arithmetic, not a measurement; each is marked.
@@ -358,28 +357,6 @@ Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
 
-## The loop's own look (OSS-5754 remainder)
-
-`loop_look.rs` takes the look the judge needs, once for each walk, with no program started: the process list (`sysctl KERN_PROC_ALL`), the working folder of each process of the caller's own user (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`), the files each holds open (`PROC_PIDLISTFDS`, then `PROC_PIDFDVNODEPATHINFO`), the boot time (`sysctl kern.boottime`) and the protected list. The three calls are in `sys/mod.rs`, one small function each; the kernel answers only for the caller's own processes, so other users' processes are listed (for the "a process names it" question) but their folders are not read. A process of the caller that fails to answer sets `unreadable_may_be_in`: no folder is then called idle in that look. A part that cannot be read is `None`, and the judge keeps.
-
-The protected list is `src/facts.json`, the file the Node engine reads, compiled into the binary. The judge matches a name inside a process command, so the app mark `*` becomes `/Applications/`, a named app `<app>.app/Contents/` and a `program` pattern loses its anchors; each keeps at least what Node keeps. The `tree` mark is not ported, so a process under a protected process is not itself protected.
-
-`run.rs` hands the look to `slow_pass_with` (look keeps answer under the look's print, `look_print`, with no rules in the print) and gives each candidate the cache did not answer to `judge_with`. The `walk` line gains `judged` and `wouldRemove`. Nothing acts on an answer. Owners are not read in the loop yet (`owners_readable` is false), so every folder is kept by question 1 and `wouldRemove` is 0 until that part is wired.
-
-- Tests: `loop_look` unit tests (fixed readers), `sys` unit tests (a captured-shape fd list, the path read), `slow_port.rs` (the loop judges five candidates and removes nothing).
-- Not run: this change was written on a Linux machine with no Rust toolchain, so `cargo test`, `clippy` and `fmt` did not run here; the Mac-only readers are not exercised. No Mac measurement of the look's memory or CPU exists yet; the budget stays the estimate above (judge 0.15 MB, process list 0.9 MB). Reading the folders and files of every own process is the new cost and is the first thing to measure with `/usr/bin/time -l`.
-
-### Mac measurement of the loop look (2026-12-25)
-
-`lookcost [passes]` (`rust/src/bin/lookcost.rs`, a read-only trial program) takes the loop's look through the same readers `main` uses. Dev Mac, Apple silicon, release profile, 795 to 800 processes, `/usr/bin/time -l` ("peak memory footprint"), `cpu_ms` from the program itself.
-
-| Run | Peak memory footprint | CPU of each look |
-|---|---|---|
-| 1 look, three runs | 3.16, 3.18, 3.18 MB | 12.5, 25.8, 34.8 ms |
-| 50 looks in one program | 3.70 MB | 34 to 36 ms |
-
-Reading: the look holds about 2 MB over the 1.2 MB floor, inside the 5 MB bar but above the 1.05 MB estimate (process list 0.9 MB, judge 0.15 MB): the working folder and the open files of about 800 own processes are the new cost. Fifty looks add 0.5 MB, so it grows a little with repeats. CPU: the loop takes one look for each walk, a walk every 900 s (`WALK_EVERY_S`), so 25 ms is about 0.003 percent of one core, at the one-hundredth bar and no better; a shorter walk interval or a look for each turn would miss it. Tests on the Mac: `cargo test --locked --lib --test slow_port --test judge_port` pass; `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` are clean.
-
 ## The loop's look reads on a Mac (OSS-5947)
 
 Program: `rust/src/bin/lookreads.rs`, release profile, ad-hoc signed. It measures one part for each run, so `/usr/bin/time -l` ("peak memory footprint") is that part's own peak: `lookreads procs <all|orphan> <passes>` (the process list through `processes_where`, the whole list or the candidate rule `orphan_of`), `owners <passes>` (`ProcessOwner` built from the whole list, then one `ask` for each process), `print <rules> <passes>` (`look_print` over a rules text of that many made-up rules), and `keeps <file> <passes>` (`read_cache` and `keeps()`) on a file made by `gen <file> <keeps> <verdicts>`. The CPU is user plus system of the whole process, read inside by `getrusage`, so it includes the start. Added in the second pass: `head <file> <passes>` (`read_head`, the first line only), `found <file> <folders> <passes>` (`read_cache_for`, the first line and the verdicts of the first `<folders>` made-up folders), and the owner readers on a made-up tree of 500 sessions made by `gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`; one history folder, one app record and one headless file for each session, each asked about once each pass), `command <passes>` (`ask_program` on `/bin/sh -c 'echo yes'`), `board <runs> <passes>` (`BoardOwner` over rows in memory, one ask for each run) and `boardfile <db> <passes>` (`Board::from_file` over a SQLite file of 3,000 runs and 3,000 tickets made with the `sqlite3` tool). Tests: `the_made_up_cache_reads_back_with_its_keeps_and_verdicts` and `the_made_up_sessions_are_read_by_each_owner` (`cargo test --locked --bin lookreads`), and `a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for` (`cargo test --locked --test slow_port`).
@@ -427,3 +404,18 @@ Node reads the file Rust rewrote: A script that runs `readCache` on both outputs
 On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
+
+`rust/src/lookread.rs` takes the look and calls the judge for each folder the slow pass asks about. `Judging` (the `run::Judge` of a `WalkJob`) takes one look at the start of a walk that has folders to judge, and `judge_folder` asks the judge about each folder. The walk line gains `judged`, `wouldRemove` and `keptByJudge`; nothing is removed, and a `Remove` is only counted.
+
+| Part of the look | How it is read | Fails closed how |
+|---|---|---|
+| Owner | the desktop app's session records and Claude's headless session files, with the transcript history (`owners::desktop`, `owners::headless`), asked in the Node order: one `no` keeps, one `yes` is over | a record that cannot be read makes `owners_readable` false and every folder keeps |
+| Processes, working folders, open files | `sysctl` for the list, then libproc `proc_pidinfo` (`PROC_PIDVNODEPATHINFO`, `PROC_PIDLISTFDS`) and `proc_pidfdinfo` for each process of this user | a process of this user that cannot be read sets `unreadable_may_be_in`; no list keeps |
+| Git | no program is started: a `.git` entry in the folder, inside it (8 levels, 20,000 entries) or above it answers `Unknown`, else `NotARepo` | any doubt is `Unknown`, which keeps |
+| File flags | `st_flags` of each entry inside (`uchg`, `uappnd`, `schg`, `sappnd`, `sunlnk`) | a scan that cannot finish names the folder, which keeps |
+
+Board runs (`boards` of `settings.json`, read through the system SQLite library, read only) and the user's protected apps (`protected` of `rules.json`) are read into the look at each walk (`rust/src/lookconf.rs`). Owner commands are not run, because the preview starts no program: when `settings.json` names one, the look keeps every folder. A board file that cannot be read keeps every folder too. Not read yet, so left to the Node engine: owner commands, the scratch-folder number of an item, and the boot time (0, so the idle days alone set the backstop, which keeps at least as much). No cost of these reads was measured; this build was written on a machine with no Rust toolchain, so it was not compiled or run there.
+
+Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.

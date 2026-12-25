@@ -10,7 +10,7 @@ use swarmjanitor::consts::{
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::owners::transcripts::Transcripts;
-use swarmjanitor::{loop_look, readings, run, settings};
+use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
@@ -93,18 +93,13 @@ fn main() {
         t.attach_events();
         t
     });
-    // The loop's own look, read from the kernel (no program started) once for each walk.
-    let list = || readings::processes_where(&|_| true);
-    let (cwd, open) = (swarmjanitor::proc_cwd, swarmjanitor::proc_open_paths);
-    let boot = swarmjanitor::boot_ms;
-    let readers = loop_look::Readers {
-        procs: &list,
-        cwd: &cwd,
-        open_paths: &open,
-        boot_ms: &boot,
-    };
-    let protected = loop_look::protected_list(loop_look::FACTS);
-    let mut look = || loop_look::take_look(&readers, now_ms(), uid, protected.clone());
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -113,7 +108,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        look: Some(&mut look),
+        judge: Some(&mut judging),
         transcripts: transcripts.as_mut(),
     };
     run::run_jobs(
@@ -125,13 +120,6 @@ fn main() {
         Some(spell),
         Some(&report),
     );
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
