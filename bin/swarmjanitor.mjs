@@ -38,7 +38,9 @@ const COMMANDS = [
 	{ name: "resume", usage: "resume", description: "lift the stop a lost canary put on removals" },
 	{ name: "help", usage: "help", description: "print this list" },
 ];
-const [command, ...args] = process.argv.slice(2);
+const [first, ...args] = process.argv.slice(2);
+// --help and -h are the help command; --version prints the version on one line.
+const command = first === "--help" || first === "-h" ? "help" : first;
 if (no) {
 	process.stderr.write(`${no.line}\n`);
 	process.exitCode = no.code;
@@ -182,6 +184,8 @@ if (no) {
 	const was = isHalted(platform.settingsDir());
 	resume(platform.settingsDir());
 	process.stdout.write(was ? "Removals are no longer stopped.\n" : "Removals were not stopped, so there was nothing to resume.\n");
+} else if (first === "--version") {
+	process.stdout.write(`swarmjanitor ${version}\n`);
 } else if (command === "help") {
 	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => `  ${c.usage.padEnd(34)} ${c.description}`).join("\n")}\n`);
 } else if (command === undefined) {
