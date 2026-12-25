@@ -252,7 +252,7 @@ Memory pressure: `pressure` (libdispatch memory pressure source) was started on 
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
 - `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
-- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+- Tests: `rust/tests/owners_questions.rs`. Built and run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25): `cargo test --locked` passes 49 tests in all, 0 failed, of which `owners_questions` is 4; `cargo clippy --locked --all-targets -- -D warnings` gives no warning and `cargo fmt --check` no difference. The memory and CPU of the whole pass with these parts is in the next section.
 
 ## A 400-process pass on a Mac (OSS-5570)
 
