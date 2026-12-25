@@ -629,6 +629,8 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The looks that went over the chunks of the kept list one by one.
+    pub kept_walks: u64,
     /// The chunks walked to find a session's transcripts by its id, in all.
     pub chunks_walked: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
@@ -662,6 +664,7 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            kept_walks: 0,
             chunks_walked: 0,
             chunks_spilled: 0,
             file_level: false,
@@ -753,6 +756,16 @@ impl Transcripts {
     pub fn end_look(&mut self) {
         self.listed = false;
         self.stats = Vec::new();
+    }
+
+    /// One turn of the engine loop after the history stream named something: lists again, which opens only the
+    /// folders whose print changed, and lets go of the listing. Gives the folders opened.
+    pub fn refresh(&mut self) -> u64 {
+        let before = self.folders_read;
+        self.end_look();
+        self.list(now_ms());
+        self.end_look();
+        self.folders_read - before
     }
 
     fn load_kept(&mut self) {
@@ -1124,7 +1137,11 @@ impl Transcripts {
         let mut kept = std::mem::take(&mut self.kept);
         let trusted = self.events && self.synced && kept.root == Some(print);
         let named = if trusted { self.named_projects() } else { None };
-        if kept.root == Some(print) && !(trusted && named.is_none()) {
+        if trusted && named.as_ref().is_some_and(|n| n.is_empty()) {
+            // The stream named no folder and the history folder itself is as it was: nothing to walk.
+            self.folders_trusted += kept.chunks.len() as u64;
+        } else if kept.root == Some(print) && !(trusted && named.is_none()) {
+            self.kept_walks += 1;
             let mut i = 0;
             while i < kept.chunks.len() {
                 let p = kept.project_of(i).to_string();
