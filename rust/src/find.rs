@@ -188,6 +188,45 @@ pub fn remote_top_names(
     })
 }
 
+/// The folders with no `.git` that copy a known repository (`plainCopies` of `src/worktrees-find.mjs`), by their real
+/// paths: a folder that cannot be resolved, or is a known repository itself, is left out. `git` answers the questions
+/// for a repository path, only when its memo stamp changed. The top-level names of every known repository are
+/// read once, then each folder is matched against them in order.
+pub fn plain_copies(
+    plain: &[String],
+    known: &[String],
+    memo: &mut TopMemo,
+    git: &mut dyn FnMut(&str, &[&str]) -> String,
+) -> Vec<String> {
+    let real_known: Vec<PathBuf> = known
+        .iter()
+        .map(|k| fs::canonicalize(k).unwrap_or_else(|_| PathBuf::from(k)))
+        .collect();
+    let mut out = Vec::new();
+    let mut tops: Option<Vec<Option<Vec<String>>>> = None;
+    for dir in plain {
+        let Ok(real) = fs::canonicalize(dir) else {
+            continue;
+        };
+        if real_known.contains(&real) {
+            continue;
+        }
+        let tops = tops.get_or_insert_with(|| {
+            real_known
+                .iter()
+                .map(|r| {
+                    let repo = r.to_string_lossy().into_owned();
+                    remote_top_names(r, memo, &mut |a: &[&str]| git(&repo, a))
+                })
+                .collect()
+        });
+        if copy_of(&real, tops).is_some() {
+            out.push(real.to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {

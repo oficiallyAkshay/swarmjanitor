@@ -502,3 +502,34 @@ fn the_three_git_questions_are_asked_in_order_and_once_while_the_stamp_holds() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn plain_copies_are_found_by_real_path_and_a_known_repository_is_no_copy() {
+    let root = temp("plaincopies");
+    let repo = root.join("known");
+    fs::create_dir_all(repo.join(".git/refs/remotes/origin")).unwrap();
+    fs::write(
+        repo.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/main\n",
+    )
+    .unwrap();
+    let copy = root.join("copy");
+    fs::create_dir_all(copy.join("src")).unwrap();
+    fs::write(copy.join("README.md"), "x").unwrap();
+    let other = root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    let plain = vec![s(&copy), s(&other), s(&repo), s(&root.join("gone"))];
+    let mut asked = 0;
+    let mut git = |_: &str, a: &[&str]| {
+        asked += 1;
+        match a[0] {
+            "symbolic-ref" => "refs/remotes/origin/main".to_string(),
+            _ => "src\nREADME.md".to_string(),
+        }
+    };
+    let found = plain_copies(&plain, &[s(&repo)], &mut TopMemo::default(), &mut git);
+    assert_eq!(found, vec![s(&fs::canonicalize(&copy).unwrap())]);
+    assert_eq!(asked, 2);
+    let _ = fs::remove_dir_all(&root);
+}

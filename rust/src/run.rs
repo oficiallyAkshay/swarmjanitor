@@ -145,6 +145,11 @@ fn path_hash(p: &str) -> u64 {
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
+thread_local! {
+    /// The top-level names of each known repository, kept while its remote branch is unchanged.
+    static TOP_MEMO: std::cell::RefCell<crate::find::TopMemo> = std::cell::RefCell::new(Default::default());
+}
+
 fn walk_once<W: Write>(
     log: &mut Log<W>,
     walker: &mut Walker,
@@ -192,7 +197,18 @@ fn walk_once<W: Write>(
     let known = verdicts.len();
     let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| {
+    // A folder with no `.git` that copies a known repository is a candidate too, keyed by its real path.
+    let copies = TOP_MEMO.with(|m| {
+        crate::find::plain_copies(
+            &repos.plain,
+            &repos.found,
+            &mut m.borrow_mut(),
+            &mut |repo, args| {
+                crate::owners::command::run_git(repo, args, std::time::Duration::from_secs(10))
+            },
+        )
+    });
+    let candidates = repos.found.iter().chain(copies.iter()).map(|p| {
         let own = p.clone();
         Candidate {
             path: p.clone(),
@@ -285,7 +301,12 @@ fn walk_once<W: Write>(
     // The found set is one sorted 64-bit hash for each repository, not its path: the paths and the asked list are freed
     // first, so the rewrite holds 8 bytes for each repository found.
     let any_found = !repos.found.is_empty();
-    let mut found: Vec<u64> = repos.found.iter().map(|p| path_hash(p)).collect();
+    let mut found: Vec<u64> = repos
+        .found
+        .iter()
+        .chain(copies.iter())
+        .map(|p| path_hash(p))
+        .collect();
     drop(repos);
     drop(std::mem::take(&mut slow.asked));
     found.sort_unstable();
