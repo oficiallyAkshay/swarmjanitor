@@ -476,7 +476,10 @@ impl Transcripts {
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if Path::new(&f).exists() && !direct.contains(&f) {
+            // Fed by the file stream, a file already stat-ed and not named since is still there: no probe.
+            let known =
+                self.fed && !self.grown.contains(&f) && matches!(self.stats.get(&f), Some(Some(_)));
+            if (known || Path::new(&f).exists()) && !direct.contains(&f) {
                 direct.push(f);
             }
         }
@@ -513,6 +516,18 @@ impl Transcripts {
             let Some((_, size)) = self.stat_file(&file) else {
                 continue;
             };
+            // A file with nothing new is read through the kept record, with no copy of it.
+            if let Some(h) = self.short.get(&file).filter(|h| h.at == size) {
+                for n in &h.all {
+                    if !all.contains(n) {
+                        all.push(n.clone());
+                    }
+                }
+                if h.own.is_some() {
+                    last_own = h.own.clone();
+                }
+                continue;
+            }
             let mut hit = self
                 .short
                 .get(&file)

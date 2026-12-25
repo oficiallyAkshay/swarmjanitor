@@ -365,7 +365,8 @@ mod stream {
     const LATENCY_SECONDS: f64 = 1.0;
 
     static FILES: Mutex<Option<FileQueue>> = Mutex::new(None);
-    static FILE_STREAM: OnceLock<Option<Stream>> = OnceLock::new();
+    /// The file level stream, started once; behind a lock because the stream's pointers are `Send`, not `Sync`.
+    static FILE_STREAM: Mutex<Option<Option<Stream>>> = Mutex::new(None);
 
     pub fn take_files() -> Grown {
         FILES
@@ -376,24 +377,26 @@ mod stream {
     }
 
     pub fn start_files(root: &str) -> bool {
-        FILE_STREAM
-            .get_or_init(|| {
-                Stream::start_with(
-                    root,
-                    SINCE_NOW,
-                    LATENCY_SECONDS,
-                    true,
-                    Box::new(|events| {
-                        if let Ok(mut q) = FILES.lock() {
-                            let q = q.get_or_insert_with(FileQueue::default);
-                            for e in events {
-                                q.push(e.path, e.flags);
-                            }
+        let Ok(mut slot) = FILE_STREAM.lock() else {
+            return false;
+        };
+        slot.get_or_insert_with(|| {
+            Stream::start_with(
+                root,
+                SINCE_NOW,
+                LATENCY_SECONDS,
+                true,
+                Box::new(|events| {
+                    if let Ok(mut q) = FILES.lock() {
+                        let q = q.get_or_insert_with(FileQueue::default);
+                        for e in events {
+                            q.push(e.path, e.flags);
                         }
-                    }),
-                )
-            })
-            .is_some()
+                    }
+                }),
+            )
+        })
+        .is_some()
     }
 
     pub fn take() -> Dirty {

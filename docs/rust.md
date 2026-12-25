@@ -421,7 +421,18 @@ The trial program starts the stream: `lookreads transcripts <root> <passes> stre
 
 The engine's judge look now uses it: `Judging` starts the file level stream once over the history folder (`sys::start_file_events`) and keeps one `Transcripts` between looks (`Kept::reader`), which gets `take_grown` then `note_grown` before each look, so a repeat look stats only the files that grew. With no stream (another system, or it cannot start) every look stats every file, as before. The kept reader holds the last `(mtime, size)` of each file between looks: its memory is not measured yet. Test: `a_look_keeps_one_transcript_reader_so_its_stats_survive` (`cargo test --locked --lib`, Linux musl, passes; the stream itself is macOS only and not run here).
 
-Not done: the measure of the repeat look against one hundredth of Node's CPU. It needs a Mac: run `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` with and without `stream` and read "peak memory footprint" and the CPU line. No number is claimed here (this machine is Linux). The engine start is wired as above.
+Measured on a Mac (2026-12-25, Apple silicon, macOS 26.4, release build, `/usr/bin/time -l`; 1,500 made-up sessions, one transcript each, made by `lookreads gensessions`; CPU is `getrusage`, user plus system, in the trial program). The first Mac build of the stream's static failed (`Stream` holds raw pointers, so a `OnceLock` of it is not `Sync`); it is now behind a `Mutex`. A repeat look is the `short_scratches_of` question for all 1,500 sessions; 100 repeat looks after the first, two runs each:
+
+| Look | CPU for each repeat look | Peak memory footprint |
+|---|---|---|
+| Node `shortScratchesOf` (5 repeat looks) | 12.8 to 20.2 ms (mean 16.3) | not measured |
+| Rust, no `stream` (every look stats every file) | 19 to 21 ms | 2.80 to 2.85 MB |
+| Rust, `stream`, before this change | 7.8 ms | 2.87 MB |
+| Rust, `stream`, after this change | 3.1 to 3.5 ms | 2.88 MB |
+
+The first look costs 133 to 154 ms in Rust. The bar is not met: one hundredth of Node's 16.3 ms is 0.16 ms, and the streamed look is about 20 times that (0.2 of Node's CPU). What is left is per session, not per file: the path is built and hashed for each of the 1,500 sessions. This change removes the existence probe (`Path::exists`, one stat for each session) when the stream feeds the reader and the file was seen and not named, and reads a record with nothing new without copying it. Test: `a_fed_look_does_not_probe_a_session_file_the_stream_did_not_name` (`cargo test --locked --test owners`; red with the probe put back: left None, right Some("77")). A fed look trusts the stream for a file removed with no event; a removal the stream names is stat-ed.
+
+Not done: a repeat look at one hundredth of Node's CPU. It needs the per-session work gone (answer a session from the files the stream named, not by walking all sessions); that is a change to the loop's question, not to the stat.
 
 ## The board file reader on a Mac (OSS-5499)
 

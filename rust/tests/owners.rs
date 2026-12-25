@@ -479,3 +479,38 @@ fn a_look_after_the_stream_stats_only_the_files_it_named() {
     assert_eq!(t.files_stat, 41, "a rescan stats every file");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_fed_look_does_not_probe_a_session_file_the_stream_did_not_name() {
+    let root = std::env::temp_dir().join(format!("sj-noprobe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let h = root.to_str().unwrap();
+    let cwd = "/scratch/work/item-1";
+    let dir = root.join(swarmjanitor::owners::transcripts::claude_scratch_name(cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cli-1.jsonl");
+    std::fs::write(
+        &f,
+        "{\"sessionId\":\"cli-1\",\"scratchpadDirectory\":\"/tmp/s/77/scratchpad\"}\n",
+    )
+    .unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.note_grown(vec![], false);
+    let cwds = [cwd.to_string()];
+    assert_eq!(
+        t.short_scratches_of("cli-1", &cwds).0.as_deref(),
+        Some("77")
+    );
+    std::fs::remove_file(&f).unwrap();
+    t.end_look();
+    t.note_grown(vec![], false);
+    assert_eq!(
+        t.short_scratches_of("cli-1", &cwds).0.as_deref(),
+        Some("77"),
+        "the stream named nothing, so the file is trusted to be there"
+    );
+    t.end_look();
+    t.note_grown(vec![f.to_str().unwrap().to_string()], false);
+    assert_eq!(t.short_scratches_of("cli-1", &cwds).0, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
