@@ -556,6 +556,11 @@ impl OwnerSet {
         self.paths = paths;
     }
 
+    /// Makes the readers ask the loop's own transcript reader, so what it keeps carries from look to look.
+    pub fn share_history(&self, history: History) {
+        *self.history.borrow_mut() = Some(history);
+    }
+
     pub fn has_paths(&self) -> bool {
         self.paths.is_some()
     }

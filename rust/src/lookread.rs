@@ -9,11 +9,14 @@
 
 use crate::judge::{judge_with, Look};
 use crate::lookconf::{read_conf, LookConf};
+use crate::owners::transcripts::Transcripts;
 use crate::owners::{NamedOwners, OwnerPaths, OwnerSet};
 use crate::settings::{BoardSetting, OwnerSettings};
 use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Process, Verdict};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
+use std::rc::Rc;
 
 /// Where the session records are (`platform.appSessionsDir`, `historyDir`, `headlessSessionsDir`, the registry).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +106,9 @@ pub struct Owners {
 #[derive(Default)]
 pub struct Kept {
     set: Option<OwnerSet>,
+    /// The loop's own transcript reader, when it has one: every look asks it, so its kept folders and the file event
+    /// stream carry from one look to the next. `None` builds a fresh reader for each look.
+    transcripts: Option<Rc<RefCell<Transcripts>>>,
 }
 
 impl Owners {
@@ -142,6 +148,10 @@ impl Owners {
             .take()
             .unwrap_or_else(|| OwnerSet::new(NamedOwners::default(), None));
         set.reset(named, Some(owner_paths));
+        if let Some(shared) = &kept.transcripts {
+            shared.borrow_mut().end_look();
+            set.share_history(shared.clone());
+        }
         let owners = Owners { set, alive };
         let unreadable = owners
             .set
@@ -484,6 +494,13 @@ impl Judging {
             kept: Kept::default(),
             taken: None,
         }
+    }
+
+    /// Makes every look ask the loop's transcript reader, so a running engine reads the history folders once and
+    /// afterwards only the ones the event stream names.
+    pub fn with_transcripts(mut self, transcripts: Rc<RefCell<Transcripts>>) -> Judging {
+        self.kept.transcripts = Some(transcripts);
+        self
     }
 }
 
