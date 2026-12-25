@@ -128,11 +128,26 @@ export async function removeTree(path, { remove = rmTree, uid = process.getuid?.
 	try {
 		await remove(path);
 	} catch (e) {
+		if (e?.code === "ENOTEMPTY") {
+			// Something wrote into the folder while rm walked it (a build or a cache still running): rm again, a few times.
+			for (let i = 1; i < NOTEMPTY_TRIES; i++) {
+				try {
+					return await remove(path);
+				} catch (again) {
+					if (again?.code !== "ENOTEMPTY") throw again;
+					e = again;
+				}
+			}
+			throw e;
+		}
 		if (e?.code !== "EACCES") throw e;
 		await ownFoldersWritable(path, uid);
 		await remove(path);
 	}
 }
+
+/** How many times removeTree runs rm on a folder that keeps filling while it goes. */
+const NOTEMPTY_TRIES = 3;
 
 /** How many folders one `rm` deletes: its argument list stays far under the system's limit. */
 const TREES_AT_ONCE = 200;
