@@ -13,6 +13,7 @@
 pub mod cache;
 pub mod cachefile;
 pub mod consts;
+pub mod events;
 pub mod find;
 pub mod gitq;
 pub mod json;
@@ -32,4 +33,4 @@ pub mod sys;
 pub mod types;
 pub mod walk;
 
-pub use sys::{cpu_ms, footprint_bytes, peak_rss_bytes, pressure_level};
+pub use sys::{cpu_ms, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty};
