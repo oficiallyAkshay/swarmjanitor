@@ -141,3 +141,11 @@ kern.memorypressure_manual_trigger failed: Operation not permitted`) and no pass
 event was neither simulated nor seen. The Mac was not pressed into real shortage. Owner ruling: no
 simulation is run with a password. The event stays unseen here; the side-by-side run records a real one when it
 happens.
+
+## The engine crate (`rust/`, preview)
+
+The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. It has no dependency, no thread and no runtime.
+
+Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
+
+Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.

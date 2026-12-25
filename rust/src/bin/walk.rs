@@ -37,7 +37,8 @@ fn hash(p: &[u8]) -> u64 {
 impl State {
     fn add(&mut self, path: &[u8]) {
         if self.known.insert(hash(path)) {
-            self.entries.push((self.arena.len() as u32, path.len() as u32, 0));
+            self.entries
+                .push((self.arena.len() as u32, path.len() as u32, 0));
             self.arena.extend_from_slice(path);
         }
     }
@@ -122,9 +123,9 @@ fn run(root: &Path, passes: usize, touch: usize) {
                 let _ = fs::write(d.join(format!("t{round}.txt")), b"y");
             }
         }
-        let (c0, t0) = (janitor_trials::cpu_ms(), Instant::now());
+        let (c0, t0) = (swarmjanitor::cpu_ms(), Instant::now());
         let st = pass(root, &mut state);
-        let (c1, t1) = (janitor_trials::cpu_ms(), t0.elapsed());
+        let (c1, t1) = (swarmjanitor::cpu_ms(), t0.elapsed());
         println!(
             "pass {round} ({}): statted {} opened {} wall {:.0} ms cpu {:.0} ms peak rss {:.1} MB",
             if round == 0 { "cold" } else { "steady" },
@@ -132,7 +133,7 @@ fn run(root: &Path, passes: usize, touch: usize) {
             st.opened,
             t1.as_secs_f64() * 1000.0,
             c1 - c0,
-            janitor_trials::peak_rss_bytes() as f64 / 1048576.0
+            swarmjanitor::peak_rss_bytes() as f64 / 1048576.0
         );
     }
 }
@@ -141,7 +142,11 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("gen") => gen(Path::new(&a[2]), a[3].parse().unwrap()),
-        Some("run") => run(Path::new(&a[2]), a[3].parse().unwrap(), a[4].parse().unwrap()),
+        Some("run") => run(
+            Path::new(&a[2]),
+            a[3].parse().unwrap(),
+            a[4].parse().unwrap(),
+        ),
         _ => eprintln!("usage: walk gen <root> <folders> | walk run <root> <passes> <touch>"),
     }
 }
