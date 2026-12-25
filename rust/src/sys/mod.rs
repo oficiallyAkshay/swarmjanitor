@@ -568,7 +568,16 @@ mod tests {
             let cwd = proc_cwd(me).unwrap();
             let here = std::env::current_dir().unwrap().canonicalize().unwrap();
             assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), here);
-            assert!(!proc_open_paths(me).unwrap().is_empty());
+            // CI gives a test process no regular files, so hold one open here.
+            let held = std::env::current_exe().unwrap();
+            let _file = std::fs::File::open(&held).unwrap();
+            let want = held.canonicalize().unwrap();
+            let seen = proc_open_paths(me).unwrap();
+            let found = seen.iter().any(|p| {
+                let p = std::path::Path::new(p);
+                p.canonicalize().ok().as_deref() == Some(want.as_path())
+            });
+            assert!(found, "the held file is not in the open list");
             assert!(boot_ms().unwrap() > 0);
         } else {
             assert!(proc_cwd(me).is_none() && proc_open_paths(me).is_none() && boot_ms().is_none());
