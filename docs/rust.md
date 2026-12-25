@@ -361,3 +361,21 @@ The field offsets of `kinfo_proc` are declared by hand and checked against the l
 Measured on Linux (x86-64, musl build, rust 1.101, release profile; not a Mac number): a 90,000-verdict file of 3.0 MB with 30,000 kept (`found` held as 30,000 strings, read from a file before the rewrite) left the peak resident size (`VmHWM` in `/proc/self/status`) at 4,640 kB before and after the rewrite, so the rewrite added nothing above the test harness floor, and the resident size moved by 24 kB. Test `the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time` passes (`cargo test --locked --test slow_port`, 10 of 10; the `events` bin is macOS only, so it was set aside to build on Linux).
 
 The loop in `run.rs` now calls the rewrite after each walk with the repositories the walk found (a walk that found none leaves the file alone), and the `walk` log line carries `cacheKept` and `cacheDropped`. Not done: the "peak memory footprint" of the rewrite on a Mac with `/usr/bin/time -l` (the Mac number against the 5 MB bar) is not measured; this build had no Mac and no Rust toolchain, so the wiring and its test (`the_loop_walks_first_then_every_n_turns_and_logs_each_walk`) were written but not compiled or run here. `cargo fmt` and `cargo clippy --lib --test slow_port -- -D warnings` pass; the full `--all-targets` clippy was not run on Linux because the macOS-only `events` bin does not build there.
+
+### The re-read of every process and the first folder question, run in the loop on a Mac (OSS-5937)
+
+The loop's process job now reads the look (`lookread.rs`) on each tick of the process list (every 60 s) and, when the last slow pass named a folder, asks the judge about it with that look and logs one `folder` line (the verdict and its reason, never the path). The open files are read only when a folder question is asked (`LookReader::ensure_files`), then kept up. Test: `the_look_job_re_reads_and_asks_the_folder_question_with_the_open_files` (it fails when the open files are not read for the question: 0 reads against 1).
+
+Measured on the dev Mac (Apple silicon, release build, `swarmjanitor-rs --walk-root <a tree of one repository> --turns 62`, so two ticks of the process job; CPU read inside by `getrusage`, peak by `/usr/bin/time -l`):
+
+| Step | CPU |
+|---|---|
+| First tick: list and working folders of 518 processes, none known | 4 ms |
+| First folder question: open files of every process, read once | 41 ms |
+| 60 s later: re-read, 7 new and 60 known processes (one in ten, in turn) | 6 ms |
+| 60 s later: folder question, files already kept | 1 ms |
+| Whole run, 72 s | 0.09 s (user 0.01, sys 0.08) |
+
+Peak memory footprint of the whole run: 4,145,560 bytes (4.1 MB), under the 5 MB bar.
+
+Reading: the 38 to 41 ms full read is now paid once, by the first folder question. Each later minute costs about 6 ms against one hundredth of Node's steady CPU of about 1.8 ms a minute (0.03 ms each second), so the steady re-read is about three times over the bar and the bar is not met. A longer rotation would cut it, but a known process would then show an old working folder for longer, so that trade is not made without a call on it. `cargo fmt` was run; `cargo clippy --all-targets -D warnings` on rust 1.101 stops at `chunks_exact` in `sys/mod.rs` (`proc_open_paths`), code not changed here.

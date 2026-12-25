@@ -76,6 +76,8 @@ fn look_once<W: Write>(log: &mut Log<W>, job: &mut LookJob, first: Option<&str>)
     ]);
     let Some(path) = first else { return };
     let cpu1 = crate::cpu_ms();
+    // The folder question reaches the open files, so the ones not read yet are read now and kept for the next re-read.
+    job.reader.ensure_files(job.files);
     let now = now_ms();
     let look = job.reader.look(&list, now, 0, job.uid);
     let mtime_ms = std::fs::symlink_metadata(path)
@@ -386,6 +388,60 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_look_job_re_reads_and_asks_the_folder_question_with_the_open_files() {
+        let dir = std::env::temp_dir().join(format!("sj-run-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap().to_string();
+        let held = path.clone();
+        let mut all = || {
+            vec![Process {
+                pid: 77,
+                uid: 5,
+                started_ms: 1,
+                command: "tool".into(),
+                ..Process::default()
+            }]
+        };
+        let cwd = |_: i32| Some("/elsewhere".to_string());
+        let opened = std::cell::Cell::new(0);
+        let files = |_: i32| {
+            opened.set(opened.get() + 1);
+            Some(vec![format!("{held}/open.txt")])
+        };
+        let mut look = LookJob {
+            reader: LookReader::default(),
+            all: &mut all,
+            cwd: &cwd,
+            files: &files,
+            uid: 5,
+        };
+        let mut log = Log::new(Vec::new());
+        look_once(&mut log, &mut look, None);
+        assert_eq!(
+            opened.get(),
+            0,
+            "a re-read with no folder question reads no open files"
+        );
+        look_once(&mut log, &mut look, Some(&path));
+        assert_eq!(
+            opened.get(),
+            1,
+            "the folder question reads the open files once"
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"event\":\"look\"").count(), 2, "{text}");
+        let folder: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"event\":\"folder\""))
+            .collect();
+        assert_eq!(folder.len(), 1, "{text}");
+        // A file is open inside the folder, so the answer is keep, and it is a read answer, not an unread look.
+        assert!(folder[0].contains("\"verdict\":\"keep\""), "{text}");
+        assert!(!text.contains(&path), "the log never holds the path");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

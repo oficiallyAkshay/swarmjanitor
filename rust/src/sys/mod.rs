@@ -330,7 +330,13 @@ const FD_PATH_AT: usize = 24 + 152;
 
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
     fn proc_pidfdinfo(
         pid: i32,
         fd: i32,
@@ -386,7 +392,13 @@ pub fn proc_open_paths(pid: i32) -> Option<Vec<String>> {
         }
         // SAFETY: `one` is live and `FD_VNODEPATH_SIZE` bytes, the size the kernel fills for flavor 2.
         let n = unsafe {
-            proc_pidfdinfo(pid, fd, 2, one.as_mut_ptr().cast(), FD_VNODEPATH_SIZE as i32)
+            proc_pidfdinfo(
+                pid,
+                fd,
+                2,
+                one.as_mut_ptr().cast(),
+                FD_VNODEPATH_SIZE as i32,
+            )
         };
         if n >= FD_VNODEPATH_SIZE as i32 {
             out.extend(text_at(&one, FD_PATH_AT));
