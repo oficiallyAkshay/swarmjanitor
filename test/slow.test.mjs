@@ -647,10 +647,13 @@ test("slow-part-walk: a walk of some rules only keeps the cached verdicts of eve
 test("slow-paced-cpu: one burst before and after: the longest stretch of CPU between rests falls from the whole walk to one slice", async () => {
 	const finder = async () => Array.from({ length: 20000 }, (_, i) => item(`/w/${i}`, { print: "p", keep: "uncommitted files", checks: 0 }));
 	const burst = async (rest) => {
-		let from = process.cpuUsage();
+		// Main-thread CPU only: process.cpuUsage() also counts GC and libuv worker threads.
+		// process.threadCpuUsage() needs Node 23.9+; engines allows 22, so fall back to the process-wide count there.
+		const cpu = typeof process.threadCpuUsage === "function" ? (prev) => process.threadCpuUsage(prev) : (prev) => process.cpuUsage(prev);
+		let from = cpu();
 		let longest = 0;
 		const spent = () => {
-			const c = process.cpuUsage(from);
+			const c = cpu(from);
 			return (c.user + c.system) / 1000;
 		};
 		const pause = rest && (async () => {

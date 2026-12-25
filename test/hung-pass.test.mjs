@@ -120,7 +120,7 @@ test("hung-pass: the readers end a program that never answers, and read it by a 
 		seen.push([file, opts]);
 		return runText(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { timeout: 200 });
 	};
-	assert.equal(await readOwners([], slow), null, "a ps that hangs reads as unreadable, so nothing is ended");
+	assert.equal(await readOwners([], null, slow), null, "a ps that hangs reads as unreadable, so nothing is ended");
 	assert.equal(await readLaunchdPids(slow), null);
 	if (process.platform === "darwin") assert.deepEqual(seen.map(([f]) => f), ["/bin/ps", "/bin/launchctl"]);
 	assert.equal(seen[0][1].maxBuffer, 64 * 1024 * 1024);
