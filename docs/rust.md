@@ -194,6 +194,8 @@ The CPU bar (at most one hundredth of Node's CPU for the repeat pass) is met: 5.
 folder-times pass the event-fed pass is about 50 times cheaper, not 240 times: the earlier table counted only the stream's
 batch, and each named folder still costs an `lstat` and a `read_dir` (about 70 microseconds). A pass with no event costs nothing.
 
+Where the Node figure comes from: `node scripts/walk-cpu.mjs <root> [passes]` (in this repository, with a test) runs `walkDirs` over a tree and prints the CPU of each pass (`process.cpuUsage`, user plus system), so the Node side can be run again beside `events repeat` on the same tree. Run on Linux (x86_64, a tree of 40,200 folders, three passes): 230.6, 197.8 and 173.9 ms. This is a Linux number: the Linux folder cache is warm and cheap, and it stands for no Mac figure. The Mac figures above (2,645 to 2,850 ms Node, 5.7 ms event-fed) were made by programs that were not all kept in the repository; they have not been repeated with this script on a Mac, and the Linux run does not measure the event-fed pass (FSEvents is Mac only). Open: run this script and `events repeat` on the same tree on a Mac and record both lines.
+
 The memory bar is met by this process after the fix. Before it, the physical footprint after the cache fill (the first full
 pass over 40,001 folders) was 6.78 MB: the pass collected the path of every folder it named into `Pass::changed`, 40,000
 strings. `Walker::pass_with` hands each name to the caller as the walk finds it and keeps none; the engine's walk counts them
