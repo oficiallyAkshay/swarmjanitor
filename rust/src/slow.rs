@@ -57,6 +57,28 @@ pub fn slow_pass_with<'a>(
     pacer: &mut Pacer,
     look: Option<&Look>,
 ) -> SlowPass {
+    pass(candidates, verdicts, now, pacer, look, true)
+}
+
+/// As `slow_pass`, for a caller that only needs the counts and the asked paths: the verdicts that hold are dropped, not
+/// copied into a second map, so `verdicts` is empty after it and its table is not held beside a new one.
+pub fn slow_pass_ask<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    verdicts: &mut Verdicts,
+    now: i64,
+    pacer: &mut Pacer,
+) -> SlowPass {
+    pass(candidates, verdicts, now, pacer, None, false)
+}
+
+fn pass<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    verdicts: &mut Verdicts,
+    now: i64,
+    pacer: &mut Pacer,
+    look: Option<&Look>,
+    keep_held: bool,
+) -> SlowPass {
     let mut fresh = Verdicts::default();
     let mut out = SlowPass::default();
     for c in candidates {
@@ -67,7 +89,9 @@ pub fn slow_pass_with<'a>(
         let reuse = match known {
             Some(Hit::Own(mut own)) => match reuse_own(&c.path, &mut own, now, c.print) {
                 Reuse::Hold => {
-                    fresh.put(&c.path, Hit::Own(own));
+                    if keep_held {
+                        fresh.put(&c.path, Hit::Own(own));
+                    }
                     Reuse::Hold
                 }
                 Reuse::Ask => Reuse::Ask,
@@ -78,7 +102,9 @@ pub fn slow_pass_with<'a>(
                     look_answer(l.keeps, &hit, rule.as_deref(), l.look, now, l.low).is_some()
                 });
                 if answers {
-                    fresh.put(&c.path, hit);
+                    if keep_held {
+                        fresh.put(&c.path, hit);
+                    }
                     Reuse::Hold
                 } else {
                     Reuse::Ask

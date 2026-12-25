@@ -10,7 +10,7 @@ use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass_ask, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -129,7 +129,7 @@ fn walk_once<W: Write>(
         print: Box::new(|| None),
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let mut slow = slow_pass_ask(candidates, &mut verdicts, now, &mut pacer);
     // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
     drop(verdicts);
     report.candidates += slow.candidates as u64;

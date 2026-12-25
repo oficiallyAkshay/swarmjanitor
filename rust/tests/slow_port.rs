@@ -12,7 +12,7 @@ use swarmjanitor::cachefile::{
 };
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
-use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
+use swarmjanitor::slow::{slow_pass, slow_pass_ask, slow_pass_with, Candidate, Look};
 use swarmjanitor::walk::Pacer;
 
 const NOW: i64 = 1_000_000;
@@ -591,4 +591,28 @@ fn a_read_against_a_test_of_each_path_holds_only_the_verdicts_it_accepts_and_cou
     assert_eq!((none.len(), total), (0, whole.len()));
     let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-such-cache.json");
     assert!(read_verdicts_where(&missing, &mut |_| true).is_none());
+}
+
+#[test]
+fn a_pass_that_only_asks_gives_the_same_counts_and_holds_no_verdicts_after() {
+    let mut make = Verdicts::default();
+    for i in 0..10 {
+        make.put(
+            &format!("/w/r{i}"),
+            Hit::Own(OwnKeep {
+                keep: "clean".into(),
+                question: 5,
+                print: "p".into(),
+                until: NOW + 1,
+                ..Default::default()
+            }),
+        );
+    }
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut pacer = quiet(&mut hot, &mut rest);
+    let cands = (0..12).map(|i| cand(&format!("/w/r{i}"), None));
+    let out = slow_pass_ask(cands, &mut make, NOW, &mut pacer);
+    assert_eq!((out.candidates, out.cached, out.checked), (12, 10, 2));
+    assert_eq!(out.asked, vec!["/w/r10".to_string(), "/w/r11".to_string()]);
+    assert!(make.is_empty());
 }
