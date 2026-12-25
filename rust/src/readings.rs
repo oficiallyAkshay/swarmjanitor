@@ -111,28 +111,35 @@ pub fn parse_table(buf: &[u8]) -> Vec<Entry> {
         .collect()
 }
 
-/// Every process of every owner. The footprint and CPU time of a process this user may not read are 0, as the probe
-/// gives. Starts no program: the table, the usage and the path each come from one system call.
+/// The process table with no footprint or path read: one system call, the cheap part of a pass.
+pub fn entries() -> Vec<Entry> {
+    sys::proc_table().map_or_else(Vec::new, |t| parse_table(&t))
+}
+
+/// One table entry made into a process: the footprint and CPU time (0 for a process this user may not read, as the
+/// probe gives) and the path each cost one system call, so a pass reads them only for the entries it chose.
+pub fn fill(e: &Entry) -> Process {
+    let (cpu_ms, footprint_kb) = sys::pid_cpu_footprint(e.pid).unwrap_or((0, 0));
+    Process {
+        pid: e.pid,
+        ppid: e.ppid,
+        uid: e.uid,
+        started_ms: e.started_ms,
+        footprint_kb,
+        cpu_ms,
+        stopped: e.stopped,
+        command: sys::pid_path(e.pid).unwrap_or_default(),
+    }
+}
+
+/// Every process of every owner, each one filled. Starts no program.
 pub fn processes() -> Vec<Process> {
-    let Some(table) = sys::proc_table() else {
-        return Vec::new();
-    };
-    parse_table(&table)
-        .into_iter()
-        .map(|e| {
-            let (cpu_ms, footprint_kb) = sys::pid_cpu_footprint(e.pid).unwrap_or((0, 0));
-            Process {
-                pid: e.pid,
-                ppid: e.ppid,
-                uid: e.uid,
-                started_ms: e.started_ms,
-                footprint_kb,
-                cpu_ms,
-                stopped: e.stopped,
-                command: sys::pid_path(e.pid).unwrap_or_default(),
-            }
-        })
-        .collect()
+    entries().iter().map(fill).collect()
+}
+
+/// The processes whose table entry `chosen` keeps, filled; the rest cost no footprint or path read.
+pub fn processes_where(chosen: impl Fn(&Entry) -> bool) -> Vec<Process> {
+    entries().iter().filter(|e| chosen(e)).map(fill).collect()
 }
 
 /// Where the run loop gets what it reads. The kernel is the real source; a test gives recorded readings.

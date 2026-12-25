@@ -29,6 +29,30 @@ fn main() {
 
     let cpu0 = swarmjanitor::cpu_ms();
     let t = Instant::now();
+    for _ in 0..passes {
+        let _ = readings::entries();
+    }
+    report("process table only", passes, t, cpu0, footprint(), floor_kb);
+
+    // Candidates: the caller's own processes that launchd or a dead parent adopted (parent 1).
+    let cpu0 = swarmjanitor::cpu_ms();
+    let t = Instant::now();
+    let mut chosen = 0;
+    for _ in 0..passes {
+        chosen = readings::processes_where(|e| e.uid == uid && e.ppid == 1).len();
+    }
+    report(
+        "table plus candidates",
+        passes,
+        t,
+        cpu0,
+        footprint(),
+        floor_kb,
+    );
+    println!("  candidates {chosen}");
+
+    let cpu0 = swarmjanitor::cpu_ms();
+    let t = Instant::now();
     let mut found = 0;
     for _ in 0..passes {
         found = listeners::listener_pids(&procs).len();
@@ -44,6 +68,14 @@ fn main() {
     }
     report("session marks", passes, t, cpu0, footprint(), floor_kb);
     println!("  marked pids {marked}");
+    let cpu0 = swarmjanitor::cpu_ms();
+    let t = Instant::now();
+    let mut jobs = 0;
+    for _ in 0..passes {
+        jobs = owners::launchd_jobs(&procs).len();
+    }
+    report("launchd jobs", passes, t, cpu0, footprint(), floor_kb);
+    println!("  job pids {jobs}");
     println!(
         "peak rss {:.2} MB",
         swarmjanitor::peak_rss_bytes() as f64 / 1048576.0

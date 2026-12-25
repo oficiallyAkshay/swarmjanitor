@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 use swarmjanitor::listeners::listener_pids;
-use swarmjanitor::owners::session_marks;
+use swarmjanitor::owners::{launchd_jobs, session_marks};
 use swarmjanitor::readings::processes;
 
 /// The tests share one process, so a socket one holds open must not show in another's reading.
@@ -106,4 +106,50 @@ fn a_process_with_session_marks_in_its_environment_gives_them() {
     let got = marks.get(&(procs[0].pid)).expect("the child has marks");
     assert_eq!(got.pid, Some(4242));
     assert_eq!(got.session.as_deref(), Some("demo-session_1"));
+}
+
+#[test]
+fn a_process_started_with_a_service_name_gives_its_job_label() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .env("XPC_SERVICE_NAME", "demo.job.label")
+        .spawn()
+        .unwrap();
+    let procs: Vec<_> = processes()
+        .into_iter()
+        .filter(|p| p.pid == child.id() as i32)
+        .collect();
+    let jobs = launchd_jobs(&procs);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        jobs.get(&procs[0].pid).map(String::as_str),
+        Some("demo.job.label")
+    );
+}
+
+#[test]
+fn the_jobs_launchctl_lists_carry_their_label_in_their_environment() {
+    let out = Command::new("/bin/launchctl").arg("list").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let procs = processes();
+    let ours = launchd_jobs(&procs);
+    let (mut readable, mut same) = (0, 0);
+    for l in text.lines() {
+        let mut f = l.split_whitespace();
+        let (Some(pid), Some(_), Some(label)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<i32>() else {
+            continue;
+        };
+        if let Some(got) = ours.get(&pid) {
+            readable += 1;
+            same += usize::from(got == label);
+        }
+    }
+    eprintln!("launchctl jobs readable {readable}, same label {same}");
+    assert!(readable >= 1, "no running job of the caller was read");
+    // A job's pid can be a program launchd started for another label; most must match.
+    assert!(same * 2 >= readable, "labels differ: {same} of {readable}");
 }

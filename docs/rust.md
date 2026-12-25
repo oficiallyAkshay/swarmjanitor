@@ -98,13 +98,17 @@ Apple M5, macOS 26.4, release build, `rust/src/bin/readers.rs` (`readers 20`, th
 | Process list | `sysctl KERN_PROC_ALL`, then `proc_pid_rusage` and `proc_pidpath` for each process | 9.9 to 18.5 ms | 9.1 to 10.8 ms | 672 to 677 processes |
 | Listeners | `proc_pidinfo PROC_PIDLISTFDS`, `proc_pidfdinfo PROC_PIDFDSOCKETINFO`; `soi_kind` at 256 (24 + 136 + 96), `soi_proto` at 264, TCP state at 344, local socket peer at 264 and path at 282 | 4.3 to 8.0 ms | 3.5 to 5.7 ms | 35 to 37 listener pids |
 | Session marks | `sysctl KERN_PROCARGS2` for each process, environment text parsed in place | 24.0 to 28.6 ms | 20.3 to 21.2 ms | 68 to 75 marked pids |
-| Peak memory footprint of all three | | | | 2.33 to 2.49 MB (floor 0.99 MB) |
+| Process table only | `sysctl KERN_PROC_ALL`, parsed; no footprint or path read (`readings::entries`) | 0.40 to 0.66 ms | 0.40 to 0.47 ms | 676 to 685 processes |
+| Table plus chosen candidates | the table, then footprint and path for the caller's own processes with parent 1 only (`readings::processes_where`) | 4.5 to 6.2 ms | 4.2 to 4.7 ms | 345 candidates |
+| Launchd jobs | `sysctl KERN_PROCARGS2` for each process, `XPC_SERVICE_NAME` read from the environment (`owners::launchd_jobs`) | 21.6 to 39.3 ms | 20.4 to 20.8 ms | 335 job pids |
+| Peak memory footprint of all readers | | | | 2.49 to 2.62 MB (floor about 1.0 MB) |
 
 - The offsets are checked, not trusted: `rust/tests/listeners.rs` opens a real TCP listener, a real local listener and a connected pair, and compares the pids with `lsof`; it also starts a child with the two session marks set and reads them back. All three tests pass.
 - Memory: 2.3 to 2.5 MB at the peak, inside the 2.9 MB budget and the 5 MB bar. Each reader holds under 1.5 MB over the floor.
 - CPU: the three readers together cost about 35 ms for one pass of everything. The Node engine's `lsof` pair costs 0.09 to 0.10 s of wall time and about 0.09 s of CPU for each reading and starts two programs; the kernel listener reader is 12 to 25 times cheaper in CPU and starts none. The process list is far above the 0.18 ms of the bare `sysctl` row, because it reads the footprint and path of every process; a pass that reads them only for chosen candidates is the way to the CPU bar, and the CPU bar is still not met by any reader run each second.
 - Reading the sockets and the environment sees only processes of the caller's own owner (the kernel refuses the others), as `lsof` and `ps -E` do for an ordinary user.
-- Not measured: launchd jobs (no reader exists yet).
+- Launchd jobs: launchd sets `XPC_SERVICE_NAME` to the job label in the environment of each job and of everything the job starts, so the reader needs no `launchctl` and no new offsets (it reuses the `KERN_PROCARGS2` read). `rust/tests/listeners.rs` starts a child with the variable set and reads the label back, and compares with `launchctl list` (run in the test only): 261 job pids of the caller's own were readable and 259 had the same label. `0` and an empty value mean no job. Sees only the caller's own processes, as the marks do.
+- Process list cut: reading only the table costs 0.4 to 0.66 ms of CPU, against 9 to 10 ms with the footprint and path of all 676 processes, so the cost is about 13 microseconds a process for footprint and path. Reading them for 345 candidates costs 4.2 to 4.7 ms; the saving follows the count chosen, and a rule that picks tens of processes reads about 0.4 ms plus 13 microseconds each. The marks and jobs readers cost about 20 ms because they read the environment of all 454 own processes (45 microseconds each); the same candidate rule applies to them. No reader run each second meets the CPU bar yet.
 
 ## Still owed
 
