@@ -317,8 +317,12 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
         t.folders_trusted, trusted,
         "a look after lost events trusts none"
     );
+    // The repeat of s8 is answered from the kept answer; a session not yet kept shows the stream is trusted again.
     t.end_look();
     let _ = t.short_scratches_of("s8", &[]);
+    assert_eq!(t.folders_trusted, trusted, "a kept answer opens no folder");
+    t.end_look();
+    let _ = t.short_scratches_of("s4", &[]);
     assert!(t.folders_trusted > trusted);
 }
 
