@@ -111,6 +111,18 @@ pub struct Pass {
     pub opened: usize,
 }
 
+/// What one batch of folders named by the file event stream found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Batch {
+    /// Named folders whose time moved, in the order named; the cache holds the new time.
+    pub changed: Vec<String>,
+    /// Folders opened with `read_dir`.
+    pub opened: usize,
+    /// Named folders the cache cannot place (outside the root, not known, gone, or a subfolder added or removed):
+    /// the caller runs one pass of the subtree. The cache is left as it was for each.
+    pub unknown: Vec<String>,
+}
+
 /// The walk and its cache of folder times.
 #[derive(Debug, Default)]
 pub struct Walker {
@@ -135,6 +147,88 @@ impl Walker {
 
     pub fn folders(&self) -> usize {
         self.tree.len()
+    }
+
+    /// Index of the folder `rel` (components under the root) in the cache.
+    fn find(&self, rel: &str) -> Option<usize> {
+        if self.tree.len() == 0 {
+            return None;
+        }
+        let t = &self.tree;
+        let mut at = 0;
+        for part in rel.split('/').filter(|p| !p.is_empty()) {
+            let mut j = at + 1;
+            let end = t.end[at] as usize;
+            loop {
+                if j >= end {
+                    return None;
+                }
+                if t.name(j) == part.as_bytes() {
+                    break;
+                }
+                j = t.end[j] as usize;
+            }
+            at = j;
+        }
+        Some(at)
+    }
+
+    /// Looks at the folders the event stream named and no others: one `lstat` for each, and a read of a folder
+    /// only when its time moved. A folder whose subfolders are the ones the cache holds takes its new time in
+    /// place; any other change (a new or removed subfolder) is left for a pass of that subtree (`unknown`).
+    pub fn apply<S: AsRef<str>>(&mut self, root: &str, dirs: &[S]) -> Batch {
+        let mut out = Batch::default();
+        let known_root = self.tree.len() > 0 && self.tree.name(0) == root.as_bytes();
+        for d in dirs {
+            let d = d.as_ref();
+            let rel = d
+                .strip_prefix(root)
+                .filter(|r| r.is_empty() || r.starts_with('/'));
+            let idx = match rel {
+                Some(r) if known_root => self.find(r),
+                _ => None,
+            };
+            let Some(i) = idx else {
+                out.unknown.push(d.to_string());
+                continue;
+            };
+            let Ok(meta) = fs::symlink_metadata(d) else {
+                out.unknown.push(d.to_string());
+                continue;
+            };
+            let mt = mtime_ns(&meta);
+            if !meta.is_dir() {
+                out.unknown.push(d.to_string());
+                continue;
+            }
+            if self.tree.mtime[i] == mt {
+                continue;
+            }
+            out.opened += 1;
+            let kids = self.tree.children(i);
+            let mut seen = 0;
+            let mut same = true;
+            if let Ok(rd) = fs::read_dir(d) {
+                for e in rd.flatten() {
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                        seen += 1;
+                        let n = e.file_name();
+                        let n = n.as_encoded_bytes();
+                        if !kids.iter().any(|&k| self.tree.name(k) == n) {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if same && seen == kids.len() {
+                self.tree.mtime[i] = mt;
+                out.changed.push(d.to_string());
+            } else {
+                out.unknown.push(d.to_string());
+            }
+        }
+        out
     }
 
     /// One pass over `root` and everything under it (a link is no folder and is not followed).
