@@ -338,13 +338,23 @@ pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> 
 /// As `rewrite_keeping`, with the keep decided by `keep` for each path, so a caller need not hold the paths themselves
 /// (the loop holds one 64-bit hash for each repository it found).
 pub fn rewrite_keeping_by(file: &Path, keep: impl Fn(&str) -> bool) -> Option<Rewrite> {
+    rewrite_keeping_with(file, keep, &Verdicts::default())
+}
+
+/// `rewrite_keeping_by`, and the verdicts in `added` are written too: one that the file already holds is replaced, and
+/// the others are written after the kept ones, `CHUNK` to a line. The file is still read a line at a time.
+pub fn rewrite_keeping_with(
+    file: &Path,
+    keep: impl Fn(&str) -> bool,
+    added: &Verdicts,
+) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, &keep);
+    let done = write_kept(&tmp, &head_line, lines, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -359,6 +369,7 @@ fn write_kept(
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
     keep: &dyn Fn(&str) -> bool,
+    added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(
@@ -396,7 +407,12 @@ fn write_kept(
                 return None;
             };
             for (name, v) in names {
-                if !keep(&joined(&dir, &name)) {
+                let whole = joined(&dir, &name);
+                if added.contains(&whole) {
+                    // Replaced by the verdict this walk judged.
+                    continue;
+                }
+                if !keep(&whole) {
                     dropped += 1;
                     continue;
                 }
@@ -410,6 +426,19 @@ fn write_kept(
                     flush(&mut part, &mut n)?;
                 }
             }
+        }
+    }
+    for (path, hit) in added.iter() {
+        let (dir, name) = split(path);
+        let entry = (name.to_string(), json_of(hit));
+        match part.last_mut() {
+            Some((d, ns)) if d.as_str() == dir => ns.push(entry),
+            _ => part.push((dir.to_string(), vec![entry])),
+        }
+        kept += 1;
+        n += 1;
+        if n == CHUNK {
+            flush(&mut part, &mut n)?;
         }
     }
     flush(&mut part, &mut n)?;
