@@ -504,8 +504,9 @@ pub struct Judging {
     dir: Option<std::path::PathBuf>,
     kept: Kept,
     taken: Option<Taken>,
-    /// The look was taken for its print: the next `begin` keeps it.
-    fresh: bool,
+    /// Whether the owner readers could be read at the last look; the print of a walk that asks no folder uses it, so
+    /// the walk reads no process.
+    owners_read: bool,
 }
 
 impl Judging {
@@ -522,7 +523,7 @@ impl Judging {
             dir,
             kept: Kept::default(),
             taken: None,
-            fresh: false,
+            owners_read: true,
         }
     }
 
@@ -536,21 +537,19 @@ impl Judging {
 
 impl crate::run::Judge for Judging {
     fn look_print(&mut self) -> Option<String> {
-        self.begin();
-        self.fresh = true;
-        let look = &self.taken.as_ref()?.look;
+        // The print needs no look: the process list is probed (one call, no read of any process) and the owners are
+        // as the last look found them. The full look is taken by `begin`, only when a folder is asked, so a walk with
+        // nothing to judge costs no look.
+        let procs_read = crate::sys::kern_proc_all().is_some();
         Some(crate::lookprint::look_print(
-            look.owners_readable,
-            look.procs.is_some(),
+            self.owners_read,
+            procs_read,
             None,
-            look.low_space,
+            false,
         ))
     }
 
     fn begin(&mut self) {
-        if std::mem::take(&mut self.fresh) {
-            return;
-        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -578,6 +577,7 @@ impl crate::run::Judge for Judging {
             self.claude_config.as_deref(),
             &conf,
         ));
+        self.owners_read = self.taken.as_ref().is_some_and(|t| t.look.owners_readable);
     }
 
     fn ask(&mut self, path: &str) -> Verdict {
@@ -611,6 +611,26 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn a_print_alone_takes_no_look_and_a_folder_asked_takes_one() {
+        use crate::run::Judge;
+        let dir = scratch("print");
+        let paths = SessionPaths {
+            sessions_dir: dir.join("s").to_string_lossy().into_owned(),
+            registry: dir.join("r").to_string_lossy().into_owned(),
+            headless_dir: dir.join("h").to_string_lossy().into_owned(),
+            history_dir: dir.join("t").to_string_lossy().into_owned(),
+            home: dir.to_string_lossy().into_owned(),
+        };
+        let mut j = Judging::new(paths, None, 0, None);
+        let a = j.look_print();
+        let b = j.look_print();
+        assert!(a.is_some() && a == b);
+        assert!(j.taken.is_none(), "the print read no process");
+        j.begin();
+        assert!(j.taken.is_some(), "a folder asked takes the look");
     }
 
     #[test]
