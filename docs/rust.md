@@ -568,3 +568,17 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
+
+### The loop's own look on a Mac, measured against the bars (OSS-5990)
+
+Machine: Apple silicon Mac, macOS 26.4, release build of `swarmjanitor-rs` (`cargo build --release --locked`), 2026-12-25, on main as of pull request 156. Command: `/usr/bin/time -l target/release/swarmjanitor-rs --dir <settings folder> --walk-root <tree> --turns 2`, "peak memory footprint" read from that output and `cpuMs` from the report. The tree held 32,300 folders: 300 git repositories one level under ten folders, and four trees of plain folders. The cache fixture was a format 4 `cache.json` of 90,000 verdicts (11.1 MB, 1,000 to a line), none of them under a repository the finder named.
+
+| Run | Peak memory footprint | Walk CPU (`cpuMs`) | Process CPU (user + sys) |
+|---|---|---|---|
+| 90,000-verdict cache, whole-file `read_verdicts` (2 runs) | 61.93, 61.95 MB | not read | 6.5, 7.3 s |
+| Trial, not merged: 90,000-verdict cache, parent folders of the found repositories only (1 run) | 12.30 MB | 3,832 ms | 3.83 s |
+| No cache file (1 run) | 10.44 MB | not read | 5.19 s |
+
+Result: **the 5 MB memory bar is not met.** The loop reads 61.9 MB with a large cache, because `walk_once` reads the whole file with `read_verdicts` when the Node engine owns it. A trial that read only the verdict lines of the parent folders of the repositories found (`read_cache_for`) brought that to 12.3 MB, 1.9 MB above the same run with no cache; it is not merged, because it changes what the walk line's `cacheVerdicts` counts and `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` pins the old count. The remaining 10.4 MB with no cache is not the cache: it is the loop with its walk and lists. An earlier reading of this loop on a like tree with no cache was 4.3 MB, so about 6 MB arrived since; not located here. Next: read the footprint after each part (walk tree, found set, lists), and decide what `cacheVerdicts` should count.
+
+CPU: the first walk costs 3.8 to 5.2 s of CPU (trial and no-cache runs) (about two thirds system time), against a bar of about 27 ms for a pass (one hundredth of Node's repeat pass). The bar is not met by the first walk; a repeat pass was not measured, because the loop runs one walk in a two-turn run. Not measured: a cache whose verdicts the loop keeps (the fixture dropped all of them), and the loop with `--own-cache yes`, which still reads the file whole.
