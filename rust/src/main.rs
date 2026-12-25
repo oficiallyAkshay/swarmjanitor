@@ -88,11 +88,11 @@ fn main() {
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
     let streaming = swarmjanitor::start_events(&watched);
-    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+    let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::new(h, list.to_str());
         t.attach_events();
-        t
+        std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The real readers of owners and git are not ported yet (`Unknown` keeps), so the turn only counts keeps for now.
     let mut look = || swarmjanitor::judge::Look::default();
@@ -110,6 +110,9 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
+    if let Some(t) = &transcripts {
+        judging = judging.with_transcripts(t.clone());
+    }
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -119,7 +122,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
-        transcripts: transcripts.as_mut(),
+        transcripts,
     };
     run::run_jobs(
         &mut log,
