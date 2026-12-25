@@ -410,7 +410,10 @@ fn a_plain_copy_is_keyed_by_the_top_level_names_of_a_known_repository() {
     assert_eq!(copy_of(&dir, &tops), Some(3));
     assert_eq!(copy_of(&dir, &tops[..3]), None);
     assert_eq!(copy_of(&root.join("missing"), &tops), None);
-    assert_eq!(parse_top_names("src\nREADME.md\n"), vec!["src", "README.md"]);
+    assert_eq!(
+        parse_top_names("src\nREADME.md\n"),
+        vec!["src", "README.md"]
+    );
     let dev = "refs/remotes/o/dev";
     assert_eq!(remote_ref("", "refs/remotes/o/dev\n").as_deref(), Some(dev));
     assert_eq!(remote_ref(&format!("{dev}\n"), "x").as_deref(), Some(dev));
@@ -440,13 +443,22 @@ fn the_top_names_of_a_repository_are_kept_while_its_remote_branch_is_unchanged()
     fs::write(remotes.join("main"), "x").unwrap();
     let stamp = top_stamp(&repo).unwrap();
     assert!(stamp.starts_with("refs/remotes/origin/main|"));
-    assert_eq!(memo.names(&repo, &mut || ask(&["src"])), Some(vec!["src".to_string()]));
-    assert_eq!(memo.names(&repo, &mut || ask(&["other"])), Some(vec!["src".to_string()]));
+    assert_eq!(
+        memo.names(&repo, &mut || ask(&["src"])),
+        Some(vec!["src".to_string()])
+    );
+    assert_eq!(
+        memo.names(&repo, &mut || ask(&["other"])),
+        Some(vec!["src".to_string()])
+    );
     assert_eq!(asked.get(), 3);
     // The ref moves: asked again.
     fs::remove_file(remotes.join("main")).unwrap();
     assert_ne!(top_stamp(&repo).unwrap(), stamp);
-    assert_eq!(memo.names(&repo, &mut || ask(&["new"])), Some(vec!["new".to_string()]));
+    assert_eq!(
+        memo.names(&repo, &mut || ask(&["new"])),
+        Some(vec!["new".to_string()])
+    );
     assert_eq!(asked.get(), 4);
     let _ = fs::remove_dir_all(&root);
 }
@@ -474,13 +486,19 @@ fn the_three_git_questions_are_asked_in_order_and_once_while_the_stamp_holds() {
         }
     };
     let names = remote_top_names(&repo, &mut memo, &mut git);
-    assert_eq!(names, Some(vec!["src".to_string(), "README.md".to_string()]));
+    assert_eq!(
+        names,
+        Some(vec!["src".to_string(), "README.md".to_string()])
+    );
     // Kept: git is not asked again.
     assert_eq!(remote_top_names(&repo, &mut memo, &mut git), names);
     assert_eq!(seen, ["symbolic-ref", "for-each-ref", "ls-tree"]);
     // A git with no answer at all: no remote branch.
     let other = root.join("o");
     fs::create_dir_all(&other).unwrap();
-    assert_eq!(remote_top_names(&other, &mut TopMemo::default(), &mut |_| String::new()), None);
+    assert_eq!(
+        remote_top_names(&other, &mut TopMemo::default(), &mut |_| String::new()),
+        None
+    );
     let _ = fs::remove_dir_all(&root);
 }
