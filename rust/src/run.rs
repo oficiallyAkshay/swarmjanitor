@@ -47,6 +47,60 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
+/// The full folder questions as a job of the loop. After each walk, the folders the slow pass had to ask about are
+/// judged: `look` reads the machine once for the turn (working folders, open files, processes, protected list, file
+/// flags), `owner` and `git` answer for each folder, and `judge_folder` gives the verdict. One `folders` line is logged.
+/// A verdict is only counted: this preview never removes a folder.
+pub struct FolderJob<'a> {
+    pub look: &'a mut dyn FnMut() -> crate::judge::Look,
+    pub owner: &'a mut dyn FnMut(&crate::types::Folder) -> crate::types::OwnerAnswer,
+    pub git: &'a mut dyn FnMut(&crate::types::Folder) -> crate::types::GitAnswer,
+}
+
+/// Asks the full folder questions of `paths` and logs the count of keeps and of removes it would say.
+fn folders_once<W: Write>(
+    log: &mut Log<W>,
+    job: &mut FolderJob,
+    paths: &[String],
+    report: &mut Report,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let look = (job.look)();
+    let (mut keeps, mut removes) = (0, 0);
+    for path in paths {
+        let (mtime_ms, size_bytes) = std::fs::symlink_metadata(path)
+            .map(|m| {
+                use std::os::unix::fs::MetadataExt;
+                (m.mtime() * 1000, m.size())
+            })
+            .unwrap_or((0, 0));
+        let f = crate::types::Folder {
+            path: path.clone(),
+            mtime_ms,
+            size_bytes,
+        };
+        let owner = (job.owner)(&f);
+        let git = (job.git)(&f);
+        if crate::judge::judge_folder(&f, &owner, git, &look).is_keep() {
+            keeps += 1;
+        } else {
+            removes += 1;
+        }
+    }
+    report.judged += paths.len() as u64;
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("folders")),
+        ("asked", Value::Int(paths.len() as i64)),
+        ("keeps", Value::Int(keeps)),
+        ("wouldRemove", Value::Int(removes)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -82,7 +136,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
-) {
+) -> Vec<String> {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
@@ -133,6 +187,7 @@ fn walk_once<W: Write>(
         ("differs", Value::Int(slow.differs as i64)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
+    slow.asked
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -224,11 +279,11 @@ pub fn run_spells<W: Write>(
     job: Option<WalkJob>,
     spell: Option<SpellJob>,
 ) -> u64 {
-    run_jobs(log, turns, wait, job, None, spell, None)
+    run_jobs(log, turns, wait, job, None, spell, None, None)
 }
 
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
-/// after each turn when it is given.
+/// after each turn when it is given. With `folder_job`, the folders each walk asked about get the full folder questions.
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
@@ -237,6 +292,7 @@ pub fn run_jobs<W: Write>(
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
+    mut folder_job: Option<FolderJob>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -257,7 +313,10 @@ pub fn run_jobs<W: Write>(
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j, &mut report);
+                let asked = walk_once(log, &mut walker, j, &mut report);
+                if let Some(fj) = folder_job.as_mut() {
+                    folders_once(log, fj, &asked, &mut report);
+                }
             } else {
                 events_once(log, &mut walker, j);
             }
@@ -324,10 +383,68 @@ mod tests {
             Some(procs),
             None,
             None,
+            None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_folder_turn_asks_each_folder_the_walk_could_not_answer() {
+        use crate::types::{Folder, GitAnswer, OwnerAnswer};
+        let root = std::env::temp_dir().join(format!("sj-run-fj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/.git")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            transcripts: None,
+        };
+        let mut asked_owner = 0;
+        let mut look = || crate::judge::Look {
+            read: true,
+            ..Default::default()
+        };
+        let mut owner = |_: &Folder| {
+            asked_owner += 1;
+            OwnerAnswer::Mine {
+                who: "a session".into(),
+            }
+        };
+        let mut git = |_: &Folder| GitAnswer::Clean;
+        let fj = FolderJob {
+            look: &mut look,
+            owner: &mut owner,
+            git: &mut git,
+        };
+        let mut log = Log::new(Vec::new());
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            Some(job),
+            None,
+            None,
+            None,
+            Some(fj),
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.contains("\"folders\""))
+            .expect(&text);
+        assert!(line.contains("\"asked\":1") && line.contains("\"keeps\":1"), "{line}");
+        assert!(line.contains("\"wouldRemove\":0"));
+        assert_eq!(asked_owner, 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

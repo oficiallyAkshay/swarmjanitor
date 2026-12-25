@@ -90,6 +90,12 @@ pub fn judge_with(item: &Item, look: &Look) -> Verdict {
     run(item, look).verdict
 }
 
+/// The verdict for one folder, asked every folder question (owner, processes inside, open files, git, protected list,
+/// file flags) against the look. Reads only; a `Remove` is an answer, never an act.
+pub fn judge_folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Verdict {
+    judge_with(&Item::Folder(f.clone(), owner.clone(), git), look)
+}
+
 /// When a keep given for a recent change can lift at the soonest (`liftsAt`), in ms; `None` for any other answer.
 pub fn lifts_at(item: &Item, look: &Look) -> Option<i64> {
     run(item, look).lifts_at

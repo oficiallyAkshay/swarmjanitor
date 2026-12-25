@@ -69,6 +69,7 @@ fn main() {
             Some(procs),
             Some(spell),
             Some(&report),
+            None,
         );
         return;
     }
@@ -93,6 +94,15 @@ fn main() {
         t.attach_events();
         t
     });
+    // The real readers of owners and git are not ported yet (`Unknown` keeps), so the turn only counts keeps for now.
+    let mut look = || swarmjanitor::judge::Look::default();
+    let mut owner = |f: &swarmjanitor::types::Folder| swarmjanitor::owners::owner_of_folder(f);
+    let mut git = |f: &swarmjanitor::types::Folder| swarmjanitor::owners::git_of_folder(f);
+    let folders = run::FolderJob {
+        look: &mut look,
+        owner: &mut owner,
+        git: &mut git,
+    };
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -111,6 +121,7 @@ fn main() {
         Some(procs),
         Some(spell),
         Some(&report),
+        Some(folders),
     );
 }
 
