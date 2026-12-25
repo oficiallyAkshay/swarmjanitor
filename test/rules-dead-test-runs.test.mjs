@@ -198,5 +198,35 @@ test("dead-test-runs: the real environment read finds this test's own child and 
 	} finally {
 		child.kill("SIGKILL");
 	}
-	assert.equal(await readOwners([], () => { throw new Error("no ps"); }), null, "an unreadable environment is null, so nothing is ended");
+	assert.equal(await readOwners([], null, () => { throw new Error("no ps"); }), null, "an unreadable environment is null, so nothing is ended");
+});
+
+test("dead-test-runs: only the processes of the runs are read first; launchd and every environment wait for a run still open", async () => {
+	const calls = { owners: [], jobs: 0 };
+	const ctx = (rows) => ({
+		owners: (_procs, pids) => (calls.owners.push(pids ?? "all"), ownersOf(rows)),
+		launchdPids: () => (calls.jobs++, new Set()),
+	});
+	// A live session owns the run: pass one keeps it, so no other environment and no launchd list is read.
+	const liveRows = [live, row(300, 100, SHELL, LIVE), row(301, 300, "node --test", LIVE), row(950, 1, "/usr/bin/other", null)];
+	assert.deepEqual((await run(liveRows, { ctx: ctx(liveRows) })).goes, []);
+	assert.equal(calls.owners.length, 1);
+	assert.deepEqual([...calls.owners[0]].sort(), [100, 300, 301], "only the run and what is above it, not pid 950");
+	assert.equal(calls.jobs, 0);
+	// An ended session's run is still open after pass one: then everything is read, and it goes.
+	calls.owners = [];
+	const deadRows = [row(200, 1, SHELL, DEAD), row(201, 200, "node --test", DEAD), row(950, 1, "/usr/bin/other", null)];
+	assert.deepEqual((await run(deadRows, { ctx: ctx(deadRows) })).goes, [201]);
+	assert.equal(calls.owners.length, 2);
+	assert.equal(calls.owners[1], "all");
+	assert.equal(calls.jobs, 1);
+});
+
+test("dead-test-runs: the environment read names only the chosen pids", async () => {
+	const seen = [];
+	const run = async (file, args) => (seen.push(args), "");
+	assert.deepEqual(await readOwners([], [7, 9], run), new Map());
+	assert.deepEqual(seen[0].slice(0, 3), ["-Eww", "-p", "7,9"]);
+	assert.deepEqual(await readOwners([], [], run), new Map());
+	assert.equal(seen.length, 1, "no pid, no program");
 });

@@ -99,3 +99,159 @@ pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
 pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
     None
 }
+
+/// The names of the folders directly under `path`, read with `getattrlistbulk` on a Mac (many entries for each call,
+/// 8 KB buffer, no per-entry stat) and with `read_dir` on any other system. A link is no folder. `None` when the
+/// folder cannot be opened.
+pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        bulk::list_subfolders(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let rd = std::fs::read_dir(path).ok()?;
+        let mut out = Vec::new();
+        for e in rd.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if let Some(n) = e.file_name().to_str() {
+                    out.push(n.to_string());
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod bulk {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct AttrList {
+        bitmapcount: u16,
+        reserved: u16,
+        commonattr: u32,
+        volattr: u32,
+        dirattr: u32,
+        fileattr: u32,
+        forkattr: u32,
+    }
+
+    extern "C" {
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+        fn close(fd: c_int) -> c_int;
+        fn getattrlistbulk(
+            dirfd: c_int,
+            alist: *mut AttrList,
+            buf: *mut c_void,
+            size: usize,
+            options: u64,
+        ) -> c_int;
+    }
+
+    const O_RDONLY: c_int = 0;
+    const O_DIRECTORY: c_int = 0x0010_0000;
+    const O_CLOEXEC: c_int = 0x0100_0000;
+    const ATTR_BIT_MAP_COUNT: u16 = 5;
+    const ATTR_CMN_NAME: u32 = 0x1;
+    const ATTR_CMN_OBJTYPE: u32 = 0x8;
+    const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+    const VDIR: u32 = 2;
+    /// Record start: 4 bytes of length, then the 20 bytes of the returned attribute set.
+    const NAME_REF_AT: usize = 24;
+    /// After the name reference (8 bytes) comes the object type.
+    const OBJTYPE_AT: usize = 32;
+
+    pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+        let mut c = path.as_os_str().as_bytes().to_vec();
+        c.push(0);
+        // SAFETY: `c` is NUL-ended and lives for the call.
+        let fd = unsafe { open(c.as_ptr().cast(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        let mut al = AttrList {
+            bitmapcount: ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: 0,
+        };
+        let mut buf = [0u64; 1024]; // 8 KB
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
+            let n = unsafe {
+                getattrlistbulk(
+                    fd,
+                    &mut al,
+                    buf.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&buf),
+                    0,
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+            // SAFETY: the buffer is live and holds `size_of_val` bytes; the kernel filled `n` records in it.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), std::mem::size_of_val(&buf))
+            };
+            let mut p = 0usize;
+            for _ in 0..n {
+                let rd = |at: usize| {
+                    bytes
+                        .get(p + at..p + at + 4)
+                        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                        .map_or(0, u32::from_ne_bytes)
+                };
+                let len = rd(0) as usize;
+                if len < OBJTYPE_AT + 4 || p + len > bytes.len() {
+                    break;
+                }
+                let name_at = p + NAME_REF_AT + rd(NAME_REF_AT) as i32 as usize;
+                let rec_end = p + len;
+                if name_at < rec_end {
+                    let end = bytes[name_at..rec_end]
+                        .iter()
+                        .position(|&b| b == 0)
+                        .map_or(rec_end, |z| name_at + z);
+                    if rd(OBJTYPE_AT) == VDIR {
+                        out.push(String::from_utf8_lossy(&bytes[name_at..end]).into_owned());
+                    }
+                }
+                p += len;
+            }
+        }
+        // SAFETY: `fd` was opened above and is closed once.
+        unsafe { close(fd) };
+        Some(out)
+    }
+}
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    fn getpid() -> i32;
+}
+
+/// Physical footprint of this process now and at its highest, in bytes, read with `proc_pid_rusage` as
+/// `docs/rust.md` ("How to measure") says. `None` when it cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn footprint_bytes() -> Option<(u64, u64)> {
+    // `rusage_info_v4` is a 16-byte uuid then 8-byte fields: `ri_phys_footprint` is field 7 and
+    // `ri_lifetime_max_phys_footprint` field 28 after the uuid. The buffer is larger than the 296-byte struct.
+    const RUSAGE_INFO_V4: i32 = 4;
+    let mut buf = [0u64; 64];
+    // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn footprint_bytes() -> Option<(u64, u64)> {
+    None
+}
