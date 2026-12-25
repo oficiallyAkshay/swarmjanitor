@@ -514,6 +514,7 @@
 			{
 				"path": "c/cargo/f",
 				"type": "file",
+				"bytes": 1500000,
 				"ageDays": 60
 			},
 			{
@@ -524,6 +525,7 @@
 			{
 				"path": "c/busy/f",
 				"type": "file",
+				"bytes": 1500000,
 				"ageDays": 60
 			},
 			{
@@ -534,6 +536,7 @@
 			{
 				"path": "c/gomod/f",
 				"type": "file",
+				"bytes": 1500000,
 				"ageDays": 60
 			}
 		],
@@ -634,6 +637,50 @@
 				"path": "worktrees/run-wait",
 				"verdict": "keep",
 				"reason": "its owner is alive: its board run is live"
+			}
+		]
+	},
+	{
+		"id": "closed-ticket-folders: a closed ticket's folder goes, an open ticket's and an unknown one's stay",
+		"rule": "closed-ticket-folders",
+		"boards": [
+			{
+				"tickets": {
+					"ABC-1": "done",
+					"ABC-2": "running"
+				}
+			}
+		],
+		"tree": [
+			{
+				"path": "work/abc-1-job",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-2-job",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-9-job",
+				"type": "dir"
+			}
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "work/abc-1-job",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "work/abc-2-job",
+				"verdict": "keep",
+				"reason": "its owner is alive: its ticket ABC-2 is open"
+			},
+			{
+				"path": "work/abc-9-job",
+				"verdict": "keep",
+				"reason": "its owner is alive: no known ticket for the folder abc-9-job"
 			}
 		]
 	}

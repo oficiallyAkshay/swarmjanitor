@@ -9,9 +9,9 @@ import { readProcesses } from "../../src/proc.mjs";
 import { RULES_DIR, createRegistry } from "../../src/rules.mjs";
 
 /** A folder with a file in it, `daysOld` days old. */
-export function folderWith(path, { daysOld = 0 } = {}) {
+export function folderWith(path, { daysOld = 0, bytes = 4096 } = {}) {
 	mkdirSync(join(path, "sub"), { recursive: true });
-	writeFileSync(join(path, "sub", "f"), "x".repeat(4096));
+	writeFileSync(join(path, "sub", "f"), "x".repeat(bytes));
 	if (daysOld) {
 		const t = new Date(Date.now() - daysOld * 86_400_000);
 		utimesSync(path, t, t);
