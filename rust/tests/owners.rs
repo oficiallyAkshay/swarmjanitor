@@ -12,7 +12,7 @@ use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, ru
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
-use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::{Answer, Item, OwnerError};
 use swarmjanitor::types::Process;
 
@@ -358,6 +358,61 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     t.end_look();
     let _ = t.short_scratches_of("s8", &[]);
     assert!(t.folders_trusted > trusted);
+}
+
+#[test]
+fn an_event_fed_repeat_look_answers_a_session_with_no_file_call_until_its_folder_is_named() {
+    let dir = temp("events-answers");
+    let hist = dir.join("history");
+    let cwd = "/code/app";
+    let folder = hist.join(claude_scratch_name(cwd));
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("s1.jsonl");
+    fs::write(&file, "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/1/scratchpad\"}\n").unwrap();
+    let h = hist.to_str().unwrap();
+    let cwds = [cwd.to_string()];
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    t.look();
+    assert_eq!(t.short_scratches_of("s1", &cwds).1, ["1"]);
+    assert_eq!(t.answers_kept, 0, "the first look reads the file");
+
+    // Nothing changed and the stream named nothing: the answer is kept, with no `exists` and no `metadata`.
+    t.end_look();
+    // A write inside the last second may not have reached the stream yet, so it is read again until it is old.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert_eq!(t.short_scratches_of("s1", &cwds).1, ["1"]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &cwds).1, ["1"]);
+    assert_eq!(t.answers_kept, 1);
+
+    // The file is removed with no event: the kept answer stands, as every unnamed folder does.
+    let line = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/2/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str(line);
+    fs::write(&file, text).unwrap();
+    t.end_look();
+    assert_eq!(
+        t.short_scratches_of("s1", &cwds).1,
+        ["1"],
+        "no event, no read"
+    );
+
+    // Once the stream names the folder, the file is read again and gives the new number.
+    t.note_dirty(&[format!("{}/", folder.to_str().unwrap())]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &cwds).1, ["1", "2"]);
+
+    // Lost events drop every kept answer.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &cwds).1, ["1", "2"]);
+    let kept = t.answers_kept;
+    t.events_lost();
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &cwds);
+    assert_eq!(t.answers_kept, kept);
 }
 
 #[test]

@@ -25,6 +25,8 @@ const KEEP_EVERY_MS: i64 = 60 * 60_000;
 /// A listing made by one look answers the looks that follow within this long without walking the folders again.
 /// An answer of "none" is always checked against a listing made in the look itself.
 const LISTING_KEEP_MS: i64 = 5_000;
+/// A transcript written this recently (ms) is read again at the next look: its event may not have come yet.
+const ANSWER_SETTLE_MS: f64 = 2_000.0;
 
 /// The folder name Claude derives from a working directory.
 pub fn claude_scratch_name(p: &str) -> String {
@@ -571,6 +573,19 @@ pub struct Transcripts {
     pub folders_trusted: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
     pub chunks_spilled: u64,
+    /// Event mode: what each session's last look answered, by session id, until the stream names one of its folders.
+    answers: HashMap<String, Settled>,
+    /// The sessions answered from `answers` with no file call, in all.
+    pub answers_kept: u64,
+}
+
+/// What `short_scratches_of` answered for one session, and the folders that answer rests on.
+struct Settled {
+    cwds: Vec<String>,
+    /// The folder each working directory names under the history folder (as the stream names it).
+    dirs: Vec<String>,
+    own: Option<String>,
+    all: Vec<String>,
 }
 
 impl Transcripts {
@@ -596,6 +611,8 @@ impl Transcripts {
             dirty: HashSet::new(),
             folders_trusted: 0,
             chunks_spilled: 0,
+            answers: HashMap::new(),
+            answers_kept: 0,
         }
     }
 
@@ -627,8 +644,10 @@ impl Transcripts {
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
-            self.dirty
-                .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
+            let named: Vec<&str> = folders.iter().map(|f| f.trim_end_matches('/')).collect();
+            self.answers
+                .retain(|_, a| !a.dirs.iter().any(|d| named.contains(&d.as_str())));
+            self.dirty.extend(named.into_iter().map(str::to_string));
         }
     }
 
@@ -636,6 +655,7 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.answers.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1071,7 +1091,8 @@ impl Transcripts {
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
-    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<String> {
+    /// The second value is true when they were found in the folders of the working directories.
+    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> (Vec<String>, bool) {
         let mut direct: Vec<String> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
@@ -1084,14 +1105,14 @@ impl Transcripts {
             }
         }
         if !direct.is_empty() {
-            return direct;
+            return (direct, true);
         }
         let mut found = self.named(id);
         if found.is_empty() && !self.fresh {
             self.relist();
             found = self.named(id);
         }
-        found
+        (found, false)
     }
 
     /// The transcripts of the listing that carry session `id`'s name.
@@ -1116,12 +1137,26 @@ impl Transcripts {
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        let trusted = self.events && self.synced;
+        if trusted {
+            if let Some(a) = self.answers.get(id).filter(|a| a.cwds == cwds) {
+                self.answers_kept += 1;
+                return (a.own.clone(), a.all.clone());
+            }
+        }
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
-        for file in self.transcripts_of(id, cwds) {
+        let (files, direct) = self.transcripts_of(id, cwds);
+        // A write the stream has not named yet (it coalesces for a second) must not be taken as the last word.
+        let mut settled = trusted && direct;
+        let now = now_ms() as f64;
+        for file in files {
             let Ok(md) = fs::metadata(&file) else {
                 continue;
             };
+            if now - mtime_ms(&md) < ANSWER_SETTLE_MS {
+                settled = false;
+            }
             let size = md.len();
             let mut hit = self
                 .short
@@ -1164,6 +1199,23 @@ impl Transcripts {
             if hit.at > 0 {
                 self.short.insert(file, hit);
             }
+        }
+        if settled {
+            let root = self.history_dir.trim_end_matches('/');
+            let dirs = cwds
+                .iter()
+                .filter(|c| !c.is_empty())
+                .map(|c| format!("{root}/{}", claude_scratch_name(c)))
+                .collect();
+            self.answers.insert(
+                id.to_string(),
+                Settled {
+                    cwds: cwds.to_vec(),
+                    dirs,
+                    own: last_own.clone(),
+                    all: all.clone(),
+                },
+            );
         }
         (last_own, all)
     }
