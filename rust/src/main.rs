@@ -108,8 +108,8 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
-    // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
-    // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
+    // The registered rules are not ported, so this rules print (the empty list, a boot minute of 0) is used only when
+    // the loop does not own the cache file; the loop that owns it has `look_spec`, equal to Node's print.
     let mut look_rules = || "[[],0]".to_string();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
@@ -145,16 +145,22 @@ fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     std::process::exit(2);
 }
 
-/// The look of the loop's own judge as the cache records it: no owner list (the loop reads none as Node does), a
-/// process list, the rules as `rules.json` left them at start, and a boot time of 0 (the loop's look takes none). The
-/// print differs from Node's for the same machine, so each engine reuses only the look keeps it wrote itself.
+/// The look of the loop's own judge as the cache records it: an owner list and a process list, the rules as
+/// `rules.json` left them at start, and the boot minute of the machine, so the print equals the one the Node loop makes
+/// on the same machine and each engine reuses the look keeps of the other.
 fn look_spec(dir: &std::path::Path) -> run::LookSpec {
     let user = std::fs::read_to_string(dir.join("rules.json"))
         .ok()
         .and_then(|t| swarmjanitor::json::parse(&t));
     let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
     run::LookSpec {
-        print: swarmjanitor::lookprint::look_print_rules(false, true, &entries, 0, false),
+        print: swarmjanitor::lookprint::node_equal_print(
+            &entries,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            swarmjanitor::boot_secs(),
+        ),
         rule: None,
         low: false,
     }

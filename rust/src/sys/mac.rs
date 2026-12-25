@@ -77,6 +77,25 @@ pub fn pressure_level() -> Option<i32> {
     (rc == 0 && len == std::mem::size_of::<c_int>()).then_some(level)
 }
 
+/// When the Mac started, in seconds since 1970 (`kern.boottime`, the `struct timeval` Node's `os.uptime()` reads).
+pub fn boot_secs() -> Option<i64> {
+    let name = CString::new("kern.boottime").ok()?;
+    // `struct timeval` is a 64-bit second count, then a 32-bit microsecond count padded to 16 bytes.
+    let mut tv = [0i64; 2];
+    let mut len = std::mem::size_of_val(&tv);
+    // SAFETY: `name` is a NUL-terminated string; `tv` and `len` are valid for 16 bytes; no new value is set.
+    let rc = unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            tv.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null(),
+            0,
+        )
+    };
+    (rc == 0 && len == 16 && tv[0] > 0).then_some(tv[0])
+}
+
 /// `(idle, total)` CPU ticks of the whole machine: the counters `os.cpus()` sums in Node.
 pub fn cpu_ticks() -> Option<(u64, u64)> {
     let mut ticks = [0 as c_int; HOST_CPU_LOAD_INFO_COUNT as usize];
