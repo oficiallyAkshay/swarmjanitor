@@ -1,0 +1,43 @@
+//! Measures how the loop keys the repositories it finds against the Node engine's `cache.json`:
+//! `keycheck <cache.json> <root>...` finds the repositories under the roots as the loop does, then counts how many have
+//! a verdict under the same path, by kind of verdict, and prints a sample of the paths with none. Reads only. Trial
+//! program: it is not the engine.
+
+use std::path::Path;
+use swarmjanitor::cache::Hit;
+use swarmjanitor::cachefile::read_verdicts;
+use swarmjanitor::find::find_code_repos;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(file) = args.get(1) else {
+        eprintln!("usage: keycheck <cache.json> <root>...");
+        std::process::exit(2);
+    };
+    let Some(mut verdicts) = read_verdicts(Path::new(file)) else {
+        eprintln!("keycheck: {file} is not a format 4 cache file");
+        std::process::exit(1);
+    };
+    let repos = find_code_repos(&args[2..]);
+    let (mut own, mut held, mut look, mut none) = (0, 0, 0, 0);
+    let mut missing = Vec::new();
+    for p in &repos.found {
+        match verdicts.get_mut(p) {
+            Some(Hit::Own(_)) => own += 1,
+            Some(Hit::Held(_)) => held += 1,
+            Some(Hit::Look(_)) => look += 1,
+            None => {
+                none += 1;
+                missing.push(p.as_str());
+            }
+        }
+    }
+    println!(
+        "found {} verdicts {} own {own} held {held} look {look} none {none}",
+        repos.found.len(),
+        verdicts.len()
+    );
+    for p in missing.iter().take(5) {
+        println!("none: {}", p.rsplit('/').next().unwrap_or(""));
+    }
+}
