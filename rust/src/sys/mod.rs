@@ -234,7 +234,7 @@ mod bulk {
 }
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
 }
 
@@ -247,7 +247,7 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     const RUSAGE_INFO_V4: i32 = 4;
     let mut buf = [0u64; 64];
     // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
-    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
 }
 
