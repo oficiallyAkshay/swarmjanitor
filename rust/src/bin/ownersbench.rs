@@ -8,6 +8,7 @@
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
 //!   transcripts <passes> <history dir> <list file> <since ms ago>
+//!   transcripts-events <passes> <history dir> <list file> <since ms ago> <settle s>   (macOS; looks fed by the stream)
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -137,6 +138,71 @@ fn main() {
                 extra += &format!(" pass{p}_cpu_ms {spent:.1} folders_read {}", t.folders_read);
                 t.end_look();
             }
+        }
+        #[cfg(target_os = "macos")]
+        "transcripts-events" => {
+            // The engine's path: one stream on the history folder feeds `note_dirty`; a look trusts every
+            // folder the stream did not name. `arg(6)` is the seconds to wait before each repeat look, so
+            // real sessions write meanwhile. The stream's own CPU is counted in `cpu_ms_total`.
+            use std::sync::{Arc, Mutex};
+            use swarmjanitor::events::Queue;
+            use swarmjanitor::sys::fsevents::{Stream, SINCE_NOW};
+            let ago: f64 = arg(5).parse().unwrap_or(86_400_000.0);
+            let settle: u64 = arg(6).parse().unwrap_or(2);
+            let history = swarmjanitor::events::real_roots(vec![arg(3)]).remove(0);
+            let queue = Arc::new(Mutex::new(Queue::default()));
+            let q = Arc::clone(&queue);
+            let stream = Stream::start(
+                &history,
+                SINCE_NOW,
+                1.0,
+                Box::new(move |evs| {
+                    let mut q = q.lock().unwrap();
+                    for e in evs {
+                        q.push(e.path, e.flags);
+                    }
+                }),
+            )
+            .expect("the stream starts");
+            let mut t = Transcripts::new(&history, Some(&arg(4)));
+            t.attach_events();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            let roots = vec![(history.clone(), 1usize)];
+            let path = format!("{history}/zz-no-such-folder/x");
+            let mut named_total = 0usize;
+            for p in 0..passes {
+                std::thread::sleep(Duration::from_secs(if p == 0 { 0 } else { settle }));
+                let c0 = cpu_ms();
+                let dirty = queue.lock().unwrap().take();
+                named_total += dirty.folders.len();
+                if dirty.rescan {
+                    t.events_lost();
+                } else {
+                    t.note_dirty(&dirty.folders);
+                }
+                let before = (t.folders_read, t.folders_trusted);
+                let named = t.mentioned(&roots, &|_| false, &path, now - ago);
+                let spent = cpu_ms() - c0;
+                if p > 0 {
+                    ask_ms += spent;
+                }
+                asked += 1;
+                yes += named as usize;
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.1} named {} rescan {} opened {} trusted {}",
+                    dirty.folders.len(),
+                    dirty.rescan,
+                    t.folders_read - before.0,
+                    t.folders_trusted - before.1
+                );
+                t.end_look();
+            }
+            extra += &format!(
+                " named_total {named_total} stream_id {}",
+                stream.latest_id()
+            );
         }
         _ => {
             eprintln!(
