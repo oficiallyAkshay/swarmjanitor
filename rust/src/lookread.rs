@@ -243,7 +243,17 @@ pub struct Processes {
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
-    let mut table = crate::readings::processes_where(&|_| true);
+    read_details(read_table(), uid)
+}
+
+/// The process table alone: pids, parents and owners, one `sysctl` and about 0.4 ms.
+pub fn read_table() -> Vec<crate::types::Process> {
+    crate::readings::processes_where(&|_| true)
+}
+
+/// The costly part of the process read, taken only when a folder is asked about: command lines, then the working
+/// folder and open files of each process of `uid`.
+pub fn read_details(mut table: Vec<crate::types::Process>, uid: u32) -> Processes {
     if table.is_empty() {
         return Processes::default();
     }
@@ -386,6 +396,30 @@ pub fn flagged_in(path: &str) -> Vec<String> {
 pub struct Taken {
     pub look: Look,
     owners: Option<Owners>,
+    /// The process table could be read: what the look print says of the process list.
+    pub table_ok: bool,
+    /// The process table, waiting for the first folder asked about. A walk with no folder to judge never reads the
+    /// working folders and open files of the processes, and a folder is always judged against a read taken after it
+    /// became a candidate, so a process that moved into it cannot be missed by a kept result.
+    table: Option<Vec<crate::types::Process>>,
+    uid: u32,
+    /// The working folders and open files were read for this look.
+    pub details_read: bool,
+}
+
+impl Taken {
+    /// Reads the working folders and open files once for this look, at the first folder asked about.
+    fn read_details_once(&mut self) {
+        if self.details_read {
+            return;
+        }
+        self.details_read = true;
+        let p = read_details(self.table.take().unwrap_or_default(), self.uid);
+        self.look.procs = p.procs;
+        self.look.cwds = p.cwds;
+        self.look.open_paths = p.open_paths;
+        self.look.unreadable_may_be_in = p.unreadable_may_be_in;
+    }
 }
 
 /// Takes the look with no settings (no board, no owner command, an empty protected list).
@@ -415,8 +449,9 @@ pub fn take_look_with(
     claude_config: Option<&str>,
     conf: &LookConf,
 ) -> Taken {
-    let p = read_processes(uid);
-    let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
+    let table = read_table();
+    let table_ok = !table.is_empty();
+    let alive: HashSet<i32> = table.iter().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
     Taken {
         look: Look {
@@ -427,15 +462,19 @@ pub fn take_look_with(
             low_space: false,
             user_id: uid,
             owners_readable: owners.is_some(),
-            cwds: p.cwds,
-            open_paths: p.open_paths,
-            unreadable_may_be_in: p.unreadable_may_be_in,
-            procs: p.procs,
+            cwds: None,
+            open_paths: None,
+            unreadable_may_be_in: false,
+            procs: None,
             protected: conf.protected.clone(),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
         owners,
+        table_ok,
+        table: Some(table),
+        uid,
+        details_read: false,
     }
 }
 
@@ -458,6 +497,7 @@ pub fn folder_print(path: &str) -> Option<String> {
 
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
 pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
+    taken.read_details_once();
     let owner = taken
         .owners
         .as_mut()
@@ -514,10 +554,11 @@ impl crate::run::Judge for Judging {
     fn look_print(&mut self) -> Option<String> {
         self.begin();
         self.fresh = true;
-        let look = &self.taken.as_ref()?.look;
+        let taken = self.taken.as_ref()?;
+        let look = &taken.look;
         Some(crate::lookprint::look_print(
             look.owners_readable,
-            look.procs.is_some(),
+            taken.table_ok,
             None,
             look.low_space,
         ))
@@ -626,6 +667,18 @@ mod tests {
         let d = scratch("flags");
         assert!(flagged_in(d.to_str().unwrap()).is_empty());
         assert_eq!(flagged_in("/no/such/folder"), vec!["/no/such/folder"]);
+    }
+
+    #[test]
+    fn the_working_folders_are_read_only_when_a_folder_is_asked_about() {
+        let h = scratch("lazy");
+        let paths = SessionPaths::under(h.to_str().unwrap());
+        let mut taken = take_look(&paths, &mut Kept::default(), 0, 0, 0, None);
+        assert!(!taken.details_read);
+        assert!(taken.look.cwds.is_none() && taken.look.open_paths.is_none());
+        let _ = judge_folder(&mut taken, h.to_str().unwrap());
+        assert!(taken.details_read);
+        let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
