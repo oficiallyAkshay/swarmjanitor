@@ -23,7 +23,7 @@ import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 import { isAlive, samePid } from "./proc.mjs";
-import { listDir } from "./walk.mjs";
+import { listDir, walkDirs } from "./walk.mjs";
 
 /** How long a process may ignore the stop before it is force-ended. */
 export const STOP_WAIT_MS = 10_000;
@@ -240,18 +240,23 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 export const isCloneFolder = (path) => String(path).split("/").some((n) => n.endsWith(".code_sign_clone"));
 /** A folder holds files something else may still hold: a file with a link count above 1 (hard links), within the first 2000 entries. */
 export function holdsSharedFiles(path, budget = { left: 2000 }) {
-	for (const e of listDir(path, { types: true })) {
-		if (budget.left-- <= 0) return false;
-		const full = join(path, e.name);
-		try {
-			if (e.isDirectory()) {
-				if (holdsSharedFiles(full, budget)) return true;
-			} else if (lstatSync(full).nlink > 1) return true;
-		} catch {
-			// gone while it was read: nothing to count
+	let found = false;
+	// the entries of one folder; the walk (walk.mjs) goes into the folders, so no walk is written here
+	const scan = (dir) => {
+		for (const e of listDir(dir, { types: true })) {
+			if (budget.left-- <= 0) return false;
+			if (e.isDirectory()) continue;
+			try {
+				if (lstatSync(join(dir, e.name)).nlink > 1) return true;
+			} catch {
+				// gone while it was read: nothing to count
+			}
 		}
-	}
-	return false;
+		return false;
+	};
+	found = scan(path);
+	if (!found) walkDirs(path, { maxDepth: Infinity, skip: () => found || budget.left <= 0, visit: (dir) => void (found = scan(dir)) });
+	return found;
 }
 /** A process's private footprint in MB (macOS `top` MEM), or null when it cannot be read. `read` gives the `top` text. */
 async function readFootprint(pid, read) {

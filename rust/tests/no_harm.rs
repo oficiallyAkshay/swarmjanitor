@@ -1,6 +1,6 @@
 //! The preview build has no code path that ends a process or removes a folder, writes the verdict or status
 //! file, or starts a program. The source scan fails the build when such a call appears; the run test shows the
-//! binary leaves nothing in the settings folder but its own lock.
+//! binary leaves nothing in the settings folder but its own lock and `rust-report.json`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ fn the_crate_has_no_dependency() {
 }
 
 #[test]
-fn a_run_leaves_only_its_lock_in_the_settings_folder() {
+fn a_run_leaves_only_its_lock_and_its_report_in_the_settings_folder() {
     let dir = std::env::temp_dir().join(format!("sj-rs-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("verdict"), "cool\n").unwrap();
@@ -114,7 +114,19 @@ fn a_run_leaves_only_its_lock_in_the_settings_folder() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["rust.lock", "verdict"]);
+    assert_eq!(names, ["rust-report.json", "rust.lock", "verdict"]);
+    let report = fs::read_to_string(dir.join("rust-report.json")).unwrap();
+    for key in [
+        "\"footprintBytes\":",
+        "\"cpuMs\":",
+        "\"programsStarted\":0",
+        "\"acts\":0",
+        "\"differs\":0",
+        "\"turns\":1",
+    ] {
+        assert!(report.contains(key), "{key} missing in {report}");
+    }
+    assert_eq!(report.lines().count(), 1);
     assert_eq!(fs::read_to_string(dir.join("verdict")).unwrap(), "cool\n");
     fs::remove_dir_all(&dir).unwrap();
 }

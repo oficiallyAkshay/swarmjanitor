@@ -24,6 +24,8 @@ pub struct SlowPass {
     pub checked: usize,
     /// The paths that were not answered by the cache, in order.
     pub asked: Vec<String>,
+    /// Candidates the Node engine's cache held a verdict for and this pass could not reproduce (so it asked again).
+    pub differs: usize,
 }
 
 /// Runs the pass over `candidates` at `now` (ms). `verdicts` becomes the verdicts of the candidates seen.
@@ -38,7 +40,9 @@ pub fn slow_pass<'a>(
     for c in candidates {
         pacer.before_folder();
         out.candidates += 1;
-        let reuse = match verdicts.take(&c.path) {
+        let known = verdicts.take(&c.path);
+        let had_verdict = known.is_some();
+        let reuse = match known {
             Some(Hit::Own(mut own)) => match reuse_own(&c.path, &mut own, now, c.print) {
                 Reuse::Hold => {
                     fresh.put(&c.path, Hit::Own(own));
@@ -52,6 +56,7 @@ pub fn slow_pass<'a>(
             Reuse::Hold => out.cached += 1,
             Reuse::Ask => {
                 out.checked += 1;
+                out.differs += usize::from(had_verdict);
                 out.asked.push(c.path);
             }
         }
