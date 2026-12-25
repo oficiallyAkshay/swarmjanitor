@@ -106,6 +106,9 @@ fn main() {
     // The plain-copy finder reads each repository's remote default branch from its .git folder; no program starts.
     let mut memo = swarmjanitor::gitobj::TopMemo::default();
     let mut top = |repo: &str| memo.names(repo);
+    // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
+    // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
+    let mut look_rules = || "[[],0]".to_string();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
@@ -123,6 +126,7 @@ fn main() {
         owns_cache: false,
         judge: Some(&mut judging),
         transcripts,
+        look_rules: Some(&mut look_rules),
     };
     run::run_jobs(
         &mut log,
