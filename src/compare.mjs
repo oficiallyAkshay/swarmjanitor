@@ -9,6 +9,8 @@
  * from the engine's start. `computeHour` is pure over the recorded samples, so an hour computed again gives the same.
  */
 import { ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 export const MB_DECIMALS = 3;
 export const CPU_DECIMALS = 1;
@@ -61,17 +63,50 @@ export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb
 export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 	let node = [];
 	let rust = [];
+	// The preview's counts run from its start: the hour takes the change since the last line.
+	let counts = null;
+	let base = null;
 	return {
-		sample(engine, s) {
+		sample(engine, s, c) {
 			(engine === "rust" ? rust : node).push(s);
+			if (engine === "rust" && c) {
+				counts = { acts: num(c.acts), differs: num(c.differs) };
+				// The first reading ever seen is the start of the count; a preview restarted counts from zero again.
+				base ??= counts;
+				if (counts.acts < base.acts || counts.differs < base.differs) base = { acts: 0, differs: 0 };
+			}
 		},
-		line({ differs = 0, rustActs = 0, floorMb = null } = {}) {
-			const hour = computeHour({ at: now(), node, rust, differs, rustActs, floorMb });
+		line({ differs, rustActs, floorMb = null } = {}) {
+			const d = differs ?? Math.max(0, (counts?.differs ?? 0) - (base?.differs ?? 0));
+			const a = rustActs ?? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0));
+			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb });
+			if (counts) base = counts;
 			node = [];
 			rust = [];
 			return hour;
 		},
 	};
+}
+
+const REPORT = "rust-report.json";
+
+/**
+ * The Rust preview's last report, `rust-report.json` in the settings folder: `{ own, programs, acts, differs }` with
+ * memory as physical footprint in MB, CPU in ms, and `acts` (what the preview would have done) and `differs` (its
+ * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
+ */
+export function readRustReport(dir) {
+	try {
+		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
+		return r && typeof r === "object" && r.own && r.programs ? r : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The report as a sample in the form `engineHour` takes. */
+export function rustSample(r) {
+	return { own: { mb: num(r.own?.mb), cpuMs: num(r.own?.cpuMs) }, programs: { mb: num(r.programs?.mb), cpuMs: num(r.programs?.cpuMs), started: num(r.programs?.started) } };
 }
 
 /**

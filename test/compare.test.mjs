@@ -58,3 +58,27 @@ test("compare-starts: every program the process starts is counted until stopped"
 	await new Promise((done) => execFile(process.execPath, ["-e", ""], done));
 	assert.equal(c.started(), 2);
 });
+
+test("compare-rust-feed: the preview's report file feeds the samples, and its acts and differs count per hour", async () => {
+	const { readRustReport, rustSample } = await import("../src/compare.mjs");
+	const { mkdtempSync, writeFileSync } = await import("node:fs");
+	const { join } = await import("node:path");
+	const { tmpdir } = await import("node:os");
+	const dir = mkdtempSync(join(tmpdir(), "sj-rust-"));
+	assert.equal(readRustReport(dir), null, "no report: no sample");
+	writeFileSync(join(dir, "rust-report.json"), "not json");
+	assert.equal(readRustReport(dir), null, "a broken report is no sample");
+	const report = { own: { mb: 1.25, cpuMs: 6 }, programs: { mb: 0, cpuMs: 0, started: 0 }, acts: 7, differs: 2 };
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify(report));
+	assert.deepEqual(readRustReport(dir), report);
+	assert.deepEqual(rustSample(report), s([1.25, 6], [0, 0, 0]));
+	// Counts in the report run from the engine's start; the hour takes the change since the last line.
+	const m = compareMeter({ now: () => at });
+	m.sample("rust", rustSample(report), { acts: 10, differs: 3 });
+	m.sample("rust", rustSample(report), { acts: 17, differs: 5 });
+	const line = m.line({ floorMb: 1.2 });
+	assert.equal(line.compare.compare.rustActs, 7);
+	assert.equal(line.compare.compare.differs, 2);
+	m.sample("rust", rustSample(report), { acts: 20, differs: 5 });
+	assert.equal(m.line().compare.compare.rustActs, 3, "the next hour counts from where the last stopped");
+});
