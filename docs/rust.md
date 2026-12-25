@@ -253,6 +253,12 @@ Against Node's repeat walk of 2,676 ms (the OSS-5004 table; Node was not run aga
 
 The real stream: `the_real_stream_names_a_new_folder_and_the_event_fed_pass_finds_it` in `rust/tests/events_port.rs` (macOS only) starts `sys::fsevents::start` on a temporary root, makes a subfolder, and finds that the stream names the parent folder (not the new folder) within a few seconds, with an event id above zero; `pass_events` on that name then finds the new folder. Not done: the engine was not run as a daemon beside Node for hours, so the rate of events on a busy tree and a real rescan request (`MustScanSubDirs`) were not observed.
 
+### Owner marks and the judge's question list (preview, OSS-5001 remainder)
+
+- `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
+- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
+- Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
+
 ## A 400-process pass on a Mac (OSS-5570)
 
 Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it answers keep, as it has no rules yet) and logs one line. Run it as `pass400 <processes> <passes>`.
