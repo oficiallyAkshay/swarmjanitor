@@ -811,3 +811,7 @@ test("engine-verdict-flicker: a hot time that ends and returns within a minute i
 	await run(70, cool);
 	assert.deepEqual(lines, ["1s:cool", "2s:hot", "107s:cool"]);
 });
+
+test("walk-gap: a session end's walk waits 30 minutes after the last walk, so a busy Mac does not walk every ten", () => {
+	assert.equal(MARKS.sessionWalkGapMs, 30 * 60_000);
+});

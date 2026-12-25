@@ -41,7 +41,7 @@ export const MARKS = {
 	// A hot time that ends and comes back within this long is one hot time in the log: its cool line waits this long.
 	coolLogHoldMs: 60_000,
 	slowEveryMs: 15 * 60_000,
-	sessionWalkGapMs: 10 * 60_000,
+	sessionWalkGapMs: 30 * 60_000,
 	selfEveryMs: 60_000,
 	codeEveryMs: 60_000,
 	selfMaxMb: 150,
