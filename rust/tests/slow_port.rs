@@ -160,7 +160,9 @@ fn tree_with_repos(tag: &str) -> PathBuf {
 #[test]
 fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let root = tree_with_repos("loop");
-    let cache = root.join("cache.json");
+    // The cache file lives beside the walked tree, as the settings folder does: a rename inside the tree would change
+    // the folder the walk watches.
+    let cache = root.with_extension("cache.json");
     fs::copy(fixture(), &cache).unwrap();
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
