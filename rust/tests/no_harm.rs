@@ -34,6 +34,13 @@ const FORBIDDEN: &[&str] = &[
     "fs::copy",
     "set_permissions",
     "exit_group",
+    // Every other way to start a program: a pass reads the kernel and starts none.
+    "posix_spawn",
+    "fork(",
+    "execv",
+    "popen",
+    "system(",
+    "spawn(",
 ];
 
 /// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
@@ -47,13 +54,17 @@ const WRITING: &[&str] = &[
     "remove_file",
 ];
 const CACHE_WRITER: &str = "cachefile.rs";
+/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const LIST_WRITER: &str = "transcripts.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
 }
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
-    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    let writer = file
+        .file_name()
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
     FORBIDDEN
         .iter()
         .filter(|w| !(writer && WRITING.contains(w)))
@@ -181,6 +192,16 @@ fn the_scan_sees_a_planted_call() {
     assert_eq!(forbidden_in(planted), Some("remove_dir"));
     assert_eq!(forbidden_in("unsafe { libc::kill(1, 9) }"), Some("kill"));
     assert_eq!(forbidden_in("fn f() { let _ = 1 + 1; }"), None);
+    for planted in [
+        "posix_spawn(p)",
+        "unsafe { fork() }",
+        "execvp(x)",
+        "popen(c, m)",
+        "system(c)",
+        "thread::spawn(f)",
+    ] {
+        assert!(forbidden_in(planted).is_some(), "{planted}");
+    }
 }
 
 #[test]
