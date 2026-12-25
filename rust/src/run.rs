@@ -7,10 +7,10 @@
 use crate::cachefile::{read_verdicts, rewrite_keeping_by};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::find_code_repos;
+use crate::find::found_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass_each, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -110,9 +110,6 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let mut repos = find_code_repos(&job.roots);
-    // Only the found paths are needed from here: the plain folders are freed now.
-    drop(std::mem::take(&mut repos.plain));
     let mut verdicts = job
         .cache_file
         .as_deref()
@@ -120,43 +117,47 @@ fn walk_once<W: Write>(
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
-    // Each found path moves into its candidate (no second copy) and is hashed on the way: the found set is built here.
-    let mut found: Vec<u64> = Vec::with_capacity(repos.found.len());
-    let candidates = std::mem::take(&mut repos.found).into_iter().map(|p| {
-        found.push(path_hash(&p));
+    // Each found path moves into its candidate as it is found and is hashed on the way: the found set is built here.
+    // A path the cache does not answer goes to the judge at once (one look, taken at the first), so no list of found
+    // or asked paths is ever held. Nothing is removed: the counts go in the walk line.
+    let mut found: Vec<u64> = Vec::new();
+    let keep_found = job.cache_file.is_some();
+    let candidates = found_repos(&job.roots).map(|p| {
+        // With no cache file nothing is rewritten, so the set is not built.
+        if keep_found {
+            found.push(path_hash(&p));
+        }
         Candidate {
             path: p,
             print: Box::new(|| None),
         }
     });
+    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    let mut begun = false;
+    let judge = &mut job.judge;
+    let mut ask = |path: String| {
+        if let Some(j) = judge.as_deref_mut() {
+            if !begun {
+                j.begin();
+                begun = true;
+            }
+            judged += 1;
+            match j.ask(&path) {
+                Verdict::Remove(_) => would_remove += 1,
+                Verdict::Keep(_) => kept_by_judge += 1,
+            }
+        }
+    };
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let mut slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let slow = slow_pass_each(candidates, &mut verdicts, now, &mut pacer, None, &mut ask);
     // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
     drop(verdicts);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
-    // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
-    // the look cannot be read). Nothing is removed: the counts go in the walk line.
-    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
-    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
-        j.begin();
-        for path in &slow.asked {
-            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-            pacer.before_folder();
-            judged += 1;
-            match j.ask(path) {
-                Verdict::Remove(_) => would_remove += 1,
-                Verdict::Keep(_) => kept_by_judge += 1,
-            }
-        }
-    }
     // A walk that found nothing (a root that could not be read) never empties the cache.
-    // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
-    // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
+    // The found set is one sorted 64-bit hash for each repository, not its path.
     let any_found = !found.is_empty();
-    drop(repos);
-    drop(std::mem::take(&mut slow.asked));
     found.sort_unstable();
     found.dedup();
     let rewrite = match job.cache_file.as_deref() {

@@ -73,6 +73,58 @@ fn walk(dir: &Path, depth: u32, res: &mut CodeRepos, checkouts: &mut HashSet<Pat
     }
 }
 
+/// The repositories `find_code_repos` puts in `found`, one at a time, so a caller that handles each one at once never
+/// holds the list. A root that cannot be walked gives none (`find_code_repos` names it in `refused`). A folder stands
+/// on the stack as its open `read_dir` and its depth.
+pub struct FoundRepos {
+    stack: Vec<(fs::ReadDir, u32)>,
+}
+
+pub fn found_repos(roots: &[String]) -> FoundRepos {
+    let stack = roots
+        .iter()
+        .filter(|r| fs::symlink_metadata(r).is_ok_and(|m| m.is_dir()))
+        .filter_map(|r| fs::read_dir(r).ok().map(|rd| (rd, 1)))
+        .collect();
+    FoundRepos { stack }
+}
+
+impl Iterator for FoundRepos {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        loop {
+            let (rd, depth) = self.stack.last_mut()?;
+            let depth = *depth;
+            let ent = match rd.next() {
+                None => {
+                    self.stack.pop();
+                    continue;
+                }
+                Some(Err(_)) => continue,
+                Some(Ok(ent)) => ent,
+            };
+            if !ent.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = ent.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            let path = ent.path();
+            if fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_dir()) {
+                return Some(path.to_string_lossy().into_owned());
+            }
+            if depth < 2 {
+                if let Ok(inner) = fs::read_dir(&path) {
+                    self.stack.push((inner, depth + 1));
+                }
+            }
+        }
+    }
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {

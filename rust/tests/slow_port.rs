@@ -11,7 +11,7 @@ use swarmjanitor::cachefile::{
 };
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
-use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
+use swarmjanitor::slow::{slow_pass, slow_pass_each, slow_pass_with, Candidate, Look};
 use swarmjanitor::walk::Pacer;
 
 const NOW: i64 = 1_000_000;
@@ -570,4 +570,23 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(by_set, by_fn);
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slow_pass_each_hands_out_each_asked_path_and_keeps_none() {
+    let mut verdicts = read_verdicts(&fixture()).unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut pacer = quiet(&mut hot, &mut rest);
+    let cands = vec![
+        cand("/w/own", Some("other")),
+        cand("/w/new", None),
+        cand("/w/held", None),
+    ];
+    let mut got = Vec::new();
+    let out = slow_pass_each(cands, &mut verdicts, NOW, &mut pacer, None, &mut |p| {
+        got.push(p)
+    });
+    assert_eq!(got, vec!["/w/new".to_string(), "/w/held".to_string()]);
+    assert_eq!((out.candidates, out.cached, out.checked), (3, 1, 2));
+    assert!(out.asked.is_empty());
 }

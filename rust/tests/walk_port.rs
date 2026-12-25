@@ -390,3 +390,20 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
     assert_eq!((again.opened, again.changed_count), (0, 0));
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn the_streamed_repositories_are_the_found_list_of_find_code_repos() {
+    let root = temp("streamed");
+    build_tree(&root);
+    let roots = [root.to_string_lossy().into_owned()];
+    let mut streamed: Vec<String> = found_repos(&roots).collect();
+    streamed.sort();
+    let mut listed = find_code_repos(&roots).found;
+    listed.sort();
+    assert!(!listed.is_empty());
+    assert_eq!(streamed, listed);
+    // A root that is missing or a file gives none.
+    let gone = root.join("nothing").to_string_lossy().into_owned();
+    assert_eq!(found_repos(&[gone]).count(), 0);
+    let _ = fs::remove_dir_all(&root);
+}
