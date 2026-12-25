@@ -91,6 +91,39 @@ impl Tree {
         self.mtime.len()
     }
 
+    /// True when every folder of this tree is still a folder with the time it has. Reads the tree in place, one `lstat`
+    /// for each folder, and builds nothing, so a repeat pass with nothing changed holds one copy of the tree, not two.
+    fn still_same(&self, root: &str, pacer: &mut Pacer) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let mut path = PathBuf::from(root);
+        let mut ends: Vec<usize> = Vec::new();
+        for i in 0..self.len() {
+            while ends.last().is_some_and(|&e| i >= e) {
+                ends.pop();
+                path.pop();
+            }
+            if i > 0 {
+                path.push(std::ffi::OsStr::from_bytes(self.name(i)));
+            }
+            ends.push(self.end[i] as usize);
+            pacer.before_folder();
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() && mtime_ns(&m) == self.mtime[i] => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Gives back the room a growing vector kept beyond what it holds.
+    fn shrink(&mut self) {
+        self.name_off.shrink_to_fit();
+        self.name_len.shrink_to_fit();
+        self.end.shrink_to_fit();
+        self.mtime.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+
     /// Bytes this tree holds, for the memory note.
     fn bytes(&self) -> usize {
         self.names.capacity()
@@ -178,8 +211,13 @@ impl Walker {
         pacer: &mut Pacer,
         on_changed: &mut dyn FnMut(&std::path::Path),
     ) -> Pass {
-        let mut fresh = Tree::default();
         let mut out = Pass::default();
+        let known = self.tree.len() > 0 && self.tree.name(0) == root.as_bytes();
+        if known && self.tree.still_same(root, pacer) {
+            out.folders = self.tree.len();
+            return out;
+        }
+        let mut fresh = Tree::default();
         let old = std::mem::take(&mut self.tree);
         let old_root = if old.len() > 0 && old.name(0) == root.as_bytes() {
             Some(0)
@@ -197,6 +235,7 @@ impl Walker {
         };
         visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
         out.folders = fresh.len();
+        fresh.shrink();
         self.tree = fresh;
         out
     }
@@ -359,6 +398,32 @@ mod tests {
         fs::create_dir(root.join("b/late")).unwrap();
         assert_eq!(w.apply(&r, &[], &mut pacer).folders, 7);
         assert_eq!(w.pass(&r, &mut pacer).folders, 8);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_repeat_pass_with_nothing_changed_builds_no_second_tree() {
+        let root = std::env::temp_dir().join(format!("sj-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["a/x", "a/y", "b/z"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        assert_eq!(w.pass(&r, &mut pacer).folders, 6);
+        assert!(w.tree.still_same(&r, &mut pacer));
+        let same = w.pass(&r, &mut pacer);
+        assert_eq!((same.folders, same.opened, same.changed.len()), (6, 0, 0));
+        // A folder made, then one removed: the in-place check fails and the full pass sees each.
+        fs::create_dir(root.join("a/x/deep")).unwrap();
+        assert!(!w.tree.still_same(&r, &mut pacer));
+        assert_eq!(w.pass(&r, &mut pacer).folders, 7);
+        fs::remove_dir_all(root.join("b/z")).unwrap();
+        assert!(!w.tree.still_same(&r, &mut pacer));
+        assert_eq!(w.pass(&r, &mut pacer).folders, 6);
         let _ = fs::remove_dir_all(&root);
     }
 }

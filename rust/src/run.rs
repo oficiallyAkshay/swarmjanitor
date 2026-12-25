@@ -4,7 +4,7 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping};
+use crate::cachefile::{read_cache_for, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -103,10 +103,20 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
+    // Only the verdict lines that name a folder holding a found repository are read; the rest of a large cache is
+    // never parsed or held (the rewrite below carries those lines over a line at a time).
+    let parents: Vec<String> = repos
+        .found
+        .iter()
+        .map(|p| p.rsplit_once('/').map_or("\0", |(d, _)| d).to_string())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let mut verdicts = job
         .cache_file
         .as_deref()
-        .and_then(read_verdicts)
+        .and_then(|f| read_cache_for(f, &parents))
+        .map(|c| c.verdicts)
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
