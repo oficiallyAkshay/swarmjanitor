@@ -6,8 +6,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use swarmjanitor::foldrules::{
-    find_dev_caches, find_uv_entries, find_vm_images, judge_dev_cache, judge_uv_entry,
-    judge_vm_image, FOLDER_PORTED,
+    find_chrome_copies, find_dev_caches, find_test_folders, find_uv_entries, find_vm_images,
+    judge_chrome_copy, judge_dev_cache, judge_test_folder, judge_uv_entry, judge_vm_image,
+    FOLDER_PORTED,
 };
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::Look;
@@ -95,6 +96,18 @@ fn uid() -> u32 {
 
 fn case_procs(c: &Value, root: &std::path::Path) -> Vec<swarmjanitor::types::ProcRef> {
     let rs = root.to_string_lossy().to_string();
+    let alive = c
+        .get("alive")
+        .map(Value::arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|n| swarmjanitor::types::ProcRef {
+            pid: n.num().unwrap() as i32,
+            ppid: 1,
+            uid: uid(),
+            command: "sleep".into(),
+            started_ms: 0,
+        });
     c.get("processes")
         .map(Value::arr)
         .unwrap_or(&[])
@@ -104,7 +117,9 @@ fn case_procs(c: &Value, root: &std::path::Path) -> Vec<swarmjanitor::types::Pro
             ppid: 1,
             uid: uid(),
             command: fill(p.get("command").and_then(Value::str).unwrap(), &rs),
+            started_ms: 0,
         })
+        .chain(alive)
         .collect()
 }
 
@@ -171,6 +186,27 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
             find_uv_entries(&dir.to_string_lossy(), Some(&holders), &procs)
                 .iter()
                 .map(|e| (e.path.clone(), judge_uv_entry(e, &l)))
+                .collect()
+        } else if name == "chrome-copies" {
+            let roots = strings(ctx.and_then(|x| x.get("chromeRoots")), &rs);
+            find_chrome_copies(&roots, &|_| true, uid())
+                .into_iter()
+                .map(|p| {
+                    let v = judge_chrome_copy(&p, &l);
+                    (p, v)
+                })
+                .collect()
+        } else if name == "test-folders" {
+            let listed = c
+                .get("marks")
+                .and_then(|x| x.get("testDirs"))
+                .and_then(Value::str)
+                .map(|d| fill(d, &rs))
+                .unwrap_or_default();
+            let dirs: Vec<String> = listed.split(':').map(str::to_string).collect();
+            find_test_folders(&dirs)
+                .iter()
+                .map(|t| (t.path.clone(), judge_test_folder(t, &l)))
                 .collect()
         } else {
             let roots = strings(ctx.and_then(|x| x.get("vmRoots")), &rs);
@@ -303,6 +339,7 @@ fn each_state_that_cannot_be_read_keeps_a_folder_rule_item() {
         ppid: 1,
         uid: uid(),
         command: "/bin/uv run x".into(),
+        started_ms: 0,
     };
     assert!(
         find_uv_entries("/nonexistent", uv, std::slice::from_ref(&uv_proc)).is_empty(),
@@ -312,5 +349,86 @@ fn each_state_that_cannot_be_read_keeps_a_folder_rule_item() {
         find_uv_entries(&path, None, std::slice::from_ref(&uv_proc)).is_empty(),
         "no lock holder read finds nothing"
     );
+    let _ = fs::remove_dir_all(&r);
+}
+
+#[test]
+fn each_state_that_cannot_be_read_keeps_a_chrome_copy_and_a_test_folder() {
+    let r = root("unreadable2");
+    let dir = r.join("c");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("f"), b"x").unwrap();
+    let path = dir.to_string_lossy().to_string();
+    let test = swarmjanitor::foldrules::TestFolder {
+        path: path.clone(),
+        test_pid: 4141,
+    };
+    let good = Look {
+        read: true,
+        user_id: uid(),
+        cwds: Some(Vec::new()),
+        open_paths: Some(Vec::new()),
+        procs: Some(Vec::new()),
+        ..Look::default()
+    };
+    assert!(matches!(judge_chrome_copy(&path, &good), Verdict::Remove(_)));
+    assert!(matches!(judge_test_folder(&test, &good), Verdict::Remove(_)));
+    for (what, l) in [
+        (
+            "no look",
+            Look {
+                read: false,
+                ..good.clone()
+            },
+        ),
+        (
+            "no process list",
+            Look {
+                procs: None,
+                ..good.clone()
+            },
+        ),
+        (
+            "no open files",
+            Look {
+                open_paths: None,
+                ..good.clone()
+            },
+        ),
+    ] {
+        assert!(judge_chrome_copy(&path, &l).is_keep(), "{what}: chrome");
+        assert!(judge_test_folder(&test, &l).is_keep(), "{what}: test folder");
+    }
+    let unreadable = Look {
+        unreadable_may_be_in: true,
+        ..good.clone()
+    };
+    assert!(judge_test_folder(&test, &unreadable).is_keep());
+    // A Chrome whose start time could not be read counts as older than the copy, so it keeps the copy.
+    let chrome = swarmjanitor::types::ProcRef {
+        pid: 9,
+        ppid: 1,
+        uid: uid(),
+        command: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --type=x".into(),
+        started_ms: 0,
+    };
+    let with_chrome = Look {
+        procs: Some(vec![chrome]),
+        ..good.clone()
+    };
+    assert!(judge_chrome_copy(&path, &with_chrome).is_keep());
+    // A copy that is gone, or a link, keeps.
+    assert!(judge_chrome_copy(&format!("{path}/none"), &good).is_keep());
+    let link = r.join("l");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let link_s = link.to_string_lossy().to_string();
+    assert!(judge_chrome_copy(&link_s, &good).is_keep());
+    let linked = swarmjanitor::foldrules::TestFolder {
+        path: link_s,
+        test_pid: 4141,
+    };
+    assert!(judge_test_folder(&linked, &good).is_keep());
+    assert!(find_test_folders(&["relative".into(), "/nonexistent".into()]).is_empty());
+    assert!(find_chrome_copies(&["/nonexistent".into()], &|_| true, uid()).is_empty());
     let _ = fs::remove_dir_all(&r);
 }

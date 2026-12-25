@@ -41,6 +41,7 @@ pub fn take_look(r: Reading) -> Look {
                     ppid: p.ppid,
                     uid: p.uid,
                     command: p.command,
+                    started_ms: p.started_ms,
                 })
                 .collect(),
         ),

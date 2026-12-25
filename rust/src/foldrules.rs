@@ -13,7 +13,13 @@ use crate::types::ProcRef;
 use crate::types::Verdict;
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 3] = ["dev-caches", "claude-vm-images", "uv-cache-entries"];
+pub const FOLDER_PORTED: [&str; 5] = [
+    "dev-caches",
+    "claude-vm-images",
+    "uv-cache-entries",
+    "chrome-copies",
+    "test-folders",
+];
 
 /// The least a developer cache must hold to be worth removing (`RELIEF.backMinBytes`).
 pub const BACK_MIN_BYTES: u64 = 1024 * 1024;
@@ -257,4 +263,169 @@ pub fn judge_uv_entry(e: &UvEntry, look: &Look) -> Verdict {
         return keep("changed in the last day");
     }
     gone("uv-cache-entries")
+}
+
+/// The failure texts of a list that could not be read (`OPEN_FILES_FAILED`, `PROCESSES_FAILED` of the Mac platform).
+const OPEN_FILES_FAILED: &str = "lsof failed";
+const PROCESSES_FAILED: &str = "ps failed";
+
+/// `notPlainFolder` of `src/rebuildables.mjs`: why a path that must be a plain folder is not one.
+fn not_plain_folder(path: &str) -> Option<&'static str> {
+    match fs::symlink_metadata(path) {
+        Err(_) => Some("gone"),
+        Ok(m) if m.file_type().is_symlink() => Some("a link"),
+        Ok(m) if m.is_dir() => None,
+        Ok(_) => Some("not a directory"),
+    }
+}
+
+/// The prefix Chrome gives a copy of its own code folder.
+const COPY_PREFIX: &str = "code_sign_clone.";
+
+/// `find` of chrome-copies: each `code_sign_clone.*` right inside a root that exists, belongs to `uid` and resolves to
+/// a folder `root_ok` accepts (macOS's own shape). A root that cannot be read has none to find.
+pub fn find_chrome_copies(
+    roots: &[String],
+    root_ok: &dyn Fn(&str) -> bool,
+    uid: u32,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for root in roots {
+        let Ok(real) = fs::canonicalize(root) else {
+            continue;
+        };
+        let real_s = real.to_string_lossy().to_string();
+        if !root_ok(&real_s) || !fs::metadata(&real).is_ok_and(|m| m.uid() == uid) {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&real) else {
+            continue;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(COPY_PREFIX))
+            .collect();
+        names.sort();
+        found.extend(names.into_iter().map(|n| format!("{real_s}/{n}")));
+    }
+    found
+}
+
+/// The browser program itself: the command up to its first option ends in the app's own binary name.
+fn is_chrome(command: &str) -> bool {
+    let head = command.split(" -").next().unwrap_or("").trim_end();
+    ["Google Chrome", "Chromium"].iter().any(|n| {
+        head.strip_suffix(*n)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    })
+}
+
+/// `ps` gives a start time to the second only: a Chrome this close to the copy's birth counts as started before it.
+const PS_CLOCK_SLACK_MS: i64 = 5_000;
+
+/// chrome-copies: both lists known, a plain folder, no file open inside, and no Chrome older than the copy running.
+/// A Chrome whose start time could not be read (0) counts as older.
+pub fn judge_chrome_copy(path: &str, look: &Look) -> Verdict {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    let Some(open) = look.open_paths.as_ref() else {
+        return keep(OPEN_FILES_FAILED);
+    };
+    let Some(procs) = look.procs.as_ref() else {
+        return keep(PROCESSES_FAILED);
+    };
+    let Ok(m) = fs::symlink_metadata(path) else {
+        return keep("gone since it was listed");
+    };
+    if m.file_type().is_symlink() || !m.is_dir() {
+        return keep("not a plain directory");
+    }
+    if open.iter().any(|p| crate::liveness::within(p, path)) {
+        return keep("a process has a file open inside");
+    }
+    // The later of birth and change time: a file system without birth times, or a copy changed since, only makes more
+    // running Chromes count as older.
+    let birth = m
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    let ctime = m.ctime() * 1000 + m.ctime_nsec() / 1_000_000;
+    let made = birth.max(ctime);
+    if procs
+        .iter()
+        .any(|p| is_chrome(&p.command) && p.started_ms <= made + PS_CLOCK_SLACK_MS)
+    {
+        return keep("a Chrome started before it is running");
+    }
+    gone("chrome-copies")
+}
+
+/// One `<pid>-<name>` folder inside a listed test folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFolder {
+    pub path: String,
+    pub test_pid: i32,
+}
+
+/// `find` of test-folders: the `<pid>-<name>` entries right inside each listed folder that is an absolute, existing,
+/// real directory (a link or a missing one is refused). Nothing is listed by default. A link is never followed.
+pub fn find_test_folders(listed: &[String]) -> Vec<TestFolder> {
+    let mut out = Vec::new();
+    for dir in listed {
+        let ok = Path::new(dir).is_absolute()
+            && fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
+        let Some(real) = ok.then(|| fs::canonicalize(dir).ok()).flatten() else {
+            continue;
+        };
+        let Ok(rd) = fs::read_dir(&real) else {
+            continue;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        for n in names {
+            let digits = n.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && n.len() > digits + 1 && n.as_bytes()[digits] == b'-' {
+                if let Ok(pid) = n[..digits].parse::<i32>() {
+                    out.push(TestFolder {
+                        path: format!("{}/{n}", real.to_string_lossy()),
+                        test_pid: pid,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// test-folders: a plain folder, open files known, its run not alive, no file open inside. A process list that cannot
+/// be read keeps it: the run may be alive.
+pub fn judge_test_folder(t: &TestFolder, look: &Look) -> Verdict {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    if let Some(w) = not_plain_folder(&t.path) {
+        return keep(w);
+    }
+    let Some(open) = look.open_paths.as_ref() else {
+        return keep(OPEN_FILES_FAILED);
+    };
+    let Some(procs) = look.procs.as_ref() else {
+        return keep(PROCESSES_FAILED);
+    };
+    if procs.iter().any(|p| p.pid == t.test_pid) {
+        return keep(&format!("process {} is running", t.test_pid));
+    }
+    if open.iter().any(|p| crate::liveness::within(p, &t.path)) {
+        return keep("a process has a file open inside");
+    }
+    if let Some(w) = unreadable_inside(look) {
+        return keep(w);
+    }
+    gone("test-folders")
 }

@@ -146,6 +146,7 @@ fn a_process_inside_or_an_unread_list_keeps_it() {
         ppid: 2,
         uid: 501,
         command: format!("tool {}", p.display()),
+        started_ms: 0,
     }]);
     assert!(why(&judge_with(&item, &l)).contains("a live process names it"));
     let mut l = look();
