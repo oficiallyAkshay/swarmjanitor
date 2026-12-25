@@ -42,6 +42,17 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// The judge's input: the user's processes with full command lines, the home folder and the user id. With it, each
+    /// candidate is judged against the protected list read from that list, and the line counts what the judge said.
+    /// It only counts: nothing is ended.
+    pub judge: Option<JudgeInput<'a>>,
+}
+
+/// What the process job needs to call the judge.
+pub struct JudgeInput<'a> {
+    pub lines: &'a mut dyn FnMut() -> Vec<crate::types::ProcRef>,
+    pub home: Option<String>,
+    pub uid: u32,
 }
 
 fn now_ms() -> i64 {
@@ -256,12 +267,37 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
-                log.write(&[
+                let (mut kept, mut would_go) = (0i64, 0i64);
+                let mut listed = 0i64;
+                if let Some(j) = p.judge.as_mut() {
+                    let refs = (j.lines)();
+                    listed = refs.len() as i64;
+                    let look =
+                        crate::protect::process_look(refs, j.home.as_deref(), j.uid, now_ms());
+                    for c in &list {
+                        let c = crate::protect::with_line(c, look.procs.as_deref().unwrap_or(&[]));
+                        // No session owner is read for a process yet: `Unknown`, which the judge never ends.
+                        let item =
+                            crate::types::Item::Process(c, crate::types::OwnerAnswer::Unknown);
+                        if crate::judge::judge_with(&item, &look).is_keep() {
+                            kept += 1;
+                        } else {
+                            would_go += 1;
+                        }
+                    }
+                }
+                let mut fields = vec![
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
-                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
-                ]);
+                ];
+                if p.judge.is_some() {
+                    fields.push(("listed", Value::Int(listed)));
+                    fields.push(("kept", Value::Int(kept)));
+                    fields.push(("wouldRemove", Value::Int(would_go)));
+                }
+                fields.push(("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)));
+                log.write(&fields);
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -305,6 +341,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            judge: None,
         };
         run_jobs(
             &mut log,
@@ -318,6 +355,56 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_loop_calls_the_judge_with_the_command_lines_and_counts_its_answers() {
+        use crate::types::{ProcRef, Process};
+        let cand = |pid| Process {
+            pid,
+            ppid: 1,
+            uid: 7,
+            command: "node".into(),
+            ..Process::default()
+        };
+        let mut read = || vec![cand(21), cand(40)];
+        let line = |pid, ppid, c: &str| ProcRef {
+            pid,
+            ppid,
+            uid: 7,
+            command: c.into(),
+        };
+        let mut lines = || {
+            vec![
+                line(20, 1, "/x/claude"),
+                line(21, 20, "node /a.js"),
+                line(40, 1, "node /b.js"),
+            ]
+        };
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            judge: Some(JudgeInput {
+                lines: &mut lines,
+                home: Some("/h".into()),
+                uid: 7,
+            }),
+        };
+        let mut log = Log::new(Vec::new());
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert!(
+            text.contains("\"listed\":3,\"kept\":1,\"wouldRemove\":1"),
+            "{text}"
+        );
     }
 
     #[test]

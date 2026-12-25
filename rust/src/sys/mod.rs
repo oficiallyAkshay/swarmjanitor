@@ -284,6 +284,50 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
+/// The raw `KERN_PROCARGS2` answer for one process: the argument count, the program path, then the arguments and the
+/// environment. `None` when the kernel refuses (another user's process, a process gone), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_args_raw(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len = 0usize;
+    // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_args_raw(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+
 /// The user id of this process.
 #[cfg(target_os = "macos")]
 pub fn current_uid() -> u32 {

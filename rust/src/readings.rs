@@ -91,6 +91,41 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
     move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
+/// The command line in a raw `KERN_PROCARGS2` answer: the arguments (the program name first) joined by one space, as
+/// `ps` prints them. The answer is a 4-byte count, the program path, padding zeros, then that many arguments.
+pub fn parse_procargs(raw: &[u8]) -> Option<String> {
+    let argc = u32::from_le_bytes(raw.get(..4)?.try_into().ok()?) as usize;
+    let rest = &raw[4..];
+    let exec_end = rest.iter().position(|&c| c == 0)?;
+    let rest = &rest[exec_end..];
+    let start = rest.iter().position(|&c| c != 0)?;
+    let args: Vec<String> = rest[start..]
+        .split(|&c| c == 0)
+        .take(argc)
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    if args.is_empty() {
+        return None;
+    }
+    Some(args.join(" "))
+}
+
+/// The processes of `uid` with their full command lines, for the judge. A process whose line cannot be read keeps the
+/// 16-byte name the table gives. The kernel table is read once; the line of each process is one more call.
+pub fn lines_of(uid: u32) -> Vec<crate::types::ProcRef> {
+    processes_where(&|p| p.uid == uid)
+        .into_iter()
+        .map(|p| crate::types::ProcRef {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            command: crate::sys::proc_args_raw(p.pid)
+                .and_then(|r| parse_procargs(&r))
+                .unwrap_or(p.command),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +154,17 @@ mod tests {
         assert_eq!(got[0].command, "node");
         assert_eq!(got[0].started_ms, 1_700_000_000_500);
         assert_eq!(parse_where(&table, &|_| true).len(), 4);
+    }
+
+    #[test]
+    fn a_procargs_answer_reads_back_as_the_command_line() {
+        let mut raw = 3u32.to_le_bytes().to_vec();
+        raw.extend(b"/usr/bin/node\0\0\0node\0/tmp/a b.js\0--x\0HOME=/h\0");
+        assert_eq!(
+            parse_procargs(&raw).as_deref(),
+            Some("node /tmp/a b.js --x")
+        );
+        assert_eq!(parse_procargs(&[1, 0]), None);
     }
 
     #[test]
