@@ -15,6 +15,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::rc::Rc;
 
 /// How many levels of folders below the history folder are listed.
 const DEPTH: usize = 3;
@@ -30,9 +31,6 @@ pub fn claude_scratch_name(p: &str) -> String {
         .collect()
 }
 
-/// One row of the kept list: folder, print (time, inode), folders below, transcripts.
-type KeptRow = (String, u64, u64, Vec<String>, Vec<String>);
-
 #[derive(Debug, Clone, PartialEq)]
 struct Node {
     /// The change print: modified time (ns) and inode.
@@ -40,7 +38,8 @@ struct Node {
     ino: u64,
     subs: Vec<String>,
     kids: Vec<Option<Node>>,
-    files: Vec<String>,
+    /// The names of the transcripts, shared with the listing of a look (one copy of each name).
+    files: Vec<Rc<str>>,
 }
 
 fn print_of(md: &fs::Metadata) -> (u64, u64) {
@@ -54,9 +53,8 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
 #[derive(Default)]
 struct Listing {
     bases: Vec<String>,
-    names: Vec<String>,
+    names: Vec<Rc<str>>,
     dir_of: Vec<u32>,
-    by_name: Option<HashMap<String, Vec<u32>>>,
     stats: HashMap<u32, Option<(f64, u64)>>,
 }
 
@@ -140,18 +138,21 @@ impl Transcripts {
         }
         self.loaded = true;
         let Some(store) = &self.store else { return };
-        let Ok(text) = fs::read_to_string(store) else {
+        let Ok(file) = fs::File::open(store) else {
             return;
         };
-        let mut lines = text.lines();
-        let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+        // One line at a time: the list is megabytes, and a copy of its text and a second table of its rows were
+        // the largest part of the engine's memory.
+        let mut lines = BufReader::new(file).lines().map_while(Result::ok);
+        let head_line = lines.next().unwrap_or_default();
+        let head: Vec<&str> = head_line.split('\t').collect();
         if head.len() != 3 || head[0] != HEADER || head[1] != self.history_dir {
             return;
         }
         let Ok(at) = head[2].parse::<i64>() else {
             return;
         };
-        let mut rows: Vec<KeptRow> = Vec::new();
+        let mut nodes: HashMap<String, Node> = HashMap::new();
         let mut complete = false;
         for line in lines {
             if line == "end" {
@@ -166,13 +167,22 @@ impl Transcripts {
             let (Ok(ms), Ok(ino)) = (print[0].parse(), print[1].parse()) else {
                 return;
             };
-            let split = |s: &str| -> Vec<String> {
-                s.split(SEP)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            };
-            rows.push((rel.to_string(), ms, ino, split(f[2]), split(f[3])));
+            let names = |s: &str| s.split(SEP).filter(|n| !n.is_empty()).map(str::to_string).collect::<Vec<_>>();
+            let depth = if rel.is_empty() { 0 } else { rel.split('/').count() };
+            // A folder at the lowest level listed has no folders below it in the tree.
+            let subs = if depth < DEPTH { names(f[2]) } else { Vec::new() };
+            let kids = subs.iter().map(|_| None).collect();
+            let files = f[3].split(SEP).filter(|n| !n.is_empty()).map(Rc::from).collect();
+            nodes.insert(
+                rel.to_string(),
+                Node {
+                    ms,
+                    ino,
+                    subs,
+                    kids,
+                    files,
+                },
+            );
         }
         if !complete {
             return;
@@ -184,28 +194,6 @@ impl Transcripts {
                 rel.split('/').count()
             }
         };
-        let mut nodes: HashMap<String, Node> = rows
-            .into_iter()
-            .map(|(rel, ms, ino, subs, files)| {
-                // A folder at the lowest level listed has no folders below it in the tree.
-                let subs = if depth_of(&rel) < DEPTH {
-                    subs
-                } else {
-                    Vec::new()
-                };
-                let kids = subs.iter().map(|_| None).collect();
-                (
-                    rel,
-                    Node {
-                        ms,
-                        ino,
-                        subs,
-                        kids,
-                        files,
-                    },
-                )
-            })
-            .collect();
         // Join each folder to its parent, deepest first.
         let mut rels: Vec<String> = nodes.keys().cloned().collect();
         rels.sort_by_key(|r| std::cmp::Reverse(depth_of(r)));
@@ -246,17 +234,17 @@ impl Transcripts {
         self.kept_at = Some(now);
         let mut out = format!("{HEADER}\t{}\t{now}\n", self.history_dir);
         fn rows(rel: &str, node: &Node, out: &mut String) -> bool {
-            let bad = |s: &String| s.contains(['\t', '\n', SEP]);
-            if node.subs.iter().chain(node.files.iter()).any(bad) {
+            let bad = |s: &str| s.contains(['\t', '\n', SEP]);
+            if node.subs.iter().any(|s| bad(s)) || node.files.iter().any(|s| bad(s)) {
                 return false;
             }
-            let join = |v: &Vec<String>| v.join(&SEP.to_string());
+            let sep = SEP.to_string();
             out.push_str(&format!(
                 "{rel}\t{}:{}\t{}\t{}\n",
                 node.ms,
                 node.ino,
-                join(&node.subs),
-                join(&node.files)
+                node.subs.join(&sep),
+                node.files.join(&sep)
             ));
             for (k, sub) in node.subs.iter().enumerate() {
                 if let Some(kid) = &node.kids[k] {
@@ -321,7 +309,7 @@ impl Transcripts {
                     subs.push(name);
                 }
             } else if ft.is_file() && name.ends_with(".jsonl") {
-                files.push(name);
+                files.push(Rc::from(name));
             }
         }
         subs.sort();
@@ -412,21 +400,12 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
+        let target = format!("{id}.jsonl");
         let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
-            }
-            l.by_name = Some(m);
-        }
-        let found = l
-            .by_name
-            .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
-            .cloned()
-            .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        (0..l.names.len() as u32)
+            .filter(|&i| *l.names[i as usize] == *target)
+            .map(|i| l.file(i))
+            .collect()
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -583,8 +562,15 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from..=hay.len() - needle.len()).find(|&i| hay[i..].starts_with(needle))
 }
 
+/// The most bytes of one line held at once. A transcript line can hold a whole tool answer (megabytes), and a buffer
+/// that grew to its length stayed that size for the rest of the run.
+const LINE_CAP: u64 = 256 * 1024;
+/// A longer line is read in windows of `LINE_CAP` bytes that share this many bytes, so a name or a number that
+/// crosses the edge of a window is whole in the next one.
+const LINE_OVERLAP: usize = 4096;
+
 /// Calls `on_line` with each whole line of `file` from offset `from`; returns the offset after the last whole line,
-/// or `None` when the file could not be read.
+/// or `None` when the file could not be read. A line longer than `LINE_CAP` is given in overlapping windows.
 fn read_lines(file: &str, from: u64, on_line: &mut dyn FnMut(&[u8])) -> Option<u64> {
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
@@ -593,12 +579,37 @@ fn read_lines(file: &str, from: u64, on_line: &mut dyn FnMut(&[u8])) -> Option<u
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let n = r.read_until(b'\n', &mut buf).ok()?;
-        if n == 0 || buf.last() != Some(&b'\n') {
+        let n = r.by_ref().take(LINE_CAP).read_until(b'\n', &mut buf).ok()?;
+        if n == 0 {
             return Some(at);
         }
-        at += n as u64;
+        if buf.last() == Some(&b'\n') {
+            at += n as u64;
+            on_line(&buf);
+            continue;
+        }
+        if (n as u64) < LINE_CAP {
+            return Some(at);
+        }
+        let mut length = n as u64;
         on_line(&buf);
+        loop {
+            let keep = buf.len() - LINE_OVERLAP;
+            buf.drain(..keep);
+            let m = r.by_ref().take(LINE_CAP).read_until(b'\n', &mut buf).ok()?;
+            if m == 0 {
+                return Some(at);
+            }
+            length += m as u64;
+            on_line(&buf);
+            if buf.last() == Some(&b'\n') {
+                at += length;
+                break;
+            }
+            if (m as u64) < LINE_CAP {
+                return Some(at);
+            }
+        }
     }
 }
 

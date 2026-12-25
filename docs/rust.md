@@ -226,7 +226,17 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 - An owner command is started by `owners::command::run_command` (`ask_program`): the item's path as the last argument, the session id in `SWARMJANITOR_SESSION_ID`, a 10 second limit after which only that child is ended, and any failure keeps the item. It is the one file that starts a program or ends a process, and `rust/tests/no_harm.rs` allows only that file.
 - The crate has no SQLite crate. `Board::from_file` reads a board's records file read only through the system `libsqlite3`, loaded with `dlopen` when a board is read (`rust/src/sys/sqlite.rs`, all `unsafe` there), so a WAL file is read as SQLite reads it. A missing library, file or `runs` table keeps every item; a missing `tickets` table means no ticket is closed. A test build linked statically (musl) cannot load a library, so the board file test skips there and runs on the Mac.
 - The transcript history has about 20,000 folders. The list of folders is kept on disk (`Transcripts::new(history, Some(list file))`, one text line for each folder, a last line `end`; a list without it, or kept for another history folder, is not used). A folder whose time and inode have not changed is not opened again: `folders_read` counts the folders opened, and `rust/tests/owners.rs` shows a second look, and a new engine, opens none. This is the only file the crate writes besides its lock; it is its own cache.
-- Memory and CPU of these readers are **not measured** yet: no budget row exists for them, and the Linux build only proves the answers. Measure on the Mac before the engine wires them.
+- Memory and CPU of the desktop and transcript readers, measured on the dev Mac (2026-12-25, `rust/src/bin/ownersbench.rs`, release build, peak footprint read with `proc_pid_rusage` from inside the program; 533 desktop records of 186 MB in all, a history of 22,557 folders and 53,129 transcripts of 42 GB):
+
+| Reader | Before | After | 5 MB bar |
+|---|---|---|---|
+| Desktop, first look | 8.8 to 9.0 MB, 2,700 ms CPU | 4.7 MB, 600 ms CPU | **met** (0.3 MB to spare) |
+| Desktop, repeat look (nothing changed) | 8.9 MB, 27 ms CPU | 4.8 to 4.9 MB, 26 to 28 ms CPU | met |
+| Transcripts and desktop, 50 questions, first look | 62 MB, 10.5 s CPU | 31 MB, 9.7 s CPU | **not met** |
+| Same, repeat look | 62 MB, 190 to 210 ms CPU | 32 MB, 300 to 340 ms CPU (2 folders changed by the running sessions) | **not met** |
+
+  What changed: a desktop record is cut to its few top-level keys by a scanner that skips the rest (records hold up to a megabyte of settings), instead of building the whole JSON tree; a transcript line is held at most 256 KiB at a time (longer lines are read in windows that share 4 KiB, so a number on the edge is whole in the next window); the kept list is loaded a line at a time, and the transcript names are shared between the kept tree and the look's listing. The by-name table is gone: a session's transcript is found by one pass over the names.
+  What is left: 31 MB for 53,000 transcripts and 22,500 folders is far over 5 MB, and the CPU of a repeat look (one `lstat` of each of 22,500 folders, 170 ms) is not near one hundredth of Node's. The kept tree needs a compact form (names in one buffer, no tree of boxes) or a smaller scope (only the folders of live sessions) to fit; neither is built. The readers are not wired to the engine and must not be until this is met.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 

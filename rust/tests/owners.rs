@@ -392,3 +392,44 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edge() {
+    let dir = temp("longline");
+    let hist = dir.join("history/a");
+    fs::create_dir_all(&hist).unwrap();
+    // The number sits across the edge of the first 256 KiB window, inside a line of more than 600 KB.
+    let key = "\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"";
+    let line = format!(
+        "{{\"pad\":\"{}\",{key},\"pad2\":\"{}\",\"sessionId\":\"s7\"}}\n{{\"sessionId\":\"s7\",{}}}\n",
+        "x".repeat(262_144 - 40),
+        "y".repeat(350_000),
+        key.replace("/7/", "/8/")
+    );
+    fs::write(hist.join("s7.jsonl"), line).unwrap();
+    let mut t = Transcripts::new(dir.join("history").to_str().unwrap(), None);
+    let (own, all) = t.short_scratches_of("s7", &[]);
+    assert_eq!(all, ["7", "8"]);
+    assert_eq!(own.as_deref(), Some("8"), "the last line is the session's own, and the long one is read whole");
+}
+
+#[test]
+fn a_session_record_with_a_large_unrelated_value_is_cut_to_what_the_reader_needs() {
+    let dir = temp("bigrecord");
+    let sessions = dir.join("sessions/acct");
+    fs::create_dir_all(&sessions).unwrap();
+    let record = format!(
+        "{{\"remoteMcpServersConfig\":[{{\"a\":\"}} ] \\\" {}\"}}],\"cwd\":\"/work/done\",\"sessionId\":\"local_1\",\"isArchived\":true}}\n",
+        "z".repeat(400_000)
+    );
+    fs::write(sessions.join("local_1.json"), record).unwrap();
+    // A file that is JSON but no object names nothing; a file that is not JSON is an error.
+    fs::write(sessions.join("mod-commands.json"), "[]").unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(dir.join("none").to_str().unwrap(), None)));
+    let mut cache = DesktopCache::default();
+    let mut d = DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t.clone()).unwrap();
+    let item = Item { path: "/work/done".into(), ..Item::default() };
+    assert_eq!(d.ask(&item), Answer::yes());
+    fs::write(sessions.join("bad.json"), "{\"cwd\":").unwrap();
+    assert!(DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t).is_err());
+}
