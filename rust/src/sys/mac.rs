@@ -150,5 +150,7 @@ pub fn pid_path(pid: i32) -> Option<String> {
     if n <= 0 {
         return None;
     }
-    std::str::from_utf8(&buf[..n as usize]).ok().map(str::to_owned)
+    std::str::from_utf8(&buf[..n as usize])
+        .ok()
+        .map(str::to_owned)
 }
