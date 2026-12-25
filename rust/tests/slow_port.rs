@@ -165,6 +165,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         cache_file: Some(fixture()),
         hot: &mut hot,
         rest: &mut rest,
+        owners: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -206,6 +207,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             cache_file: None,
             hot: &mut hot,
             rest: &mut rest,
+            owners: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));

@@ -7,8 +7,11 @@ use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
+use crate::owners::Marks;
 use crate::slow::{slow_pass, Candidate};
 use crate::walk::{Pacer, Walker};
+use crate::types::Process;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,6 +26,30 @@ pub struct WalkJob<'a> {
     pub cache_file: Option<PathBuf>,
     pub hot: &'a mut dyn FnMut() -> bool,
     pub rest: &'a mut dyn FnMut(),
+    /// The process list and the live owner reader. Read once for each walk; `None` leaves the owner read off.
+    pub owners: Option<OwnersJob<'a>>,
+}
+
+/// The owner read as a job of the loop. The caller gives both readers, so a test runs with no program started.
+pub struct OwnersJob<'a> {
+    pub processes: &'a mut dyn FnMut() -> Vec<Process>,
+    pub read: &'a mut dyn FnMut(&[Process]) -> Option<HashMap<i32, Marks>>,
+}
+
+/// One owner read: logs one `owners` line with the processes read, how many carry a session mark, and `ok` false
+/// when `ps` could not be read in time (then no process is claimed).
+fn owners_once<W: Write>(log: &mut Log<W>, job: &mut OwnersJob) {
+    let cpu0 = crate::cpu_ms();
+    let procs = (job.processes)();
+    let answer = (job.read)(&procs);
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("owners")),
+        ("processes", Value::Int(procs.len() as i64)),
+        ("marked", Value::Int(answer.as_ref().map_or(0, |m| m.len()) as i64)),
+        ("ok", Value::Bool(answer.is_some())),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
 }
 
 fn now_ms() -> i64 {
@@ -97,6 +124,9 @@ pub fn run_with<W: Write>(
         if let Some(j) = job.as_mut() {
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j);
+                if let Some(o) = j.owners.as_mut() {
+                    owners_once(log, o);
+                }
             }
         }
         std::thread::sleep(wait);
@@ -113,6 +143,31 @@ pub fn run_with<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_walk_turn_reads_owners_and_logs_them() {
+        let mut log = Log::new(Vec::new());
+        let (mut hot, mut rest) = (|| false, || {});
+        let mut procs = || vec![Process { pid: 5, command: "x".into(), ..Process::default() }];
+        let mut read = |p: &[Process]| {
+            assert_eq!(p.len(), 1);
+            let mut m = HashMap::new();
+            m.insert(5, Marks { pid: Some(9), session: None });
+            Some(m)
+        };
+        let job = WalkJob {
+            roots: Vec::new(),
+            every_turns: 1,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            owners: Some(OwnersJob { processes: &mut procs, read: &mut read }),
+        };
+        run_with(&mut log, Some(2), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"event\":\"owners\"").count(), 2);
+        assert!(text.contains("\"marked\":1") && text.contains("\"ok\":true"));
+    }
 
     #[test]
     fn the_empty_loop_logs_start_and_stop_and_counts_its_turns() {
