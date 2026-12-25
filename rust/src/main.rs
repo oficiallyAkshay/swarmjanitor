@@ -61,6 +61,12 @@ fn main() {
             ("unreadable", Value::Str(why)),
         ]);
     }
+    let owner_set = swarmjanitor::owners::OwnerSet::new(
+        named_owners,
+        home.as_deref()
+            .filter(|h| !h.is_empty())
+            .map(swarmjanitor::owners::OwnerPaths::of_home),
+    );
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
@@ -103,7 +109,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        owners: Some(&named_owners),
+        owners: Some(&owner_set),
     };
     run::run_jobs(
         &mut log,

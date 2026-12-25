@@ -10,7 +10,7 @@ use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::judge::{judge_with, Look};
 use crate::log::{Log, Value};
-use crate::owners::{owner_of_folder, NamedOwners};
+use crate::owners::OwnerSet;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
@@ -37,9 +37,9 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
-    /// The boards and owner commands of `settings.json`, asked as extra owner readers for each folder the slow pass
+    /// The desktop and headless readers, the boards and the owner commands of `settings.json`, asked for each folder the slow pass
     /// asks about. `None` asks no one: every owner is then unknown.
-    pub owners: Option<&'a NamedOwners>,
+    pub owners: Option<&'a OwnerSet>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -112,7 +112,12 @@ fn walk_once<W: Write>(
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
-    let judged = judge_asked(&slow.asked, job.owners);
+    let judged = judge_asked(&slow.asked, job.owners, &|| {
+        crate::readings::processes_where(&|_| true)
+            .iter()
+            .map(|p| p.pid)
+            .collect()
+    });
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
@@ -153,9 +158,20 @@ struct Judged {
 
 /// Asks the owner readers, then the judge, for each folder the slow pass asked about. The judge takes no look here, so
 /// it keeps every folder and says so; nothing is removed. A folder that cannot be read is not asked.
-fn judge_asked(asked: &[String], owners: Option<&NamedOwners>) -> Judged {
-    let none = NamedOwners::default();
+fn judge_asked(
+    asked: &[String],
+    owners: Option<&OwnerSet>,
+    running_pids: &dyn Fn() -> HashSet<i32>,
+) -> Judged {
+    let none = OwnerSet::new(Default::default(), None);
     let owners = owners.unwrap_or(&none);
+    // A process runs when the kernel lists it; the list is read once for the look, and only when a reader needs it.
+    let running: HashSet<i32> = if asked.is_empty() || !owners.has_paths() {
+        HashSet::new()
+    } else {
+        running_pids()
+    };
+    let mut look_of = owners.look(&|pid| running.contains(&pid));
     let look = Look::default();
     let mut out = Judged::default();
     for path in asked {
@@ -171,7 +187,7 @@ fn judge_asked(asked: &[String], owners: Option<&NamedOwners>) -> Judged {
                 .map_or(0, |d| d.as_millis() as i64),
             size_bytes: m.len(),
         };
-        let owner = owner_of_folder(owners, &folder);
+        let owner = look_of.owner_of_folder(&folder);
         out.owned += usize::from(matches!(
             owner,
             OwnerAnswer::Mine { .. } | OwnerAnswer::Over { .. }
@@ -348,6 +364,7 @@ pub fn run_jobs<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owners::{NamedOwners, OwnerPaths};
     use crate::settings::OwnerSettings;
 
     #[test]
@@ -358,7 +375,7 @@ mod tests {
         let path = dir.to_string_lossy().into_owned();
         let asked = vec![path, "/no/such/folder".to_string()];
         // No reader named: the owner is unknown, the judge keeps the folder, and the missing folder is not asked.
-        let none = judge_asked(&asked, None);
+        let none = judge_asked(&asked, None, &HashSet::new);
         assert_eq!(
             none,
             Judged {
@@ -373,7 +390,10 @@ mod tests {
             ..OwnerSettings::default()
         });
         // `echo no <path>` prints "no <path>", which is no answer: the reader fails and the owner stays unknown.
-        assert_eq!(judge_asked(&asked, Some(&named)).owned, 0);
+        assert_eq!(
+            judge_asked(&asked, Some(&OwnerSet::new(named, None)), &HashSet::new).owned,
+            0
+        );
         let script = dir.join("owner.sh");
         std::fs::write(&script, "#!/bin/sh\necho no\n").unwrap();
         let named = NamedOwners::new(&OwnerSettings {
@@ -384,7 +404,7 @@ mod tests {
             ..OwnerSettings::default()
         });
         assert_eq!(
-            judge_asked(&asked, Some(&named)),
+            judge_asked(&asked, Some(&OwnerSet::new(named, None)), &HashSet::new),
             Judged {
                 judged: 1,
                 owned: 1,
@@ -392,6 +412,43 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_desktop_and_headless_readers_join_the_set_the_judge_is_asked_with() {
+        let root = std::env::temp_dir().join(format!("sj-rs-owner-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let record = format!(
+            "{{\"pid\":{},\"sessionId\":\"s1\",\"cwd\":\"{r}/work\"}}",
+            std::process::id()
+        );
+        std::fs::write(root.join("sessions/1.json"), record).unwrap();
+        let paths = OwnerPaths {
+            sessions_dir: format!("{r}/none"),
+            registry: None,
+            headless_dir: format!("{r}/sessions"),
+            history_dir: format!("{r}/history"),
+        };
+        let asked = vec![format!("{r}/work")];
+        let set = OwnerSet::new(NamedOwners::default(), Some(paths));
+        // A running session works inside the folder: the headless reader names its owner.
+        assert_eq!(
+            judge_asked(&asked, Some(&set), &|| HashSet::from([
+                std::process::id() as i32
+            ]))
+            .owned,
+            1
+        );
+        // The session's process is gone: nothing names the folder.
+        assert_eq!(judge_asked(&asked, Some(&set), &HashSet::new).owned, 0);
+        // The same folder with no reader paths has no known owner.
+        let plain = OwnerSet::new(NamedOwners::default(), None);
+        assert_eq!(judge_asked(&asked, Some(&plain), &HashSet::new).owned, 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

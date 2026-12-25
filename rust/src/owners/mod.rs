@@ -119,8 +119,8 @@ pub fn under(dir: &str) -> String {
 /// the command printed. The loop passes `command::run_command`; a test passes a fake.
 pub type Run<'a> = dyn Fn(&[String], &str, &str) -> Result<String, String> + 'a;
 
-/// The owner readers the user names in `settings.json`: each board and each owner command. The desktop and headless
-/// readers are not wired into the loop yet, so a reader set that only says `not mine` leaves the owner unknown.
+/// The owner readers the user names in `settings.json`: each board and each owner command. Asked alone they leave the
+/// owner unknown when all say `not mine`; `OwnerSet` adds the desktop and headless readers in front of them.
 #[derive(Default)]
 pub struct NamedOwners {
     board: Option<board::BoardOwner>,
@@ -158,10 +158,15 @@ impl NamedOwners {
     /// What the named readers say of `item`: one `no` keeps it (`Mine`), a `yes` with no `no` says `Over`, and a
     /// reader that fails, or readers that all say `not mine`, leave it `Unknown`.
     pub fn ask(&self, item: &Item, run: &Run) -> OwnerAnswer {
+        self.ask_after(item, run, None)
+    }
+
+    /// As `ask`, after readers that already said `yes` (`over` names the first of them).
+    pub fn ask_after(&self, item: &Item, run: &Run, over: Option<String>) -> OwnerAnswer {
         if self.unreadable.is_some() {
             return OwnerAnswer::Unknown;
         }
-        let mut over: Option<String> = None;
+        let mut over = over;
         if let Some(b) = &self.board {
             match b.ask(item) {
                 Answer::No(_) => return mine("board"),
@@ -408,5 +413,154 @@ mod tests {
     fn a_parent_loop_ends() {
         let procs = [p(5, 6), p(6, 5)];
         assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
+    }
+}
+
+/// Where the desktop and headless readers find their records.
+#[derive(Debug, Clone, Default)]
+pub struct OwnerPaths {
+    pub sessions_dir: String,
+    pub registry: Option<String>,
+    pub headless_dir: String,
+    pub history_dir: String,
+}
+
+impl OwnerPaths {
+    /// The places the Node engine reads on a Mac, under `home`.
+    pub fn of_home(home: &str) -> OwnerPaths {
+        let home = home.trim_end_matches('/');
+        let support = format!("{home}/Library/Application Support");
+        OwnerPaths {
+            sessions_dir: format!("{support}/Claude/claude-code-sessions"),
+            registry: Some(format!("{support}/Claude/git-worktrees.json")),
+            headless_dir: format!("{home}/.claude/sessions"),
+            history_dir: format!("{home}/.claude/projects"),
+        }
+    }
+}
+
+type History = std::rc::Rc<std::cell::RefCell<transcripts::Transcripts>>;
+
+/// The owner readers of one loop, as `loadOwners` of the Node engine: the desktop app's records, the headless
+/// sessions, then the named boards and owner commands. What the readers keep between looks is kept here.
+pub struct OwnerSet {
+    named: NamedOwners,
+    paths: Option<OwnerPaths>,
+    desktop_cache: std::cell::RefCell<desktop::DesktopCache>,
+    seen: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
+    history: std::cell::RefCell<Option<History>>,
+}
+
+/// The readers of one look. A reader that cannot read its records makes every answer `Unknown`.
+pub struct OwnerLook<'a> {
+    set: &'a OwnerSet,
+    desktop: Option<desktop::DesktopOwner>,
+    headless: Option<headless::HeadlessOwner>,
+    unreadable: Option<String>,
+}
+
+impl OwnerSet {
+    /// With no `paths` only the named readers ask.
+    pub fn new(named: NamedOwners, paths: Option<OwnerPaths>) -> OwnerSet {
+        OwnerSet {
+            named,
+            paths,
+            desktop_cache: Default::default(),
+            seen: Default::default(),
+            history: Default::default(),
+        }
+    }
+
+    pub fn has_paths(&self) -> bool {
+        self.paths.is_some()
+    }
+
+    /// Loads the desktop and headless readers once; `alive` says whether a process runs.
+    pub fn look(&self, alive: &dyn Fn(i32) -> bool) -> OwnerLook<'_> {
+        let mut look = OwnerLook {
+            set: self,
+            desktop: None,
+            headless: None,
+            unreadable: None,
+        };
+        let Some(p) = &self.paths else { return look };
+        let history = self
+            .history
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                std::rc::Rc::new(std::cell::RefCell::new(transcripts::Transcripts::new(
+                    &p.history_dir,
+                    None,
+                )))
+            })
+            .clone();
+        match desktop::DesktopOwner::new(
+            &p.sessions_dir,
+            p.registry.as_deref(),
+            &mut self.desktop_cache.borrow_mut(),
+            history.clone(),
+        ) {
+            Ok(d) => look.desktop = Some(d),
+            Err(e) => look.unreadable = Some(format!("desktop: {}", e.0)),
+        }
+        match headless::HeadlessOwner::new(
+            &p.headless_dir,
+            &mut self.seen.borrow_mut(),
+            alive,
+            history,
+        ) {
+            Ok(h) => look.headless = Some(h),
+            Err(e) => {
+                look.unreadable.get_or_insert(format!("headless: {}", e.0));
+            }
+        }
+        look
+    }
+}
+
+impl OwnerLook<'_> {
+    /// Why a reader could not read its records, when one could not.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref().or(self.set.named.unreadable())
+    }
+
+    /// The combined answer for one item: one `no` from any reader gives `Mine`; else a `yes` gives `Over`; a reader
+    /// that cannot read, or readers that all say `not mine`, give `Unknown`.
+    pub fn ask(&mut self, item: &Item, run: &Run) -> OwnerAnswer {
+        if self.unreadable.is_some() {
+            return OwnerAnswer::Unknown;
+        }
+        let mut over = None;
+        let said = [
+            ("desktop", self.desktop.as_mut().map(|d| d.ask(item))),
+            ("headless", self.headless.as_mut().map(|h| h.ask(item))),
+        ];
+        for (name, answer) in said {
+            match answer {
+                Some(Answer::No(_)) => return mine(name),
+                Some(Answer::Yes(_)) => {
+                    over.get_or_insert(name.to_string());
+                }
+                _ => {}
+            }
+        }
+        self.set.named.ask_after(item, run, over)
+    }
+
+    /// The combined owner of one folder.
+    pub fn owner_of_folder(&mut self, folder: &Folder) -> OwnerAnswer {
+        let item = Item {
+            path: folder.path.clone(),
+            ..Item::default()
+        };
+        self.ask(&item, &start)
+    }
+}
+
+impl Drop for OwnerLook<'_> {
+    fn drop(&mut self) {
+        if let Some(h) = self.set.history.borrow().as_ref() {
+            h.borrow_mut().end_look();
+        }
     }
 }
