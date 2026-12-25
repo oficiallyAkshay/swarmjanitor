@@ -33,9 +33,13 @@ fn main() {
     let mut made = None;
     for &name in names {
         if name == "changed" {
-            let dir = std::path::Path::new(&root).join(format!("trial-changed-{}", std::process::id()));
+            let dir =
+                std::path::Path::new(&root).join(format!("trial-changed-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(dir.join("11111111-2222-3333-4444-555555555555.jsonl"), "{}\n");
+            let _ = std::fs::write(
+                dir.join("11111111-2222-3333-4444-555555555555.jsonl"),
+                "{}\n",
+            );
             made = Some(dir);
             std::thread::sleep(std::time::Duration::from_millis(2500));
         }
