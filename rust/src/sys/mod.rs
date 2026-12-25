@@ -355,6 +355,35 @@ pub fn for_each_process(_f: &mut ProcessSink) -> bool {
     false
 }
 
+/// How many processes there are, from the pid list alone (4 bytes each): no table of every process is read, which
+/// kept the idle engine's peak over the pid list's size by the whole table. `None` when the list cannot be read, and
+/// always on another system.
+#[cfg(target_os = "macos")]
+pub fn process_count() -> Option<usize> {
+    const PROC_ALL_PIDS: u32 = 1;
+    // SAFETY: a null buffer with size 0 asks only for the size of the answer.
+    let need = unsafe { proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut pids = vec![0i32; need as usize / 4 + 64]; // processes may start between the two calls
+                                                       // SAFETY: `pids` holds the `size` bytes given; the kernel writes at most that many and returns what it wrote.
+    let got = unsafe {
+        proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast(),
+            (pids.len() * 4) as i32,
+        )
+    };
+    (got > 0).then(|| pids[..got as usize / 4].iter().filter(|&&p| p > 0).count())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_count() -> Option<usize> {
+    None
+}
+
 /// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
 /// environment), as the kernel filled it. `None` when the process cannot be read (it ended, or belongs to another
 /// user), and always on another system.

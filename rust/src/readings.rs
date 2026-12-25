@@ -169,7 +169,7 @@ impl Source for Kernel {
         processes()
     }
     fn process_count(&mut self) -> usize {
-        entries().len()
+        sys::process_count().unwrap_or_else(|| entries().len())
     }
 }
 
@@ -600,6 +600,18 @@ mod raw_tests {
             processes_where(&|_| true).len() > 10,
             "the whole list reads"
         );
+    }
+
+    #[test]
+    fn the_process_count_from_the_pid_list_matches_the_table_within_a_few() {
+        let table = entries().len() as i64;
+        let counted = sys::process_count();
+        if cfg!(target_os = "macos") {
+            let counted = counted.expect("the pid list reads") as i64;
+            assert!(counted > 10 && (counted - table).abs() <= 25, "{counted} vs {table}");
+        } else {
+            assert_eq!(counted, None);
+        }
     }
 
     #[test]
