@@ -379,4 +379,16 @@ CPU: the first walk costs 2.4 to 3.3 s of CPU (97 percent system time, one `lsta
 
 Not measured here: a cache whose verdicts the loop keeps (the fixture dropped all of them), and the judge with a look of its own, which the loop does not have yet.
 
-Next change (new ticket): in `walk_once`, give the slow pass only the verdicts of the repositories the finder named, read a chunk at a time, instead of `read_verdicts` for the whole file.
+### The slow pass reads only the verdicts it asks about (OSS-5990)
+
+`walk_once` now calls `cachefile::read_verdicts_of(file, found)`: it reads the file a line (1,000 verdicts) at a time and keeps only the verdicts whose path is a repository the finder named, so the verdicts of every other path are let go with their line. The `walk` log's `cacheVerdicts` now counts the verdicts read for found repositories, not the whole file. Tests: `only_the_verdicts_of_the_found_repositories_are_read` and `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` in `rust/tests/slow_port.rs`.
+
+Measured on the same Mac (2026-12-25, release profile, `/usr/bin/time -l`, `--walk-root <tree> --turns 5`; a tree of 300 repositories and 24,000 plain folders; a format 4 cache of 90,000 verdicts in a 1.9 MB file, 600 of them under found repositories, the rest of paths that no longer exist). Peak memory footprint, two runs each:
+
+| Build | Peak memory footprint |
+|---|---|
+| Before (whole-file `read_verdicts`) | 36.34, 36.36 MB |
+| After (`read_verdicts_of`) | 4.29, 4.31 MB |
+| No cache file | 3.79 MB |
+
+Result: **with a 90,000-verdict cache the loop peaks at 4.3 MB, under the 5 MB bar**, 0.5 MB over the no-cache run. Not measured: a cache whose 90,000 verdicts all belong to found repositories (the verdicts kept are held in memory, so the peak rises with their number).

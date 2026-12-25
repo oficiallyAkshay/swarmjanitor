@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
-use swarmjanitor::cachefile::{read_cache, read_verdicts, write_cache};
+use swarmjanitor::cachefile::{read_cache, read_verdicts, read_verdicts_of, write_cache};
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
 use swarmjanitor::slow::{slow_pass, slow_pass_with, Candidate, Look};
@@ -196,7 +196,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // Only the verdicts of found repositories are read, and none of the fixture's seven is one.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"));
     assert!(walks[0].contains("\"candidates\":5"));
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
@@ -416,6 +417,27 @@ fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
         fs::read_to_string(&cut).unwrap(),
         "{\"format\":4}\n{\"/w\":{\"a\":"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_the_verdicts_of_the_found_repositories_are_read() {
+    let dir = std::env::temp_dir().join(format!("sj-rs-ro-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 45_000);
+    let found: std::collections::HashSet<String> = (0..45_000)
+        .step_by(3)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let mut v = read_verdicts_of(&f, &found).unwrap();
+    assert_eq!(v.len(), 30_000);
+    assert!(matches!(v.get_mut("/w/r3/v3"), Some(Hit::Look(3))));
+    assert!(v.get_mut("/w/r1/v1").is_none());
+    // An empty found list reads nothing; a missing or cut file is no cache.
+    let none = std::collections::HashSet::new();
+    assert!(read_verdicts_of(&f, &none).is_some_and(|v| v.is_empty()));
+    assert!(read_verdicts_of(&dir.join("none.json"), &found).is_none());
     let _ = fs::remove_dir_all(&dir);
 }
 

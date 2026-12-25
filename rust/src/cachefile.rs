@@ -88,6 +88,16 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_filtered(file, None)
+}
+
+/// The verdicts of the paths in `found` only, read a line at a time: a verdict of any other path is parsed with its
+/// line and let go, so what stays in memory is the verdicts of the repositories the loop found, never the whole file.
+pub fn read_verdicts_of(file: &Path, found: &HashSet<String>) -> Option<Verdicts> {
+    read_filtered(file, Some(found)).map(|c| c.verdicts)
+}
+
+fn read_filtered(file: &Path, only: Option<&HashSet<String>>) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -111,8 +121,12 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
                 return None;
             };
             for (name, v) in names {
+                let path = joined(&dir, &name);
+                if only.is_some_and(|f| !f.contains(&path)) {
+                    continue;
+                }
                 if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                    out.put(&path, hit);
                 }
             }
         }
