@@ -501,3 +501,36 @@ Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result 
 ### The loop writes `cache.json` when it owns the file (OSS-5900)
 
 `swarmjanitor-rs --own-cache yes` (default off) makes the loop own `cache.json`. Each folder the judge is asked about gets its print before and after the check (`run::folder_print`, `ino:mtimeMs:ctimeMs`, the form of `folderPrint` in `src/act.mjs`) and `Judge::ask_asked` gives the verdict with its question number; `slow::record_judged` records an own keep whose print did not change, and the walk then writes the whole file in format 4 with `cachefile::write_cache` (head line kept as read, temporary file and rename). The walk line gains `recorded` and `cacheWritten`. Without the flag the loop works as before: it reads the file and only drops the verdicts of repositories it no longer finds. Keeps held for a while and look keeps are not written yet (the loop's walk has no look print), so Node asks those again; that costs time and removes nothing. The decision of 2026-12-25 stands: the flag is turned on only when the Rust engine replaces the Node engine, so the two never write one file. Tests (Linux, `cargo test --locked --test judge_folder`): a first walk writes the keep in format 4 and a second asks the judge about nothing; with the flag off a missing file stays missing. Clippy and fmt are clean. Not measured on a Mac.
+
+### The repeat transcript look on a Mac, against the 0.15 ms bar
+
+Measured 2026-12-25 on a dev Mac (Apple silicon, macOS 26.4, release build, `cargo build --release --locked --bin lookreads`), with `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`; 20 lines in each transcript, so a synthetic tree, not a real store). Each pass calls `short_scratches_of` once for each of the 500 sessions, after `end_look`. CPU is `getrusage` inside the process, so it includes the start.
+
+| Passes | CPU in all | Peak memory footprint | `time -l` user + sys |
+|---|---|---|---|
+| 1 | 54.1 ms | 2.06 MB | 0.01 + 0.03 s |
+| 2 | 61.6 ms | 2.03 MB | 0.02 + 0.04 s |
+| 21 | 217.2 ms | 2.11 MB | 0.06 + 0.15 s |
+| 101 | 890.0 ms | 2.20 MB | 0.21 + 0.67 s |
+
+A repeat pass (nothing changed) costs (890.0 - 54.1) / 100 = 8.4 ms for all 500 sessions, which is 0.017 ms for each session (the 21-pass run gives 8.2 ms, 0.016 ms). Reading against the bar:
+
+- Bar read as the cost of one session's repeat lookup (0.15 ms): met, at about one ninth of it.
+- Bar read as the cost of a whole repeat look over every session: not met for 500 sessions (8.4 ms against 0.15 ms). The cost is mostly system time (0.67 s of 0.88 s): each repeat lookup still finds the session's transcript files and reads their size, it does not answer from a kept result alone. Not measured: Node's number on the same tree, so the "one hundredth of Node" ratio is not stated here; and a real session store.
+
+### Node on the same 500-session tree (2026-12-25)
+
+Same Mac, same tree (`lookreads gensessions <root> 500`), each run under `/usr/bin/time -l`. Node is `node ops/transcript-look-bench.mjs <root> <passes>`, which calls `shortScratchesOf` once for each session in each pass. Rust was run again beside it (`lookreads transcripts <root> <passes>`).
+
+| Passes | Rust CPU in all | Rust footprint | Node CPU in all | Node footprint |
+|---|---|---|---|---|
+| 1 | 52.1 ms | 2.06 MB | 393.8 ms | 21.0 MB |
+| 21 | 205.6 ms | 2.13 MB | 550.8 ms | 21.8 MB |
+| 101 | 763.9 ms | 2.20 MB | 1569.8 ms | 23.2 MB |
+
+A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms (0.014 ms each session), Node 11.8 ms (0.024 ms each session). From the 1 and 21 pass runs: Rust 7.7 ms, Node 7.9 ms.
+
+- Ratio Node to Rust for a repeat pass: 1.0 to 1.7. The one hundredth bar (Rust at 1 percent of Node's CPU) is **not met** on this tree: Rust costs about as much as Node for the repeat look.
+- Cause: both spend the repeat pass in system calls, a file existence check and a size read for each session, so the kept answer does not remove the cost. Rust is far smaller in memory (2 MB against 21 MB), but not in repeat CPU.
+- The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
+- Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
