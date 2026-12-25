@@ -66,11 +66,21 @@ export default {
 		const runs = testRuns(ctx.processes);
 		if (runs.length === 0) return [];
 		const read = readersOf(ctx);
-		// Both programs run only when a test run exists to judge, each bounded by its timeout (src/virama.mjs).
-		const [jobs, owners] = await Promise.all([read.launchdPids(), read.owners(ctx.processes)]);
-		// An unreadable state is no proof.
-		if (!jobs || !owners) return [];
 		const lists = listsOf(marks);
+		const procs = ctx.processes;
+		// Candidates are chosen before any environment is read: first only the processes of the runs (each run and what
+		// is above and below it), and the rest of the environments, with launchd's jobs, only when a run is still
+		// without a reason to keep it. More marks only add reasons to keep, so a run kept now stays kept.
+		const members = [...new Set(runs.flatMap((r) => [...r.above, ...r.tree].map((p) => p.pid)))];
+		let owners = await read.owners(procs, members);
+		let jobs = new Set();
+		// An unreadable state is no proof.
+		if (!owners) return [];
+		const open = (o, j) => runs.filter((r) => !keepReason(r, { procs, lists, jobs: j, owners: o }));
+		if (open(owners, jobs).length) {
+			[jobs, owners] = await Promise.all([read.launchdPids(), read.owners(procs)]);
+			if (!jobs || !owners) return [];
+		}
 		const out = [];
 		for (const run of runs) {
 			if (keepReason(run, { procs: ctx.processes, lists, jobs, owners })) continue;
