@@ -10,6 +10,8 @@ use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
+use crate::spell::{open_text, parse_open, Closed, Open, Spells};
+use crate::spellfile;
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -165,10 +167,44 @@ pub fn run_with<W: Write>(
     wait: Duration,
     job: Option<WalkJob>,
 ) -> u64 {
-    run_jobs(log, turns, wait, job, None, None)
+    run_spells(log, turns, wait, job, None)
 }
 
-/// As `run_with`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
+/// The memory spell as a job of the loop: `dir` is the settings folder that holds `spell.json`, and `level` reads the
+/// kernel's pressure level (2 warn, 4 critical) once each turn.
+pub struct SpellJob<'a> {
+    pub dir: PathBuf,
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
+}
+
+fn log_spell<W: Write>(log: &mut Log<W>, c: &Closed) {
+    let mut fields = vec![
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("memorySpell")),
+        ("start", Value::Int(c.start)),
+        ("end", Value::Int(c.end)),
+        ("sec", Value::Int((c.end - c.start + 500) / 1000)),
+        ("peak", Value::Str(&c.peak)),
+    ];
+    if let Some(cut) = c.cut {
+        fields.push(("cut", Value::Str(cut)));
+    }
+    log.write(&fields);
+}
+
+/// As `run_with`, with the memory spell when `spell` is given: a spell open at the stop is kept in `spell.json` and the
+/// next start goes on with it, as the Node engine does.
+pub fn run_spells<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
+    job: Option<WalkJob>,
+    spell: Option<SpellJob>,
+) -> u64 {
+    run_jobs(log, turns, wait, job, None, spell, None)
+}
+
+/// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
@@ -176,6 +212,7 @@ pub fn run_jobs<W: Write>(
     wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
+    mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
@@ -186,6 +223,11 @@ pub fn run_jobs<W: Write>(
     ]);
     let mut done = 0;
     let mut walker = Walker::new();
+    let mut spells = Spells::default();
+    let mut carried: Option<Open> = spell
+        .as_ref()
+        .and_then(|s| spellfile::take(&s.dir))
+        .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
     while turns.is_none_or(|n| done < n) {
@@ -209,11 +251,26 @@ pub fn run_jobs<W: Write>(
                 ]);
             }
         }
+        if let Some(s) = spell.as_mut() {
+            if let Some(c) = spells.update((s.level)(), now_ms(), &mut carried) {
+                log_spell(log, &c);
+            }
+        }
         std::thread::sleep(wait);
         done += 1;
         report.turns = done;
         if let Some(file) = report_file {
             report.write(file, now_ms());
+        }
+    }
+    if let Some(s) = spell.as_ref() {
+        let now = now_ms();
+        // A spell still carried (no reading came) is kept as it was; an open one was hot up to the stop.
+        let text = spells
+            .stop_text(now)
+            .or_else(|| carried.as_ref().map(|c| open_text(c, c.last_hot)));
+        if let Some(text) = text {
+            let _ = spellfile::save(&s.dir, &text);
         }
     }
     log.write(&[
@@ -236,7 +293,7 @@ mod tests {
             every_turns: 2,
             read: &mut read,
         };
-        run_jobs(&mut log, Some(4), Duration::ZERO, None, Some(procs), None);
+        run_jobs(&mut log, Some(4), Duration::ZERO, None, Some(procs), None, None);
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));

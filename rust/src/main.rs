@@ -54,8 +54,13 @@ fn main() {
         read: &mut read,
     };
     let report = dir.join(REPORT_FILE);
+    let mut level = swarmjanitor::pressure_level;
+    let spell = run::SpellJob {
+        dir: dir.clone(),
+        level: &mut level,
+    };
     if roots.is_empty() {
-        run::run_jobs(&mut log, turns, wait, None, Some(procs), Some(&report));
+        run::run_jobs(&mut log, turns, wait, None, Some(procs), Some(spell), Some(&report));
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -74,7 +79,7 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
     };
-    run::run_jobs(&mut log, turns, wait, Some(job), Some(procs), Some(&report));
+    run::run_jobs(&mut log, turns, wait, Some(job), Some(procs), Some(spell), Some(&report));
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
