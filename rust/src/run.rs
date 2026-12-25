@@ -357,11 +357,13 @@ mod tests {
                     Dirty {
                         folders: vec![format!("{rr}/a")],
                         rescan: false,
+                        ..Dirty::default()
                     }
                 }
                 2 => Dirty {
                     folders: vec![],
                     rescan: true,
+                    ..Dirty::default()
                 },
                 _ => Dirty::default(),
             }
@@ -411,6 +413,7 @@ mod tests {
                     Dirty {
                         folders: vec![format!("{rr}/a")],
                         rescan: false,
+                        ..Dirty::default()
                     }
                 }
                 _ => Dirty::default(),

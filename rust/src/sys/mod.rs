@@ -319,11 +319,11 @@ pub fn take_dirty() -> crate::events::Dirty {
     stream::take()
 }
 
-/// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
+/// Starts the file event stream (FSEvents, folder level; file level over `file_roots`, which are also watched, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
-pub fn start_events(roots: &[String]) -> bool {
-    stream::start(roots)
+pub fn start_events(roots: &[String], file_roots: &[String]) -> bool {
+    stream::start(roots, file_roots)
 }
 
 #[cfg(target_os = "macos")]
@@ -347,15 +347,17 @@ mod stream {
             .unwrap_or_default()
     }
 
-    pub fn start(roots: &[String]) -> bool {
+    pub fn start(roots: &[String], file_roots: &[String]) -> bool {
         *STARTED.get_or_init(|| {
             let streams: Vec<Stream> = roots
                 .iter()
+                .chain(file_roots)
                 .filter_map(|r| {
-                    Stream::start(
+                    Stream::start_with(
                         r,
                         SINCE_NOW,
                         LATENCY_SECONDS,
+                        file_roots.contains(r),
                         Box::new(|events| {
                             if let Ok(mut q) = QUEUE.lock() {
                                 let q = q.get_or_insert_with(Queue::default);
@@ -381,7 +383,7 @@ mod stream {
     pub fn take() -> crate::events::Dirty {
         crate::events::Dirty::default()
     }
-    pub fn start(_roots: &[String]) -> bool {
+    pub fn start(_roots: &[String], _file_roots: &[String]) -> bool {
         false
     }
 }

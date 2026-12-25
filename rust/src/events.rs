@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 pub const MUST_SCAN_SUB_DIRS: u32 = 0x01;
 /// Flag `kFSEventStreamEventFlagUserDropped` and `KernelDropped`: events were lost.
 pub const DROPPED: u32 = 0x02 | 0x04;
+/// Flag `kFSEventStreamEventFlagItemIsFile`: the event names a file (file level streams only).
+pub const IS_FILE: u32 = 0x10000;
 /// The most folders the queue keeps between two turns.
 pub const MAX_DIRTY: usize = 10_000;
 
@@ -32,12 +34,15 @@ pub struct Dirty {
     pub folders: Vec<String>,
     /// True when events were lost: the turn runs a full pass instead of `apply`.
     pub rescan: bool,
+    /// Files named by a file level stream, sorted, each once; their folders are in `folders` too.
+    pub files: Vec<String>,
 }
 
 /// Folders named by the stream and not yet taken.
 #[derive(Debug, Default)]
 pub struct Queue {
     folders: BTreeSet<String>,
+    files: BTreeSet<String>,
     rescan: bool,
 }
 
@@ -49,9 +54,17 @@ impl Queue {
         }
         if self.rescan {
             self.folders.clear();
+            self.files.clear();
         } else if self.folders.len() >= MAX_DIRTY {
             self.rescan = true;
             self.folders.clear();
+            self.files.clear();
+        } else if flags & IS_FILE != 0 {
+            let path = path.trim_end_matches('/');
+            if let Some((parent, _)) = path.rsplit_once('/') {
+                self.folders.insert(parent.to_string());
+            }
+            self.files.insert(path.to_string());
         } else {
             self.folders.insert(path.trim_end_matches('/').to_string());
         }
@@ -61,6 +74,7 @@ impl Queue {
     pub fn take(&mut self) -> Dirty {
         Dirty {
             folders: std::mem::take(&mut self.folders).into_iter().collect(),
+            files: std::mem::take(&mut self.files).into_iter().collect(),
             rescan: std::mem::take(&mut self.rescan),
         }
     }
@@ -102,6 +116,20 @@ mod tests {
         assert_eq!(d.folders, vec!["/r/a", "/r/b"]);
         assert!(!d.rescan);
         assert_eq!(q.take(), Dirty::default());
+    }
+
+    #[test]
+    fn a_file_event_names_the_file_and_its_folder() {
+        let mut q = Queue::default();
+        q.push("/h/p/s1.jsonl", IS_FILE | 0x1000);
+        q.push("/h/p/s1.jsonl", IS_FILE);
+        q.push("/h/q", 0);
+        let d = q.take();
+        assert_eq!(d.files, vec!["/h/p/s1.jsonl"]);
+        assert_eq!(d.folders, vec!["/h/p", "/h/q"]);
+        q.push("/h/p/s2.jsonl", IS_FILE);
+        q.push("/h", MUST_SCAN_SUB_DIRS);
+        assert!(q.take().files.is_empty());
     }
 
     #[test]

@@ -169,6 +169,7 @@ that subtree, which is the folder-times pass kept as the fallback.
 
 The same caveat holds: the stream names the folder whose entries changed, not a file written in place deeper down. Turn on
 the file level flag (`kFSEventStreamCreateFlagFileEvents`) for the rules that need those, at the cost of more events.
+The engine turns it on for the Claude history folder only, when a transcript reader exists (`main.rs`): the walk roots stay at folder level. A file event gives the file in `Dirty.files` and its folder in `Dirty.folders`. Not yet measured on a Mac: events per minute and CPU with the flag on.
 
 ### The event-fed repeat pass, built and run on a Mac (OSS-5608)
 

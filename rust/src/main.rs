@@ -84,9 +84,9 @@ fn main() {
     let history = settings::history_dir(claude.as_deref(), home.as_deref())
         .and_then(|h| std::fs::canonicalize(h).ok())
         .and_then(|h| h.to_str().map(str::to_string));
-    let mut watched = roots.clone();
-    watched.extend(history.iter().cloned());
-    let streaming = swarmjanitor::start_events(&watched);
+    // The history folder is streamed at file level, the walk roots at folder level.
+    let files: Vec<String> = history.iter().cloned().collect();
+    let streaming = swarmjanitor::start_events(&roots, &files);
     let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::new(h, list.to_str());
