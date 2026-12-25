@@ -635,3 +635,32 @@ fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
     assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
     assert_eq!(fresh.folders_read, 0);
 }
+
+#[test]
+fn a_session_named_by_a_uuid_is_found_in_every_folder_that_holds_its_transcript() {
+    let dir = temp("uuid-named");
+    let hist = dir.join("history");
+    let id = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    for (folder, n) in [("a/b", "7"), ("c", "8"), ("d/e/f", "9")] {
+        let d = hist.join(folder);
+        fs::create_dir_all(&d).unwrap();
+        let line = format!("{{\"sessionId\":\"{id}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/{n}/scratchpad\"}}\n");
+        fs::write(d.join(format!("{id}.jsonl")), line).unwrap();
+    }
+    fs::write(hist.join("c").join("other.jsonl"), "{}\n").unwrap();
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, Some(store));
+    let mut all = t.short_scratches_of(id, &[]).1;
+    all.sort();
+    assert_eq!(all, ["7", "8", "9"]);
+    // A new engine finds the same files in the kept list, with no folder read.
+    let mut fresh = Transcripts::new(h, Some(store));
+    let mut again = fresh.short_scratches_of(id, &[]).1;
+    again.sort();
+    assert_eq!(again, ["7", "8", "9"]);
+    assert_eq!(fresh.folders_read, 0);
+    assert!(fresh.short_scratches_of("nobody", &[]).1.is_empty());
+}

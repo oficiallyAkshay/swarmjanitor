@@ -265,6 +265,41 @@ fn visit(
     false
 }
 
+/// Finds the transcripts called `want` (a kind byte and the bytes of the name) in one chunk, without a path built
+/// for any file that is not a hit. `stack` holds the names of the folders from the chunk's top to the one read.
+fn scan_named<'a>(
+    r: &mut Rd<'a>,
+    stack: &mut Vec<&'a [u8]>,
+    want: &(u8, Vec<u8>),
+    base: &str,
+    found: &mut Vec<String>,
+) {
+    let name = r.name();
+    r.take(16);
+    stack.push(name);
+    for _ in 0..r.u32() {
+        scan_named(r, stack, want, base, found);
+    }
+    for _ in 0..r.u32() {
+        let kind = r.take(1)[0];
+        let bytes = if kind == 0 { r.take(16) } else { r.name() };
+        if kind == want.0 && bytes == want.1.as_slice() {
+            let mut path = base.to_string();
+            for d in stack.iter() {
+                path.push_str(&String::from_utf8_lossy(d));
+                path.push('/');
+            }
+            if kind == 0 {
+                push_uuid(&mut path, bytes);
+            } else {
+                path.push_str(&String::from_utf8_lossy(bytes));
+            }
+            found.push(path);
+        }
+    }
+    stack.pop();
+}
+
 fn count_files(n: &Node) -> u32 {
     n.files.len() as u32 + n.kids.iter().flatten().map(count_files).sum::<u32>()
 }
@@ -424,6 +459,29 @@ impl Kept {
 
     fn remove(&mut self, i: usize) {
         self.chunks.remove(i);
+    }
+
+    /// The paths of the transcripts called `target`. Reads the chunks in place and builds a path only for a hit.
+    fn files_named(&self, base: &str, target: &str) -> Vec<String> {
+        let want = uuid_of(target)
+            .map_or_else(|| (1u8, target.as_bytes().to_vec()), |u| (0u8, u.to_vec()));
+        let mut found = Vec::new();
+        let mut stack: Vec<&[u8]> = Vec::new();
+        for i in 0..self.chunks.len() {
+            scan_named(
+                &mut Rd::new(self.bytes(i)),
+                &mut stack,
+                &want,
+                base,
+                &mut found,
+            );
+        }
+        for name in &self.root_files {
+            if name == target {
+                found.push(format!("{base}{name}"));
+            }
+        }
+        found
     }
 
     /// Calls `f(ordinal, path, name start)` for each transcript, the same order every time.
@@ -1016,17 +1074,25 @@ impl Transcripts {
         let named = if trusted { self.named_projects() } else { None };
         if kept.root == Some(print) && !(trusted && named.is_none()) {
             let mut i = 0;
+            if named.as_ref().is_some_and(HashSet::is_empty) {
+                // The stream named nothing: every chunk is trusted, and none is read to say so.
+                self.folders_trusted += kept.chunks.len() as u64;
+                i = kept.chunks.len();
+            }
             while i < kept.chunks.len() {
-                let p = kept.project_of(i).to_string();
-                match &named {
-                    Some(n) if !n.contains(&p) => {
-                        // The stream did not name this folder: its chunks are trusted with no `lstat`.
-                        while i < kept.chunks.len() && kept.project_of(i) == p {
-                            i += 1;
-                            self.folders_trusted += 1;
-                        }
+                let trusted_project = named
+                    .as_ref()
+                    .is_some_and(|n| !n.contains(kept.project_of(i)));
+                if trusted_project {
+                    // The stream did not name this folder: its chunks are trusted with no `lstat`.
+                    let p = kept.project_of(i).to_string();
+                    while i < kept.chunks.len() && kept.project_of(i) == p {
+                        i += 1;
+                        self.folders_trusted += 1;
                     }
-                    _ => self.project(root, &p, &mut kept, &mut i, &mut changed),
+                } else {
+                    let p = kept.project_of(i).to_string();
+                    self.project(root, &p, &mut kept, &mut i, &mut changed);
                 }
             }
         } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
@@ -1066,15 +1132,7 @@ impl Transcripts {
         }
         let target = format!("{id}.jsonl");
         self.list(now_ms());
-        let mut found = Vec::new();
-        self.kept
-            .each_file(&under(&self.history_dir), &mut |_, path, start| {
-                if path[start..] == target {
-                    found.push(path.to_string());
-                }
-                false
-            });
-        found
+        self.kept.files_named(&under(&self.history_dir), &target)
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
