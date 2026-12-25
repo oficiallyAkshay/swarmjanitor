@@ -466,3 +466,25 @@ fn a_streamed_rewrite_keeps_only_the_verdicts_asked_for_and_each_as_it_was() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_cache_file_the_loop_rewrites_is_the_pinned_fixture_node_reads() {
+    use swarmjanitor::cachefile::rewrite_keeping;
+    let dir = std::env::temp_dir().join(format!("sj-rs-fxr-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    fs::copy(fixture(), &file).unwrap();
+    let found: std::collections::HashSet<String> = ["/w/own", "/w/held", "/w/failed", "/w/café"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let r = rewrite_keeping(&file, &found).unwrap();
+    assert_eq!((r.kept, r.dropped), (4, 3));
+    let pinned =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-rewritten-by-rust.json");
+    if std::env::var("SJ_WRITE_FIXTURE").is_ok() {
+        fs::copy(&file, &pinned).unwrap();
+    }
+    assert_eq!(fs::read(&file).unwrap(), fs::read(pinned).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
