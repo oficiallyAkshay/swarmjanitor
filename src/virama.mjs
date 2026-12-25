@@ -183,13 +183,19 @@ export const isStopped = (p) => p.stat.startsWith("T");
 export function parseOwners(text, procs) {
 	const byPid = new Map(procs.map((p) => [p.pid, p]));
 	const out = new Map();
-	for (const line of text.split("\n")) {
+	// One line at a time, never a list of every line: a line holds the whole environment of a process.
+	for (let at = 0; at < text.length; ) {
+		let end = text.indexOf("\n", at);
+		if (end < 0) end = text.length;
+		const line = text.slice(at, end);
+		at = end + 1;
 		const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/.exec(line);
 		const p = m && byPid.get(Number(m[1]));
 		if (!p || Math.abs(Date.parse(m[2]) - p.started) > 2000 || !m[3].startsWith(`${p.command} `)) continue;
 		const env = m[3].slice(p.command.length);
 		const only = (re) => {
-			const found = new Set([...env.matchAll(re)].map((x) => x[1]));
+			const found = new Set();
+			for (const x of env.matchAll(re)) if (found.add(x[1]).size > 1) break;
 			return found.size === 1 ? [...found][0] : null;
 		};
 		const pid = Number(only(/(?<= )CLAUDE_PID=(\d+)(?= |$)/g));
