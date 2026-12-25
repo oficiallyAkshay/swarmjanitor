@@ -118,6 +118,7 @@ fn main() {
         owner: &mut owner,
         git: &mut git,
     };
+    let mut shared = Shared(&judging);
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -126,7 +127,9 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        judge: None,
+        look: None,
+        owns_cache: false,
+        judge: Some(&mut shared),
         transcripts,
     };
     run::run_jobs(
@@ -144,4 +147,22 @@ fn main() {
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     log.write(&[("engine", Value::Str("rust")), ("error", Value::Str(why))]);
     std::process::exit(2);
+}
+
+/// The one `Judging` of the loop, shared by the walk's judge and the folder turn's look and owner answers.
+struct Shared<'a>(&'a std::cell::RefCell<swarmjanitor::lookread::Judging>);
+
+impl swarmjanitor::run::Judge for Shared<'_> {
+    fn begin(&mut self) {
+        self.0.borrow_mut().begin();
+    }
+    fn ask(&mut self, path: &str) -> swarmjanitor::types::Verdict {
+        self.0.borrow_mut().ask(path)
+    }
+    fn look_print(&mut self) -> Option<String> {
+        self.0.borrow_mut().look_print()
+    }
+    fn print(&mut self, path: &str) -> Option<String> {
+        self.0.borrow_mut().print(path)
+    }
 }
