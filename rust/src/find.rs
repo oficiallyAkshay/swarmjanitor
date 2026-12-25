@@ -105,6 +105,62 @@ pub fn copy_of(dir: &Path, tops: &[Option<Vec<String>>]) -> Option<usize> {
     })
 }
 
+/// A file's change print, "-" when it is missing: its change time and inode.
+fn stat_print(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    match fs::symlink_metadata(path) {
+        Ok(m) => format!("{}.{}:{}", m.mtime(), m.mtime_nsec(), m.ino()),
+        Err(_) => "-".to_string(),
+    }
+}
+
+/// What git's answer for a remote default branch's top-level names reads (`topStamp` of `src/worktrees-find.mjs`): the
+/// remote HEAD, the ref it names, and packed refs. `None` when the remote HEAD names no remote ref.
+pub fn top_stamp(repo: &Path) -> Option<String> {
+    let dot_git = repo.join(".git");
+    let text = fs::read_to_string(dot_git.join("refs/remotes/origin/HEAD")).ok()?;
+    let r = text.lines().find_map(|l| {
+        let r = l.strip_prefix("ref: ")?;
+        (r.starts_with("refs/remotes/") && !r.contains(char::is_whitespace)).then_some(r)
+    })?;
+    Some(format!(
+        "{r}|{}|{}",
+        stat_print(&dot_git.join(r)),
+        stat_print(&dot_git.join("packed-refs"))
+    ))
+}
+
+/// The top-level names kept for each repository while its `top_stamp` holds. Not kept across a restart.
+#[derive(Debug, Default)]
+pub struct TopMemo {
+    held: std::collections::HashMap<String, (String, Option<Vec<String>>)>,
+}
+
+impl TopMemo {
+    /// The names of `repo`'s remote default branch: the kept answer while the stamp is the same, else `ask`'s answer
+    /// (kept when there is a stamp). `None` when it has no remote branch.
+    pub fn names(
+        &mut self,
+        repo: &Path,
+        ask: &mut dyn FnMut() -> Option<Vec<String>>,
+    ) -> Option<Vec<String>> {
+        let stamp = top_stamp(repo);
+        let key = repo.to_string_lossy().into_owned();
+        if let Some(s) = &stamp {
+            if let Some((held, names)) = self.held.get(&key) {
+                if held == s {
+                    return names.clone();
+                }
+            }
+        }
+        let names = ask();
+        if let Some(s) = stamp {
+            self.held.insert(key, (s, names.clone()));
+        }
+        names
+    }
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {

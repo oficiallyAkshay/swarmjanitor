@@ -417,3 +417,36 @@ fn a_plain_copy_is_keyed_by_the_top_level_names_of_a_known_repository() {
     assert_eq!(remote_ref("\n", ""), None);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_top_names_of_a_repository_are_kept_while_its_remote_branch_is_unchanged() {
+    let root = temp("topstamp");
+    let repo = root.join("r");
+    let remotes = repo.join(".git/refs/remotes/origin");
+    fs::create_dir_all(&remotes).unwrap();
+    let mut memo = TopMemo::default();
+    let asked = std::cell::Cell::new(0);
+    let ask = |v: &[&str]| {
+        asked.set(asked.get() + 1);
+        Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    };
+    // No remote HEAD: no stamp, so git is asked every time.
+    assert_eq!(top_stamp(&repo), None);
+    assert!(memo.names(&repo, &mut || ask(&["a"])).is_some());
+    assert!(memo.names(&repo, &mut || ask(&["a"])).is_some());
+    assert_eq!(asked.get(), 2);
+    // A remote HEAD that names a ref: stamped, and kept.
+    fs::write(remotes.join("HEAD"), "ref: refs/remotes/origin/main\n").unwrap();
+    fs::write(remotes.join("main"), "x").unwrap();
+    let stamp = top_stamp(&repo).unwrap();
+    assert!(stamp.starts_with("refs/remotes/origin/main|"));
+    assert_eq!(memo.names(&repo, &mut || ask(&["src"])), Some(vec!["src".to_string()]));
+    assert_eq!(memo.names(&repo, &mut || ask(&["other"])), Some(vec!["src".to_string()]));
+    assert_eq!(asked.get(), 3);
+    // The ref moves: asked again.
+    fs::remove_file(remotes.join("main")).unwrap();
+    assert_ne!(top_stamp(&repo).unwrap(), stamp);
+    assert_eq!(memo.names(&repo, &mut || ask(&["new"])), Some(vec!["new".to_string()]));
+    assert_eq!(asked.get(), 4);
+    let _ = fs::remove_dir_all(&root);
+}
