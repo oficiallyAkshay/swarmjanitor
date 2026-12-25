@@ -131,7 +131,7 @@ fn walk_once<W: Write>(
             judged += 1;
             match j.ask(path) {
                 Verdict::Remove(_) => would_remove += 1,
-                Verdict::Keep(_) => kept_by_judge += 1,
+                Verdict::Keep(_) | Verdict::Pause(_) => kept_by_judge += 1,
             }
         }
     }
