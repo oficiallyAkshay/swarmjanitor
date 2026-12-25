@@ -9,6 +9,8 @@ use swarmjanitor::owners::transcripts::Transcripts;
 struct Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// The counters are the whole process's, so the tests run one at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // SAFETY: every call goes to the system allocator unchanged; the counters only add and subtract sizes.
 unsafe impl GlobalAlloc for Counting {
@@ -45,6 +47,7 @@ fn made_history(tag: &str) -> (std::path::PathBuf, String, String) {
 
 #[test]
 fn loading_the_kept_list_of_6000_folders_stays_under_the_budget() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let root = std::env::temp_dir().join(format!("sj-transcripts-mem-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     for a in 0..10 {
@@ -82,6 +85,7 @@ fn loading_the_kept_list_of_6000_folders_stays_under_the_budget() {
 
 #[test]
 fn reading_every_transcript_of_6000_folders_keeps_nothing_for_those_that_named_nothing() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (root, history, list) = made_history("mentions");
     let mut first = Transcripts::new(&history, Some(&list));
     first.short_scratches_of("none", &[]);
