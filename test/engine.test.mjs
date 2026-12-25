@@ -640,8 +640,8 @@ test("engine-first-canary: with no walk known the canary walk is a real walk, an
 		}
 		return runs;
 	};
-	// A first start: the canary walk was the full walk, so the session end waits 10 minutes after it.
-	assert.deepEqual(await walks(null), ["canary@0", "session-end@10"]);
+	// A first start: the canary walk was the full walk, and no session end has had a walk yet, so it walks at once.
+	assert.deepEqual(await walks(null), ["canary@0", "session-end@1"]);
 	// A walk 10 minutes before the start: the canary walk moves no clock, so the session end walks at once.
 	assert.deepEqual(await walks(-10 * 60_000), ["canary@0", "session-end@1"]);
 });
@@ -817,4 +817,19 @@ test("engine-verdict-flicker: a hot time that ends and returns within a minute i
 
 test("walk-gap: a session end's walk waits 30 minutes after the last walk, so a busy Mac does not walk every ten", () => {
 	assert.equal(MARKS.sessionWalkGapMs, 30 * 60_000);
+});
+
+test("walk-gap-six-hours: with sessions ending every minute, the walk every 15 minutes does not hold off a session end's walk", async () => {
+	let ended = [];
+	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0 });
+	const at = { "slow:session-end": [], "slow:every-15min": [] };
+	for (let minute = 1; minute <= 6 * 60; minute++) {
+		ended = [1];
+		for (const walk of await r.run(60)) at[walk]?.push(minute);
+	}
+	const gaps = at["slow:session-end"].map((m, i, all) => m - (all[i - 1] ?? 0));
+	assert.ok(gaps.length >= 11, `session-end walks at minutes ${at["slow:session-end"]}`);
+	assert.ok(gaps.every((g) => g >= 30 && g <= 31), `gaps ${gaps}`);
+	// The walk over every folder keeps its own 15 minutes.
+	assert.ok(at["slow:every-15min"].length >= 23, `whole walks at minutes ${at["slow:every-15min"]}`);
 });

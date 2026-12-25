@@ -18,10 +18,12 @@
 
 import { lstatSync } from "node:fs";
 import { makerOf } from "./makers.mjs";
-import { realMb } from "./memreader.mjs";
+import { join } from "node:path";
+import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
 import { isAlive, samePid } from "./proc.mjs";
+import { listDir, walkDirs } from "./walk.mjs";
 
 /** How long a process may ignore the stop before it is force-ended. */
 export const STOP_WAIT_MS = 10_000;
@@ -200,13 +202,13 @@ export async function holdProcess({ pid, startKey, was = [] }, how, { processes,
  * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder), or `{ act, proc }` for a process:
  * `end` (endProcess), or `pause`, `slow`, `lower` or `resume` (holdProcess), with its `rule` and `why`. Gives the record.
  */
-export async function logAct(entry, { report, size = platform.duBytes, freeBytes = () => platform.diskSpace().freeBytes, settleMs = 1000, ...opts }) {
+export async function logAct(entry, { report, size = platform.duBytes, freeBytes = () => platform.diskSpace().freeBytes, settleMs = 1000, footprint = null, ...opts }) {
 	const { act, rule, why } = entry;
 	let record;
 	if (act === "remove") {
 		// A folder of cloned files lists each clone in full, while the disk gets back only the blocks nothing else shares:
 		// its figure is the rise in free disk, never more than the listed size.
-		const cloned = isCloneFolder(entry.item.path);
+		const cloned = isCloneFolder(entry.item.path) || holdsSharedFiles(entry.item.path);
 		const before = cloned ? readFree(freeBytes) : null;
 		const r = await removeFolder(entry.item, entry.judged, { ...opts, size });
 		if (cloned && r.removed && before !== null && Number.isFinite(r.bytes)) {
@@ -221,8 +223,10 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 	}
 	else if (act === "end") {
 		const { proc } = entry;
+		// The memory it held alone, read before it ends; null when it cannot be read, never its resident size (shared pages).
+		const footprintMb = await readFootprint(proc.pid, footprint);
 		const r = await endProcess(proc, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: Math.round(realMb(proc)), freedCpuPct: Number.isFinite(proc.cpu) ? proc.cpu : 0 } : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb, freedCpuPct: Number.isFinite(proc.cpu) ? proc.cpu : 0 } : { refused: r.why }) };
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
@@ -234,6 +238,35 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 
 /** Chrome's code-signing copies (and anything else named like them) are cloned files: they share blocks with their original. */
 export const isCloneFolder = (path) => String(path).split("/").some((n) => n.endsWith(".code_sign_clone"));
+/** A folder holds files something else may still hold: a file with a link count above 1 (hard links), within the first 2000 entries. */
+export function holdsSharedFiles(path, budget = { left: 2000 }) {
+	let found = false;
+	// the entries of one folder; the walk (walk.mjs) goes into the folders, so no walk is written here
+	const scan = (dir) => {
+		for (const e of listDir(dir, { types: true })) {
+			if (budget.left-- <= 0) return false;
+			if (e.isDirectory()) continue;
+			try {
+				if (lstatSync(join(dir, e.name)).nlink > 1) return true;
+			} catch {
+				// gone while it was read: nothing to count
+			}
+		}
+		return false;
+	};
+	found = scan(path);
+	if (!found) walkDirs(path, { maxDepth: Infinity, skip: () => found || budget.left <= 0, visit: (dir) => void (found = scan(dir)) });
+	return found;
+}
+/** A process's private footprint in MB (macOS `top` MEM), or null when it cannot be read. `read` gives the `top` text. */
+async function readFootprint(pid, read) {
+	try {
+		const mb = memoryReading((await (read ?? readTop)()) ?? "").byPid.get(pid);
+		return Number.isFinite(mb) ? Math.round(mb) : null;
+	} catch {
+		return null;
+	}
+}
 const readFree = (freeBytes) => {
 	try {
 		const n = freeBytes();

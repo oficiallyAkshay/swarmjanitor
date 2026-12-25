@@ -15,5 +15,46 @@ pub const WALK_EVERY_S: u64 = 900;
 pub const MEMORY_BAR_BYTES: u64 = 5 * 1024 * 1024;
 /// Memory bar of the idle binary, in bytes (2 MB).
 pub const IDLE_MEMORY_BAR_BYTES: u64 = 2 * 1024 * 1024;
+/// The report file the preview rewrites each turn, in the settings folder (`rust-report.json`).
+pub const REPORT_FILE: &str = "rust-report.json";
 /// The engine version in the log.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// The three constants the walk takes from the judge (src/judge.mjs). They live here, in the shared part, so the judge
+// port (a separate ticket) reads the same values and the walk does not wait for it.
+
+/// Branches no rule may end, whatever the remote's default branch is (`PROTECTED_BRANCHES` in the Node judge).
+pub const PROTECTED_BRANCHES: [&str; 2] = ["main", "master"];
+/// Git in a folder anyone may have written: no hook, no file monitor, no `ext::` remote, no index write (`GIT_SAFE`).
+pub const GIT_SAFE: [&str; 7] = [
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "protocol.ext.allow=never",
+];
+/// Variables that point git at another repository; each is removed before git runs (`GIT_POINTERS`).
+pub const GIT_POINTERS: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG_PARAMETERS",
+];
+
+// Constants of the slow walk (src/slow.mjs, src/engine.mjs).
+
+/// A keep for a recent change is reused this long, in milliseconds (`AGING_MS`).
+pub const AGING_MS: i64 = 15 * 60_000;
+/// The longest a keep given by a failed check is held (`FAILED_MAX_MS`).
+pub const FAILED_MAX_MS: i64 = 24 * 60 * 60_000;
+/// The walk rests this long after each slice of work (`walkRestMs`).
+pub const WALK_REST_MS: u64 = 1_000;
+/// The longest stretch the walk runs before it rests (`SLICE_MS`).
+pub const SLICE_MS: u64 = 50;
+/// Git answers unused for this long leave the memo (`MEMO_DAYS_MS`).
+pub const MEMO_MS: i64 = 24 * 60 * 60_000;
