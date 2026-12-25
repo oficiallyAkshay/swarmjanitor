@@ -54,7 +54,15 @@ const timeOf = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
 /** The first and last time a log holds, or null for an empty log. */
 function span(lines) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
-	return ts.length ? { first: Math.min(...ts), last: Math.max(...ts) } : null;
+	if (!ts.length) return null;
+	// A loop, never a spread: a full engine log holds more lines than a call can take as arguments.
+	let first = Infinity;
+	let last = -Infinity;
+	for (const t of ts) {
+		if (t < first) first = t;
+		if (t > last) last = t;
+	}
+	return { first, last };
 }
 
 /**
@@ -141,7 +149,7 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 
 	// Free space is known only from a reading inside the window.
 	const free = [...runs.filter(inside).flatMap((r) => [r.freeBefore, r.freeAfter]), ...events.filter(inside).map((e) => e.freeBytes)].filter(Number.isFinite);
-	const lowestFreeBytes = free.length ? Math.min(...free) : null;
+	const lowestFreeBytes = free.length ? free.reduce((a, b) => (b < a ? b : a)) : null;
 	let freedBytes = null;
 	let unsized = null;
 	let removed = null;
