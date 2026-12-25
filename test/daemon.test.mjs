@@ -194,7 +194,7 @@ test("canary-after-plant: a canary planted while a walk runs is judged only by a
 		return { cwds: [], openPaths: [], procs: [] };
 	};
 	// No disk mark: a host disk under 20 percent free must not start a disk-low walk before the session-end one.
-	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), look, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
+	const running = runDaemon({ dir, rulesDir: mkdtempSync(join(tmpdir(), "no-rules-")), look, marks: { ...MARKS, diskLowPct: 0, walkRestMs: 0 }, log: (o) => lines.push(o), guards });
 	try {
 		await waitFor(() => lines.some((o) => o.canary));
 	} finally {
@@ -224,7 +224,7 @@ test("canary-alone: the canary walk judges the canaries alone, and the real fold
 	writeFileSync(join(rulesDir, "counted.mjs"), `export default { name: "counted", about: "a rule that counts its finds", subject: "folder", owner: "session", rebuildable: false, act: "remove", on: true, marks: {}, async find() { globalThis.canaryAloneFinds++; return []; }, idle: () => null };\n`);
 	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
 	const lines = [];
-	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
+	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0, walkRestMs: 0 }, log: (o) => lines.push(o), guards });
 	try {
 		await waitFor(() => lines.some((o) => o.loop === "slow" && o.reason === "canary"));
 	} finally {
@@ -939,7 +939,7 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 	process.env.SWARMJANITOR_PROBE = join(dir, "none");
 	const lines = [];
 	// No walk at start (no disk is under a 0 percent mark) and none for 15 minutes: only the API's start makes a pass.
-	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0 }, log: (o) => lines.push(o), guards });
+	const running = runDaemon({ dir, rulesDir, marks: { ...MARKS, diskLowPct: 0, walkRestMs: 0 }, log: (o) => lines.push(o), guards });
 	try {
 		// A daemon that ends early is told at once, with its log, not as a timeout.
 		let died = null;
