@@ -266,3 +266,78 @@ fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
     );
     let _ = fs::remove_dir_all(&state);
 }
+
+/// A judge with a look print of its own: it records what the loop asks of it.
+struct Printed(Vec<String>);
+impl Judge for Printed {
+    fn begin(&mut self) {
+        self.0.push("begin".into());
+    }
+    fn ask(&mut self, path: &str) -> Verdict {
+        self.0.push(path.to_string());
+        Verdict::keep("test")
+    }
+    fn look_print(&mut self) -> Option<String> {
+        self.0.push("print".into());
+        Some("print-one".into())
+    }
+}
+
+fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<String>) {
+    use swarmjanitor::cache::Hit;
+    use swarmjanitor::cachefile::{write_cache, Cache};
+    use swarmjanitor::json::Json;
+    let root = home(tag);
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let cache_file = root.join("cache.json");
+    let mut cache = Cache::default();
+    cache.head.push((
+        "keeps".into(),
+        Json::Arr(vec![Json::Obj(vec![
+            ("look".into(), Json::Str(under.into())),
+            ("verdict".into(), Json::Str("keep".into())),
+        ])]),
+    ));
+    cache
+        .verdicts
+        .put(root.join("g").to_str().unwrap(), Hit::Look(0));
+    write_cache(&cache_file, &cache).unwrap();
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: Some(cache_file),
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut judge),
+        transcripts: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let out = String::from_utf8(log.into_inner()).unwrap();
+    let _ = fs::remove_dir_all(&root);
+    (out, judge.0)
+}
+
+#[test]
+fn a_look_keep_under_the_loops_own_look_answers_and_the_folder_is_not_asked() {
+    let (out, calls) = walk_with_keep("lk-same", "print-one", Printed(Vec::new()));
+    assert!(
+        out.contains("\"cached\":1") && out.contains("\"checked\":0"),
+        "{out}"
+    );
+    assert_eq!(calls, vec!["print"], "no folder is asked");
+}
+
+#[test]
+fn a_look_keep_under_another_look_is_asked_again_with_the_look_already_taken() {
+    let (out, calls) = walk_with_keep("lk-other", "print-two", Printed(Vec::new()));
+    assert!(
+        out.contains("\"checked\":1") && out.contains("\"cached\":0"),
+        "{out}"
+    );
+    assert_eq!(calls.first().map(String::as_str), Some("print"));
+    assert_eq!(calls.len(), 3, "{calls:?}");
+}
