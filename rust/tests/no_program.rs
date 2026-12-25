@@ -6,8 +6,7 @@ use std::time::Duration;
 use swarmjanitor::heat::{Marks, Reading, Watch};
 use swarmjanitor::log::Log;
 use swarmjanitor::readings::{processes, Kernel, Pressure, Source};
-use swarmjanitor::run::{fast_pass, run};
-use swarmjanitor::spells::MemorySpells;
+use swarmjanitor::run::{fast_pass, run_jobs, WatchJob};
 use swarmjanitor::types::Process;
 
 /// 400 processes, and a count of how many times each part was asked.
@@ -54,8 +53,7 @@ fn children_of_this_process() -> Vec<i32> {
 #[test]
 fn a_pass_over_400_processes_reads_them_once_and_starts_nothing() {
     let mut source = Four00 { t: 0, lists: 0 };
-    let mut spells = MemorySpells::new("/h");
-    let line = fast_pass(&mut source, &mut spells, "memory");
+    let line = fast_pass(&mut source, "memory");
     assert!(
         line.contains("\"processes\":400") && line.contains("\"reason\":\"memory\""),
         "{line}"
@@ -69,7 +67,18 @@ fn a_run_of_turns_over_400_processes_starts_no_program_and_reads_a_list_only_whe
     let mut source = Four00 { t: 0, lists: 0 };
     let mut log = Log::new(Vec::new());
     assert_eq!(
-        run(&mut log, &mut source, "/h", Some(40), Duration::ZERO),
+        run_jobs(
+            &mut log,
+            Some(40),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            None,
+            Some(WatchJob {
+                source: &mut source
+            })
+        ),
         40
     );
     // Memory is at warn all along: a pass at the first turn and then every 5 seconds, not at each turn.
@@ -85,8 +94,7 @@ fn a_run_of_turns_over_400_processes_starts_no_program_and_reads_a_list_only_whe
 #[test]
 fn a_real_pass_over_the_kernel_table_starts_no_program() {
     assert!(children_of_this_process().is_empty());
-    let mut spells = MemorySpells::new("/h");
-    let line = fast_pass(&mut Kernel::default(), &mut spells, "every-30s");
+    let line = fast_pass(&mut Kernel::default(), "every-30s");
     assert!(!line.contains("\"processes\":0"), "{line}");
     assert!(children_of_this_process().is_empty());
 }

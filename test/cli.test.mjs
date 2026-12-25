@@ -44,3 +44,15 @@ test("cli-unknown-help: an unknown command names the help command", () => {
 	assert.match(r.stderr, /unknown command bogus/);
 	assert.match(r.stderr, /swarmjanitor help/);
 });
+
+test("cli-help-flags: --help and -h list the commands and --version prints the version, all exit 0", () => {
+	const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	for (const flag of ["--help", "-h"]) {
+		const r = runWith(flag);
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stdout, /^  help\s+\S/m);
+	}
+	const v = runWith("--version");
+	assert.equal(v.status, 0, v.stderr);
+	assert.equal(v.stdout, `swarmjanitor ${version}\n`);
+});

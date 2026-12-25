@@ -4,11 +4,13 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{
+    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::readings::Kernel;
-use swarmjanitor::{run, settings};
+use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
@@ -43,40 +45,63 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
-    let home = home.unwrap_or_default();
+    let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
-    let mut source = Kernel::default();
+    let uid = swarmjanitor::current_uid();
+    let rule = readings::orphan_of(uid);
+    let mut read = || readings::processes_where(&rule);
+    let procs = run::ProcessJob {
+        every_turns: PROCESS_LIST_EVERY_S,
+        read: &mut read,
+    };
     let report = dir.join(REPORT_FILE);
+    let mut kernel = Kernel::default();
+    let watching = run::WatchJob {
+        source: &mut kernel,
+    };
+    let mut level = swarmjanitor::pressure_level;
+    let spell = run::SpellJob {
+        dir: dir.clone(),
+        level: &mut level,
+    };
     if roots.is_empty() {
-        run::run_reported(
+        run::run_jobs(
             &mut log,
-            &mut source,
-            &home,
             turns,
             wait,
             None,
+            Some(procs),
+            Some(spell),
             Some(&report),
+            Some(watching),
         );
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
     let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
+    let mut level = swarmjanitor::pressure_level;
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
+    // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
+    let mut events = || swarmjanitor::take_dirty();
+    let streaming = swarmjanitor::start_events(&roots);
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         hot: &mut hot,
+        level: &mut level,
         rest: &mut rest,
+        events: if streaming { Some(&mut events) } else { None },
     };
-    run::run_reported(
+    run::run_jobs(
         &mut log,
-        &mut source,
-        &home,
         turns,
         wait,
         Some(job),
+        Some(procs),
+        Some(spell),
         Some(&report),
+        Some(watching),
     );
 }
 

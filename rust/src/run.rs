@@ -1,36 +1,23 @@
-//! The run loop. Each turn reads memory pressure and CPU, asks the watch what to do, logs the verdict changes and the
-//! spell lines, and runs a fast pass (reads the process list) when the watch says so. With a `WalkJob` the loop also
-//! runs the disk walk at its first turn and then every `every_turns` turns, and the slow pass over the repositories
-//! the finder names. The walk rests while memory is hot. None of this may end a process or remove a folder, or write
-//! the verdict or status file; the Node engine's `cache.json` is read, never written.
+//! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
+//! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
+//! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
+//! remove a folder, and the Node engine's `cache.json` is read, never written.
 
 use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
+use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
 use crate::readings::Source;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
-use crate::spells::{MemorySpells, Seen};
+use crate::spell::{open_text, parse_open, Closed, Open, Spells};
+use crate::spellfile;
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// One fast pass: reads the process list, tells the open memory spell, gives the line for the log. Starts no program.
-pub fn fast_pass<S: Source>(source: &mut S, spells: &mut MemorySpells, reason: &str) -> String {
-    let t0 = source.now_ms();
-    let procs = source.processes();
-    let seen: Vec<Seen> = procs.iter().map(Seen::from).collect();
-    spells.saw_processes(&seen);
-    Obj::new()
-        .str("loop", "fast")
-        .str("reason", reason)
-        .int("processes", procs.len() as i64)
-        .int("ms", source.now_ms() - t0)
-        .build()
-}
 
 /// The disk walk as a job of the loop. `hot` says memory is hot and `rest` waits one rest; the caller gives both, so a
 /// test runs with no clock and the engine gives the Mac's pressure level.
@@ -41,7 +28,39 @@ pub struct WalkJob<'a> {
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
     pub hot: &'a mut dyn FnMut() -> bool,
+    /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
     pub rest: &'a mut dyn FnMut(),
+    /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
+    /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
+    pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+}
+
+/// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
+/// accepts (it never builds the others) and logs one `processes` line. `read` gives the list; the caller passes
+/// `readings::processes_where` with the candidate rule, and a test passes a fixed list.
+pub struct ProcessJob<'a> {
+    pub every_turns: u64,
+    pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+}
+
+/// The watch as a job of the loop: each turn it reads memory pressure and CPU from `source`, logs the hot or cool
+/// verdict changes and the cpu spell lines, and reads the process list when the watch says a fast pass is due. It
+/// starts no program and never writes the verdict or status file.
+pub struct WatchJob<'a> {
+    pub source: &'a mut dyn Source,
+}
+
+/// One fast pass: reads the process table and counts it (no list is built, to keep memory low); gives the line for the log. Starts no program.
+pub fn fast_pass(source: &mut dyn Source, reason: &str) -> String {
+    let t0 = source.now_ms();
+    let count = source.process_count();
+    Obj::new()
+        .str("loop", "fast")
+        .str("reason", reason)
+        .int("processes", count as i64)
+        .int("ms", source.now_ms() - t0)
+        .build()
 }
 
 fn now_ms() -> i64 {
@@ -49,6 +68,27 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The handler of a memory pressure change: logs one `pressure` line with the level name. `last` is the level
+/// logged before; a first normal reading and a repeat of the last level log nothing. Gives the level to keep.
+pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>) -> i32 {
+    let Some(now) = level else { return last };
+    if now == last {
+        return last;
+    }
+    let name = match now {
+        1 => "normal",
+        2 => "warn",
+        4 => "critical",
+        _ => "unknown",
+    };
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("pressure")),
+        ("level", Value::Str(name)),
+    ]);
+    now
 }
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
@@ -100,39 +140,103 @@ fn walk_once<W: Write>(
     ]);
 }
 
+/// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
+/// events were lost. Logs one `events` line, only when the stream named something.
+fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
+    let Some(source) = job.events.as_mut() else {
+        return;
+    };
+    let dirty = source();
+    if dirty.folders.is_empty() && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let (mut folders, mut opened, mut changed) = (0, 0, 0);
+    for root in &job.roots {
+        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        let pass = if dirty.rescan {
+            walker.pass(root, &mut pacer)
+        } else {
+            walker.apply(root, &dirty.folders, &mut pacer)
+        };
+        folders += pass.folders;
+        opened += pass.opened;
+        changed += pass.changed.len();
+    }
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("events")),
+        ("named", Value::Int(dirty.folders.len() as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("folders", Value::Int(folders as i64)),
+        ("opened", Value::Int(opened as i64)),
+        ("changed", Value::Int(changed as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+}
+
 /// Runs `turns` turns (forever when `None`), each `wait` long, and logs one start line and one stop line.
 /// Gives the number of turns run.
-pub fn run<W: Write, S: Source>(
-    log: &mut Log<W>,
-    source: &mut S,
-    home: &str,
-    turns: Option<u64>,
-    wait: Duration,
-) -> u64 {
-    run_with(log, source, home, turns, wait, None)
+pub fn run<W: Write>(log: &mut Log<W>, turns: Option<u64>, wait: Duration) -> u64 {
+    run_with(log, turns, wait, None)
 }
 
 /// As `run`, with the disk walk when `job` is given.
-pub fn run_with<W: Write, S: Source>(
+pub fn run_with<W: Write>(
     log: &mut Log<W>,
-    source: &mut S,
-    home: &str,
     turns: Option<u64>,
     wait: Duration,
     job: Option<WalkJob>,
 ) -> u64 {
-    run_reported(log, source, home, turns, wait, job, None)
+    run_spells(log, turns, wait, job, None)
 }
 
-/// As `run_with`, and rewrites `rust-report.json` at `report_file` after each turn when it is given.
-pub fn run_reported<W: Write, S: Source>(
+/// The memory spell as a job of the loop: `dir` is the settings folder that holds `spell.json`, and `level` reads the
+/// kernel's pressure level (2 warn, 4 critical) once each turn.
+pub struct SpellJob<'a> {
+    pub dir: PathBuf,
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
+}
+
+fn log_spell<W: Write>(log: &mut Log<W>, c: &Closed) {
+    let mut fields = vec![
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("memorySpell")),
+        ("start", Value::Int(c.start)),
+        ("end", Value::Int(c.end)),
+        ("sec", Value::Int((c.end - c.start + 500) / 1000)),
+        ("peak", Value::Str(&c.peak)),
+    ];
+    if let Some(cut) = c.cut {
+        fields.push(("cut", Value::Str(cut)));
+    }
+    log.write(&fields);
+}
+
+/// As `run_with`, with the memory spell when `spell` is given: a spell open at the stop is kept in `spell.json` and the
+/// next start goes on with it, as the Node engine does.
+pub fn run_spells<W: Write>(
     log: &mut Log<W>,
-    source: &mut S,
-    home: &str,
+    turns: Option<u64>,
+    wait: Duration,
+    job: Option<WalkJob>,
+    spell: Option<SpellJob>,
+) -> u64 {
+    run_jobs(log, turns, wait, job, None, spell, None, None)
+}
+
+/// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
+/// after each turn when it is given.
+#[allow(clippy::too_many_arguments)] // one optional job each: walk, process list, spell, report file, watch
+pub fn run_jobs<W: Write>(
+    log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
     mut job: Option<WalkJob>,
+    mut procs: Option<ProcessJob>,
+    mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
+    mut watching: Option<WatchJob>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -140,37 +244,57 @@ pub fn run_reported<W: Write, S: Source>(
         ("version", Value::Str(VERSION)),
         ("preview", Value::Bool(true)),
     ]);
-    let (mut watch, mut cpu_spells, mut mem_spells) = (
-        Watch::new(Marks::default()),
-        CpuSpells::default(),
-        MemorySpells::new(home),
-    );
     let mut done = 0;
     let mut walker = Walker::new();
+    let mut spells = Spells::default();
+    let mut carried: Option<Open> = spell
+        .as_ref()
+        .and_then(|s| spellfile::take(&s.dir))
+        .and_then(|text| parse_open(&text));
+    let mut last_level = 1;
     let mut report = Report::default();
+    let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
     while turns.is_none_or(|n| done < n) {
-        let t = source.now_ms();
-        let reading = Reading {
-            pressure: source.pressure(),
-            cpu_pct: source.cpu_pct(),
-        };
-        let tick = watch.tick(t, &reading);
-        for line in &tick.lines {
-            log.write_object(line);
-        }
-        if let Some(reason) = tick.fast {
-            log.write_object(&fast_pass(source, &mut mem_spells, reason));
-        }
-        let lines = [
-            cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()),
-            mem_spells.update(t, reading.pressure),
-        ];
-        for line in lines.iter().flatten() {
-            log.write_object(line);
+        if let Some(w) = watching.as_mut() {
+            let t = w.source.now_ms();
+            let reading = Reading {
+                pressure: w.source.pressure(),
+                cpu_pct: w.source.cpu_pct(),
+            };
+            let tick = watch.tick(t, &reading);
+            for line in &tick.lines {
+                log.write_object(line);
+            }
+            if let Some(reason) = tick.fast {
+                log.write_object(&fast_pass(&mut *w.source, reason));
+            }
+            if let Some(line) = cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()) {
+                log.write_object(&line);
+            }
         }
         if let Some(j) = job.as_mut() {
+            last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
+            } else {
+                events_once(log, &mut walker, j);
+            }
+        }
+        if let Some(p) = procs.as_mut() {
+            if done % p.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
+                let list = (p.read)();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("processes")),
+                    ("candidates", Value::Int(list.len() as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
+            }
+        }
+        if let Some(s) = spell.as_mut() {
+            if let Some(c) = spells.update((s.level)(), now_ms(), &mut carried) {
+                log_spell(log, &c);
             }
         }
         std::thread::sleep(wait);
@@ -178,6 +302,16 @@ pub fn run_reported<W: Write, S: Source>(
         report.turns = done;
         if let Some(file) = report_file {
             report.write(file, now_ms());
+        }
+    }
+    if let Some(s) = spell.as_ref() {
+        let now = now_ms();
+        // A spell still carried (no reading came) is kept as it was; an open one was hot up to the stop.
+        let text = spells
+            .stop_text(now)
+            .or_else(|| carried.as_ref().map(|c| open_text(c, c.last_hot)));
+        if let Some(text) = text {
+            let _ = spellfile::save(&s.dir, &text);
         }
     }
     log.write(&[
@@ -191,39 +325,99 @@ pub fn run_reported<W: Write, S: Source>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::readings::Pressure;
-    use crate::types::Process;
 
-    /// A source that reads nothing.
-    struct Nothing(i64);
-
-    impl Source for Nothing {
-        fn now_ms(&mut self) -> i64 {
-            self.0 += 1000;
-            self.0
-        }
-        fn pressure(&mut self) -> Option<Pressure> {
-            None
-        }
-        fn cpu_pct(&mut self) -> Option<f64> {
-            None
-        }
-        fn processes(&mut self) -> Vec<Process> {
-            Vec::new()
-        }
+    #[test]
+    fn the_process_job_logs_the_candidates_every_its_turns() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let procs = ProcessJob {
+            every_turns: 2,
+            read: &mut read,
+        };
+        run_jobs(
+            &mut log,
+            Some(4),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
+        assert!(text.contains("\"candidates\":2"));
     }
 
     #[test]
-    fn the_loop_logs_start_and_stop_and_counts_its_turns() {
+    fn the_empty_loop_logs_start_and_stop_and_counts_its_turns() {
         let mut log = Log::new(Vec::new());
-        assert_eq!(
-            run(&mut log, &mut Nothing(0), "/h", Some(3), Duration::ZERO),
-            3
-        );
+        assert_eq!(run(&mut log, Some(3), Duration::ZERO), 3);
         let text = String::from_utf8(log.into_inner()).unwrap();
-        assert!(text.lines().next().unwrap().contains("\"event\":\"start\""));
-        assert!(text.lines().last().unwrap().contains("\"turns\":3"));
-        // The first turn gives the first verdict and the first fast pass, and nothing else changes.
-        assert_eq!(text.lines().count(), 4, "{text}");
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.contains("\"turns\":3"));
+    }
+
+    #[test]
+    fn turns_between_walks_feed_apply_from_the_event_stream() {
+        let root = std::env::temp_dir().join(format!("sj-run-ev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut turn = 0;
+        let (a, rr) = (root.join("a"), r.clone());
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                // Turn 2: a folder appears and the stream names its parent. Turn 3: lost events.
+                1 => {
+                    std::fs::create_dir(a.join("n")).unwrap();
+                    Dirty {
+                        folders: vec![format!("{rr}/a")],
+                        rescan: false,
+                    }
+                }
+                2 => Dirty {
+                    folders: vec![],
+                    rescan: true,
+                },
+                _ => Dirty::default(),
+            }
+        };
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(4), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("\"events\"")).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
+        assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
+        assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_made_up_pressure_event_logs_one_line_with_time_and_level() {
+        let mut log = Log::new(Vec::new());
+        let mut last = 1;
+        for level in [Some(1), Some(2), Some(2), None, Some(4), Some(1)] {
+            last = pressure_event(&mut log, last, level);
+        }
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("{\"at\":\"20"));
+        assert!(lines[0].contains("\"event\":\"pressure\",\"level\":\"warn\""));
+        assert!(lines[1].contains("\"level\":\"critical\""));
+        assert!(lines[2].contains("\"level\":\"normal\""));
     }
 }

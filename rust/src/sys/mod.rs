@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod fsevents;
+pub mod sqlite;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -59,7 +60,7 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{cpu_ticks, pid_cpu_footprint, pid_path, pressure_level, proc_table};
+pub use mac::{cpu_ticks, pid_cpu_footprint, pid_path, pressure_level};
 
 /// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
@@ -70,12 +71,6 @@ pub fn pressure_level() -> Option<i32> {
 /// `(idle, total)` CPU ticks of the whole machine, or `None`.
 #[cfg(not(target_os = "macos"))]
 pub fn cpu_ticks() -> Option<(u64, u64)> {
-    None
-}
-
-/// The raw process table, one entry for each process of every owner.
-#[cfg(not(target_os = "macos"))]
-pub fn proc_table() -> Option<Vec<u8>> {
     None
 }
 
@@ -225,8 +220,76 @@ mod bulk {
 }
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+    fn sysctl(
+        name: *mut i32,
+        namelen: u32,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+    fn getuid() -> u32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
     fn getpid() -> i32;
+}
+
+/// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
+/// fill it. `None` when the kernel refuses, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    let mut mib = [1, 14, 0]; // CTL_KERN, KERN_PROC, KERN_PROC_ALL
+    for _ in 0..3 {
+        let mut len = 0usize;
+        // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        len += len / 8 + 4096; // processes may start between the two calls
+        let mut buf = vec![0u8; len];
+        // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(len);
+            return Some(buf);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    None
+}
+
+/// The user id of this process.
+#[cfg(target_os = "macos")]
+pub fn current_uid() -> u32 {
+    // SAFETY: `getuid` takes no argument, reads no memory and cannot fail.
+    unsafe { getuid() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn current_uid() -> u32 {
+    u32::MAX
 }
 
 /// Physical footprint of this process now and at its highest, in bytes, read with `proc_pid_rusage` as
@@ -245,4 +308,76 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 #[cfg(not(target_os = "macos"))]
 pub fn footprint_bytes() -> Option<(u64, u64)> {
     None
+}
+
+/// What the file event stream has named since the last call; empty on a system with no stream.
+pub fn take_dirty() -> crate::events::Dirty {
+    stream::take()
+}
+
+/// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
+/// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
+/// another system. Started once; a second call does nothing and gives true.
+pub fn start_events(roots: &[String]) -> bool {
+    stream::start(roots)
+}
+
+#[cfg(target_os = "macos")]
+mod stream {
+    use super::fsevents::{Stream, SINCE_NOW};
+    use crate::events::{Dirty, Queue};
+    use std::sync::{Mutex, OnceLock};
+
+    static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    /// The running streams, one for each root; they live for the whole process.
+    static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
+
+    const LATENCY_SECONDS: f64 = 1.0;
+
+    pub fn take() -> Dirty {
+        QUEUE
+            .lock()
+            .ok()
+            .and_then(|mut q| q.as_mut().map(Queue::take))
+            .unwrap_or_default()
+    }
+
+    pub fn start(roots: &[String]) -> bool {
+        *STARTED.get_or_init(|| {
+            let streams: Vec<Stream> = roots
+                .iter()
+                .filter_map(|r| {
+                    Stream::start(
+                        r,
+                        SINCE_NOW,
+                        LATENCY_SECONDS,
+                        Box::new(|events| {
+                            if let Ok(mut q) = QUEUE.lock() {
+                                let q = q.get_or_insert_with(Queue::default);
+                                for e in events {
+                                    q.push(e.path, e.flags);
+                                }
+                            }
+                        }),
+                    )
+                })
+                .collect();
+            let any = !streams.is_empty();
+            if let Ok(mut all) = STREAMS.lock() {
+                all.extend(streams);
+            }
+            any
+        })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod stream {
+    pub fn take() -> crate::events::Dirty {
+        crate::events::Dirty::default()
+    }
+    pub fn start(_roots: &[String]) -> bool {
+        false
+    }
 }

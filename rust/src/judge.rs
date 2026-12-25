@@ -1,12 +1,76 @@
-//! Part 3 (judge): the rules. The process side is ported as pure functions (who is never ended, who serves others,
-//! the listener list from `lsof` text); the question list of folders and the verdict rules are not ported yet, so
-//! `judge` still keeps every item, whatever the other parts found.
+//! Part 3 (judge): the rules and the folder questions. Port of `questions` and the `no-rule-folder` and
+//! `no-rule-process` rules of `src/judge.mjs`: in use, unsaved work, changed lately, protected, safe to touch, idle and
+//! system flags, asked in the Node order; the first keep wins, and a check that cannot run keeps the item.
+//!
+//! The judge only reads. Everything it cannot read for itself (the process list, the working folders of processes, the
+//! open files, the session records, the git answer, the file flags) comes in through `Look` and `Item`, read by the other
+//! parts; an unread part is `None` and keeps the item. It starts no program and never acts on a `Remove`.
+//!
+//! Not ported here: the registered rule files (`rules.json`), the rule kinds that carry their own checks, the full
+//! walk of `inspect` (nested volumes, hard links) and `checkoutsSaved` (the git answer comes from `GitAnswer`).
 
-use crate::launchd::job_keep;
-use crate::names::label_here;
-use crate::spells::is_headless;
-use crate::types::{Item, Kind, Process, Verdict};
-use std::collections::{HashMap, HashSet};
+use crate::liveness::{dir_has_live_cwd, within};
+use crate::types::{Folder, GitAnswer, Item, Kind, OwnerAnswer, Process, Verdict};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+/// One day in milliseconds.
+pub const DAY_MS: i64 = 24 * 60 * 60_000;
+/// The idle days when the look names none (`DEFAULT_IDLE_DAYS`).
+pub const DEFAULT_IDLE_DAYS: i64 = 7;
+/// The idle days while space is low (`LOW_SPACE_IDLE_DAYS`).
+pub const LOW_SPACE_IDLE_DAYS: i64 = 1;
+/// The keep of a folder no owner is known for that changed lately (`BACKSTOP_KEEP`).
+pub const BACKSTOP_KEEP: &str =
+    "no owner is known, and it changed since the last restart and within the idle days";
+const SYSTEM_PROTECTS: &str = "the system protects it from removal";
+
+/// What the judge is told about the machine in this look. `read` is false for a look nobody took: the judge then keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Look {
+    pub read: bool,
+    pub now_ms: i64,
+    /// When the Mac last started, in ms since the epoch.
+    pub boot_ms: i64,
+    pub idle_days: i64,
+    pub low_space: bool,
+    pub user_id: u32,
+    /// The session records could be read.
+    pub owners_readable: bool,
+    /// Working folders of live processes; `None` when they could not be listed.
+    pub cwds: Option<Vec<String>>,
+    /// Paths open in live processes; `None` when they could not be listed.
+    pub open_paths: Option<Vec<String>>,
+    /// A process whose files could not be read may be inside any folder.
+    pub unreadable_may_be_in: bool,
+    pub procs: Option<Vec<crate::types::ProcRef>>,
+    /// The protected list: absolute paths and command names; `None` when it could not be read.
+    pub protected: Option<Vec<String>>,
+    /// Folders no rule reaches, as (name, root).
+    pub never_reached: Vec<(String, String)>,
+    /// Paths found under a file flag that forbids removal (read just before, by the part that may run `find`).
+    pub system_flagged: Vec<String>,
+}
+
+struct Out {
+    verdict: Verdict,
+    lifts_at: Option<i64>,
+}
+
+fn keep(why: impl Into<String>) -> Out {
+    Out {
+        verdict: Verdict::Keep(why.into()),
+        lifts_at: None,
+    }
+}
+
+fn keep_until(why: &str, changed_at: i64, look: &Look) -> Out {
+    Out {
+        verdict: Verdict::keep(why),
+        lifts_at: Some(changed_at + idle_ms(look, false)),
+    }
+}
 
 /// What kind of item this is.
 pub fn kind_of(item: &Item) -> Kind {
@@ -16,9 +80,369 @@ pub fn kind_of(item: &Item) -> Kind {
     }
 }
 
-/// The verdict for one item. A part without a body always answers keep.
-pub fn judge(_item: &Item) -> Verdict {
-    Verdict::keep("the Rust judge has no rules yet, so it leaves the item alone")
+/// The verdict for one item with no look taken: the judge keeps it, saying so.
+pub fn judge(item: &Item) -> Verdict {
+    judge_with(item, &Look::default())
+}
+
+/// The verdict for one item, with the look the other parts took.
+pub fn judge_with(item: &Item, look: &Look) -> Verdict {
+    run(item, look).verdict
+}
+
+/// When a keep given for a recent change can lift at the soonest (`liftsAt`), in ms; `None` for any other answer.
+pub fn lifts_at(item: &Item, look: &Look) -> Option<i64> {
+    run(item, look).lifts_at
+}
+
+fn run(item: &Item, look: &Look) -> Out {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    match item {
+        Item::Folder(f, owner, git) => folder(f, owner, *git, look),
+        Item::Process(p, owner) => process(p, owner, look),
+    }
+}
+
+// ── time ────────────────────────────────────────────────────────────────────
+
+fn idle_ms(look: &Look, low: bool) -> i64 {
+    let days = if look.idle_days > 0 {
+        look.idle_days
+    } else {
+        DEFAULT_IDLE_DAYS
+    };
+    (if low {
+        days.min(LOW_SPACE_IDLE_DAYS)
+    } else {
+        days
+    }) * DAY_MS
+}
+
+/// What an item nothing proves or attributes must have been unchanged since.
+fn backstop(look: &Look) -> i64 {
+    look.boot_ms
+        .max(look.now_ms - idle_ms(look, look.low_space))
+}
+
+fn changed_ms(m: &fs::Metadata) -> i64 {
+    let at = |s: i64, n: i64| s * 1000 + n / 1_000_000;
+    at(m.mtime(), m.mtime_nsec()).max(at(m.ctime(), m.ctime_nsec()))
+}
+
+/// The time of the folder's own change when it is after `since` (`changedAtTop`); nothing inside is read.
+fn changed_at_top(path: &str, since: i64) -> Option<i64> {
+    let m = fs::symlink_metadata(path).ok()?;
+    let at = changed_ms(&m);
+    (m.is_dir() && at > since).then_some(at)
+}
+
+enum Change {
+    Nothing,
+    At(i64),
+    Unreadable,
+}
+
+/// The first change after `since` in the folder or anything inside it (`changeAfter`). No link is followed.
+fn change_after(path: &str, since: i64) -> Change {
+    let mut stack = vec![PathBuf::from(path)];
+    while let Some(cur) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&cur) else {
+            return Change::Unreadable;
+        };
+        let at = changed_ms(&m);
+        if at > since {
+            return Change::At(at);
+        }
+        if m.is_dir() {
+            let Ok(entries) = fs::read_dir(&cur) else {
+                return Change::Unreadable;
+            };
+            for e in entries {
+                match e {
+                    Ok(e) => stack.push(e.path()),
+                    Err(_) => return Change::Unreadable,
+                }
+            }
+        }
+    }
+    Change::Nothing
+}
+
+// ── the questions ───────────────────────────────────────────────────────────
+
+fn key(p: &str) -> String {
+    let t = if p.len() > 1 {
+        p.trim_end_matches('/')
+    } else {
+        p
+    };
+    t.to_lowercase()
+}
+
+fn in_or_equal(a: &str, b: &str) -> bool {
+    a == b
+        || a.starts_with(&if b == "/" {
+            "/".to_string()
+        } else {
+            format!("{b}/")
+        })
+}
+
+/// The name of the folder no rule reaches that `path` is in or holds (`neverReached`).
+fn never_reached(path: &str, roots: &[(String, String)]) -> Option<String> {
+    let mut paths = vec![key(path)];
+    if let Ok(real) = fs::canonicalize(path) {
+        let r = key(&real.to_string_lossy());
+        if !paths.contains(&r) {
+            paths.push(r);
+        }
+    }
+    let trash = |p: &str| {
+        ["/.trash/", "/.trashes/"].iter().any(|t| p.contains(t))
+            || p.ends_with("/.trash")
+            || p.ends_with("/.trashes")
+    };
+    if paths.iter().any(|p| trash(p)) {
+        return Some("the Trash".to_string());
+    }
+    roots.iter().find_map(|(name, root)| {
+        let r = key(root);
+        paths
+            .iter()
+            .any(|p| in_or_equal(p, &r) || in_or_equal(&r, p))
+            .then(|| name.clone())
+    })
+}
+
+/// A name apps use for their own entries (`isAppName`).
+fn is_app_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n == "homed"
+        || n == "temporaryitems"
+        || [
+            ".", "com.", "org.", "net.", "io.", "notion.", "group.", "claude",
+        ]
+        .iter()
+        .any(|s| n.starts_with(s))
+}
+
+/// The package managers' lockfiles: they only list versions, so they never count as a held lock.
+const LOCKFILES: [&str; 6] = [
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+];
+
+fn lock_inside(path: &str) -> Result<Option<&'static str>, ()> {
+    let entries = fs::read_dir(path).map_err(|_| ())?;
+    for e in entries {
+        let name = e.map_err(|_| ())?.file_name().to_string_lossy().to_string();
+        let lower = name.to_lowercase();
+        let lock = lower.ends_with(".lock") || lower == "lock" || lower == "singletonlock";
+        if lock && !LOCKFILES.contains(&name.as_str()) {
+            return Ok(Some("a lock is held inside"));
+        }
+    }
+    Ok(None)
+}
+
+/// What keeps a folder in use: a process inside, a file open inside, a process naming it (`inUse`).
+fn in_use(path: &str, look: &Look) -> Option<&'static str> {
+    if dir_has_live_cwd(look.cwds.as_deref(), path, look.unreadable_may_be_in) != Some(false) {
+        return Some("a process is inside, or that could not be checked");
+    }
+    let Some(open) = look.open_paths.as_ref() else {
+        return Some("open files could not be checked");
+    };
+    let mut roots = vec![path.to_string()];
+    match fs::canonicalize(path) {
+        Ok(real) => {
+            let r = real.to_string_lossy().to_string();
+            if !roots.contains(&r) {
+                roots.push(r);
+            }
+        }
+        Err(_) => return Some("the folder could not be resolved"),
+    }
+    if open.iter().any(|p| roots.iter().any(|r| within(p, r))) {
+        return Some("a process has a file open inside");
+    }
+    let Some(procs) = look.procs.as_ref() else {
+        return Some("processes could not be checked");
+    };
+    if procs
+        .iter()
+        .any(|p| roots.iter().any(|r| p.command.contains(r.as_str())))
+    {
+        return Some("a live process names it");
+    }
+    None
+}
+
+/// The unsaved work the git answer names (`workSaved`); a folder git knows nothing about holds none.
+fn unsaved(git: GitAnswer) -> Option<&'static str> {
+    match git {
+        GitAnswer::Clean | GitAnswer::NotARepo => None,
+        GitAnswer::Dirty => Some("a git checkout with local changes"),
+        GitAnswer::Unpushed => Some(
+            "a git checkout with commits no remote that still exists holds, or git could not say",
+        ),
+        GitAnswer::Unknown => Some("a git checkout that could not be checked"),
+    }
+}
+
+/// True when `entry` of the protected list covers the item (`protects`).
+fn protects(entry: &str, path: Option<&str>, command: &str) -> bool {
+    if entry.is_empty() {
+        return false;
+    }
+    match path {
+        Some(p) => entry.starts_with('/') && (within(p, entry) || within(entry, p)),
+        None => command.contains(entry),
+    }
+}
+
+fn protected_hit<'a>(
+    look: &'a Look,
+    path: Option<&str>,
+    command: &str,
+) -> Result<Option<&'a String>, ()> {
+    let list = look.protected.as_ref().ok_or(())?;
+    Ok(list.iter().find(|e| protects(e, path, command)))
+}
+
+const COULD_NOT_FINISH: &str =
+    "kept: the judge could not finish its check, so it left the item alone";
+
+fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
+    let path = f.path.as_str();
+    let backstop = backstop(look);
+    // What no rule touches, asked first: it costs no probe.
+    if let Some(name) = never_reached(path, &look.never_reached) {
+        return keep(format!("no rule reaches {name}"));
+    }
+    // 1: its owner can be read.
+    if !look.owners_readable {
+        return keep("its owner cannot be read: session records unreadable");
+    }
+    // 2: the owner is alive, over or unknown.
+    let state = match owner {
+        OwnerAnswer::Mine { .. } => return keep("its owner is alive: its session is not over"),
+        OwnerAnswer::Over { .. } => "over",
+        OwnerAnswer::NotMine | OwnerAnswer::Unknown => "unknown",
+    };
+    // An app's own name is an early check of the no-rule folder.
+    let base = path.rsplit('/').next().unwrap_or(path);
+    if is_app_name(base) {
+        return keep("an app's own name");
+    }
+    // 7: changed lately, in one stat.
+    if state == "unknown" {
+        if let Some(at) = changed_at_top(path, backstop) {
+            return keep_until(BACKSTOP_KEEP, at, look);
+        }
+    }
+    // 3: in use.
+    if let Some(why) = in_use(path, look) {
+        return keep(why);
+    }
+    match lock_inside(path) {
+        Ok(Some(why)) => return keep(why),
+        Ok(None) => {}
+        Err(()) => return keep(COULD_NOT_FINISH),
+    }
+    // 4: unsaved work.
+    if let Some(why) = unsaved(git) {
+        return keep(why);
+    }
+    // 5: protected.
+    match protected_hit(look, Some(path), "") {
+        Err(()) => return keep("the protected list cannot be read"),
+        Ok(Some(hit)) => return keep(format!("it is protected ({hit})")),
+        Ok(None) => {}
+    }
+    // 6: safe to touch.
+    let Ok(m) = fs::symlink_metadata(path) else {
+        return keep(COULD_NOT_FINISH);
+    };
+    if m.file_type().is_symlink() || !m.is_dir() {
+        return keep("not a plain directory");
+    }
+    if m.uid() != look.user_id {
+        return keep("owned by another user");
+    }
+    // 7: idle.
+    if state == "unknown" {
+        match change_after(path, backstop) {
+            Change::Nothing => {}
+            Change::At(at) => return keep_until(BACKSTOP_KEEP, at, look),
+            Change::Unreadable => return keep(BACKSTOP_KEEP),
+        }
+    }
+    // 8: rebuildable: the no-rule folder is not. Then the system flags, last.
+    if look.system_flagged.iter().any(|p| within(p, path)) {
+        return keep(SYSTEM_PROTECTS);
+    }
+    let why = if state == "over" {
+        "its owner is gone"
+    } else {
+        "no owner is known and it is idle past the backstop"
+    };
+    Out {
+        verdict: Verdict::Remove(format!(
+            "rule no-rule-folder: a folder no rule matches; {why}, nothing uses it, nothing in it is saved only here, it is not protected and it is safe to touch"
+        )),
+        lifts_at: None,
+    }
+}
+
+fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
+    // What no rule touches: a process on the protected list.
+    if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {
+        return keep(format!("on the protected list: {hit}"));
+    }
+    // 1: its owner can be read.
+    if look.procs.is_none() {
+        return keep("its owner cannot be read: the process list is unknown");
+    }
+    // 2: the owner is alive, over or unknown.
+    let state = match owner {
+        OwnerAnswer::NotMine => return keep("the process is no longer in the list"),
+        OwnerAnswer::Mine { .. } => "alive",
+        OwnerAnswer::Over { .. } => "over",
+        OwnerAnswer::Unknown => "unknown",
+    };
+    // 5: protected (a list that cannot be read keeps).
+    if protected_hit(look, None, &p.command).is_err() {
+        return keep("the protected list cannot be read");
+    }
+    // 6: safe to touch.
+    if p.pid <= 1 {
+        return keep("a system process");
+    }
+    if p.uid != look.user_id {
+        return keep("a process of another user");
+    }
+    // 6: busy. A process with a live owner is never ended; the rule only names it.
+    if state == "alive" {
+        return keep("its owner is alive: its parent process runs");
+    }
+    let why = if state == "over" {
+        "its owner is gone"
+    } else {
+        "no owner is known and it is idle past the backstop"
+    };
+    Out {
+        verdict: Verdict::Remove(format!(
+            "rule no-rule-process: a process no rule matches; {why}"
+        )),
+        lifts_at: None,
+    }
 }
 
 /// One step of the judge's question list. The first step that keeps the item wins; the list is in the order the
@@ -41,7 +465,7 @@ const fn step(number: u8, name: &'static str, folder_only: bool) -> Step {
 }
 
 /// The questions in the order they are asked, as in the Node judge. A rule's own checks (early ones before
-/// "changed lately", late ones after "safe to touch") are added by the rule, which is not ported yet.
+/// "changed lately", late ones after "safe to touch") are added by the rule; only the two no-rule rules are ported.
 pub const QUESTIONS: [Step; 12] = [
     step(1, "owner readable", false),
     step(2, "owner alive", false),
@@ -76,7 +500,7 @@ pub fn owner_readable(owner: OwnerKind, readable: bool) -> Option<&'static str> 
 
 /// True when `entry` of the protected list covers the item: a folder path holds it or sits in it, a process
 /// command contains the name.
-fn protects(entry: &str, item: &Item) -> bool {
+fn protects_item(entry: &str, item: &Item) -> bool {
     if entry.is_empty() {
         return false;
     }
@@ -97,7 +521,7 @@ pub fn protected(item: &Item, list: Option<&[String]>) -> Option<String> {
         None => return Some("the protected list cannot be read".to_string()),
     };
     list.iter()
-        .find(|e| protects(e, item))
+        .find(|e| protects_item(e, item))
         .map(|hit| format!("it is protected ({hit})"))
 }
 
@@ -128,259 +552,4 @@ pub fn rebuildable_keep(
         Kind::Process => "memory is not hot",
     };
     Some(format!("it can be rebuilt, and {no_pressure}"))
-}
-
-// ── who is never ended (`neverEndReason` of `src/virama.mjs`) ───────────────
-
-/// `(^| )(claude|codex)$` on the label: an agent session by its program's name.
-fn is_agent(command: &str) -> bool {
-    let l = label_here(command);
-    ["claude", "codex"].iter().any(|a| {
-        l.strip_suffix(a)
-            .is_some_and(|r| r.is_empty() || r.ends_with(' '))
-    })
-}
-
-/// `a/Contents/MacOS/(claude|codex)( |$)` after any `.app`: a desktop app's session.
-fn is_desktop_agent(command: &str) -> bool {
-    ["claude", "codex"].iter().any(|a| {
-        let needle = format!(".app/Contents/MacOS/{a}");
-        command.match_indices(&needle).any(|(i, n)| {
-            command[i + n.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| c == ' ')
-        })
-    })
-}
-
-/// The word `w` as a program: at the start or after a `/`, and then a space or the end (`(^|/)w( |$)`).
-fn is_program(command: &str, w: &str) -> bool {
-    command.match_indices(w).any(|(i, n)| {
-        (i == 0 || command[..i].ends_with('/'))
-            && command[i + n.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| c == ' ')
-    })
-}
-
-/// The never-touch marks that no setting changes (`BUILT_IN_NEVER_TOUCH`).
-pub fn built_in_never_touch(command: &str) -> bool {
-    ["/System/", "/usr/libexec/", "/sbin/"]
-        .iter()
-        .any(|p| command.starts_with(p))
-        || [
-            "launchd",
-            "WindowServer",
-            "kernel_task",
-            "qemu",
-            "limactl",
-            "colima",
-        ]
-        .iter()
-        .any(|w| is_program(command, w))
-        || command.contains("com.apple.Virtualization")
-        || command.contains("swarmjanitor")
-}
-
-/// Why a process is never ended, or `None` when a rule may end it. `listed` is the user's never-touch list, which
-/// the caller reads (it holds patterns the caller owns).
-pub fn never_end_reason(p: &Process, listed: &dyn Fn(&str) -> bool) -> Option<&'static str> {
-    let c = &p.command;
-    if is_agent(c) || is_desktop_agent(c) {
-        return Some("an agent session");
-    }
-    let apps = c.starts_with("/Applications/")
-        || c.strip_prefix(concat!("/Us", "ers/")).is_some_and(|r| {
-            r.split_once("/Applications/")
-                .is_some_and(|(u, _)| !u.is_empty() && !u.contains('/'))
-        });
-    if apps {
-        return Some("an app");
-    }
-    if c.contains("/Outcome Factory/engine/") || is_program(c, "outcome-factory") {
-        return Some("the Outcome Factory engine");
-    }
-    if built_in_never_touch(c) || listed(c) {
-        return Some("never touched");
-    }
-    None
-}
-
-/// The first reason any of these processes gives, or `None`.
-pub fn never_end_any(procs: &[&Process], listed: &dyn Fn(&str) -> bool) -> Option<&'static str> {
-    procs.iter().find_map(|p| never_end_reason(p, listed))
-}
-
-// ── who serves others (`listenerPids` and `serves` of `src/heat.mjs`) ──────
-
-/// The pids that listen, from the text of the two `lsof` calls: `lsof -F p` of the TCP listeners, and `lsof -F pn`
-/// of the local sockets (a socket with a path of its own and no peer is one the process listens on).
-pub fn parse_listeners(tcp: &str, local: &str) -> HashSet<i32> {
-    let mut pids = HashSet::new();
-    for l in tcp.split('\n') {
-        if let Some(n) = l.strip_prefix('p').and_then(|n| n.parse().ok()) {
-            pids.insert(n);
-        }
-    }
-    let mut pid: Option<i32> = None;
-    for l in local.split('\n') {
-        if let Some(rest) = l.strip_prefix('p') {
-            pid = rest.parse().ok().filter(|n| *n != 0);
-        } else if l.starts_with("n/") && !l.contains("->") {
-            pids.extend(pid);
-        }
-    }
-    pids
-}
-
-/// `apps` of the shipped protected list: a program in an Applications folder, not started headless.
-pub fn is_owner_app(command: &str, home: &str) -> bool {
-    let rest = ["/System", home, ""]
-        .into_iter()
-        .find_map(|p| command.strip_prefix(p)?.strip_prefix("/Applications/"));
-    rest.is_some_and(|r| r.contains(".app/Contents/")) && !is_headless(command)
-}
-
-/// True when `p` serves other programs and is never slowed or paused: it listens on a port or a local socket, or it
-/// is a direct child of an open app. `listening` is `None` when it is not read yet.
-pub fn serves(
-    p: &Process,
-    by_pid: &HashMap<i32, &Process>,
-    listening: Option<&HashSet<i32>>,
-    home: &str,
-) -> bool {
-    if listening.is_some_and(|l| l.contains(&p.pid)) {
-        return true;
-    }
-    by_pid
-        .get(&p.ppid)
-        .is_some_and(|parent| parent.pid > 1 && is_owner_app(&parent.command, home))
-}
-
-/// A process the bulk-work rules act on nothing for until the listeners are read: `None` means not read yet.
-pub fn listeners_unread(listening: Option<&HashSet<i32>>) -> bool {
-    listening.is_none()
-}
-
-/// Whether launchd runs `p` as a job or under one: the judge asks before any rule ends, pauses or slows a process.
-pub fn launchd_keep(
-    p: &Process,
-    procs: &[Process],
-    jobs: Option<&HashSet<i32>>,
-) -> Option<&'static str> {
-    job_keep(p, procs, jobs)
-}
-
-#[cfg(test)]
-mod tests {
-    /// The users folder of a Mac, joined here so no home path sits in the file as one word.
-    const U: &str = "/Us\u{65}rs";
-    use super::*;
-    use crate::proc::pid_map;
-
-    fn p(pid: i32, ppid: i32, command: &str) -> Process {
-        Process {
-            pid,
-            ppid,
-            command: command.into(),
-            ..Process::default()
-        }
-    }
-
-    fn never(c: &str) -> Option<&'static str> {
-        never_end_reason(&p(9, 1, c), &|_| false)
-    }
-
-    #[test]
-    fn who_is_never_ended_follows_the_node_lists() {
-        assert_eq!(never("/usr/local/bin/claude --x"), Some("an agent session"));
-        assert_eq!(never("node /opt/claude"), Some("an agent session"));
-        assert_eq!(
-            never("/Applications/X.app/Contents/MacOS/claude"),
-            Some("an agent session")
-        );
-        assert_eq!(
-            never("/Applications/Notes.app/Contents/MacOS/Notes"),
-            Some("an app")
-        );
-        assert_eq!(
-            never(&format!("{U}/demo/Applications/T.app/Contents/MacOS/T")),
-            Some("an app")
-        );
-        assert_eq!(never(&format!("{U}/a/b/Applications/T")), None);
-        assert_eq!(
-            never("/opt/Outcome Factory/engine/run"),
-            Some("the Outcome Factory engine")
-        );
-        assert_eq!(
-            never("/usr/bin/outcome-factory serve"),
-            Some("the Outcome Factory engine")
-        );
-        for kept in [
-            "/System/Sys/x",
-            "/usr/libexec/y",
-            "/sbin/mount",
-            "/sbin/launchd",
-            "/x/WindowServer",
-            "kernel_task",
-            "/usr/bin/limactl start",
-            "/opt/bin/swarmjanitor-rs",
-            "/x/com.apple.Virtualization.VirtualMachine",
-        ] {
-            assert_eq!(never(kept), Some("never touched"), "{kept}");
-        }
-        for ended in ["/usr/bin/git status", "/opt/limactl2 a", "node /x/run.mjs"] {
-            assert_eq!(never(ended), None, "{ended}");
-        }
-        assert_eq!(
-            never_end_reason(&p(9, 1, "/x/mine"), &|c| c == "/x/mine"),
-            Some("never touched")
-        );
-        let (a, b) = (p(1, 0, "/usr/bin/git"), p(2, 1, "/bin/sbin/zz"));
-        assert_eq!(never_end_any(&[&a, &b], &|_| false), None);
-    }
-
-    #[test]
-    fn listeners_are_tcp_pids_and_unconnected_local_sockets_only() {
-        let got = parse_listeners(
-            "p100\np101\n",
-            "p200\nn/tmp/s.sock\np201\nn->0xabc\np202\nn\n",
-        );
-        let mut got: Vec<i32> = got.into_iter().collect();
-        got.sort();
-        assert_eq!(got, [100, 101, 200]);
-        assert!(parse_listeners("", "").is_empty());
-    }
-
-    #[test]
-    fn a_process_serves_when_it_listens_or_its_parent_is_an_open_app() {
-        let procs = [
-            p(1, 0, "/sbin/launchd"),
-            p(10, 1, "/Applications/Pad.app/Contents/MacOS/Pad"),
-            p(11, 10, "node a.mjs"),
-            p(12, 1, "node b.mjs"),
-            p(13, 12, "node c.mjs"),
-            p(
-                14,
-                1,
-                "/Applications/Pad.app/Contents/MacOS/Pad --headless=new",
-            ),
-            p(15, 14, "node d.mjs"),
-        ];
-        let by = pid_map(&procs);
-        let listening: HashSet<i32> = [12].into();
-        let home = format!("{U}/demo");
-        let s = |i: usize, l: Option<&HashSet<i32>>| serves(&procs[i], &by, l, &home);
-        assert!(s(2, None), "the child of an open app");
-        assert!(s(3, Some(&listening)), "it listens");
-        assert!(
-            !s(3, None) && !s(4, Some(&listening)),
-            "its own child is not covered"
-        );
-        assert!(!s(6, None), "a headless start is a tool's, not an app");
-        assert!(!s(1, None), "a child of pid 1 is no app's");
-        assert!(listeners_unread(None) && !listeners_unread(Some(&listening)));
-    }
 }

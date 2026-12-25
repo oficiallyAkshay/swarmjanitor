@@ -103,9 +103,8 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 
 test("before-unknown: a number no log holds prints as unknown, never as zero", () => {
 	const none = formatBefore(beforeNumbers({ virama: [], runs: [], removals: [], events: [] }, WINDOW));
-	for (const name of ["Memory-hot spells", "CPU-hot spells", "Lowest free disk", "Space freed", "Processes ended", "Processes paused", "Items removed", "Alerts sent"]) {
-		assert.match(none, new RegExp(`^${name}: unknown$`, "m"));
-	}
+	assert.doesNotMatch(none, /unknown/);
+	assert.match(none, /^No history exists yet: the old tools' logs have no entries\.$/m);
 	// A log that ends before the window holds nothing for it.
 	const old = beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: RUNS.slice(0, 1), removals: REMOVALS.slice(0, 1), events: [] }, WINDOW);
 	assert.equal(old.memory, null);

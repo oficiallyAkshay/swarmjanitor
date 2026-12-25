@@ -12,15 +12,7 @@ extern "C" {
         newp: *const c_void,
         newlen: usize,
     ) -> c_int;
-    fn sysctl(
-        name: *mut c_int,
-        namelen: u32,
-        oldp: *mut c_void,
-        oldlenp: *mut usize,
-        newp: *mut c_void,
-        newlen: usize,
-    ) -> c_int;
-    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut u64) -> c_int;
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, size: u32) -> c_int;
     fn mach_host_self() -> u32;
     fn host_statistics(host: u32, flavor: c_int, info: *mut c_int, count: *mut u32) -> c_int;
@@ -34,9 +26,6 @@ struct Timebase {
     denom: u32,
 }
 
-const CTL_KERN: c_int = 1;
-const KERN_PROC: c_int = 14;
-const KERN_PROC_ALL: c_int = 0;
 const RUSAGE_INFO_V4: c_int = 4;
 const HOST_CPU_LOAD_INFO: c_int = 3;
 const HOST_CPU_LOAD_INFO_COUNT: u32 = 4;
@@ -82,53 +71,12 @@ pub fn cpu_ticks() -> Option<(u64, u64)> {
     Some((t[2], t.iter().sum()))
 }
 
-/// The raw process table: `struct kinfo_proc` of every process of every owner, back to back.
-pub fn proc_table() -> Option<Vec<u8>> {
-    let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL];
-    for _ in 0..4 {
-        let mut len = 0usize;
-        // SAFETY: a size query: no buffer is given and `len` is valid for writing.
-        let rc = unsafe {
-            sysctl(
-                mib.as_mut_ptr(),
-                3,
-                std::ptr::null_mut(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc != 0 || len == 0 {
-            return None;
-        }
-        // Room for processes that start between the two calls.
-        let mut buf = vec![0u8; len + len / 4 + 4096];
-        let mut have = buf.len();
-        // SAFETY: `buf` is valid for `have` bytes and the call writes at most that many.
-        let rc = unsafe {
-            sysctl(
-                mib.as_mut_ptr(),
-                3,
-                buf.as_mut_ptr().cast(),
-                &mut have,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc == 0 {
-            buf.truncate(have);
-            return Some(buf);
-        }
-    }
-    None
-}
-
 /// `(cpu_ms, footprint_kb)` of one process: CPU time so far (user plus system) and the physical footprint.
 pub fn pid_cpu_footprint(pid: i32) -> Option<(u64, u64)> {
     // `struct rusage_info_v4` is 464 bytes; the fields read are at 16 (user time), 24 (system time) and 72 (footprint).
     let mut buf = [0u64; 128];
     // SAFETY: `buf` is 1,024 bytes, more than `rusage_info_v4` (464 bytes), and the call writes no more.
-    let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
+    let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, buf.as_mut_ptr()) };
     if rc != 0 {
         return None;
     }
