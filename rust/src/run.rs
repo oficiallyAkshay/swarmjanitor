@@ -4,18 +4,18 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping};
+use crate::cache::Verdicts;
+use crate::cachefile::{each_chunk, rewrite_keeping_where, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{slow_pass, Candidate, SlowPass};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
-use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -86,6 +86,50 @@ pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>)
     now
 }
 
+fn candidate<'a>(path: String) -> Candidate<'a> {
+    Candidate {
+        path,
+        print: Box::new(|| None),
+    }
+}
+
+/// What the judge answered over one walk. The folders the cache did not answer are judged against one look taken at
+/// the first of them (a keep is the answer when a part of the look cannot be read). Nothing is removed: the counts go
+/// in the walk line.
+#[derive(Default)]
+struct Judged {
+    begun: bool,
+    judged: i64,
+    would_remove: i64,
+    kept: i64,
+}
+
+impl Judged {
+    /// Adds the counts of one slice of the slow pass to `total` and judges the folders it asked, one at a time.
+    fn take(&mut self, job: &mut WalkJob, total: &mut SlowPass, part: SlowPass) {
+        total.candidates += part.candidates;
+        total.cached += part.cached;
+        total.checked += part.checked;
+        total.differs += part.differs;
+        let Some(j) = job.judge.as_deref_mut() else {
+            return;
+        };
+        for path in &part.asked {
+            if !self.begun {
+                j.begin();
+                self.begun = true;
+            }
+            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            pacer.before_folder();
+            self.judged += 1;
+            match j.ask(path) {
+                Verdict::Remove(_) => self.would_remove += 1,
+                Verdict::Keep(_) => self.kept += 1,
+            }
+        }
+    }
+}
+
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
 fn walk_once<W: Write>(
@@ -103,44 +147,53 @@ fn walk_once<W: Write>(
         opened += pass.opened;
         changed += pass.changed_count;
     }
-    let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
-        .cache_file
-        .as_deref()
-        .and_then(read_verdicts)
-        .unwrap_or_default();
-    let known = verdicts.len();
+    let mut found = find_code_repos(&job.roots).found;
+    // Sorted once and asked by search: no second copy of the list as a set, and no list of the paths still to ask.
+    found.sort_unstable();
     let now = now_ms();
-    let candidates = repos.found.iter().map(|p| Candidate {
-        path: p.clone(),
-        print: Box::new(|| None),
-    });
-    let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-    let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let mut slow = SlowPass::default();
+    let mut known = 0usize;
+    let mut judging = Judged::default();
+    // The cache is read a line at a time. Each line answers the candidates it names and is dropped, so the memory
+    // does not grow with the number of kept verdicts; a folder is judged as soon as it is asked, so the asked paths
+    // are never held together either.
+    let mut answered = vec![false; found.len()];
+    let cache_file = job.cache_file.clone();
+    if let Some(file) = cache_file.as_deref() {
+        each_chunk(file, |mut chunk| {
+            known += chunk.len();
+            let mut candidates = Vec::new();
+            for (path, _) in chunk.iter() {
+                if let Ok(i) = found.binary_search_by(|f| f.as_str().cmp(path)) {
+                    if !answered[i] {
+                        answered[i] = true;
+                        candidates.push(candidate(path.clone()));
+                    }
+                }
+            }
+            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            let part = slow_pass(candidates, &mut chunk, now, &mut pacer);
+            judging.take(job, &mut slow, part);
+        });
+    }
+    // The candidates no cache line named are asked, a slice at a time.
+    let rest: Vec<usize> = (0..found.len()).filter(|i| !answered[*i]).collect();
+    for slice in rest.chunks(CHUNK) {
+        let candidates = slice.iter().map(|i| candidate(found[*i].clone()));
+        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        let part = slow_pass(candidates, &mut Verdicts::default(), now, &mut pacer);
+        judging.take(job, &mut slow, part);
+    }
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
-    // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
-    // the look cannot be read). Nothing is removed: the counts go in the walk line.
-    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
-    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
-        j.begin();
-        for path in &slow.asked {
-            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
-            pacer.before_folder();
-            judged += 1;
-            match j.ask(path) {
-                Verdict::Remove(_) => would_remove += 1,
-                Verdict::Keep(_) => kept_by_judge += 1,
-            }
-        }
-    }
+    let (judged, would_remove, kept_by_judge) =
+        (judging.judged, judging.would_remove, judging.kept);
     // A walk that found nothing (a root that could not be read) never empties the cache.
-    let rewrite = match job.cache_file.as_deref() {
-        Some(file) if !repos.found.is_empty() => {
-            let found: HashSet<String> = repos.found.iter().cloned().collect();
-            rewrite_keeping(file, &found)
-        }
+    let rewrite = match cache_file.as_deref() {
+        Some(file) if !found.is_empty() => rewrite_keeping_where(file, &|p| {
+            found.binary_search_by(|f| f.as_str().cmp(p)).is_ok()
+        }),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));

@@ -59,6 +59,36 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
+/// The verdicts of the cache file at `file`, one line (at most `CHUNK`) at a time: `each` gets the verdicts of a line and
+/// they are dropped when it returns, so no more than one line is in memory. Gives `None` for a file that is no format 4
+/// cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of the lines before it
+/// were handed over whole, the rest are not, and the caller asks about them again.
+pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let head = parse(&lines.next()?.ok()?)?;
+    if head.get("format")?.as_f64()? != FORMAT {
+        return None;
+    }
+    for line in lines {
+        let Some(Json::Obj(parts)) = line.ok().and_then(|l| parse(&l)) else {
+            return Some(());
+        };
+        let mut out = Verdicts::default();
+        for (dir, names) in parts {
+            let Json::Obj(names) = names else {
+                return Some(());
+            };
+            for (name, v) in names {
+                if let Some(hit) = hit_of(&v) {
+                    out.put(&joined(&dir, &name), hit);
+                }
+            }
+        }
+        each(out);
+    }
+    Some(())
+}
+
 /// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
 /// the rest of what Node keeps there) and the verdicts.
 #[derive(Debug, Default)]
@@ -332,6 +362,12 @@ pub struct Rewrite {
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
 pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+    rewrite_keeping_where(file, &|p| found.contains(p))
+}
+
+/// As `rewrite_keeping`, for a found list that is not a set (the loop keeps its list sorted and asks it by search, so
+/// it holds the paths once).
+pub fn rewrite_keeping_where(file: &Path, found: &dyn Fn(&str) -> bool) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
@@ -352,7 +388,7 @@ fn write_kept(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &HashSet<String>,
+    found: &dyn Fn(&str) -> bool,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(
@@ -390,7 +426,7 @@ fn write_kept(
                 return None;
             };
             for (name, v) in names {
-                if !found.contains(&joined(&dir, &name)) {
+                if !found(&joined(&dir, &name)) {
                     dropped += 1;
                     continue;
                 }
