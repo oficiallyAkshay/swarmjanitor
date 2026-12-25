@@ -43,9 +43,18 @@ pub struct WalkJob<'a> {
     /// The Rust engine owns `cache.json` (it has replaced Node): the keeps the judge gives are written to it in
     /// format 4, and only with a look that was read. `false` while Node runs: the file is read and never written.
     pub owns_cache: bool,
+    /// The judge for the folders the slow pass asks about; `None` leaves them asked and not judged.
+    pub judge: Option<&'a mut dyn Judge>,
     /// The transcript reader, fed by the same stream: it gets the folders named, or the loss of events. Its folders
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts: Option<&'a mut crate::owners::transcripts::Transcripts>,
+}
+
+/// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
+/// the verdict for one folder. The verdicts are counted and logged, never acted on.
+pub trait Judge {
+    fn begin(&mut self);
+    fn ask(&mut self, path: &str) -> Verdict;
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -128,7 +137,7 @@ fn walk_once<W: Write>(
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
-    let judged = judge_asked(&slow.asked, job.look.as_ref(), now, &mut verdicts);
+    let own = judge_asked(&slow.asked, job.look.as_ref(), now, &mut verdicts);
     if writes {
         if let Some(file) = job.cache_file.as_deref() {
             cache.verdicts = verdicts;
@@ -138,6 +147,21 @@ fn walk_once<W: Write>(
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
+    // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
+    // the look cannot be read). Nothing is removed: the counts go in the walk line.
+    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
+        j.begin();
+        for path in &slow.asked {
+            let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+            pacer.before_folder();
+            judged += 1;
+            match j.ask(path) {
+                Verdict::Remove(_) => would_remove += 1,
+                Verdict::Keep(_) => kept_by_judge += 1,
+            }
+        }
+    }
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let rewrite = match job.cache_file.as_deref() {
         Some(file) if !repos.found.is_empty() => {
@@ -160,11 +184,10 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
-        (
-            "judged",
-            Value::Int(judged.kept as i64 + judged.removed as i64),
-        ),
-        ("wouldRemove", Value::Int(judged.removed as i64)),
+        ("judged", Value::Int(judged)),
+        ("wouldRemove", Value::Int(would_remove)),
+        ("keptByJudge", Value::Int(kept_by_judge)),
+        ("ownJudged", Value::Int((own.kept + own.removed) as i64)),
         ("cacheWritten", Value::Bool(writes)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
@@ -467,6 +490,7 @@ mod tests {
             events: Some(&mut events),
             look: None,
             owns_cache: false,
+            judge: None,
             transcripts: None,
         };
         let mut log = Log::new(Vec::new());
@@ -519,6 +543,7 @@ mod tests {
             events: Some(&mut events),
             look: None,
             owns_cache: false,
+            judge: None,
             transcripts: Some(&mut t),
         };
         let mut log = Log::new(Vec::new());

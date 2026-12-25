@@ -182,6 +182,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         events: None,
         look: None,
         owns_cache: false,
+        judge: None,
         transcripts: None,
     };
     let mut log = Log::new(Vec::new());
@@ -240,6 +241,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             events: None,
             look: None,
             owns_cache: false,
+            judge: None,
             transcripts: None,
         };
         let mut log = Log::new(Vec::new());
@@ -357,6 +359,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         events: None,
         look: None,
         owns_cache: false,
+        judge: None,
         transcripts: None,
     };
     let mut log = Log::new(Vec::new());
@@ -465,6 +468,8 @@ fn owned_run(name: &str, owns: bool, read: bool) -> (String, String, Vec<u8>) {
         events: None,
         look: Some(look),
         owns_cache: owns,
+        judge: None,
+        transcripts: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -479,7 +484,7 @@ fn the_loop_judges_what_the_cache_could_not_answer() {
     let (text, _, _) = owned_run("judge", false, true);
     let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
     assert!(
-        walk.contains("\"checked\":5") && walk.contains("\"judged\":5"),
+        walk.contains("\"checked\":5") && walk.contains("\"ownJudged\":5"),
         "{walk}"
     );
     assert!(walk.contains("\"cacheWritten\":false"), "{walk}");
