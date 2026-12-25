@@ -106,6 +106,8 @@ impl Tree {
 pub struct Pass {
     /// Folders new or with a changed time since the last pass, in walk order (the first pass names every folder).
     pub changed: Vec<String>,
+    /// How many folders were new or changed (`pass_with` leaves `changed` empty).
+    pub changed_count: usize,
     /// Folders the pass saw.
     pub folders: usize,
     /// Folders it opened with `read_dir`.
@@ -140,6 +142,22 @@ impl Walker {
 
     /// One pass over `root` and everything under it (a link is no folder and is not followed).
     pub fn pass(&mut self, root: &str, pacer: &mut Pacer) -> Pass {
+        let mut changed = Vec::new();
+        let mut out = self.pass_with(root, pacer, &mut |p| {
+            changed.push(p.to_string_lossy().into_owned())
+        });
+        out.changed = changed;
+        out
+    }
+
+    /// As `pass`, but each changed folder goes to `on_changed` as it is found and `Pass::changed` stays empty, so a
+    /// first pass over a large tree does not hold one path string for each folder.
+    pub fn pass_with(
+        &mut self,
+        root: &str,
+        pacer: &mut Pacer,
+        on_changed: &mut dyn FnMut(&std::path::Path),
+    ) -> Pass {
         let mut fresh = Tree::default();
         let mut out = Pass::default();
         let old = std::mem::take(&mut self.tree);
@@ -153,7 +171,11 @@ impl Walker {
             old: &old,
             only: None,
         };
-        visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut out);
+        let mut sink = Sink {
+            out: &mut out,
+            on_changed,
+        };
+        visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
         out.folders = fresh.len();
         self.tree = fresh;
         out
@@ -193,7 +215,12 @@ impl Walker {
             old: &old,
             only: Some(&mark),
         };
-        visit(&k, &mut fresh, &mut path, root, Some(0), pacer, &mut out);
+        let mut noop = |_: &std::path::Path| {};
+        let mut sink = Sink {
+            out: &mut out,
+            on_changed: &mut noop,
+        };
+        visit(&k, &mut fresh, &mut path, root, Some(0), pacer, &mut sink);
         out.folders = fresh.len();
         self.tree = fresh;
         out
@@ -216,6 +243,12 @@ struct Known<'a> {
     only: Option<&'a HashSet<PathBuf>>,
 }
 
+/// Where a pass reports: its counts, and the callback each changed folder goes to.
+struct Sink<'a> {
+    out: &'a mut Pass,
+    on_changed: &'a mut dyn FnMut(&std::path::Path),
+}
+
 fn visit(
     k: &Known,
     fresh: &mut Tree,
@@ -223,7 +256,7 @@ fn visit(
     name: &str,
     old_idx: Option<usize>,
     pacer: &mut Pacer,
-    out: &mut Pass,
+    sink: &mut Sink,
 ) {
     let (old, only) = (k.old, k.only);
     if let (Some(mark), Some(o)) = (only, old_idx) {
@@ -248,22 +281,14 @@ fn visit(
         for c in old.children(o) {
             let child = String::from_utf8_lossy(old.name(c)).into_owned();
             path.push(&child);
-            visit(k, fresh, path, &child, Some(c), pacer, out);
+            visit(k, fresh, path, &child, Some(c), pacer, sink);
             path.pop();
         }
     } else {
-        out.changed.push(path.to_string_lossy().into_owned());
-        out.opened += 1;
-        let mut names: Vec<String> = Vec::new();
-        if let Ok(rd) = fs::read_dir(&*path) {
-            for e in rd.flatten() {
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    if let Some(n) = e.file_name().to_str() {
-                        names.push(n.to_string());
-                    }
-                }
-            }
-        }
+        (sink.on_changed)(path);
+        sink.out.changed_count += 1;
+        sink.out.opened += 1;
+        let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
         names.sort();
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
         for n in names {
@@ -272,7 +297,7 @@ fn visit(
                 .ok()
                 .map(|p| kids[p]);
             path.push(&n);
-            visit(k, fresh, path, &n, known, pacer, out);
+            visit(k, fresh, path, &n, known, pacer, sink);
             path.pop();
         }
     }
