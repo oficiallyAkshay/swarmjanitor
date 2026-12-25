@@ -22,6 +22,7 @@ pub mod lock;
 pub mod log;
 pub mod owners;
 pub mod readings;
+pub mod report;
 pub mod run;
 pub mod settings;
 pub mod slow;
@@ -30,4 +31,4 @@ pub mod sys;
 pub mod types;
 pub mod walk;
 
-pub use sys::{cpu_ms, current_uid, peak_rss_bytes, pressure_level};
+pub use sys::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level};

@@ -4,7 +4,7 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{PROCESS_LIST_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::{readings, run, settings};
@@ -50,8 +50,9 @@ fn main() {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
     };
+    let report = dir.join(REPORT_FILE);
     if roots.is_empty() {
-        run::run_jobs(&mut log, turns, wait, None, Some(procs));
+        run::run_jobs(&mut log, turns, wait, None, Some(procs), Some(&report));
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -64,7 +65,7 @@ fn main() {
         hot: &mut hot,
         rest: &mut rest,
     };
-    run::run_jobs(&mut log, turns, wait, Some(job), Some(procs));
+    run::run_jobs(&mut log, turns, wait, Some(job), Some(procs), Some(&report));
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
