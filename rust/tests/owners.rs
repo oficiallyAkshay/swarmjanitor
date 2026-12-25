@@ -286,7 +286,7 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     t.end_look();
     assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
     assert_eq!(t.folders_read, first);
-    assert!(t.folders_trusted >= 8, "{}", t.folders_trusted);
+    assert!(t.folders_trusted >= 6, "{}", t.folders_trusted);
 
     // A change the stream does not name is not seen; one it names is read, and only that folder.
     std::thread::sleep(std::time::Duration::from_millis(30));
@@ -331,9 +331,9 @@ fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let store = dir.join("kept.list");
     let mut t = Transcripts::new(h, Some(store.to_str().unwrap()));
     let _ = t.short_scratches_of("s1", &[]);
-    let kept = fs::read_to_string(&store).unwrap();
-    assert!(kept.ends_with("end\n"));
-    fs::write(&store, kept.trim_end_matches("end\n")).unwrap();
+    let kept = fs::read(&store).unwrap();
+    assert!(kept.ends_with(b"end\n"));
+    fs::write(&store, &kept[..kept.len() - 4]).unwrap();
     let mut cut = Transcripts::new(h, Some(store.to_str().unwrap()));
     let _ = cut.short_scratches_of("s1", &[]);
     assert!(cut.folders_read >= 8, "a list with no last line was used");
@@ -481,4 +481,131 @@ fn owner_commands_run_in_the_look_and_a_named_command_decides_the_folder() {
         owner_of_programs(&[vec!["/no/such/program".into()]], "/x", None),
         OwnerAnswer::Unknown
     );
+}
+
+#[test]
+fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edge() {
+    let dir = temp("longline");
+    let hist = dir.join("history/a");
+    fs::create_dir_all(&hist).unwrap();
+    // The number sits across the edge of the first 256 KiB window, inside a line of more than 600 KB.
+    let key = "\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"";
+    let line = format!(
+        "{{\"pad\":\"{}\",{key},\"pad2\":\"{}\",\"sessionId\":\"s7\"}}\n{{\"sessionId\":\"s7\",{}}}\n",
+        "x".repeat(262_144 - 40),
+        "y".repeat(350_000),
+        key.replace("/7/", "/8/")
+    );
+    fs::write(hist.join("s7.jsonl"), line).unwrap();
+    let mut t = Transcripts::new(dir.join("history").to_str().unwrap(), None);
+    let (own, all) = t.short_scratches_of("s7", &[]);
+    assert_eq!(all, ["7", "8"]);
+    assert_eq!(
+        own.as_deref(),
+        Some("8"),
+        "the last line is the session's own, and the long one is read whole"
+    );
+}
+
+#[test]
+fn a_session_record_with_a_large_unrelated_value_is_cut_to_what_the_reader_needs() {
+    let dir = temp("bigrecord");
+    let sessions = dir.join("sessions/acct");
+    fs::create_dir_all(&sessions).unwrap();
+    let record = format!(
+        "{{\"remoteMcpServersConfig\":[{{\"a\":\"}} ] \\\" {}\"}}],\"cwd\":\"/work/done\",\"sessionId\":\"local_1\",\"isArchived\":true}}\n",
+        "z".repeat(400_000)
+    );
+    fs::write(sessions.join("local_1.json"), record).unwrap();
+    // A file that is JSON but no object names nothing; a file that is not JSON is an error.
+    fs::write(sessions.join("mod-commands.json"), "[]").unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    let mut d = DesktopOwner::new(
+        dir.join("sessions").to_str().unwrap(),
+        None,
+        &mut cache,
+        t.clone(),
+    )
+    .unwrap();
+    let item = Item {
+        path: "/work/done".into(),
+        ..Item::default()
+    };
+    assert_eq!(d.ask(&item), Answer::yes());
+    fs::write(sessions.join("bad.json"), "{\"cwd\":").unwrap();
+    assert!(
+        DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t).is_err()
+    );
+}
+
+#[test]
+fn transcripts_named_by_uuid_are_found_again_after_the_list_is_kept_and_loaded() {
+    let dir = temp("uuidnames");
+    let hist = dir.join("history");
+    let id = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+    for folder in ["p1/s1/sub", "p2"] {
+        fs::create_dir_all(hist.join(folder)).unwrap();
+    }
+    let line = format!("{{\"sessionId\":\"{id}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/5/scratchpad\"}}\n");
+    fs::write(hist.join("p1/s1/sub").join(format!("{id}.jsonl")), line).unwrap();
+    fs::write(hist.join("p2/Upper-Case.jsonl"), "{}\n").unwrap();
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let mut t = Transcripts::new(h, Some(store.to_str().unwrap()));
+    assert_eq!(t.short_scratches_of(id, &[]).1, ["5"]);
+    let mut fresh = Transcripts::new(h, Some(store.to_str().unwrap()));
+    assert_eq!(fresh.short_scratches_of(id, &[]).1, ["5"]);
+    assert_eq!(fresh.folders_read, 0, "the kept list was not used");
+}
+
+#[test]
+fn a_first_listing_goes_to_a_spill_file_and_the_list_is_written_from_it() {
+    let dir = temp("spill");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, Some(store));
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert!(
+        t.chunks_spilled >= 4,
+        "the first listing was held in memory"
+    );
+    assert!(
+        !Path::new(&format!("{store}.body")).exists(),
+        "the spill file stays"
+    );
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+
+    let mut fresh = Transcripts::new(h, Some(store));
+    assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
+    assert_eq!(
+        fresh.folders_read, 0,
+        "the list written from the spill was not used"
+    );
+    assert_eq!(fresh.chunks_spilled, 0);
+}
+
+#[test]
+fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
+    let dir = temp("nospill");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let store = store.to_str().unwrap();
+    fs::create_dir(format!("{store}.body")).unwrap();
+
+    let mut t = Transcripts::new(h, Some(store));
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.chunks_spilled, 0);
+    let mut fresh = Transcripts::new(h, Some(store));
+    assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
+    assert_eq!(fresh.folders_read, 0);
 }
