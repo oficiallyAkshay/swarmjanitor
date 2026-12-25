@@ -92,7 +92,10 @@ if (no) {
 	if (window.error) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
-	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+	} else {
+		const numbers = beforeNumbers(readOldLogs(homedir()), window);
+		process.stdout.write(args.includes("--json") ? `${JSON.stringify(numbers)}\n` : formatBefore(numbers));
+	}
 } else if (command === "stats") {
 	const { formatStats, historyStats, readHistory } = await import("../src/history.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
