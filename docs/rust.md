@@ -403,3 +403,17 @@ Node reads the file Rust rewrote: A script that runs `readCache` on both outputs
 On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+## The loop's peak footprint on a Mac, not idle (OSS-6011)
+
+Program: `swarmjanitor-rs --dir <settings folder> --walk-root <tree> --turns 35`, release build of this commit, read from outside by `/usr/bin/time -l` ("peak memory footprint"). The tree is 60 made-up repositories (a `.git` folder in each) in 721 folders; 35 turns of 1 s run the first walk, the process list at turn 0 and at turn 30, and the cache rewrite. The cache is `cache.json` in the settings folder, made by `lookreads gen <file> <keeps> <verdicts>`. Apple silicon Mac, 10 cores, macOS 26.4, 2026-12-25, three runs each:
+
+| Cache in the settings folder | Peak footprint (bytes) | Bar of 5 MB |
+|---|---|---|
+| None | 2,408,832; 2,507,160; 2,507,160 | met |
+| 600 verdicts (200 keeps) | 2,490,776 in all three runs | met |
+| 90,000 verdicts, 2,000 keeps | 39,485,872; 39,469,488; 39,469,488 | not met |
+
+CPU of the 90,000-verdict runs: 0.39 to 0.45 s user and 0.08 to 0.09 s system in 35 turns, of which the walk was 498 ms in its log line. Cause of the 39.5 MB: the walk calls `read_verdicts` (`run.rs`), which is `read_cache` and keeps every verdict, as the "loop's look reads" table above shows (38.9 MB for the same file shape); the line-at-a-time rewrite after it is not the cost.
+
+Load: this is not an idle Mac. The load average was 3.7 to 6.0 on 10 cores during the runs, because other builds and compiles ran on it, so the idle reading the 5 MB bar was asked for is not made. The footprint is memory the Mac charges to the process, so the load should move it little (the three runs of each row agree within 0.1 MB while the load moved from 6.0 to 3.7), but that is a reading of these runs, not a measurement on an idle Mac.
