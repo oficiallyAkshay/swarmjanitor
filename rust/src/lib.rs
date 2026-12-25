@@ -21,6 +21,7 @@ pub mod judge;
 pub mod liveness;
 pub mod lock;
 pub mod log;
+pub mod lookconf;
 pub mod lookprint;
 pub mod lookread;
 pub mod owners;

@@ -98,6 +98,7 @@ fn main() {
         swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
         std::env::var("CLAUDE_CONFIG_DIR").ok(),
         uid,
+        Some(dir.clone()),
     );
     let job = run::WalkJob {
         roots,

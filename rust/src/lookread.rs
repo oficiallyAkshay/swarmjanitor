@@ -2,12 +2,15 @@
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
 //! owner. It only reads and starts no program; the verdict is logged, never acted on.
 //!
-//! Not read here (so they keep, or are left to the Node engine): board runs and owner commands (the `boards` and
-//! `ownerCommands` settings), the user's `rules.json` protected list, and the scratch-folder number of an item. The git
+//! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
+//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
+//! folder. Not read here: the scratch-folder number of an item. The git
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
 use crate::judge::{judge_with, Look};
+use crate::lookconf::{read_conf, LookConf};
+use crate::owners::board::{Board, BoardOwner};
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
@@ -99,6 +102,7 @@ pub fn never_reached_roots(home: &str, claude_config: Option<&str>) -> Vec<(Stri
 pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
+    boards: BoardOwner,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -109,12 +113,21 @@ pub struct Kept {
 }
 
 impl Owners {
-    /// `None` when a reader cannot read its records: the judge then keeps every folder.
+    /// `None` when a reader cannot read its records: the judge then keeps every folder. A board that cannot be read,
+    /// or an owner command that cannot be run, is such a reader.
     pub fn load(
         paths: &SessionPaths,
         kept: &mut Kept,
         alive: &dyn Fn(i32) -> bool,
+        conf: &LookConf,
     ) -> Option<Owners> {
+        if conf.commands > 0 {
+            return None;
+        }
+        let mut boards = Vec::new();
+        for b in &conf.boards {
+            boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
+        }
         let transcripts = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
         let registry = std::path::Path::new(&paths.registry)
             .exists()
@@ -128,7 +141,11 @@ impl Owners {
         .ok()?;
         let headless =
             HeadlessOwner::new(&paths.headless_dir, &mut kept.headless, alive, transcripts).ok()?;
-        Some(Owners { desktop, headless })
+        Some(Owners {
+            desktop,
+            headless,
+            boards: BoardOwner::new(&boards),
+        })
     }
 
     /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
@@ -138,7 +155,11 @@ impl Owners {
             ..OwnerItem::default()
         };
         let mut over = false;
-        let answers = [self.desktop.ask(&item), self.headless.ask(&item)];
+        let answers = [
+            self.desktop.ask(&item),
+            self.headless.ask(&item),
+            self.boards.ask(&item),
+        ];
         for a in answers {
             match a {
                 Answer::No(why) => return OwnerAnswer::Mine { who: why },
@@ -356,7 +377,7 @@ pub struct Taken {
     owners: Option<Owners>,
 }
 
-/// Takes the look: the clock, the processes, the session readers and the folders no rule reaches.
+/// Takes the look with no settings (no board, no owner command, an empty protected list).
 pub fn take_look(
     paths: &SessionPaths,
     kept: &mut Kept,
@@ -365,9 +386,27 @@ pub fn take_look(
     uid: u32,
     claude_config: Option<&str>,
 ) -> Taken {
+    let conf = LookConf {
+        protected: Some(Vec::new()),
+        ..LookConf::default()
+    };
+    take_look_with(paths, kept, now_ms, boot_ms, uid, claude_config, &conf)
+}
+
+/// Takes the look: the clock, the processes, the session readers, the boards, the protected list and the folders no
+/// rule reaches.
+pub fn take_look_with(
+    paths: &SessionPaths,
+    kept: &mut Kept,
+    now_ms: i64,
+    boot_ms: i64,
+    uid: u32,
+    claude_config: Option<&str>,
+    conf: &LookConf,
+) -> Taken {
     let p = read_processes(uid);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
-    let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid));
+    let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
     Taken {
         look: Look {
             read: true,
@@ -381,7 +420,7 @@ pub fn take_look(
             open_paths: p.open_paths,
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
-            protected: Some(Vec::new()),
+            protected: conf.protected.clone(),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
@@ -409,16 +448,24 @@ pub struct Judging {
     paths: SessionPaths,
     claude_config: Option<String>,
     uid: u32,
+    /// The settings folder, read again at each look.
+    dir: Option<std::path::PathBuf>,
     kept: Kept,
     taken: Option<Taken>,
 }
 
 impl Judging {
-    pub fn new(paths: SessionPaths, claude_config: Option<String>, uid: u32) -> Judging {
+    pub fn new(
+        paths: SessionPaths,
+        claude_config: Option<String>,
+        uid: u32,
+        dir: Option<std::path::PathBuf>,
+    ) -> Judging {
         Judging {
             paths,
             claude_config,
             uid,
+            dir,
             kept: Kept::default(),
             taken: None,
         }
@@ -432,13 +479,21 @@ impl crate::run::Judge for Judging {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         // The boot time is left at 0: the backstop is then the idle days alone, which keeps at least as much.
-        self.taken = Some(take_look(
+        let conf = match self.dir.as_deref() {
+            Some(dir) => read_conf(dir),
+            None => LookConf {
+                protected: Some(Vec::new()),
+                ..LookConf::default()
+            },
+        };
+        self.taken = Some(take_look_with(
             &self.paths,
             &mut self.kept,
             now,
             0,
             self.uid,
             self.claude_config.as_deref(),
+            &conf,
         ));
     }
 

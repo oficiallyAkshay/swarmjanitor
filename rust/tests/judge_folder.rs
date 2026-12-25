@@ -6,7 +6,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 use swarmjanitor::log::Log;
-use swarmjanitor::lookread::{judge_folder, take_look, Judging, Kept, SessionPaths};
+use swarmjanitor::lookconf::{read_conf, LookConf};
+use swarmjanitor::lookread::{
+    judge_folder, take_look, take_look_with, Judging, Kept, SessionPaths, Taken,
+};
 use swarmjanitor::run::{run_with, Judge, WalkJob};
 use swarmjanitor::types::Verdict;
 
@@ -88,7 +91,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
     }
     let state = home("loop-state");
-    let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0);
+    let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0, None);
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
@@ -150,4 +153,66 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     assert!(out.contains("\"wouldRemove\":1"), "{out}");
     assert!(root.join("g").exists(), "nothing is removed");
     let _ = fs::remove_dir_all(&root);
+}
+
+fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, PathBuf) {
+    let h = home(tag);
+    let paths = SessionPaths::under(h.to_str().unwrap());
+    let dir = h.join("settings");
+    fs::create_dir_all(&dir).unwrap();
+    if let Some(t) = settings {
+        fs::write(dir.join("settings.json"), t).unwrap();
+    }
+    if let Some(t) = rules {
+        fs::write(dir.join("rules.json"), t).unwrap();
+    }
+    let conf = read_conf(&dir);
+    let taken = take_look_with(&paths, &mut Kept::default(), 0, 0, 0, None, &conf);
+    (taken, h)
+}
+
+#[test]
+fn a_named_owner_command_is_never_run_and_keeps_every_folder() {
+    let (mut taken, h) = look_with("cmd", Some(r#"{"ownerCommands":[["/bin/true"]]}"#), None);
+    assert!(!taken.look.owners_readable);
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(text(&v).contains("session records unreadable"), "{v:?}");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_board_whose_records_cannot_be_read_keeps_every_folder() {
+    let (taken, h) = look_with(
+        "board",
+        Some(r#"{"boards":[{"db":"/no/such/board.db","worktrees":"/no/wt"}]}"#),
+        None,
+    );
+    assert!(!taken.look.owners_readable);
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn the_users_protected_apps_reach_the_look_and_a_bad_rules_file_leaves_it_unread() {
+    let (taken, h) = look_with("prot", None, Some(r#"{"protected":["Notes"]}"#));
+    assert_eq!(taken.look.protected, Some(vec!["Notes".to_string()]));
+    let _ = fs::remove_dir_all(&h);
+    let (mut taken, h) = look_with("badrules", None, Some("{nope"));
+    assert_eq!(taken.look.protected, None);
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(v.is_keep());
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn no_settings_make_the_plain_look_of_before() {
+    let h = home("plain");
+    let paths = SessionPaths::under(h.to_str().unwrap());
+    let a = take_look(&paths, &mut Kept::default(), 0, 0, 0, None);
+    let conf = LookConf {
+        protected: Some(vec![]),
+        ..LookConf::default()
+    };
+    let b = take_look_with(&paths, &mut Kept::default(), 0, 0, 0, None, &conf);
+    assert_eq!(a.look.protected, b.look.protected);
+    let _ = fs::remove_dir_all(&h);
 }
