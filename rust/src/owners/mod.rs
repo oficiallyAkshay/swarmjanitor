@@ -471,6 +471,12 @@ impl OwnerSet {
         }
     }
 
+    /// Takes new named readers and paths for the next look; what the desktop and headless readers keep stays.
+    pub fn reset(&mut self, named: NamedOwners, paths: Option<OwnerPaths>) {
+        self.named = named;
+        self.paths = paths;
+    }
+
     pub fn has_paths(&self) -> bool {
         self.paths.is_some()
     }

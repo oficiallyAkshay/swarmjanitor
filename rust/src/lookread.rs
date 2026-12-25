@@ -1,25 +1,19 @@
 //! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
-//! owner. It only reads and starts no program; the verdict is logged, never acted on.
+//! owner. It only reads, apart from the owner commands the user names; the verdict is logged, never acted on.
 //!
 //! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
-//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
-//! folder. Not read here: the scratch-folder number of an item. The git
-//! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
-//! which keeps it, and only a folder with none answers `NotARepo`.
+//! list. The owner commands are asked with the boards and the session readers, as one `OwnerSet`. Not read here: the
+//! scratch-folder number of an item. The git answer cannot run git: a folder with a `.git` entry in it or above it
+//! answers `Unknown`, which keeps it, and only a folder with none answers `NotARepo`.
 
 use crate::judge::{judge_with, Look};
 use crate::lookconf::{read_conf, LookConf};
-use crate::owners::board::{Board, BoardOwner};
-use crate::owners::desktop::{DesktopCache, DesktopOwner};
-use crate::owners::headless::HeadlessOwner;
-use crate::owners::transcripts::Transcripts;
-use crate::owners::{Answer, Item as OwnerItem};
+use crate::owners::{NamedOwners, OwnerPaths, OwnerSet};
+use crate::settings::{BoardSetting, OwnerSettings};
 use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
-use std::rc::Rc;
 
 /// Where the session records are (`platform.appSessionsDir`, `historyDir`, `headlessSessionsDir`, the registry).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,82 +92,79 @@ pub fn never_reached_roots(home: &str, claude_config: Option<&str>) -> Vec<(Stri
     out
 }
 
-/// The owner readers of one look: the desktop app's records and the headless session files, asked in that order.
+/// The owner readers of one look: the desktop app's records and the headless session files, then the boards and the
+/// owner commands of `settings.json`, as one `OwnerSet`. Each folder asked takes one look of the set.
 pub struct Owners {
-    desktop: DesktopOwner,
-    headless: HeadlessOwner,
-    boards: BoardOwner,
+    set: OwnerSet,
+    alive: HashSet<i32>,
 }
 
-/// What stays between two looks: the readers' own caches.
+/// What stays between two looks: the set's readers keep their own caches in it.
 #[derive(Default)]
 pub struct Kept {
-    desktop: DesktopCache,
-    headless: HashMap<String, Option<String>>,
+    set: Option<OwnerSet>,
 }
 
 impl Owners {
-    /// `None` when a reader cannot read its records: the judge then keeps every folder. A board that cannot be read,
-    /// or an owner command that cannot be run, is such a reader.
+    /// The set of one look. `None` when a reader cannot read its records (a board or the session folders): the judge
+    /// then keeps every folder. The caches of the set in `kept` stay; the named readers are new.
     pub fn load(
         paths: &SessionPaths,
         kept: &mut Kept,
-        alive: &dyn Fn(i32) -> bool,
+        alive: HashSet<i32>,
         conf: &LookConf,
     ) -> Option<Owners> {
-        if conf.commands > 0 {
-            return None;
-        }
-        let mut boards = Vec::new();
-        for b in &conf.boards {
-            boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
-        }
-        let transcripts = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
+        let settings = OwnerSettings {
+            boards: conf
+                .boards
+                .iter()
+                .map(|b| BoardSetting {
+                    db: b.db.clone(),
+                    worktrees: b.worktrees.clone(),
+                    work: b.work.clone(),
+                })
+                .collect(),
+            owner_commands: conf.commands.clone(),
+            refused: Vec::new(),
+        };
+        let named = NamedOwners::new(&settings);
         let registry = std::path::Path::new(&paths.registry)
             .exists()
-            .then_some(paths.registry.as_str());
-        let desktop = DesktopOwner::new(
-            &paths.sessions_dir,
+            .then(|| paths.registry.clone());
+        let owner_paths = OwnerPaths {
+            sessions_dir: paths.sessions_dir.clone(),
             registry,
-            &mut kept.desktop,
-            transcripts.clone(),
-        )
-        .ok()?;
-        let headless =
-            HeadlessOwner::new(&paths.headless_dir, &mut kept.headless, alive, transcripts).ok()?;
-        Some(Owners {
-            desktop,
-            headless,
-            boards: BoardOwner::new(&boards),
-        })
+            headless_dir: paths.headless_dir.clone(),
+            history_dir: paths.history_dir.clone(),
+        };
+        let mut set = kept
+            .set
+            .take()
+            .unwrap_or_else(|| OwnerSet::new(NamedOwners::default(), None));
+        set.reset(named, Some(owner_paths));
+        let owners = Owners { set, alive };
+        let unreadable = owners
+            .set
+            .look(&|pid| owners.alive.contains(&pid))
+            .unreadable()
+            .is_some();
+        if unreadable {
+            kept.set = Some(owners.set);
+            return None;
+        }
+        Some(owners)
     }
 
-    /// `askOwners` of `src/judge.mjs`: one `no` is enough, else one `yes` is over, else no reader claims it.
+    /// The combined answer for the folder at `path`: one `no` is `Mine`, else a `yes` is `Over`, else `Unknown`.
     pub fn ask(&mut self, path: &str) -> OwnerAnswer {
-        let item = OwnerItem {
+        let folder = Folder {
             path: path.to_string(),
-            ..OwnerItem::default()
+            ..Folder::default()
         };
-        let mut over = false;
-        let answers = [
-            self.desktop.ask(&item),
-            self.headless.ask(&item),
-            self.boards.ask(&item),
-        ];
-        for a in answers {
-            match a {
-                Answer::No(why) => return OwnerAnswer::Mine { who: why },
-                Answer::Yes(_) => over = true,
-                Answer::NotMine => {}
-            }
-        }
-        if over {
-            OwnerAnswer::Over {
-                who: "its session".to_string(),
-            }
-        } else {
-            OwnerAnswer::NotMine
-        }
+        let alive = &self.alive;
+        self.set
+            .look(&|pid| alive.contains(&pid))
+            .owner_of_folder(&folder)
     }
 }
 
@@ -377,6 +368,13 @@ pub struct Taken {
     owners: Option<Owners>,
 }
 
+impl Taken {
+    /// Hands the set's caches back for the next look.
+    pub fn into_kept(self, kept: &mut Kept) {
+        kept.set = self.owners.map(|o| o.set);
+    }
+}
+
 /// Takes the look with no settings (no board, no owner command, an empty protected list).
 pub fn take_look(
     paths: &SessionPaths,
@@ -406,7 +404,7 @@ pub fn take_look_with(
 ) -> Taken {
     let p = read_processes(uid);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
-    let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    let owners = Owners::load(paths, kept, alive, conf);
     Taken {
         look: Look {
             read: true,
@@ -486,6 +484,9 @@ impl crate::run::Judge for Judging {
                 ..LookConf::default()
             },
         };
+        if let Some(t) = self.taken.take() {
+            t.into_kept(&mut self.kept);
+        }
         self.taken = Some(take_look_with(
             &self.paths,
             &mut self.kept,

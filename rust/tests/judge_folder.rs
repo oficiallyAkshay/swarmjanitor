@@ -172,11 +172,34 @@ fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, 
 }
 
 #[test]
-fn a_named_owner_command_is_never_run_and_keeps_every_folder() {
-    let (mut taken, h) = look_with("cmd", Some(r#"{"ownerCommands":[["/bin/true"]]}"#), None);
-    assert!(!taken.look.owners_readable);
+fn a_named_owner_command_that_says_no_keeps_the_folder_for_its_owner() {
+    let (mut taken, h) = look_with(
+        "cmd",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo no"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(text(&v).contains("session records unreadable"), "{v:?}");
+    assert!(
+        matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
+        "{v:?}"
+    );
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_named_owner_command_that_says_not_mine_leaves_the_owner_unknown() {
+    let (mut taken, h) = look_with(
+        "cmd2",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo 'not mine'"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(
+        !matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
+        "{v:?}"
+    );
     let _ = fs::remove_dir_all(&h);
 }
 
