@@ -5,6 +5,7 @@
 
 use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
+use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
@@ -26,6 +27,9 @@ pub struct WalkJob<'a> {
     /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
     pub level: &'a mut dyn FnMut() -> Option<i32>,
     pub rest: &'a mut dyn FnMut(),
+    /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
+    /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
+    pub events: Option<&'a mut dyn FnMut() -> Dirty>,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -113,6 +117,41 @@ fn walk_once<W: Write>(
     ]);
 }
 
+/// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
+/// events were lost. Logs one `events` line, only when the stream named something.
+fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJob) {
+    let Some(source) = job.events.as_mut() else {
+        return;
+    };
+    let dirty = source();
+    if dirty.folders.is_empty() && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let (mut folders, mut opened, mut changed) = (0, 0, 0);
+    for root in &job.roots {
+        let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+        let pass = if dirty.rescan {
+            walker.pass(root, &mut pacer)
+        } else {
+            walker.apply(root, &dirty.folders, &mut pacer)
+        };
+        folders += pass.folders;
+        opened += pass.opened;
+        changed += pass.changed.len();
+    }
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("events")),
+        ("named", Value::Int(dirty.folders.len() as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("folders", Value::Int(folders as i64)),
+        ("opened", Value::Int(opened as i64)),
+        ("changed", Value::Int(changed as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+}
+
 /// Runs `turns` turns (forever when `None`), each `wait` long, and logs one start line and one stop line.
 /// Gives the number of turns run.
 pub fn run<W: Write>(log: &mut Log<W>, turns: Option<u64>, wait: Duration) -> u64 {
@@ -154,6 +193,8 @@ pub fn run_jobs<W: Write>(
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
+            } else {
+                events_once(log, &mut walker, j);
             }
         }
         if let Some(p) = procs.as_mut() {
@@ -208,6 +249,53 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("\"turns\":3"));
+    }
+
+    #[test]
+    fn turns_between_walks_feed_apply_from_the_event_stream() {
+        let root = std::env::temp_dir().join(format!("sj-run-ev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut turn = 0;
+        let (a, rr) = (root.join("a"), r.clone());
+        let mut events = move || {
+            turn += 1;
+            match turn {
+                // Turn 2: a folder appears and the stream names its parent. Turn 3: lost events.
+                1 => {
+                    std::fs::create_dir(a.join("n")).unwrap();
+                    Dirty {
+                        folders: vec![format!("{rr}/a")],
+                        rescan: false,
+                    }
+                }
+                2 => Dirty {
+                    folders: vec![],
+                    rescan: true,
+                },
+                _ => Dirty::default(),
+            }
+        };
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(4), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("\"events\"")).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
+        assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
+        assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
