@@ -7,7 +7,7 @@
 //!   command <passes> <asks>                  `asks` runs of `/bin/sh -c "echo no"`
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
-//!   transcripts <passes> <history dir> <list file> <since ms ago>
+//!   transcripts <passes> <history dir> <list file> <since ms ago> [events]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -122,6 +122,9 @@ fn main() {
         "transcripts" => {
             let ago: f64 = arg(5).parse().unwrap_or(86_400_000.0);
             let mut t = Transcripts::new(&arg(3), Some(&arg(4)));
+            if arg(6) == "events" {
+                t.attach_events();
+            }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
@@ -134,7 +137,10 @@ fn main() {
                 ask_ms += spent;
                 asked += 1;
                 yes += named as usize;
-                extra += &format!(" pass{p}_cpu_ms {spent:.1} folders_read {}", t.folders_read);
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.1} folders_read {} files_statted {}",
+                    t.folders_read, t.files_statted
+                );
                 t.end_look();
             }
         }
