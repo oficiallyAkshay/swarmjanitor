@@ -54,17 +54,15 @@ const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
 export function statusRows({ sizes = new Map() } = {}) {
 	const byKey = new Map();
 	const left = new Map();
+	let anyBytes = false;
 	const sizeOf = (e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(e.path));
-	/** The left-alone folders that are not inside another one, in path order. */
+	/** The left-alone folders that are not inside another one: each is tested by its parents, so no sort of every path is needed. */
 	const outer = () => {
-		const out = [];
-		let top = null;
-		for (const e of [...left.values()].sort((a, b) => (a.path < b.path ? -1 : 1))) {
-			if (top && e.path.startsWith(top.endsWith("/") ? top : `${top}/`)) continue;
-			top = e.path;
-			out.push(e);
-		}
-		return out;
+		const inside = (path) => {
+			for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (left.has(path.slice(0, i))) return true;
+			return false;
+		};
+		return [...left.values()].filter((e) => !inside(e.path));
 	};
 	return {
 		seen(item, verdict) {
@@ -82,15 +80,19 @@ export function statusRows({ sizes = new Map() } = {}) {
 					row.bytes[state] += verdict.bytes;
 					row.sized[state]++;
 				}
-			} else left.set(item.path, { path: item.path, row, state, bytes: verdict.bytes });
+			} else {
+				left.set(item.path, { path: item.path, row, state, bytes: verdict.bytes });
+				if (Number.isFinite(verdict.bytes)) anyBytes = true;
+			}
 			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
 		},
 		leftPaths: () => [...left.keys()],
 		unsized: () => outer().filter((e) => sizeOf(e) === undefined).map((e) => e.path),
 		rows() {
 			const add = new Map([...byKey.values()].map((row) => [row, { bytes: { ...row.bytes }, sized: { ...row.sized } }]));
-			const tops = new Set(outer());
-			for (const e of left.values()) {
+			// With no size known for any left-alone folder there is nothing to add, so no nesting is worked out.
+			const tops = new Set(anyBytes || sizes.size ? outer() : []);
+			for (const e of anyBytes || sizes.size ? left.values() : []) {
 				const n = tops.has(e) ? sizeOf(e) : 0; // a nested folder is inside its outer one's size: sized, with no bytes of its own
 				if (n === undefined) continue;
 				const a = add.get(e.row);

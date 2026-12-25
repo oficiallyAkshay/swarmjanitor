@@ -9,8 +9,8 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { platform } from "./platform/index.mjs";
 
-/** The wall time one pass spends sizing, . */
-export const SIZER_MARKS = { budgetMs: 20_000 };
+/** The wall time one sizing pass spends, and the quiet time after one (and after the engine starts) before the next begins. */
+export const SIZER_MARKS = { budgetMs: 20_000, gapMs: 300_000 };
 
 export const sizesFile = (dir) => join(dir, "sizes.json");
 

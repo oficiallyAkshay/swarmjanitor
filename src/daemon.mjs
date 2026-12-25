@@ -100,7 +100,7 @@ import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mj
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
-import { loadSizes, sizePass } from "./sizer.mjs";
+import { SIZER_MARKS, loadSizes, sizePass } from "./sizer.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
@@ -296,6 +296,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const cache = openCache(dir);
 	const keptSizes = loadSizes(dir);
 	let sizing = null;
+	let sizedAt = Date.now();
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
 	// Each hourly job logs its own CPU and time (hourly.mjs), and has its own minute of the hour.
 	const job = jobMeter({ log });
@@ -725,12 +726,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			await timed("status", () => writeStatus(dir, status.rows()));
 			// What the walk left alone and never measured is sized a little each pass, at low priority, and not while hot.
 			// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
-			const todo = status.unsized();
-			const wanted = new Set(status.leftPaths());
-			if (!sizing) {
-				sizing = sizePass({ dir, sizes: keptSizes, unsized: todo, keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
+			if (!sizing && Date.now() - sizedAt >= SIZER_MARKS.gapMs) {
+				const wanted = new Set(status.leftPaths());
+				sizing = sizePass({ dir, sizes: keptSizes, unsized: status.unsized(), keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
 					.catch(() => 0)
-					.finally(() => (sizing = null));
+					.finally(() => {
+						sizing = null;
+						sizedAt = Date.now();
+					});
 			}
 		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
