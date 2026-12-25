@@ -29,3 +29,17 @@ test("Node reads the cache file Rust wrote and finds every verdict Node had writ
 		assert.deepEqual(plain(a), plain(b), k);
 	}
 });
+
+// The loop's rewrite (`rewrite_keeping`) keeps the verdicts of the repositories the walk found. The pinned fixture is its
+// output on cache-format4.json for the found paths below (rust/tests/slow_port.rs writes the same bytes).
+const REWRITTEN = new URL("../rust/tests/fixtures/cache-rewritten-by-rust.json", import.meta.url);
+const FOUND = ["/w/own", "/w/held", "/w/failed", "/w/café"];
+
+test("Node reads the cache file the Rust loop rewrote and finds exactly the verdicts of the repositories it found", () => {
+	const rust = readCache(REWRITTEN);
+	const node = readCache(FROM_NODE);
+	assert.equal(rust.format, 4);
+	assert.deepEqual(Object.keys(rust.verdicts).sort(), [...FOUND].sort());
+	for (const k of FOUND) assert.deepEqual(rust.verdicts[k], node.verdicts[k], k);
+	assert.deepEqual(rust.seen, node.seen);
+});
