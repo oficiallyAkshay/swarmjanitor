@@ -580,12 +580,31 @@ fn the_rewrite_writes_the_keeps_the_walk_judged_and_replaces_an_old_one() {
     ));
     let found: std::collections::HashSet<String> =
         ["/w/old", "/w/new"].iter().map(|s| s.to_string()).collect();
-    let r = rewrite_keeping_with(&f, &found, &added).unwrap();
+    let r = rewrite_keeping_with(&f, |p| found.contains(p), &added).unwrap();
     assert_eq!((r.kept, r.dropped), (2, 1));
     let mut v = read_verdicts(&f).unwrap();
     assert_eq!(v.len(), 2);
     assert!(matches!(v.get_mut("/w/old"), Some(Hit::Own(_))));
     assert!(matches!(v.get_mut("/w/new"), Some(Hit::Own(_))));
     assert!(v.get_mut("/w/gone").is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
+    use swarmjanitor::cachefile::{rewrite_keeping, rewrite_keeping_by};
+    let dir = std::env::temp_dir().join(format!("sj-rs-by-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.json"), dir.join("b.json"));
+    gen_cache(&a, 300);
+    fs::copy(&a, &b).unwrap();
+    let found: std::collections::HashSet<String> = (0..300)
+        .step_by(3)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let by_set = rewrite_keeping(&a, &found).unwrap();
+    let by_fn = rewrite_keeping_by(&b, |p| found.contains(p)).unwrap();
+    assert_eq!(by_set, by_fn);
+    assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
 }

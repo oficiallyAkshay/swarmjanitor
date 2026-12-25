@@ -332,14 +332,20 @@ pub struct Rewrite {
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
 pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
-    rewrite_keeping_with(file, found, &Verdicts::default())
+    rewrite_keeping_by(file, |p| found.contains(p))
 }
 
-/// `rewrite_keeping`, and the verdicts in `added` are written too: one that the file already holds is replaced, and
+/// As `rewrite_keeping`, with the keep decided by `keep` for each path, so a caller need not hold the paths themselves
+/// (the loop holds one 64-bit hash for each repository it found).
+pub fn rewrite_keeping_by(file: &Path, keep: impl Fn(&str) -> bool) -> Option<Rewrite> {
+    rewrite_keeping_with(file, keep, &Verdicts::default())
+}
+
+/// `rewrite_keeping_by`, and the verdicts in `added` are written too: one that the file already holds is replaced, and
 /// the others are written after the kept ones, `CHUNK` to a line. The file is still read a line at a time.
 pub fn rewrite_keeping_with(
     file: &Path,
-    found: &HashSet<String>,
+    keep: impl Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
@@ -348,7 +354,7 @@ pub fn rewrite_keeping_with(
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, found, added);
+    let done = write_kept(&tmp, &head_line, lines, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -362,7 +368,7 @@ fn write_kept(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &HashSet<String>,
+    keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -406,7 +412,7 @@ fn write_kept(
                     // Replaced by the verdict this walk judged.
                     continue;
                 }
-                if !found.contains(&whole) {
+                if !keep(&whole) {
                     dropped += 1;
                     continue;
                 }
