@@ -462,6 +462,14 @@ pub struct Transcripts {
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
+    events: bool,
+    /// True once one full look ran in event mode and no event has been lost since.
+    synced: bool,
+    /// Folders the stream named since the last look (paths as the stream gives them, no trailing slash).
+    dirty: HashSet<String>,
+    /// The folders a look trusted with no `lstat`, in all.
+    pub folders_trusted: u64,
 }
 
 impl Transcripts {
@@ -477,7 +485,33 @@ impl Transcripts {
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
+            events: false,
+            synced: false,
+            dirty: HashSet::new(),
+            folders_trusted: 0,
         }
+    }
+
+    /// Feeds this reader from the file event stream: after one full look, a look reads only the folders named by
+    /// `note_dirty` and trusts the rest with no `lstat`. `history_dir` must be given as the stream names paths (every
+    /// symlink resolved).
+    pub fn attach_events(&mut self) {
+        self.events = true;
+        self.synced = false;
+    }
+
+    /// The stream named these folders as changed since the last call.
+    pub fn note_dirty(&mut self, folders: &[String]) {
+        if self.events {
+            self.dirty
+                .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
+        }
+    }
+
+    /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
+    pub fn events_lost(&mut self) {
+        self.synced = false;
+        self.dirty.clear();
     }
 
     /// Lets go of what a look holds, so the next look walks again (and reads only the folders that changed).
@@ -590,6 +624,15 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
+        if self.events && self.synced && known.is_some() {
+            let named = dir
+                .to_str()
+                .is_some_and(|d| self.dirty.contains(d.trim_end_matches('/')));
+            if !named {
+                self.folders_trusted += 1;
+                return known;
+            }
+        }
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
             return None;
@@ -767,6 +810,27 @@ impl Transcripts {
         }
     }
 
+    /// The folders below the history folder that the stream named, as their first path part; `None` when it named the
+    /// history folder itself (a folder may have come or gone).
+    fn named_projects(&self) -> Option<HashSet<String>> {
+        let root = self.history_dir.trim_end_matches('/');
+        let mut out = HashSet::new();
+        for d in &self.dirty {
+            let Some(rest) = d.strip_prefix(root) else {
+                continue;
+            };
+            if !rest.is_empty() && !rest.starts_with('/') {
+                continue;
+            }
+            let rest = rest.trim_start_matches('/');
+            if rest.is_empty() {
+                return None;
+            }
+            out.insert(rest.split('/').next().unwrap_or("").to_string());
+        }
+        Some(out)
+    }
+
     /// The walk of this look, made once per look.
     fn list(&mut self, now: i64) {
         if self.listed {
@@ -783,11 +847,22 @@ impl Transcripts {
         };
         let print = print_of(&md);
         let mut kept = std::mem::take(&mut self.kept);
-        if kept.root == Some(print) {
+        let trusted = self.events && self.synced && kept.root == Some(print);
+        let named = if trusted { self.named_projects() } else { None };
+        if kept.root == Some(print) && !(trusted && named.is_none()) {
             let mut i = 0;
             while i < kept.chunks.len() {
                 let p = kept.project_of(i).to_string();
-                self.project(root, &p, &mut kept, &mut i, &mut changed);
+                match &named {
+                    Some(n) if !n.contains(&p) => {
+                        // The stream did not name this folder: its chunks are trusted with no `lstat`.
+                        while i < kept.chunks.len() && kept.project_of(i) == p {
+                            i += 1;
+                            self.folders_trusted += 1;
+                        }
+                    }
+                    _ => self.project(root, &p, &mut kept, &mut i, &mut changed),
+                }
             }
         } else if let Ok(ents) = fs::read_dir(root) {
             self.folders_read += 1;
@@ -810,6 +885,11 @@ impl Transcripts {
         }
         self.kept = kept;
         self.keep(changed, now);
+        if self.events {
+            // The stream has said everything since this look began, or it has not started: either way this look is whole.
+            self.synced = true;
+            self.dirty.clear();
+        }
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
