@@ -150,6 +150,7 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
             t.events_lost();
         } else {
             t.note_dirty(&dirty.folders);
+            t.note_files(&dirty.files);
         }
     }
     let cpu0 = crate::cpu_ms();
@@ -357,11 +358,13 @@ mod tests {
                     Dirty {
                         folders: vec![format!("{rr}/a")],
                         rescan: false,
+                        ..Dirty::default()
                     }
                 }
                 2 => Dirty {
                     folders: vec![],
                     rescan: true,
+                    ..Dirty::default()
                 },
                 _ => Dirty::default(),
             }
@@ -411,6 +414,7 @@ mod tests {
                     Dirty {
                         folders: vec![format!("{rr}/a")],
                         rescan: false,
+                        ..Dirty::default()
                     }
                 }
                 _ => Dirty::default(),

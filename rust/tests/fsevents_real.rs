@@ -30,7 +30,7 @@ fn add_file(dir: &std::path::Path) {
 #[test]
 fn the_real_stream_names_the_folder_that_changed_and_the_event_pass_reads_only_it() {
     let root = tree("real");
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<(String, u32)>();
     let tx = Mutex::new(tx);
     let stream = Stream::start(
         root.to_str().unwrap(),
@@ -38,15 +38,14 @@ fn the_real_stream_names_the_folder_that_changed_and_the_event_pass_reads_only_i
         0.1,
         Box::new(move |evs| {
             for e in evs {
-                let _ = tx
-                    .lock()
-                    .unwrap()
-                    .send(e.path.trim_end_matches('/').to_string());
+                let _ = tx.lock().unwrap().send((e.path.to_string(), e.flags));
             }
         }),
     )
     .expect("stream starts");
     std::thread::sleep(Duration::from_millis(300));
+    // A file level stream also replays the making of the tree just before it started: those events are not ours.
+    while rx.try_recv().is_ok() {}
     let mut hot = || false;
     let mut rest = || {};
     let mut walker = Walker::new();
@@ -55,13 +54,18 @@ fn the_real_stream_names_the_folder_that_changed_and_the_event_pass_reads_only_i
     let changed = root.join("c").join("d");
     add_file(&changed);
     let want = changed.to_str().unwrap().to_string();
-    let mut named = Vec::new();
-    while let Ok(p) = rx.recv_timeout(Duration::from_secs(5)) {
-        named.push(p.clone());
-        if p == want {
+    // The stream is file level: it names `f.txt`, and the queue puts its folder in the list.
+    let file = format!("{want}/f.txt");
+    let mut queue = swarmjanitor::events::Queue::default();
+    while let Ok((p, flags)) = rx.recv_timeout(Duration::from_secs(5)) {
+        queue.push(&p, flags);
+        if p == file {
             break;
         }
     }
+    let dirty = queue.take();
+    let named = dirty.folders;
+    assert_eq!(dirty.files, vec![file], "the file is named");
     assert!(named.contains(&want), "no event named {want}: {named:?}");
     assert!(stream.latest_id() > 0);
     let refs: Vec<&str> = named.iter().map(String::as_str).collect();

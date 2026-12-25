@@ -91,6 +91,9 @@ struct ShortHit {
     at: u64,
     all: Vec<String>,
     own: Option<String>,
+    /// Event mode: the file was read after the stream started and the stream has not named it since, so a look
+    /// takes this hit with no `stat`.
+    trusted: bool,
 }
 
 struct MentionHit {
@@ -157,10 +160,30 @@ impl Transcripts {
         }
     }
 
-    /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
+    /// The stream named these files (created, changed, renamed or removed) since the last call: the next look checks
+    /// each one again.
+    pub fn note_files(&mut self, files: &[String]) {
+        if self.events {
+            for f in files {
+                if let Some(h) = self.short.get_mut(f) {
+                    h.trusted = false;
+                }
+            }
+        }
+    }
+
+    /// The stream lost events: the next look checks every folder and every transcript again, then goes back to
+    /// trusting the stream.
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        for h in self.short.values_mut() {
+            h.trusted = false;
+        }
+    }
+
+    fn is_trusted(&self, file: &str) -> bool {
+        self.events && self.short.get(file).is_some_and(|h| h.trusted)
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -453,7 +476,7 @@ impl Transcripts {
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if Path::new(&f).exists() && !direct.contains(&f) {
+            if !direct.contains(&f) && (self.is_trusted(&f) || Path::new(&f).exists()) {
                 direct.push(f);
             }
         }
@@ -487,17 +510,22 @@ impl Transcripts {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
-            let Ok(md) = fs::metadata(&file) else {
-                continue;
+            let trusted = self.is_trusted(&file);
+            let size = if trusted {
+                0
+            } else {
+                let Ok(md) = fs::metadata(&file) else {
+                    continue;
+                };
+                md.len()
             };
-            let size = md.len();
             let mut hit = self
                 .short
                 .get(&file)
                 .cloned()
-                .filter(|h| h.at <= size)
+                .filter(|h| trusted || h.at <= size)
                 .unwrap_or_default();
-            if hit.at < size {
+            if !trusted && hit.at < size {
                 let mut found: Vec<String> = hit.all.clone();
                 let mut last = hit.own.clone();
                 let marker = format!("\"sessionId\":\"{id}\"");
@@ -516,9 +544,16 @@ impl Transcripts {
                     at: at.unwrap_or(0),
                     all: found,
                     own: last,
+                    trusted: false,
                 };
                 if at.is_some() {
+                    hit.trusted = self.events;
                     self.short.insert(file.clone(), hit.clone());
+                }
+            } else if self.events && !trusted {
+                // Nothing was added: the file is as the stream will say it stays.
+                if let Some(h) = self.short.get_mut(&file) {
+                    h.trusted = true;
                 }
             }
             for n in &hit.all {

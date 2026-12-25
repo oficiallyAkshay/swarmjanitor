@@ -360,6 +360,7 @@ fn main() {
                         t.borrow_mut().events_lost();
                     } else {
                         t.borrow_mut().note_dirty(&dirty.folders);
+                        t.borrow_mut().note_files(&dirty.files);
                     }
                 }
                 t.borrow_mut().end_look();

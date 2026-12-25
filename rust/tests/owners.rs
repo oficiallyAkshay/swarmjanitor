@@ -323,6 +323,54 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn a_repeat_look_fed_by_the_file_events_checks_only_the_transcripts_the_stream_named() {
+    let dir = temp("fileev");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let file = fs::read_dir(hist.join("a/c"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .unwrap();
+    let id = file.file_stem().unwrap().to_str().unwrap().to_string();
+    let line = |n: u32| {
+        format!("{{\"sessionId\":\"{id}\",\"scratchpadDirectory\":\"/tmp/s/{n}/scratchpad\"}}\n")
+    };
+    fs::write(&file, line(1)).unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of(&id, &[]).1, ["1"]);
+
+    // The file grows and the stream has not named it: the look takes the kept answer and makes no check.
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    f.write_all(line(2).as_bytes()).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of(&id, &[]).1, ["1"]);
+
+    // The stream names it: only that file is read again, and it is trusted once more after.
+    t.note_files(&[file.to_str().unwrap().to_string()]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of(&id, &[]).1, ["1", "2"]);
+    f.write_all(line(3).as_bytes()).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of(&id, &[]).1, ["1", "2"]);
+
+    // Lost events: every transcript is checked again.
+    t.events_lost();
+    t.end_look();
+    assert_eq!(t.short_scratches_of(&id, &[]).1, ["1", "2", "3"]);
+
+    // A removed file named by the stream is gone from the answer.
+    fs::remove_file(&file).unwrap();
+    t.note_files(&[file.to_str().unwrap().to_string()]);
+    t.end_look();
+    assert!(t.short_scratches_of(&id, &[]).1.is_empty());
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");

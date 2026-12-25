@@ -1,5 +1,5 @@
-//! The macOS file event stream (FSEvents), folder level. The stream names the folders whose entries changed, so a
-//! repeat pass reads those and stats no other folder (`docs/rust.md`, "the file event stream").
+//! The macOS file event stream (FSEvents), file level. The stream names the files that changed and their folders, so a
+//! repeat pass reads those folders, stats no other folder and checks only the transcripts named (`docs/rust.md`, "the file event stream").
 
 use std::ffi::{c_void, CString};
 use std::os::raw::c_char;
@@ -12,6 +12,8 @@ pub const SINCE_NOW: u64 = u64::MAX;
 
 const UTF8: u32 = 0x0800_0100;
 const NO_DEFER: u32 = 0x02;
+/// `kFSEventStreamCreateFlagFileEvents`: the stream names each file that changed, not only its folder.
+const FILE_EVENTS: u32 = 0x10;
 
 /// One folder the stream named.
 pub struct Event<'a> {
@@ -158,7 +160,7 @@ impl Stream {
                 arr,
                 since,
                 latency,
-                NO_DEFER,
+                NO_DEFER | FILE_EVENTS,
             );
             CFRelease(arr);
             CFRelease(s);
