@@ -4,7 +4,7 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `transcriptloop <root> <turns>` (event-fed turns: five history folders named each turn, only those asked), `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -14,6 +14,7 @@ use std::path::Path;
 use std::rc::Rc;
 use swarmjanitor::cache::{Hit, OwnKeep};
 use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache, Cache};
+use swarmjanitor::events::Queue;
 use swarmjanitor::json::Json;
 use swarmjanitor::lookprint::look_print;
 use swarmjanitor::owners::board::{Board, BoardOwner};
@@ -332,6 +333,70 @@ fn main() {
             }
             done(part, &format!("sessions {n} answered {answered}"));
         }
+        "transcriptloop" => {
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcriptloop <root> <turns>");
+                std::process::exit(2);
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let transcripts = made_transcripts(root);
+            let mut queue = Queue::default();
+            let mut answered = 0;
+            let start = cpu_ms();
+            let mut first = 0.0;
+            let turns = arg(&args, 3);
+            for turn in 0..turns {
+                // The stream names the history folders of five sessions that wrote since the last turn.
+                for k in 0..5 {
+                    let i = (turn * 5 + k) % n.max(1);
+                    let cwd = format!("/scratch/work/item-{i}");
+                    let dir = format!("{root}/history/{}", claude_scratch_name(&cwd));
+                    if turn > 0 {
+                        use std::io::Write;
+                        let mut f = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(format!("{dir}/cli-{i:06}.jsonl"))
+                            .expect("transcript");
+                        writeln!(f, "{{\"sessionId\":\"cli-{i:06}\",\"turn\":{turn}}}")
+                            .expect("append");
+                    }
+                    queue.push(&dir, 0);
+                }
+                let dirty = queue.take();
+                transcripts.borrow_mut().end_look();
+                // The first turn asks about every session; later turns ask only about the folders named.
+                let asked: Vec<usize> = if turn == 0 {
+                    (0..n).collect()
+                } else {
+                    (0..n)
+                        .filter(|i| {
+                            let cwd = format!("/scratch/work/item-{i}");
+                            let dir = format!("{root}/history/{}", claude_scratch_name(&cwd));
+                            dirty.folders.contains(&dir)
+                        })
+                        .collect()
+                };
+                for i in asked {
+                    let cwd = format!("/scratch/work/item-{i}");
+                    let (own, all) = transcripts
+                        .borrow_mut()
+                        .short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
+                    answered += usize::from(own.is_some()) + all.len();
+                }
+                if turn == 0 {
+                    first = cpu_ms() - start;
+                }
+            }
+            let later = if turns > 1 {
+                (cpu_ms() - start - first) / (turns - 1) as f64
+            } else {
+                0.0
+            };
+            done(
+                "transcriptloop",
+                &format!("sessions {n} turns {turns} answered {answered} first_turn_cpu_ms {first:.2} later_turn_cpu_ms {later:.3}"),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -365,7 +430,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
