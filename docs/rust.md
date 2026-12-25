@@ -585,3 +585,16 @@ Second cut (this pass, Mac, release build, three runs of `owners_pass sessions <
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
+
+### The four readers from main against the 0.03 ms bar, measured each second on a Mac (OSS-5966)
+
+Measured 2026-12-25 on a dev Mac (Apple M5, macOS 26.4, Rust 1.101.0, `cargo build --release --locked --bin lookreads`, current main). Each row is `/usr/bin/time -l target/release/lookreads <part> <root> <passes>` run for 1 and for 21 passes (the board row: 1 and 101) on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`; the board row is 3,000 runs and 3,000 tickets in memory). One pass is one new owner built and 500 asks (board: 3,000). CPU for one pass is the difference of the two runs (inside CPU from `getrusage`; the `time -l` user plus sys agrees: desktop 0.47 s for 21 passes, 0.08 s for 1), divided by the passes between them, so the start cost is taken out. Each ms of a pass at a 120 s pass is 1/120 ms each second.
+
+| Reader | 1 pass | N passes | One repeat pass | Each second at 120 s | Against 0.03 ms | Peak footprint |
+|---|---|---|---|---|---|---|
+| Desktop records | 86.9 ms | 480.8 ms (21) | 19.7 ms | 0.164 ms | 5.5 times over | 3.08 to 3.34 MB |
+| Headless files | 67.4 ms | 323.0 ms (21) | 12.8 ms | 0.107 ms | 3.6 times over | 2.79 to 3.18 MB |
+| Transcript look | 55.4 ms | 213.8 ms (21) | 7.9 ms | 0.066 ms | 2.2 times over | 2.05 to 2.11 MB |
+| Board, rows in memory | 29.0 ms | 1,167.2 ms (101) | 11.4 ms | 0.095 ms | 3.2 times over | 2.74 to 2.87 MB |
+
+Result: **the bar is not met by any of the four**. Memory is inside the 5 MB bar for each, one at a time. Against the earlier reading (desktop 6 times, headless 36 times, transcripts 3 times, board 3 times) the headless reader fell from 130 to 12.8 ms for a pass because a session file whose time and size are unchanged is no longer read again; the others did not move. What is left in each repeat pass is the listing and a `stat` for each of 500 files or folders, and the 500 asks. The way to the bar is the one already named: do not run the pass when the app's folder is unchanged (one `stat` of the folder and its event, about 0.001 ms), so an idle second costs a `stat` and a changed folder pays one pass. Not built here; not measured: a real session store, and the four readers in one process.
