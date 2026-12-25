@@ -4,7 +4,7 @@
  * what the judge sees (`openFiles`, `cwds`, `processes`, `lowSpace`) and, for each item the rule finds, the verdict it must give.
  *
  *   { id, rule, tree: [{ path, type?: "dir"|"file"|"link"|"repo", to?, ageDays?, content?, ignore?, tracked? }], ctx?, marks?, now?,
- *     alive?: [pid], openFiles?: [path], cwds?: [path], processes?: [{ pid, command }], lowSpace?: bool, boards?: [{ runs: { id: state } }],
+ *     alive?: [pid], openFiles?: [path], cwds?: [path], processes?: [{ pid, command }], lowSpace?: bool, boards?: [{ runs: { id: state } } | { tickets: { id: stage } }] (tickets: a board whose `work` folder is `work` under the root),
  *     expect: [{ path, verdict: "go", act } | { path, verdict: "keep", reason }], left: [path] }
  *
  * A git scene: a `repo` may have a `remote` (a bare clone at that path, which the repo then fetches, as after a push) and `worktrees`

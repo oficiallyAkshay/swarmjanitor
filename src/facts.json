@@ -21,7 +21,7 @@
 			"marks": {}
 		},
 		"closed-ticket-folders": {
-			"about": "a board's folder for a ticket that is closed, that nothing uses and no unsaved git work sits in",
+			"about": "a board folder for a ticket that is closed, that nothing uses and no unsaved git work sits in",
 			"subject": "folder",
 			"owner": "session",
 			"act": "remove",

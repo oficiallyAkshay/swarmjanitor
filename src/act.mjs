@@ -17,6 +17,7 @@
  */
 
 import { lstatSync } from "node:fs";
+import { makerOf } from "./makers.mjs";
 import { join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
@@ -225,11 +226,11 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 		// The memory it held alone, read before it ends; null when it cannot be read, never its resident size (shared pages).
 		const footprintMb = await readFootprint(proc.pid, footprint);
 		const r = await endProcess(proc, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb } : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb } : { refused: r.why }) };
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, done: r.held, ...(r.held ? {} : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, ...(r.held ? {} : { refused: r.why }) };
 	} else throw new Error(`no act ${act}`);
 	report.act(record);
 	return record;
@@ -271,7 +272,7 @@ const readFree = (freeBytes) => {
 };
 
 /** The act line of the removal `entry` (logAct's), from removeFolder's result `r`. */
-const folderRecord = ({ act, item, rule, why }, r) => ({ act, subject: "folder", target: item.path, rule, why, done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : r.gone ? { gone: true } : { refused: r.why, ...(r.changed ? { changed: true } : {}) }) });
+const folderRecord = ({ act, item, rule, why, verdict }, r) => ({ act, subject: "folder", target: item.path, rule, why, maker: makerOf({ subject: "folder", path: item.path, rule, agent: verdict?.agent, session: verdict?.session }), done: r.removed, ...(r.removed ? { freedBytes: r.bytes ?? null, ...(r.listedBytes === undefined ? {} : { listedBytes: r.listedBytes }) } : r.gone ? { gone: true } : { refused: r.why, ...(r.changed ? { changed: true } : {}) }) });
 
 /** What relief reads from each act's record (src/relief.mjs). */
 const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed", lower: "lowered", resume: "resumed" };
@@ -288,7 +289,7 @@ export function realAct({ report, ...deps }) {
 	const entryOf = (item) => {
 		const rule = item.rule ?? "heat";
 		const why = item.verdict?.remove ?? item.remove ?? item.pause ?? null;
-		return item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why } : { act: item.act, proc: item, rule, why };
+		return item.path != null ? { act: "remove", item: item.item ?? item, judged: item.judged, rule, why, verdict: item.verdict } : { act: item.act, proc: item, rule, why };
 	};
 	// A removal gives the bytes it freed: relief tells a folder that grew back from one made again empty.
 	const resultOf = (act, record) => (record.done ? { [RESULT[act]]: true, ...(record.freedBytes != null ? { bytes: record.freedBytes } : {}) } : record.changed ? { changed: true } : {});
