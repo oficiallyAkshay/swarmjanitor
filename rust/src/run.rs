@@ -4,13 +4,13 @@
 //! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
 //! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts, rewrite_keeping};
+use crate::cachefile::{read_cache, rewrite_keeping, write_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
 use crate::report::Report;
-use crate::slow::{slow_pass, Candidate};
+use crate::slow::{record_judged, slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
@@ -28,6 +28,9 @@ pub struct WalkJob<'a> {
     pub every_turns: u64,
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
+    /// The Rust engine owns `cache.json`: each keep it judges is recorded with the folder's print, and the file is
+    /// written whole in format 4 after the walk. Off while the Node engine runs (it owns the file; see docs/rust.md).
+    pub owns_cache: bool,
     pub hot: &'a mut dyn FnMut() -> bool,
     /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
     pub level: &'a mut dyn FnMut() -> Option<i32>,
@@ -47,6 +50,11 @@ pub struct WalkJob<'a> {
 pub trait Judge {
     fn begin(&mut self);
     fn ask(&mut self, path: &str) -> Verdict;
+    /// The verdict with the number of the question that decided it, which the cache records beside a keep. A judge
+    /// that gives no number answers 0.
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
+        (self.ask(path), 0)
+    }
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -55,6 +63,23 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+}
+
+/// What changes when a folder is replaced or changed: its inode and times, as `folderPrint` of `src/act.mjs` gives
+/// them (`ino:mtimeMs:ctimeMs`); `None` when it cannot be read or is not a folder.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        m.ino(),
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec())
+    ))
 }
 
 fn now_ms() -> i64 {
@@ -103,11 +128,8 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
-        .cache_file
-        .as_deref()
-        .and_then(read_verdicts)
-        .unwrap_or_default();
+    let cache = job.cache_file.as_deref().and_then(read_cache);
+    let (head, mut verdicts) = cache.map_or_else(Default::default, |c| (c.head, c.verdicts));
     let known = verdicts.len();
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
@@ -121,21 +143,41 @@ fn walk_once<W: Write>(
     report.differs += slow.differs as u64;
     // The folders the cache did not answer, judged against one look taken now (a keep is the answer when a part of
     // the look cannot be read). Nothing is removed: the counts go in the walk line.
-    let (mut judged, mut would_remove, mut kept_by_judge) = (0i64, 0i64, 0i64);
+    let (mut judged, mut would_remove, mut kept_by_judge, mut recorded) = (0i64, 0i64, 0i64, 0i64);
     if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked.is_empty()) {
         j.begin();
         for path in &slow.asked {
             let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
             pacer.before_folder();
             judged += 1;
-            match j.ask(path) {
+            let before = job.owns_cache.then(|| folder_print(path)).flatten();
+            let answer = j.ask_asked(path);
+            match answer.0 {
                 Verdict::Remove(_) => would_remove += 1,
                 Verdict::Keep(_) => kept_by_judge += 1,
+            }
+            if job.owns_cache {
+                let after = folder_print(path);
+                recorded += i64::from(record_judged(
+                    &mut verdicts,
+                    path,
+                    &answer,
+                    before.as_deref(),
+                    after.as_deref(),
+                    now,
+                ));
             }
         }
     }
     // A walk that found nothing (a root that could not be read) never empties the cache.
+    let mut written = false;
     let rewrite = match job.cache_file.as_deref() {
+        Some(file) if job.owns_cache && !repos.found.is_empty() => {
+            // The head line is kept as it was read; the verdicts are what this walk saw and judged.
+            let cache = crate::cachefile::Cache { head, verdicts };
+            written = write_cache(file, &cache).is_ok();
+            None
+        }
         Some(file) if !repos.found.is_empty() => {
             let found: HashSet<String> = repos.found.iter().cloned().collect();
             rewrite_keeping(file, &found)
@@ -159,6 +201,8 @@ fn walk_once<W: Write>(
         ("judged", Value::Int(judged)),
         ("wouldRemove", Value::Int(would_remove)),
         ("keptByJudge", Value::Int(kept_by_judge)),
+        ("recorded", Value::Int(recorded)),
+        ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
 }
@@ -398,6 +442,7 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            owns_cache: false,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
@@ -449,6 +494,7 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            owns_cache: false,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,

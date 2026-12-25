@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs), `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -14,7 +14,7 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots) = (None, None, Vec::new());
+    let (mut dir, mut turns, mut roots, mut own_cache) = (None, None, Vec::new(), false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -24,6 +24,7 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
+            ("--own-cache", Some(v)) if v == "yes" => own_cache = true,
             _ => return usage(&mut log, "unknown option"),
         }
     }
@@ -104,6 +105,7 @@ fn main() {
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
+        owns_cache: own_cache,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,

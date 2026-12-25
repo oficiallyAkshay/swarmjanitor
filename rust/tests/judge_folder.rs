@@ -3,7 +3,7 @@
 //! `Remove` here: the tests show the owner answer, the unreadable-records answer and the loop's counts.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::log::Log;
 use swarmjanitor::lookconf::{read_conf, LookConf};
@@ -97,6 +97,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
@@ -139,6 +140,7 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
@@ -215,4 +217,72 @@ fn no_settings_make_the_plain_look_of_before() {
     let b = take_look_with(&paths, &mut Kept::default(), 0, 0, 0, None, &conf);
     assert_eq!(a.look.protected, b.look.protected);
     let _ = fs::remove_dir_all(&h);
+}
+
+struct Keeper;
+impl Judge for Keeper {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::keep("protected branch")
+    }
+}
+
+fn own_cache_walk(root: &Path, file: &Path, owns: bool) -> String {
+    let mut judge = Keeper;
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: Some(file.to_path_buf()),
+        owns_cache: owns,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut judge),
+        transcripts: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    String::from_utf8(log.into_inner()).unwrap()
+}
+
+#[test]
+fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk_asks_nothing() {
+    let root = home("own-tree");
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let state = home("own-state");
+    let file = state.join("cache.json");
+    let out = own_cache_walk(&root, &file, true);
+    assert!(
+        out.contains("\"recorded\":1") && out.contains("\"cacheWritten\":true"),
+        "{out}"
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("{\"format\":4"), "{text}");
+    assert!(text.contains("\"keep\":\"protected branch\""), "{text}");
+    // The keep holds on its own until its time: the second walk asks the judge about nothing.
+    let again = own_cache_walk(&root, &file, true);
+    assert!(
+        again.contains("\"checked\":0") && again.contains("\"cached\":1"),
+        "{again}"
+    );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
+    let root = home("not-own-tree");
+    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let state = home("not-own-state");
+    let file = state.join("cache.json");
+    let out = own_cache_walk(&root, &file, false);
+    assert!(
+        out.contains("\"recorded\":0") && out.contains("\"cacheWritten\":false"),
+        "{out}"
+    );
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
 }
