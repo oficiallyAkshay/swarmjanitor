@@ -188,7 +188,8 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 
 - With no Cargo, or when the build fails, the last good binary stays, the Node engine goes on, and `rust.json` in the settings folder holds the state (`built`, `failed` or `no-cargo`) and why. The update run prints the same line as a problem.
 - The preview has its own launchd job `io.github.swarmjanitor.rust` (low priority, `KeepAlive`), its own lock `rust.lock` and its own log `rust.log`. A new binary restarts only that job.
-- Not yet shown on a Mac: the list of macOS folder permissions the Node engine has, and that the ad-hoc signed binary reads the same folders after two updates in a row with no question. Linux cannot show them.
+- **What the Node engine is allowed today (read from the code, not yet checked on a Mac).** It has no signing certificate and asks for no entitlement. It reads the process list (`ps`, `lsof`), memory pressure (the Swift probe) and the folders under the watched roots; it never reaches Downloads, the Trash, browser profiles or app data (README, "What no rule touches"). It writes the settings folder `~/.swarmjanitor`, the job files in `~/Library/LaunchAgents` and the session hook in `~/.claude/settings.json`. It runs `launchctl kickstart` for its own jobs and `sudo -n /usr/bin/killall fseventsd`, which works only where a rule exists and never asks for a password. The one grant a person gives by hand is Full Disk Access for the Mac app's Spotlight helper (`mac/Sources/SpotlightHelper/main.swift`). The Rust binary reads the same folders and keeps the same writes to `rust.lock`, `rust.log` and `rust.json` in the settings folder; it starts no program and asks for no grant.
+- Not yet shown on a Mac: that the ad-hoc signed binary reads the same folders after two updates in a row with no question. Linux cannot show them.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 
