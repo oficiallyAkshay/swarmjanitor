@@ -107,13 +107,6 @@ pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown
 }
 
-/// The session marks of one process: the Claude process number and the session id; either may be missing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionMarks {
-    pub pid: Option<i32>,
-    pub session: Option<String>,
-}
-
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
