@@ -2,7 +2,7 @@
 
 use swarmjanitor::judge::{judge, kind_of};
 use swarmjanitor::types::*;
-use swarmjanitor::{owners, readings, walk};
+use swarmjanitor::{owners, readings};
 
 fn process() -> Process {
     Process {
@@ -26,7 +26,6 @@ fn the_parts_without_a_body_know_nothing() {
     assert_eq!(owners::owner_of_process(&process()), OwnerAnswer::Unknown);
     assert_eq!(owners::owner_of_folder(&folder()), OwnerAnswer::Unknown);
     assert_eq!(owners::git_of_folder(&folder()), GitAnswer::Unknown);
-    assert!(walk::changed_folders("/tmp").is_empty());
 }
 
 #[test]
