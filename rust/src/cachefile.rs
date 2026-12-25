@@ -8,7 +8,7 @@ use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{parse, Json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 /// The format `cache.mjs` writes.
@@ -124,7 +124,7 @@ pub fn read_cache(file: &Path) -> Option<Cache> {
 }
 
 /// How many verdicts one line holds, as in `src/cache.mjs`.
-const CHUNK: usize = 1000;
+pub const CHUNK: usize = 1000;
 
 /// A verdict as Node reads it back.
 fn json_of(hit: &Hit) -> Json {
@@ -206,29 +206,67 @@ pub fn write_cache(file: &Path, cache: &Cache) -> std::io::Result<()> {
     })()
 }
 
-/// Opens a format 4 cache file and gives its first line (without `format`) and the lines of verdicts still to read.
-fn open_lines(file: &Path) -> Option<(Vec<(String, Json)>, std::io::Lines<BufReader<File>>)> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
-        return None;
-    };
-    if head
-        .first()
-        .and_then(|(k, v)| (k == "format").then_some(v))
-        .and_then(Json::as_f64)
-        != Some(FORMAT)
-    {
-        return None;
-    }
-    head.remove(0);
-    Some((head, lines))
+/// What `rewrite_keeping` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rewrite {
+    pub kept: usize,
+    pub dropped: usize,
 }
 
-/// The verdicts of the cache file at `file` for the paths in `keep` only. One line is held at a time, so the memory
-/// is one chunk and the kept verdicts, never the whole file.
-pub fn read_verdicts_of(file: &Path, keep: &HashSet<String>) -> Option<Verdicts> {
-    let (_, lines) = open_lines(file)?;
-    let mut out = Verdicts::default();
+/// Rewrites the cache file at `file` a line at a time, keeping only the verdicts of the paths in `found` (the
+/// repositories the loop found). The head line is copied as it is; kept verdicts are written `CHUNK` to a line into a
+/// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
+/// missing, cut or other-format file is left as it is and gives `None`.
+pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let head_line = lines.next()?.ok()?;
+    if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
+        return None;
+    }
+    let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
+    let done = write_kept(&tmp, &head_line, lines, found);
+    match done {
+        Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
+        _ => {
+            let _ = fs::remove_file(&tmp);
+            None
+        }
+    }
+}
+
+fn write_kept(
+    tmp: &Path,
+    head_line: &str,
+    lines: impl Iterator<Item = std::io::Result<String>>,
+    found: &HashSet<String>,
+) -> Option<Rewrite> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut out = BufWriter::new(
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(tmp)
+            .ok()?,
+    );
+    out.write_all(head_line.as_bytes()).ok()?;
+    let mut part: Vec<(String, Vec<(String, Json)>)> = Vec::new();
+    let (mut n, mut kept, mut dropped) = (0usize, 0usize, 0usize);
+    let mut flush = |part: &mut Vec<(String, Vec<(String, Json)>)>, n: &mut usize| -> Option<()> {
+        if *n > 0 {
+            let obj = Json::Obj(
+                part.drain(..)
+                    .map(|(d, names)| (d, Json::Obj(names)))
+                    .collect(),
+            );
+            let mut text = String::from("\n");
+            obj.write(&mut text);
+            out.write_all(text.as_bytes()).ok()?;
+        }
+        *n = 0;
+        Some(())
+    };
     for line in lines {
         let Json::Obj(dirs) = parse(&line.ok()?)? else {
             return None;
@@ -238,65 +276,23 @@ pub fn read_verdicts_of(file: &Path, keep: &HashSet<String>) -> Option<Verdicts>
                 return None;
             };
             for (name, v) in names {
-                let path = joined(&dir, &name);
-                if keep.contains(&path) {
-                    if let Some(hit) = hit_of(&v) {
-                        out.put(&path, hit);
-                    }
+                if !found.contains(&joined(&dir, &name)) {
+                    dropped += 1;
+                    continue;
+                }
+                match part.last_mut() {
+                    Some((d, ns)) if *d == dir => ns.push((name, v)),
+                    _ => part.push((dir.clone(), vec![(name, v)])),
+                }
+                kept += 1;
+                n += 1;
+                if n == CHUNK {
+                    flush(&mut part, &mut n)?;
                 }
             }
         }
     }
-    Some(out)
-}
-
-/// Rewrites the cache file at `file` without the verdicts of paths outside `keep`, a line at a time: the first line
-/// is copied as it was, each line of verdicts is filtered and written at once, into a temporary file and then a
-/// rename. Gives how many verdicts stay. A missing, broken or other-format file is left as it is (`None`), and so is
-/// the file when a write fails.
-pub fn rewrite_cache(file: &Path, keep: &HashSet<String>) -> Option<usize> {
-    let (head, lines) = open_lines(file)?;
-    let tmp = file.with_file_name(format!("cache.json.tmp-{}", std::process::id()));
-    let result = (|| -> Option<usize> {
-        let mut first = vec![("format".to_string(), Json::Num(FORMAT))];
-        first.extend(head);
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .ok()?;
-        f.write_all(Json::Obj(first).render().as_bytes()).ok()?;
-        let mut kept = 0;
-        for line in lines {
-            let Json::Obj(dirs) = parse(&line.ok()?)? else {
-                return None;
-            };
-            let mut part: Vec<(String, Json)> = Vec::new();
-            for (dir, names) in dirs {
-                let Json::Obj(names) = names else {
-                    return None;
-                };
-                let mine: Vec<(String, Json)> = names
-                    .into_iter()
-                    .filter(|(name, _)| keep.contains(&joined(&dir, name)))
-                    .collect();
-                kept += mine.len();
-                if !mine.is_empty() {
-                    part.push((dir, Json::Obj(mine)));
-                }
-            }
-            if !part.is_empty() {
-                f.write_all(format!("\n{}", Json::Obj(part).render()).as_bytes())
-                    .ok()?;
-            }
-        }
-        f.flush().ok()?;
-        fs::rename(&tmp, file).ok()?;
-        Some(kept)
-    })();
-    if result.is_none() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    flush(&mut part, &mut n)?;
+    out.flush().ok()?;
+    Some(Rewrite { kept, dropped })
 }

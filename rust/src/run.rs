@@ -1,10 +1,10 @@
 //! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
 //! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder. The one file the loop writes is `cache.json`, and only to drop the verdicts of folders the walk
-//! did not find as repositories (`rewrite_cache`).
+//! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
+//! the verdicts of the repositories the walk found.
 
-use crate::cachefile::{read_verdicts_of, rewrite_cache};
+use crate::cachefile::{read_verdicts, rewrite_keeping};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -14,6 +14,7 @@ use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::walk::{Pacer, Walker};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -89,11 +90,10 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let keep: std::collections::HashSet<String> = repos.found.iter().cloned().collect();
     let mut verdicts = job
         .cache_file
         .as_deref()
-        .and_then(|f| read_verdicts_of(f, &keep))
+        .and_then(read_verdicts)
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();
@@ -103,13 +103,18 @@ fn walk_once<W: Write>(
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
-    let kept = job
-        .cache_file
-        .as_deref()
-        .and_then(|f| rewrite_cache(f, &keep));
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
+    // A walk that found nothing (a root that could not be read) never empties the cache.
+    let rewrite = match job.cache_file.as_deref() {
+        Some(file) if !repos.found.is_empty() => {
+            let found: HashSet<String> = repos.found.iter().cloned().collect();
+            rewrite_keeping(file, &found)
+        }
+        _ => None,
+    };
+    let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("walk")),
@@ -117,7 +122,8 @@ fn walk_once<W: Write>(
         ("opened", Value::Int(opened as i64)),
         ("changed", Value::Int(changed as i64)),
         ("cacheVerdicts", Value::Int(known as i64)),
-        ("cacheKept", Value::Int(kept.map_or(-1, |k| k as i64))),
+        ("cacheKept", Value::Int(kept as i64)),
+        ("cacheDropped", Value::Int(dropped as i64)),
         ("candidates", Value::Int(slow.candidates as i64)),
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
