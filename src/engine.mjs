@@ -154,7 +154,7 @@ export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
  * its CPU in percent of one core (`process.memoryUsage()`, `process.cpuUsage()`), no program. Resident memory over the
  * heap and `externalMb` is the allocator's and the program's own: pages freed but not given back, and code read in. `avgPct` is its CPU over all the time since the sampler
  * began (the engine's start), and `hourPct` over the last hour (since the start, in the first hour): one minute's
- * `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
+ * `cpuMs` and `cpuSec` are the CPU time and the seconds that minute's `cpuPct` covers (null with it), so an average over lines is their two sums. `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
  */
 export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = process.cpuUsage, now = Date.now, hourMs = MARKS.selfHourMs } = {}) {
 	const usOf = ({ user, system }) => user + system;
@@ -170,6 +170,10 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		const us = usOf(cpuUsage());
 		const t = now();
 		const cpuPct = pct(us - lastUs, t - lastAt, 10);
+		// The same window as `cpuPct`, as two figures that add up: lines are averaged by summing `cpuMs` and `cpuSec`.
+		const whole = t - lastAt >= 1000;
+		const cpuMs = whole ? Math.round((us - lastUs) / 1000) : null;
+		const cpuSec = whole ? Math.round((t - lastAt) / 100) / 10 : null;
 		// A too short window keeps its baseline, so the next reading covers the whole time since the last share.
 		if (t - lastAt >= 1000) {
 			lastUs = us;
@@ -180,7 +184,7 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		const avgPct = pct(us - start.us, t - start.at, 100);
 		const hourPct = pct(us - hour[0].us, t - hour[0].at, 100);
 		const mb = (bytes) => Math.round((bytes / MB) * 10) / 10;
-		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, avgPct, hourPct };
+		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, cpuMs, cpuSec, avgPct, hourPct };
 	};
 }
 

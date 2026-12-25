@@ -456,7 +456,7 @@ test("self-sampler: the engine's own resident memory, heap and CPU since the las
 	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576, external: 3.21 * 1048576, arrayBuffers: 0.52 * 1048576 }), cpuUsage: () => cpu, now: () => t });
 	cpu = { user: 300_000, system: 300_000 };
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, avgPct: 1, hourPct: 1 });
+	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, cpuMs: 600, cpuSec: 60, avgPct: 1, hourPct: 1 });
 	const live = selfSampler()();
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
 });
@@ -469,6 +469,8 @@ test("self-sampler-short-window: a reading under one second after the start give
 	t = 10;
 	const first = read();
 	assert.equal(first.cpuPct, null);
+	assert.equal(first.cpuMs, null);
+	assert.equal(first.cpuSec, null);
 	assert.equal(first.avgPct, null);
 	assert.equal(first.hourPct, null);
 	assert.equal(first.rssMb, 80, "the memory stays");
@@ -476,6 +478,9 @@ test("self-sampler-short-window: a reading under one second after the start give
 	t = 60_000;
 	const full = read();
 	assert.equal(full.cpuPct, 1.2);
+	// The short reading kept the baseline, so this line covers all 730 ms over the 60 s
+	assert.equal(full.cpuMs, 730);
+	assert.equal(full.cpuSec, 60);
 	assert.equal(full.avgPct, 1.22);
 	assert.ok(full.hourPct <= 100);
 });
@@ -487,7 +492,7 @@ test("self-average: the self line gives the CPU average since the start and over
 	// A walk: 30 s of CPU in the first minute, then 0.3 s a minute for 89 minutes.
 	us = 30e6;
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, avgPct: 50, hourPct: 50 });
+	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, cpuMs: 30000, cpuSec: 60, avgPct: 50, hourPct: 50 });
 	let line;
 	for (let m = 2; m <= 90; m++) {
 		us += 0.3e6;
@@ -495,6 +500,8 @@ test("self-average: the self line gives the CPU average since the start and over
 		line = read();
 	}
 	assert.equal(line.cpuPct, 0.5);
+	assert.equal(line.cpuMs, 300);
+	assert.equal(line.cpuSec, 60);
 	// Since the start: 56.7 s in 90 minutes. The last hour (minutes 30 to 90): 18 s, the walk no longer in it.
 	assert.equal(line.avgPct, 1.05);
 	assert.equal(line.hourPct, 0.5);
