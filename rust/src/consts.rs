@@ -11,6 +11,16 @@ pub const WATCH_MS: u64 = 1_000;
 pub const PROCESS_LIST_EVERY_S: u64 = 30;
 /// The disk walk runs every 15 minutes.
 pub const WALK_EVERY_S: u64 = 900;
+/// The owner readers' pass was measured on a 2 minute pass at 500 sessions (docs/rust.md, "Owner readers cadence").
+pub const OWNER_PASS_MEASURED_S: u64 = 120;
+/// Pass of the desktop reader: 6 times the measured pass, so its CPU each second falls to the bar of 0.03 ms.
+pub const DESKTOP_PASS_EVERY_S: u64 = 6 * OWNER_PASS_MEASURED_S;
+/// Pass of the headless reader: 36 times the measured pass.
+pub const HEADLESS_PASS_EVERY_S: u64 = 36 * OWNER_PASS_MEASURED_S;
+/// Pass of the transcript reader: 3 times the measured pass.
+pub const TRANSCRIPTS_PASS_EVERY_S: u64 = 3 * OWNER_PASS_MEASURED_S;
+/// Pass of the board-in-memory reader: 3 times the measured pass.
+pub const BOARD_PASS_EVERY_S: u64 = 3 * OWNER_PASS_MEASURED_S;
 /// Memory bar of the whole engine at its highest, in bytes (docs/rust.md, 5 MB).
 pub const MEMORY_BAR_BYTES: u64 = 5 * 1024 * 1024;
 /// Memory bar of the idle binary, in bytes (2 MB).

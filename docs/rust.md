@@ -228,6 +228,19 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 - The transcript history has about 20,000 folders. The list of folders is kept on disk (`Transcripts::new(history, Some(list file))`, one text line for each folder, a last line `end`; a list without it, or kept for another history folder, is not used). A folder whose time and inode have not changed is not opened again: `folders_read` counts the folders opened, and `rust/tests/owners.rs` shows a second look, and a new engine, opens none. This is the only file the crate writes besides its lock; it is its own cache.
 - Memory and CPU of these readers are **not measured** yet: no budget row exists for them, and the Linux build only proves the answers. Measure on the Mac before the engine wires them.
 
+### Owner readers cadence (decision 2026-12-25)
+
+At 500 sessions on a 2 minute pass, the desktop, headless, transcript and board-in-memory readers miss the CPU bar of 0.03 ms each second by 6x, 36x, 3x and 3x (figures from the ticket that measured them; no run of ours repeats them yet). Decision: a slower pass, not kept answers. Each reader's pass grows by its miss, so its CPU each second falls to the bar. The values are in `consts.rs` and `rust/tests/parts.rs` pins them.
+
+| Reader | Pass |
+|---|---|
+| Desktop | 12 minutes (`DESKTOP_PASS_EVERY_S`) |
+| Headless | 72 minutes (`HEADLESS_PASS_EVERY_S`) |
+| Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
+| Board in memory | 6 minutes (`BOARD_PASS_EVERY_S`) |
+
+Cost: an answer can be as old as its pass, so a session that ends is cleared later. Undo: lower a constant. The loop does not call these passes yet, and the cut is not measured again on a Mac: run each reader at its new pass with `/usr/bin/time -l` on a Mac and write the number here before the engine wires the readers.
+
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 
 Ported from `src/slow.mjs`, `src/cache.mjs`, `src/worktrees-find.mjs`, `src/worktree-git.mjs` and `src/worktree-liveness.mjs`, plus `guardedGit` and `protectedBranches` of `src/judge.mjs`. It reads only. Where each part lives: `find.rs` (repository finder, scratch folders), `walk.rs` (folder-time cache and the walk that rests), `cache.rs` (when a cached keep answers without a look), `gitq.rs` (porcelain parse, guarded git arguments, protected branches), `liveness.rs` (live folders, lsof parse). The three constants the walk takes from the judge (`PROTECTED_BRANCHES`, `GIT_SAFE`, `GIT_POINTERS`) are in `consts.rs`, so the judge port reads the same values.
