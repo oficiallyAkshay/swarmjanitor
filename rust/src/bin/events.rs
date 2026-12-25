@@ -22,15 +22,25 @@ struct StreamContext {
     copy_description: *const c_void,
 }
 
-type Callback = extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
+type Callback =
+    extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
 
-#[link(name = "CoreServices", kind = "framework")]
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     static kCFTypeArrayCallBacks: u8;
+    fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, enc: u32)
+        -> *const c_void;
+    fn CFArrayCreate(
+        alloc: *const c_void,
+        vals: *const *const c_void,
+        n: isize,
+        cb: *const u8,
+    ) -> *const c_void;
+}
+
+#[link(name = "CoreServices", kind = "framework")]
+extern "C" {
     static _dispatch_main_q: u8;
-    fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, enc: u32) -> *const c_void;
-    fn CFArrayCreate(alloc: *const c_void, vals: *const *const c_void, n: isize, cb: *const u8) -> *const c_void;
     fn FSEventStreamCreate(
         alloc: *const c_void,
         cb: Callback,
@@ -57,12 +67,30 @@ static BATCHES: AtomicU64 = AtomicU64::new(0);
 static RESCANS: AtomicU64 = AtomicU64::new(0);
 static LAST_ID: AtomicU64 = AtomicU64::new(0);
 
-extern "C" fn on_events(_s: *const c_void, _i: *mut c_void, n: usize, _paths: *mut c_void, flags: *const u32, ids: *const u64) {
+extern "C" fn on_events(
+    _s: *const c_void,
+    _i: *mut c_void,
+    n: usize,
+    _paths: *mut c_void,
+    flags: *const u32,
+    ids: *const u64,
+) {
     // SAFETY: the stream hands over n flags and n ids; the paths are folder paths the engine would mark dirty.
-    let (flags, ids) = unsafe { (std::slice::from_raw_parts(flags, n), std::slice::from_raw_parts(ids, n)) };
+    let (flags, ids) = unsafe {
+        (
+            std::slice::from_raw_parts(flags, n),
+            std::slice::from_raw_parts(ids, n),
+        )
+    };
     EVENTS.fetch_add(n as u64, Ordering::Relaxed);
     BATCHES.fetch_add(1, Ordering::Relaxed);
-    RESCANS.fetch_add(flags.iter().filter(|f| *f & MUST_SCAN_SUB_DIRS != 0).count() as u64, Ordering::Relaxed);
+    RESCANS.fetch_add(
+        flags
+            .iter()
+            .filter(|f| *f & MUST_SCAN_SUB_DIRS != 0)
+            .count() as u64,
+        Ordering::Relaxed,
+    );
     LAST_ID.store(*ids.iter().max().unwrap_or(&0), Ordering::Relaxed);
 }
 
@@ -79,12 +107,20 @@ fn watch(root: &Path, seconds: u64, since: u64) {
             release: std::ptr::null(),
             copy_description: std::ptr::null(),
         };
-        let stream = FSEventStreamCreate(std::ptr::null(), on_events, &mut ctx, arr, since, LATENCY_SECONDS, NO_DEFER);
+        let stream = FSEventStreamCreate(
+            std::ptr::null(),
+            on_events,
+            &mut ctx,
+            arr,
+            since,
+            LATENCY_SECONDS,
+            NO_DEFER,
+        );
         assert!(!stream.is_null());
         FSEventStreamSetDispatchQueue(stream, &_dispatch_main_q);
         assert!(FSEventStreamStart(stream) != 0);
         let addr = stream as usize;
-        let c0 = janitor_trials::cpu_ms();
+        let c0 = swarmjanitor::cpu_ms();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(seconds));
             let id = FSEventStreamGetLatestEventId(addr as *mut c_void);
@@ -94,8 +130,8 @@ fn watch(root: &Path, seconds: u64, since: u64) {
                 BATCHES.load(Ordering::Relaxed),
                 RESCANS.load(Ordering::Relaxed),
                 id.max(LAST_ID.load(Ordering::Relaxed)),
-                janitor_trials::cpu_ms() - c0,
-                janitor_trials::peak_rss_bytes() as f64 / 1048576.0
+                swarmjanitor::cpu_ms() - c0,
+                swarmjanitor::peak_rss_bytes() as f64 / 1048576.0
             );
             std::process::exit(0);
         });
@@ -138,7 +174,9 @@ fn main() {
             a.get(4).map(|s| s.parse().unwrap()).unwrap_or(SINCE_NOW),
         ),
         Some("touch") => touch(Path::new(&a[2]), a[3].parse().unwrap()),
-        _ => eprintln!("usage: events watch <root> <seconds> [since] | events touch <root> <count>"),
+        _ => {
+            eprintln!("usage: events watch <root> <seconds> [since] | events touch <root> <count>")
+        }
     }
 }
 
@@ -150,7 +188,14 @@ mod tests {
     fn counts_events_and_rescan_requests() {
         let flags = [0u32, MUST_SCAN_SUB_DIRS, 0];
         let ids = [7u64, 9, 8];
-        on_events(std::ptr::null(), std::ptr::null_mut(), 3, std::ptr::null_mut(), flags.as_ptr(), ids.as_ptr());
+        on_events(
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            3,
+            std::ptr::null_mut(),
+            flags.as_ptr(),
+            ids.as_ptr(),
+        );
         assert_eq!(EVENTS.load(Ordering::Relaxed), 3);
         assert_eq!(BATCHES.load(Ordering::Relaxed), 1);
         assert_eq!(RESCANS.load(Ordering::Relaxed), 1);

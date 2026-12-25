@@ -150,9 +150,8 @@ Result: 100 changed folders cost about 0.5 ms against 120 ms, about 240 times le
 room and with no stat of every folder; the 15 minute cadence of the folder-times pass is no longer needed for this part.
 Memory: the private footprint of the process (`footprint`) is 1.6 MB, the same as the pressure trial. The resident size
 that `ps` and `getrusage` report is 5.7 to 5.9 MB because it counts the shared system library pages of CoreServices; those
-pages belong to no one process. Judged by that resident number the bar is missed by under 1 MB; judged by private memory
-it is met. The owner picks which number is the bar; no library with the stream is smaller than CoreServices, so a lower
-resident number needs a different mechanism.
+pages belong to no one process. The bar is physical footprint, not resident size ("The bars" above), so the 1.6 MB is the
+number that counts and it is under the 5 MB bar.
 
 Restart: the stream takes an event id and replays what happened since. A run that stopped after event 43054093 and
 restarted replayed all 1,001 changes made meanwhile (0 rescans asked). The engine stores the last event id. The stream
