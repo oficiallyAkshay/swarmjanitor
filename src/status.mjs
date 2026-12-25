@@ -18,8 +18,10 @@
  * `bytes` sums the sizes the walk measured for the folders of each state, and `sized` counts the folders that had one
  * (a size is only what the walk already listed; the rest are counted, never sized).
  *
+ * `why` maps each listed path to the judge's reason for its verdict (added field; a row without it is still read).
+ *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "alive", "bytes", "sized", "clearable": [paths],
- * "backstop", "never", "kept" }] }`
+ * "backstop", "never", "kept", "why": { path: reason } }] }`
  */
 
 import { renameSync, writeFileSync } from "node:fs";
@@ -33,6 +35,15 @@ export const STATUS_LIST_MAX = 20;
 
 /** The file the Mac app reads. */
 export const statusFile = (dir) => join(dir, "status.json");
+
+/** The most characters of one recorded reason. */
+export const WHY_MAX = 240;
+
+/** The judge's own reason for a verdict: a keep or a remove that says why; none when it gives only a flag. */
+export function reasonOf(verdict) {
+	const r = typeof verdict.keep === "string" ? verdict.keep : typeof verdict.remove === "string" ? verdict.remove : null;
+	return r && r.length > WHY_MAX ? `${r.slice(0, WHY_MAX - 1)}…` : r;
+}
 
 /** The state of one judge verdict. Questions 5 (protected) and 6 (safe to touch) are never cleared. */
 export function stateOf(verdict) {
@@ -54,7 +65,7 @@ export function statusRows() {
 			const session = verdict.session ?? item.id ?? null;
 			const key = JSON.stringify([agent, session, item.rule]);
 			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])), why: {} }));
 			const state = stateOf(verdict);
 			if (state === "kept" && verdict.question === 2) row.alive++;
 				// The size the walk already measured (a scratch walk lists it); none is guessed and none starts a walk.

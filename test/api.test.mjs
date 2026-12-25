@@ -35,6 +35,18 @@ function planted() {
 	return dir;
 }
 
+test("api: two items of one group with different causes give different reasons, and an item with none falls back to the group text", () => {
+	const dir = folder();
+	const row = { agent: "desktop", session: "s-1", kind: "worktrees", counts: { clearable: 3, backstop: 0, never: 0, kept: 0 }, clearable: ["/p/a", "/p/b", "/p/c"], backstop: [], never: [], kept: [], why: { "/p/a": "its session is over", "/p/b": "nothing in it changed for the idle days" } };
+	writeStatus(dir, [row]);
+	const api = createApi({ dir, state: live });
+	const items = api.answer("/v1/items", new URLSearchParams({ group: "clearable" })).body.items;
+	assert.equal(items[0].reason, "its session is over");
+	assert.equal(items[1].reason, "nothing in it changed for the idle days");
+	assert.notEqual(items[0].reason, items[1].reason);
+	assert.equal(items[2].reason, "the judge lets it go now");
+});
+
 test("api: the Node engine's answers keep the contract on a real socket, and the socket is for this user only", async () => {
 	const dir = planted();
 	const api = createApi({ dir, state: live });
