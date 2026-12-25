@@ -202,7 +202,10 @@ mod tests {
             Some(r#"{"ownerCommands":[["/bin/x","a"],["x"],[],["/y",1],"/z"]}"#),
             None,
         );
-        assert_eq!(c.commands, vec![vec!["/bin/x".to_string(), "a".to_string()]]);
+        assert_eq!(
+            c.commands,
+            vec![vec!["/bin/x".to_string(), "a".to_string()]]
+        );
     }
 
     #[test]
