@@ -233,7 +233,7 @@ happens.
 
 ## The engine crate (`rust/`, preview)
 
-The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. It has no dependency, no thread and no runtime.
+The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. The one exception is `spell.json` (below). It has no dependency, no thread and no runtime.
 
 Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
 
@@ -280,6 +280,10 @@ Where the footprint went (2026-12-25, same Mac, a tree of 40,215 folders, releas
 CPU is still not at the bar, and the cause is the design, not the code: the repeat pass is one `lstat` for each of 40,215 folders. It costs 260 to 337 ms in the engine's walk, and the trial program `walk` (path arena, hash set, no engine code) measured 172 to 276 ms on the same Mac and the same tree, so the engine is at that floor (the 117 to 133 ms of the earlier trial was a quieter machine). One hundredth of Node's repeat pass (2,676 ms) is about 27 ms. Only the file event stream design above (0.5 ms for 100 changed folders) is under it; the folder-times pass cannot be.
 
 Memory pressure: `pressure` (libdispatch memory pressure source) was started on this Mac and waited 6 seconds; the level read 1 (normal) and no event arrived, 7.2 ms CPU at start. A real warn or critical event was not seen, and none was forced: `memory_pressure -S` needs root and filling memory on a shared machine is a risk the owner has not approved. The engine's hot check (`kern.memorystatus_vm_pressure_level` through `sys::pressure_level`) is unit-tested only.
+
+### The memory spell file (preview, OSS-5530)
+
+`spell.rs` ports the spell tracker of `src/spells.mjs` (warn or critical starts a spell, normal ends it; the carry mark is 10 minutes) and logs a `memorySpell` line when one ends. `spellfile.rs` is the one source file that writes, renames or removes: it keeps an open spell as `spell.json` in the settings folder at a stop (a temporary name, then a rename) and reads and removes it at the next start, in the shape the Node engine writes, so either engine goes on with the other's spell. `rust/tests/no_harm.rs` exempts only that file, checks that it names no other forbidden call and no other `.json` path, and that only `run.rs` calls it. Not done: the process list in the spell (`freedMb` is 0 and no hand step is seen), and the nested `tried` counts in the log line. Tests ran on Linux (musl); not run on a Mac.
 
 ## The event stream feeds the engine turn (OSS-5611)
 
