@@ -1,9 +1,10 @@
 //! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
 //! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder, and the Node engine's `cache.json` is read, never written.
+//! remove a folder, and the Node engine's `cache.json` is read a chunk at a time (only the verdicts of the repositories found are kept),
+//! never written.
 
-use crate::cachefile::read_verdicts;
+use crate::cachefile::read_verdicts_where;
 use crate::consts::VERSION;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
@@ -51,10 +52,12 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
+    // Only the verdicts of the repositories found are kept while the file is read, one chunk at a time.
+    let wanted: std::collections::HashSet<&str> = repos.found.iter().map(String::as_str).collect();
     let mut verdicts = job
         .cache_file
         .as_deref()
-        .and_then(read_verdicts)
+        .and_then(|f| read_verdicts_where(f, |p| wanted.contains(p)))
         .unwrap_or_default();
     let known = verdicts.len();
     let now = now_ms();

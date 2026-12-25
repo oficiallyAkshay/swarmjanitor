@@ -204,7 +204,7 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 - `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. `write_verdicts` writes the same format (head line kept, one line for each 1,000 verdicts, paths in order, a temporary file and a rename); only the `cachecheck` trial program calls it, and the engine loop never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
 - `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
 - `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
-- Not done: the engine loop writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+- Not done: the engine loop writing `cache.json` (see "One chunk at a time"), the look and its keeps, the judge's questions (OSS-5003), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
 
 ### Mac measurement of the engine's walk, with `getattrlistbulk` (2026-12-25)
 
@@ -253,4 +253,20 @@ Measured on an Apple silicon Mac (macOS 26.4, arm64, release build), `/usr/bin/t
 | 5,000 | 3.67 MB | 15.6 ms | 21.9 ms |
 | 90,000 | 28.6 to 28.7 MB | 124 to 167 ms | 214 to 282 ms |
 
-Reading: the footprint is the reader holding every verdict (about 0.3 KB each, a `String` path plus the keep text), not the writer, which holds one line of 1,000. A cache of 90,000 verdicts is far over the 5 MB bar, so the engine must not hold a whole cache of that size: keeping verdicts by parent folder as Node does, or reading and writing a chunk at a time, is the next change. The writer is not on the loop's path, so the idle bar is not affected.
+Reading: the footprint is the reader holding every verdict (about 0.3 KB each, a `String` path plus the keep text), not the writer, which holds one line of 1,000. A cache of 90,000 verdicts is far over the 5 MB bar, so the engine must not hold a whole cache of that size: keeping verdicts by parent folder as Node does, or reading and writing a chunk at a time, is the next change (built below). The writer is not on the loop's path, so the idle bar is not affected.
+
+### One chunk at a time (2026-12-25)
+
+`cachefile::read_verdicts_where` keeps only the verdicts a caller wants and lets each line go after it is read; the run loop's walk uses it with the repositories it found, so it holds those verdicts and one chunk, not the cache. `cachefile::rewrite_verdicts` applies a small set of changes (put, drop, add) to a format 4 file one line at a time through a temporary file and a rename, keeping the head line and the verdicts it does not change. Tests: `rust/tests/slow_port.rs` (the three `a_rewrite_...` tests and `the_loop_holds_only_the_cached_verdicts_of_the_repositories_it_found`).
+
+Measured on the same Mac and build, a Node-shaped cache of 90,000 verdicts (5.17 MB, three shapes), `/usr/bin/time -l`, the file copied by `cp` beforehand (a copy made inside the program raised the peak by 6.7 MB and is not used):
+
+| Program | Peak footprint | CPU |
+|---|---|---|
+| `cachecheck` read all, write all (before) | 30.4 MB | 349 ms |
+| `cachecheck rewrite <file>` (50 verdicts added) | 2.85 and 2.88 MB, two runs (5,000 verdicts: 2.46 MB) | 139 to 277 ms |
+| `cachecheck pick <file>` (900 of 90,000 kept) | 2.65 and 2.67 MB | 507 to 555 ms (the trial closure builds 30 strings for each of 90,000 paths; the engine's closure is a set lookup) |
+
+`readCache` of `src/cache.mjs` read the rewritten file: 90,050 verdicts, the 50 added present. Both footprints are under the 5 MB bar. Still not done: the loop writing `cache.json`. The loop's slow pass has no judge yet (OSS-5003), so it answers no question and has no verdict of its own to write; a write now would only drop Node's verdicts, and Node and Rust would write the same file. The write waits for the judge port and for the call on which engine owns the file.
+
+`rust/tests/no_harm.rs` now lets `cachefile.rs` hold `File::create`, `fs::rename` and `set_permissions` (it has held them since the write was added, and the scan failed on that); every other forbidden call stays forbidden in it.
