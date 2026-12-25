@@ -410,7 +410,11 @@ fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edg
     let mut t = Transcripts::new(dir.join("history").to_str().unwrap(), None);
     let (own, all) = t.short_scratches_of("s7", &[]);
     assert_eq!(all, ["7", "8"]);
-    assert_eq!(own.as_deref(), Some("8"), "the last line is the session's own, and the long one is read whole");
+    assert_eq!(
+        own.as_deref(),
+        Some("8"),
+        "the last line is the session's own, and the long one is read whole"
+    );
 }
 
 #[test]
@@ -425,11 +429,25 @@ fn a_session_record_with_a_large_unrelated_value_is_cut_to_what_the_reader_needs
     fs::write(sessions.join("local_1.json"), record).unwrap();
     // A file that is JSON but no object names nothing; a file that is not JSON is an error.
     fs::write(sessions.join("mod-commands.json"), "[]").unwrap();
-    let t = Rc::new(RefCell::new(Transcripts::new(dir.join("none").to_str().unwrap(), None)));
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
     let mut cache = DesktopCache::default();
-    let mut d = DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t.clone()).unwrap();
-    let item = Item { path: "/work/done".into(), ..Item::default() };
+    let mut d = DesktopOwner::new(
+        dir.join("sessions").to_str().unwrap(),
+        None,
+        &mut cache,
+        t.clone(),
+    )
+    .unwrap();
+    let item = Item {
+        path: "/work/done".into(),
+        ..Item::default()
+    };
     assert_eq!(d.ask(&item), Answer::yes());
     fs::write(sessions.join("bad.json"), "{\"cwd\":").unwrap();
-    assert!(DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t).is_err());
+    assert!(
+        DesktopOwner::new(dir.join("sessions").to_str().unwrap(), None, &mut cache, t).is_err()
+    );
 }

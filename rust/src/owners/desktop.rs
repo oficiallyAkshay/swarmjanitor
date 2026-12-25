@@ -202,13 +202,10 @@ fn top_level(b: &[u8]) -> Option<Vec<(String, Json)>> {
         let wanted = std::str::from_utf8(key)
             .ok()
             .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k));
-        match wanted {
-            Some(k) => {
-                let v = parse(std::str::from_utf8(&b[i..end]).ok()?)?;
-                out.push((k.to_string(), v));
-            }
-            // A key with an escape in it is no wanted key; the value is still checked to end properly.
-            None => {}
+        // A key with an escape in it is no wanted key; the value is still checked to end properly.
+        if let Some(k) = wanted {
+            let v = parse(std::str::from_utf8(&b[i..end]).ok()?)?;
+            out.push((k.to_string(), v));
         }
         i = skip_ws(b, end);
         match b.get(i)? {
@@ -220,8 +217,7 @@ fn top_level(b: &[u8]) -> Option<Vec<(String, Json)>> {
 }
 
 fn cut_record(file: &str) -> Result<Record, OwnerError> {
-    let bytes =
-        fs::read(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
+    let bytes = fs::read(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
     let r = top_level(&bytes)
         .map(Json::Obj)
         .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
