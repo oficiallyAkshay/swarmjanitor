@@ -353,3 +353,28 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 r
 Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "Process list and owners" and far inside the 5 MB bar. The footprint of 100 passes is 0.1 MB above one pass, so the memory does not grow with the number of passes. The CPU is about 2 ms each pass, which is 0.2 percent of one core when a pass runs every second; that is about 70 times the one-hundredth bar of 0.003 percent. Nearly all of it is the 400 `proc_pid_rusage` calls (the list itself costs about 0.18 ms, as measured above), so a pass each second does not meet the CPU bar; a pass must run on a change or every few minutes, or read the footprint only for processes the judge asks about. The judge here has no rules, so its real cost is still an estimate (0.15 MB).
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
+
+## The loop's look on a Mac (OSS-5920)
+
+Program: `rust/src/bin/lookprobe.rs`, release profile above. One pass reads the four inputs of `judge::Look`: the process list (`sysctl KERN_PROC_ALL`, every owner), the working folder of each process (`proc_pidinfo` `PROC_PIDVNODEPATHINFO`), the paths of the files each process holds open (`PROC_PIDLISTFDS`, then `proc_pidfdinfo` `PROC_PIDFDVNODEPATHINFO` for each vnode), and the protected list (`protected` of `src/facts.json`, read with `json.rs`). It builds the `Look`, asks the judge about each process with it, and prints the CPU of each step. Run it as `lookprobe <facts.json> <passes>`. It starts no `lsof` or `ps`. It is a trial program, not the engine: the loop does not call it yet.
+
+Measured on the dev Mac (Apple silicon, macOS 26.4, Rust 1.101.0, 2026-12-25, 768 to 775 processes), peak read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage`:
+
+| Run | Peak memory | CPU of the pass |
+|---|---|---|
+| Floor: start, read nothing (`lookprobe <facts> 0`) | 1.56 MB | |
+| One pass, three runs | 3.24, 3.26, 3.33 MB | 27.8, 34.9, 35.1 ms (list 1.0 to 1.2, folders and open files 25 to 33, protected list 0.2 to 0.4, judge 0.7 to 1.3) |
+| 100 passes | 3.74 MB | 33 to 35 ms each (3.44 s in all) |
+
+A pass read 517 working folders and 4,737 to 4,740 open paths from 768 processes; 502 reads were refused (another owner's processes), so `unreadable_may_be_in` is true on a Mac for a user who is not root, and the judge keeps those folders as "in use" (fail closed), as `liveness.rs` says.
+
+Against the budgets:
+
+- **Memory bar, 5 MB:** met. Peak 3.24 to 3.33 MB for one pass and 3.74 MB for 100 passes, so it does not grow with the passes.
+- **Budget of the parts:** not met. The look's inputs are 1.7 to 1.8 MB over the floor, against 0.9 for the process list and 0.15 for the judge (1.05 together; the table has no row for open paths). Most of it is the 4,740 open paths held at once as `String`s. The total of the table, 2.9 MB, becomes about 3.3 MB with the look. Still inside the bar, with 1.7 MB left.
+- **CPU bar, one hundredth of Node:** not met. The Node look costs one `lsof` over every process: 0.31 to 0.40 s of CPU (user plus system, two runs) and 8.0 to 8.2 MB, plus starting the program. The Rust look costs 28 to 35 ms, about a tenth of that (about 8 to 12 percent), not a hundredth (3 to 4 ms). The cost is the 4,700 `proc_pidfdinfo` calls, one for each open file. The list and the protected list cost 1.5 ms together.
+- **Memory against Node:** 3.3 MB against 8.1 MB for `lsof` alone.
+
+Not changed: no code of the loop reads the look yet; `main` and `run.rs` still run with no look, so the judge keeps. To meet the CPU bar, the loop must not take the whole look on each turn: read the open files only for the processes the judge asks about (as `processes_where` does for the list), or only when the process list changes. That is separate work.
+
+Not run: Linux (the program is macOS only). Tests run: `cargo test --locked --bin lookprobe` (1 test).
