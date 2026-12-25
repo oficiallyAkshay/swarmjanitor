@@ -269,7 +269,11 @@ fn walk_once<W: Write>(
     found.sort_unstable();
     found.dedup();
     let (mut flushed_kept, mut flushed_dropped) = (None::<usize>, 0usize);
-    if let Some(j) = job.judge.as_deref_mut().filter(|_| !slow.asked_at.is_empty()) {
+    if let Some(j) = job
+        .judge
+        .as_deref_mut()
+        .filter(|_| !slow.asked_at.is_empty())
+    {
         j.begin();
         // The asked folders are named by their place in the list; the list is read again and no path is kept.
         let mut asked_at = slow.asked_at.iter().copied().peekable();

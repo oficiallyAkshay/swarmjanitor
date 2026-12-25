@@ -411,14 +411,24 @@ fn visit(
         sink.out.opened += 1;
         let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
         names.sort();
+        // The names are packed into one buffer (a name holds no NUL) and the strings given back at once: a folder with
+        // 30,000 children held 30,000 allocations for the whole walk below it.
+        let mut packed: Vec<u8> = Vec::with_capacity(names.iter().map(|n| n.len() + 1).sum());
+        for n in &names {
+            packed.extend_from_slice(n.as_bytes());
+            packed.push(0);
+        }
+        drop(names);
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
-        for n in names {
+        for n in packed.split(|&b| b == 0).filter(|n| !n.is_empty()) {
+            let n = String::from_utf8_lossy(n);
+            let n: &str = &n;
             let known = kids
                 .binary_search_by(|&k| old.name(k).cmp(n.as_bytes()))
                 .ok()
                 .map(|p| kids[p]);
-            path.push(&n);
-            visit(k, fresh, path, &n, known, pacer, sink);
+            path.push(n);
+            visit(k, fresh, path, n, known, pacer, sink);
             path.pop();
         }
     }
