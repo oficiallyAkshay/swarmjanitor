@@ -4,7 +4,9 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{
+    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::{readings, run, settings};
