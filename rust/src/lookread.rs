@@ -1,16 +1,18 @@
 //! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
-//! owner. It only reads and starts no program; the verdict is logged, never acted on.
+//! owner. It only reads; the one program it starts is an owner command the settings name. The verdict is logged, never acted
+//! on.
 //!
 //! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
-//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
-//! folder. Not read here: the scratch-folder number of an item. The git
-//! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
+//! list. Each owner command the settings name is asked about a folder, as Node does (`owners::command`); one
+//! that fails, hangs or gives no answer keeps the folder. Not read here: the scratch-folder number of an item. The git
+//! answer cannot run git (no git program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
 use crate::judge::{judge_with, Look};
 use crate::lookconf::{read_conf, LookConf};
 use crate::owners::board::{Board, BoardOwner};
+use crate::owners::command::ask_program;
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
@@ -103,7 +105,13 @@ pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
     boards: BoardOwner,
+    commands: Vec<Vec<String>>,
+    /// Asks one command; the loop's is `ask_program`.
+    run: CommandRun,
 }
+
+/// Asks the command `argv` about `path`.
+type CommandRun = fn(&[String], &str) -> Result<Answer, crate::owners::OwnerError>;
 
 /// What stays between two looks: the readers' own caches.
 #[derive(Default)]
@@ -124,9 +132,6 @@ impl Owners {
         alive: &dyn Fn(i32) -> bool,
         conf: &LookConf,
     ) -> Option<Owners> {
-        if conf.commands > 0 {
-            return None;
-        }
         let mut boards = Vec::new();
         for b in &conf.boards {
             boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
@@ -154,6 +159,8 @@ impl Owners {
             desktop,
             headless,
             boards: BoardOwner::new(&boards),
+            commands: conf.commands.clone(),
+            run: |argv, path| ask_program(argv, path, None),
         })
     }
 
@@ -169,6 +176,18 @@ impl Owners {
             self.headless.ask(&item),
             self.boards.ask(&item),
         ];
+        let mut answers = answers.to_vec();
+        for argv in &self.commands {
+            match (self.run)(argv, path) {
+                Ok(a) => answers.push(a),
+                // A command that fails, hangs or gives no answer keeps the folder, as in Node.
+                Err(e) => {
+                    return OwnerAnswer::Mine {
+                        who: format!("a reader could not be read: {}", e.0),
+                    }
+                }
+            }
+        }
         for a in answers {
             match a {
                 Answer::No(why) => return OwnerAnswer::Mine { who: why },
@@ -635,6 +654,47 @@ mod tests {
             "/c/projects".to_string()
         )));
         assert!(roots.contains(&("app data".to_string(), "/h/Library/Containers".to_string())));
+    }
+
+    fn owners_with(commands: Vec<Vec<String>>, name: &str) -> Owners {
+        let home = scratch(name);
+        let paths = SessionPaths::under(home.to_str().unwrap());
+        fs::create_dir_all(&paths.sessions_dir).unwrap();
+        fs::create_dir_all(&paths.headless_dir).unwrap();
+        fs::create_dir_all(&paths.history_dir).unwrap();
+        let conf = LookConf {
+            commands,
+            ..LookConf::default()
+        };
+        let mut kept = Kept::default();
+        let loaded = Owners::load(&paths, &mut kept, &|_| false, &conf);
+        loaded.expect("owners are readable")
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        ["/bin/sh", "-c", script, "cmd"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn owner_commands_in_settings_are_asked_and_not_left_unread() {
+        // A named command no longer makes the owners unreadable.
+        let mut none = owners_with(vec![], "cmd-none");
+        assert_eq!(none.ask("/w/a"), OwnerAnswer::NotMine);
+        let mut over = owners_with(vec![sh("echo yes")], "cmd-yes");
+        assert!(matches!(over.ask("/w/a"), OwnerAnswer::Over { .. }));
+        let mut live = owners_with(vec![sh("echo yes"), sh("echo no")], "cmd-no");
+        assert!(matches!(live.ask("/w/a"), OwnerAnswer::Mine { .. }));
+        let mut not_mine = owners_with(vec![sh("echo 'not mine'")], "cmd-nm");
+        assert_eq!(not_mine.ask("/w/a"), OwnerAnswer::NotMine);
+        // The folder's path is the last argument.
+        let check = sh("[ \"$1\" = /w/a ] && echo no || echo yes");
+        let mut arg = owners_with(vec![check], "cmd-arg");
+        assert!(matches!(arg.ask("/w/a"), OwnerAnswer::Mine { .. }));
+        // A command that gives no answer or fails keeps the folder.
+        let mut junk = owners_with(vec![sh("echo maybe")], "cmd-junk");
+        assert!(matches!(junk.ask("/w/a"), OwnerAnswer::Mine { .. }));
+        let mut fail = owners_with(vec![sh("exit 1")], "cmd-fail");
+        assert!(matches!(fail.ask("/w/a"), OwnerAnswer::Mine { .. }));
     }
 
     #[test]

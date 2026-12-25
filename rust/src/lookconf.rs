@@ -1,7 +1,7 @@
 //! What the user's settings add to the look: the boards whose runs own folders (`settings.json`, `boards`), the owner
 //! commands it names (`ownerCommands`) and the apps the user protects (`rules.json`, `protected`). Port of the readers
-//! in `src/settings.mjs` and `userProtected` of `src/protected.mjs`. It only reads. The preview starts no program, so an
-//! owner command is counted and never run: a look with one named keeps every folder (`commands`).
+//! in `src/settings.mjs` and `userProtected` of `src/protected.mjs`. It only reads; the owner
+//! commands are run by `lookread`.
 
 use crate::json::{parse, Json};
 use std::path::Path;
@@ -18,8 +18,8 @@ pub struct BoardSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LookConf {
     pub boards: Vec<BoardSpec>,
-    /// How many owner commands are named (valid ones only).
-    pub commands: usize,
+    /// The owner commands named (valid ones only): each a program path first, then its arguments.
+    pub commands: Vec<Vec<String>>,
     /// The apps the user added to the protected list; `None` when `rules.json` is there and cannot be read.
     pub protected: Option<Vec<String>>,
 }
@@ -46,22 +46,21 @@ pub fn boards_of(parsed: &Json) -> Vec<BoardSpec> {
         .collect()
 }
 
-/// The number of owner commands in a parsed `settings.json`: each a list of strings with an absolute program first.
-pub fn commands_of(parsed: &Json) -> usize {
+/// The owner commands in a parsed `settings.json`: each a list of strings with an absolute program first.
+pub fn commands_of(parsed: &Json) -> Vec<Vec<String>> {
     let Some(Json::Arr(list)) = parsed.get("ownerCommands") else {
-        return 0;
+        return Vec::new();
     };
     list.iter()
-        .filter(|c| match c {
+        .filter_map(|c| match c {
             Json::Arr(a) => {
-                a.iter().all(|x| x.as_str().is_some())
-                    && a.first()
-                        .and_then(Json::as_str)
-                        .is_some_and(|p| p.starts_with('/'))
+                let argv: Option<Vec<String>> =
+                    a.iter().map(|x| x.as_str().map(str::to_string)).collect();
+                argv.filter(|v| v.first().is_some_and(|p| p.starts_with('/')))
             }
-            _ => false,
+            _ => None,
         })
-        .count()
+        .collect()
 }
 
 /// The shipped protected list of the Node engine, the one file both engines read.
@@ -133,7 +132,7 @@ pub fn read_conf(dir: &Path) -> LookConf {
     };
     LookConf {
         boards: settings.as_ref().map(boards_of).unwrap_or_default(),
-        commands: settings.as_ref().map_or(0, commands_of),
+        commands: settings.as_ref().map(commands_of).unwrap_or_default(),
         protected,
     }
 }
@@ -182,7 +181,7 @@ mod tests {
     #[test]
     fn no_files_add_nothing_and_leave_the_protected_list_empty_but_read() {
         let c = conf_in(None, None);
-        assert!(c.boards.is_empty() && c.commands == 0);
+        assert!(c.boards.is_empty() && c.commands.is_empty());
         assert_eq!(c.protected, Some(vec![]));
     }
 
@@ -205,7 +204,10 @@ mod tests {
             Some(r#"{"ownerCommands":[["/bin/x","a"],["x"],[],["/y",1],"/z"]}"#),
             None,
         );
-        assert_eq!(c.commands, 1);
+        assert_eq!(
+            c.commands,
+            vec![vec!["/bin/x".to_string(), "a".to_string()]]
+        );
     }
 
     #[test]
