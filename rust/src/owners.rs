@@ -27,6 +27,43 @@ use std::time::{Duration, Instant};
 /// How long the reader waits for `ps`, as the Node reader does (`READ_TIMEOUT_MS`).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMarks {
+    pub pid: Option<i32>,
+    pub session: Option<String>,
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `ps` start time ("Thu Dec 25 10:00:05 2026", local time) as milliseconds since the epoch, given the local offset
+/// from UTC in seconds. `None` when the text does not read.
+pub fn lstart_ms(text: &str, utc_offset_s: i64) -> Option<i64> {
+    let w: Vec<&str> = text.split_whitespace().collect();
+    if w.len() != 5 {
+        return None;
+    }
+    let month = MONTHS.iter().position(|m| *m == w[1])? as i64 + 1;
+    let day: i64 = w[2].parse().ok()?;
+    let year: i64 = w[4].parse().ok()?;
+    let t: Vec<i64> = w[3]
+        .split(':')
+        .map(|x| x.parse().ok())
+        .collect::<Option<_>>()?;
+    if t.len() != 3 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 86_400 + t[0] * 3600 + t[1] * 60 + t[2]) - utc_offset_s) * 1000)
+}
+
 pub(crate) fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
     let end = rest.find(char::is_whitespace)?;
     let f = &rest[..end];
