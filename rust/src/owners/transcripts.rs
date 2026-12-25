@@ -12,7 +12,7 @@
 use super::under;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -95,6 +95,33 @@ struct ShortHit {
     own: Option<String>,
 }
 
+/// A hasher for a key that is already a hash: the lookup takes it as it is.
+#[derive(Default)]
+struct Passthrough(u64);
+
+impl Hasher for Passthrough {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("the memo is keyed by a u64");
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+}
+
+/// FNV-1a over the question: the id, then each working folder, each ended by a byte no path holds.
+fn question_key(id: &str, cwds: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in std::iter::once(id).chain(cwds.iter().map(String::as_str)) {
+        for b in part.bytes().chain(std::iter::once(0)) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
 /// The answer kept for one asked session, with the question it answers (a hash alone could collide).
 struct Memoed {
     id: String,
@@ -123,7 +150,7 @@ pub struct Transcripts {
     short: HashMap<String, ShortHit>,
     /// Event mode only: the answer of each session asked since the stream last named a folder. A repeat look over the
     /// same sessions is one hash and one lookup each, with no system call and no copy.
-    memo: HashMap<u64, Rc<Memoed>>,
+    memo: HashMap<u64, Rc<Memoed>, BuildHasherDefault<Passthrough>>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
@@ -147,7 +174,7 @@ impl Transcripts {
             kept_at: None,
             listing: None,
             short: HashMap::new(),
-            memo: HashMap::new(),
+            memo: HashMap::default(),
             mentions: HashMap::new(),
             folders_read: 0,
             events: false,
@@ -507,17 +534,18 @@ impl Transcripts {
     /// `short_scratches_of` with the answer shared: in event mode, once the stream is whole, a session asked again
     /// with no folder named since is answered from the kept answer (one hash, one lookup, no key string, no copy).
     pub fn short_scratches_shared(&mut self, id: &str, cwds: &[String]) -> Rc<Short> {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        id.hash(&mut h);
-        cwds.hash(&mut h);
-        let key = h.finish();
+        let key = question_key(id, cwds);
         if let Some(m) = self.memo.get(&key) {
             if m.id == id && m.cwds == cwds {
                 return m.answer.clone();
             }
         }
-        // Whole before the read: the first look after lost events lists again and keeps nothing.
+        // A session found by its working folders never lists, so a stream not yet known whole gets its full look
+        // here; the answer is kept only when the stream was whole before this read, never when the look ran for it.
         let whole = self.events && self.synced;
+        if self.events && !self.synced {
+            self.list(now_ms());
+        }
         let answer = Rc::new(self.read_short_scratches(id, cwds));
         if whole {
             self.memo.insert(

@@ -455,8 +455,11 @@ fn a_repeat_ask_in_event_mode_is_answered_from_the_kept_answer_until_a_folder_is
 
     let mut t = Transcripts::new(h, None);
     t.attach_events();
+    // The first look lists, so it is not yet known whole and keeps nothing; the second read keeps its answer.
+    let cold = t.short_scratches_shared("s2", &[]);
+    assert_eq!(cold.1, ["2"]);
     let first = t.short_scratches_shared("s2", &[]);
-    assert_eq!(first.1, ["2"]);
+    assert!(!std::rc::Rc::ptr_eq(&cold, &first));
 
     // Same question, no event: the very same answer comes back, and the file is not touched (it is gone here).
     let moved = dir.join("moved");
@@ -475,11 +478,45 @@ fn a_repeat_ask_in_event_mode_is_answered_from_the_kept_answer_until_a_folder_is
     let kept = t.short_scratches_shared("s2", &[]);
     assert!(std::rc::Rc::ptr_eq(&after, &kept));
     t.events_lost();
-    assert!(!std::rc::Rc::ptr_eq(&kept, &t.short_scratches_shared("s2", &[])));
+    assert!(!std::rc::Rc::ptr_eq(
+        &kept,
+        &t.short_scratches_shared("s2", &[])
+    ));
 
     // Another question never takes a kept answer, and with no event stream nothing is kept.
     assert_eq!(t.short_scratches_shared("s3", &[]).1, ["3"]);
     let mut plain = Transcripts::new(h, None);
     let a = plain.short_scratches_shared("s2", &[]);
-    assert!(!std::rc::Rc::ptr_eq(&a, &plain.short_scratches_shared("s2", &[])));
+    assert!(!std::rc::Rc::ptr_eq(
+        &a,
+        &plain.short_scratches_shared("s2", &[])
+    ));
+}
+
+#[test]
+fn a_session_found_by_its_working_folder_is_kept_in_event_mode_too() {
+    let dir = temp("memo-direct");
+    let hist = dir.join("history");
+    history(&hist);
+    let cwd = "/code/app";
+    let folder = hist.join(swarmjanitor::owners::transcripts::claude_scratch_name(cwd));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("s9.jsonl"),
+        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n",
+    )
+    .unwrap();
+    let cwds = [cwd.to_string()];
+
+    let mut t = Transcripts::new(hist.to_str().unwrap(), None);
+    t.attach_events();
+    // No lookup by name ever lists here, so the stream is made whole by the first ask; the second one keeps.
+    let cold = t.short_scratches_shared("s9", &cwds);
+    assert_eq!(cold.1, ["9"]);
+    let kept = t.short_scratches_shared("s9", &cwds);
+    t.end_look();
+    assert!(std::rc::Rc::ptr_eq(
+        &kept,
+        &t.short_scratches_shared("s9", &cwds)
+    ));
 }

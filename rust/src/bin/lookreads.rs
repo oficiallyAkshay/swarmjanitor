@@ -292,6 +292,10 @@ fn main() {
             if part == "transcripts-events" {
                 transcripts.borrow_mut().attach_events();
             }
+            // The questions are made once: the loop times the reader, not the building of its strings.
+            let asks: Vec<(String, [String; 1])> = (0..n)
+                .map(|i| (format!("cli-{i:06}"), [format!("/scratch/work/item-{i}")]))
+                .collect();
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
@@ -308,11 +312,8 @@ fn main() {
                         }
                     }
                     "transcripts-events" => {
-                        for i in 0..n {
-                            let cwd = [format!("/scratch/work/item-{i}")];
-                            let got = transcripts
-                                .borrow_mut()
-                                .short_scratches_shared(&format!("cli-{i:06}"), &cwd);
+                        for (id, cwd) in &asks {
+                            let got = transcripts.borrow_mut().short_scratches_shared(id, cwd);
                             answered += usize::from(got.0.is_some()) + got.1.len();
                         }
                     }
