@@ -725,6 +725,7 @@ mod tests {
             judge: None,
             transcripts: Some(t.clone()),
             look_rules: None,
+            plain: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));

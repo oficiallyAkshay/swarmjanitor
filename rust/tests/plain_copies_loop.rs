@@ -45,10 +45,16 @@ fn an_unchanged_remote_branch_is_asked_once_and_a_changed_one_again() {
     let mut memo = TopMemo::default();
     let mut run = |a: &[String]| answer(a, &mut asked);
     let first = remote_top_names(&real, &mut memo, 1_000, &mut run);
-    assert_eq!(first, Some(vec!["README.md".to_string(), "src".to_string()]));
+    assert_eq!(
+        first,
+        Some(vec!["README.md".to_string(), "src".to_string()])
+    );
     let again = remote_top_names(&real, &mut memo, 2_000, &mut run);
     assert_eq!(again, first);
-    assert_eq!(asked, 2, "symbolic-ref and ls-tree once; the second call came from the memo");
+    assert_eq!(
+        asked, 2,
+        "symbolic-ref and ls-tree once; the second call came from the memo"
+    );
     // The remote branch moves: its file is replaced, so its stamp differs and git is asked again.
     let before = top_stamp(&real).unwrap();
     std::thread::sleep(Duration::from_millis(20));
@@ -63,7 +69,12 @@ fn an_unchanged_remote_branch_is_asked_once_and_a_changed_one_again() {
     let other = temp("memo2").join("o");
     fake_remote(&other);
     let mut run = |a: &[String]| answer(a, &mut asked);
-    remote_top_names(&other.to_string_lossy(), &mut memo, 3_000 + MEMO_MS + 1, &mut run);
+    remote_top_names(
+        &other.to_string_lossy(),
+        &mut memo,
+        3_000 + MEMO_MS + 1,
+        &mut run,
+    );
     assert_eq!(memo.len(), 1);
 }
 
@@ -88,7 +99,10 @@ fn a_failed_git_gives_no_names() {
     fs::create_dir_all(&repo).unwrap();
     let mut memo = TopMemo::default();
     let mut run = |_: &[String]| String::new();
-    assert_eq!(remote_top_names(&repo.to_string_lossy(), &mut memo, 1, &mut run), None);
+    assert_eq!(
+        remote_top_names(&repo.to_string_lossy(), &mut memo, 1, &mut run),
+        None
+    );
 }
 
 #[test]
@@ -117,7 +131,11 @@ fn real_git_gives_the_top_level_names_of_the_remote_branch() {
     assert!(git(&["add", "."]));
     assert!(git(&["commit", "-q", "-m", "one"]));
     assert!(git(&["update-ref", "refs/remotes/origin/main", "HEAD"]));
-    assert!(git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]));
+    assert!(git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main"
+    ]));
     let mut memo = TopMemo::default();
     let mut run = |a: &[String]| run_git(a, GIT_TIMEOUT);
     let names = remote_top_names(&repo.to_string_lossy(), &mut memo, 1, &mut run).unwrap();
@@ -125,7 +143,18 @@ fn real_git_gives_the_top_level_names_of_the_remote_branch() {
     assert_eq!(memo.len(), 1);
     // A folder that is no repository answers nothing.
     let none = temp("real-none");
-    assert_eq!(run_git(&["-C".into(), none.to_string_lossy().into_owned(), "ls-tree".into(), "HEAD".into()], GIT_TIMEOUT), "");
+    assert_eq!(
+        run_git(
+            &[
+                "-C".into(),
+                none.to_string_lossy().into_owned(),
+                "ls-tree".into(),
+                "HEAD".into()
+            ],
+            GIT_TIMEOUT
+        ),
+        ""
+    );
 }
 
 #[test]
@@ -160,7 +189,10 @@ fn the_loop_finds_a_plain_copy_as_a_candidate_and_asks_git_once() {
         judge: None,
         transcripts: None,
         look_rules: None,
-        plain: Some(PlainAsk { run: &mut run, memo: &mut memo }),
+        plain: Some(PlainAsk {
+            run: &mut run,
+            memo: &mut memo,
+        }),
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(2), Duration::ZERO, Some(job));
@@ -171,5 +203,8 @@ fn the_loop_finds_a_plain_copy_as_a_candidate_and_asks_git_once() {
         assert!(w.contains("\"plainCopies\":1"), "{w}");
         assert!(w.contains("\"candidates\":2"), "{w}");
     }
-    assert_eq!(asked, 2, "two walks, one set of git questions: the memo answered the second");
+    assert_eq!(
+        asked, 2,
+        "two walks, one set of git questions: the memo answered the second"
+    );
 }
