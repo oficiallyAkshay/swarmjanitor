@@ -303,10 +303,9 @@ fn main() {
                 if dirty.rescan {
                     transcripts.borrow_mut().events_lost();
                 }
-                let named: Vec<&str> = dirty.folders.iter().map(String::as_str).collect();
-                transcripts.borrow_mut().note_dirty(&named);
+                transcripts.borrow_mut().note_dirty(&dirty.folders);
                 transcripts.borrow_mut().end_look();
-                let before = (cpu_ms(), transcripts.borrow().stats_made);
+                let before = (cpu_ms(), transcripts.borrow().folders_trusted);
                 for i in 0..n {
                     // `bylist` gives no working folder, so the look reads the list of folders, not one named file.
                     let cwds = if by_list {
@@ -320,9 +319,9 @@ fn main() {
                     answered += usize::from(own.is_some()) + all.len();
                 }
                 println!(
-                    "pass {pass} look_cpu_ms {:.2} stats {}",
+                    "pass {pass} look_cpu_ms {:.2} trusted {}",
                     cpu_ms() - before.0,
-                    transcripts.borrow().stats_made - before.1
+                    transcripts.borrow().folders_trusted - before.1
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
