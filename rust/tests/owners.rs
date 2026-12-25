@@ -292,6 +292,75 @@ fn a_list_cut_short_or_for_another_folder_is_not_used() {
     );
 }
 
+fn plant_session(hist: &Path, folder: &str, name: &str) {
+    let dir = hist.join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    let n = name.trim_start_matches('s');
+    let line = format!("{{\"sessionId\":\"{name}\",\"scratchpadDirectory\":\"/var/scratch/-x/s/{n}/scratchpad\"}}\n");
+    fs::write(dir.join(format!("{name}.jsonl")), line).unwrap();
+}
+
+#[test]
+fn a_changed_history_is_seen_in_the_same_look_with_a_list_on_disk_or_in_memory() {
+    for on_disk in [true, false] {
+        let dir = temp(if on_disk { "chg-disk" } else { "chg-mem" });
+        let hist = dir.join("history");
+        history(&hist);
+        let h = hist.to_str().unwrap();
+        let store = dir.join("kept.list");
+        let mut t = Transcripts::new(h, on_disk.then(|| store.to_str().unwrap()));
+        assert_eq!(t.short_scratches_of("s3", &[]).1, ["3"]);
+
+        // A new transcript in a known folder, a new folder, a folder that is gone, a folder with an odd name.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        plant_session(&hist, "a/b", "s5");
+        plant_session(&hist, "aa/new", "s6");
+        plant_session(&hist, "tab\there\\x", "s7");
+        fs::remove_dir_all(hist.join("e")).unwrap();
+        t.end_look();
+        let before = t.folders_read;
+        assert_eq!(t.short_scratches_of("s5", &[]).1, ["5"]);
+        assert!(t.folders_read > before, "a changed folder was not read");
+        assert_eq!(t.short_scratches_of("s6", &[]).1, ["6"]);
+        assert_eq!(t.short_scratches_of("s7", &[]).1, ["7"]);
+        assert!(
+            t.short_scratches_of("s4", &[]).1.is_empty(),
+            "a folder that is gone is still listed"
+        );
+        assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+
+        // A new engine finds the same list, and reads no folder.
+        if on_disk {
+            let mut fresh = Transcripts::new(h, Some(store.to_str().unwrap()));
+            assert_eq!(fresh.short_scratches_of("s7", &[]).1, ["7"]);
+            assert_eq!(
+                fresh.folders_read, 0,
+                "the list kept after a change was not used"
+            );
+            assert!(!store.with_extension("list.tmp").exists());
+        }
+    }
+}
+
+#[test]
+fn a_list_with_a_broken_row_is_read_again_from_the_folders() {
+    let dir = temp("broken");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let store = dir.join("kept.list");
+    let mut t = Transcripts::new(h, Some(store.to_str().unwrap()));
+    let _ = t.short_scratches_of("s1", &[]);
+    let kept = fs::read_to_string(&store).unwrap();
+    let mut lines: Vec<&str> = kept.lines().collect();
+    lines.insert(2, "this is no row");
+    fs::write(&store, lines.join("\n") + "\n").unwrap();
+    let mut again = Transcripts::new(h, Some(store.to_str().unwrap()));
+    assert_eq!(again.short_scratches_of("s4", &[]).1, ["4"]);
+    assert!(again.folders_read >= 8, "a broken list was trusted");
+    assert!(!fs::read_to_string(&store).unwrap().contains("no row"));
+}
+
 fn sh(script: &str) -> Vec<String> {
     ["sh", "-c", script, "owner"].map(String::from).to_vec()
 }

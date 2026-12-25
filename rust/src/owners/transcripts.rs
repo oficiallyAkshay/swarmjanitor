@@ -10,17 +10,17 @@
 //! every folder. A look that finds nothing changed reads no folder (`folders_read` counts the folders opened).
 
 use super::under;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::rc::Rc;
 
 /// How many levels of folders below the history folder are listed.
 const DEPTH: usize = 3;
-/// The list is written again at most this often once it exists, and only when a folder changed.
-const KEEP_EVERY_MS: i64 = 60 * 60_000;
-const HEADER: &str = "swarmjanitor-transcripts 1";
+const HEADER: &str = "swarmjanitor-transcripts 2";
 const SEP: char = '\u{1f}';
 
 /// The folder name Claude derives from a working directory.
@@ -30,19 +30,6 @@ pub fn claude_scratch_name(p: &str) -> String {
         .collect()
 }
 
-/// One row of the kept list: folder, print (time, inode), folders below, transcripts.
-type KeptRow = (String, u64, u64, Vec<String>, Vec<String>);
-
-#[derive(Debug, Clone, PartialEq)]
-struct Node {
-    /// The change print: modified time (ns) and inode.
-    ms: u64,
-    ino: u64,
-    subs: Vec<String>,
-    kids: Vec<Option<Node>>,
-    files: Vec<String>,
-}
-
 fn print_of(md: &fs::Metadata) -> (u64, u64) {
     (
         md.mtime() as u64 * 1_000_000_000 + md.mtime_nsec() as u64,
@@ -50,39 +37,88 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
     )
 }
 
-/// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
-#[derive(Default)]
-struct Listing {
-    bases: Vec<String>,
-    names: Vec<String>,
-    dir_of: Vec<u32>,
-    by_name: Option<HashMap<String, Vec<u32>>>,
-    stats: HashMap<u32, Option<(f64, u64)>>,
-}
-
-impl Listing {
-    fn file(&self, i: u32) -> String {
-        format!(
-            "{}{}",
-            self.bases[self.dir_of[i as usize] as usize], self.names[i as usize]
-        )
-    }
-
-    /// `(mtime in ms, size)` of file `i`, read once; `None` when it is gone.
-    fn stat(&mut self, i: u32) -> Option<(f64, u64)> {
-        if let Some(st) = self.stats.get(&i) {
-            return *st;
-        }
-        let st = fs::metadata(self.file(i))
-            .ok()
-            .map(|m| (mtime_ms(&m), m.len()));
-        self.stats.insert(i, st);
-        st
-    }
-}
-
 fn mtime_ms(m: &fs::Metadata) -> f64 {
     m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
+}
+
+/// A name as one field of the list: the four characters the list is split on are written as a backslash and a letter.
+fn escape(name: &str, into: &mut String) {
+    for c in name.chars() {
+        match c {
+            '\\' => into.push_str("\\\\"),
+            '\t' => into.push_str("\\t"),
+            '\n' => into.push_str("\\n"),
+            SEP => into.push_str("\\s"),
+            c => into.push(c),
+        }
+    }
+}
+
+fn unescape(field: &str) -> String {
+    if !field.contains('\\') {
+        return field.to_string();
+    }
+    let mut out = String::new();
+    let mut chars = field.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('s') => out.push(SEP),
+            Some(o) => out.push(o),
+            None => {}
+        }
+    }
+    out
+}
+
+/// One line of the kept list: `folder<TAB>time:inode<TAB>folders<TAB>transcripts`, the last two joined with `SEP`.
+/// The row keeps its line and the places of its fields, so nothing is copied out of it.
+struct Row {
+    line: String,
+    rel: (usize, usize),
+    subs: (usize, usize),
+    files: (usize, usize),
+    ms: u64,
+    ino: u64,
+    /// Where the line starts in the list.
+    off: u64,
+}
+
+impl Row {
+    fn parse(line: String, off: u64) -> Option<Row> {
+        let t: Vec<usize> = line.match_indices('\t').map(|(i, _)| i).take(4).collect();
+        if t.len() != 3 || !line.ends_with('\n') {
+            return None;
+        }
+        let (ms, ino) = line[t[0] + 1..t[1]].split_once(':')?;
+        let (ms, ino) = (ms.parse().ok()?, ino.parse().ok()?);
+        let end = line.len() - 1;
+        Some(Row {
+            rel: (0, t[0]),
+            subs: (t[1] + 1, t[2]),
+            files: (t[2] + 1, end),
+            ms,
+            ino,
+            off,
+            line,
+        })
+    }
+
+    fn rel(&self) -> String {
+        unescape(&self.line[self.rel.0..self.rel.1])
+    }
+
+    fn names(&self, at: (usize, usize)) -> impl Iterator<Item = String> + '_ {
+        self.line[at.0..at.1]
+            .split(SEP)
+            .filter(|n| !n.is_empty())
+            .map(unescape)
+    }
 }
 
 /// What a past look read of one transcript for short scratch numbers.
@@ -99,15 +135,347 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// The bytes of a list kept in memory, shared with the reader that walks them.
+struct Bytes(Rc<Vec<u8>>);
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Where the list lives: a file, or, when the engine has no file to keep it in, a buffer.
+#[derive(Clone)]
+enum Src {
+    File(String),
+    Mem(Rc<Vec<u8>>),
+}
+
+impl Src {
+    fn open(&self) -> Option<Box<dyn BufRead>> {
+        match self {
+            Src::File(p) => Some(Box::new(BufReader::with_capacity(
+                64 * 1024,
+                fs::File::open(p).ok()?,
+            ))),
+            Src::Mem(b) => Some(Box::new(Cursor::new(Bytes(b.clone())))),
+        }
+    }
+
+    /// True when the list ends with its last line.
+    fn complete(&self) -> bool {
+        match self {
+            Src::Mem(b) => b.ends_with(b"end\n"),
+            Src::File(p) => {
+                let Ok(mut f) = fs::File::open(p) else {
+                    return false;
+                };
+                let mut tail = [0u8; 4];
+                f.seek(SeekFrom::End(-4)).is_ok()
+                    && f.read_exact(&mut tail).is_ok()
+                    && &tail == b"end\n"
+            }
+        }
+    }
+}
+
+/// The rows of a kept list, read one at a time with one row of look ahead. A list that is cut short, was kept for
+/// another history folder, or holds a line that is no row is not used: `bad` says so.
+struct Rows {
+    r: Box<dyn BufRead>,
+    pos: u64,
+    peeked: Option<Row>,
+    ended: bool,
+    bad: bool,
+}
+
+impl Rows {
+    fn open(src: &Src, history: &str) -> Option<Rows> {
+        if !src.complete() {
+            return None;
+        }
+        let mut r = src.open()?;
+        let mut head = String::new();
+        let n = r.read_line(&mut head).ok()?;
+        let f: Vec<&str> = head.trim_end_matches('\n').split('\t').collect();
+        if f.len() != 3 || f[0] != HEADER || f[1] != history {
+            return None;
+        }
+        Some(Rows {
+            r,
+            pos: n as u64,
+            peeked: None,
+            ended: false,
+            bad: false,
+        })
+    }
+
+    fn fill(&mut self) {
+        if self.peeked.is_some() || self.ended {
+            return;
+        }
+        let mut line = String::new();
+        match self.r.read_line(&mut line) {
+            Ok(n) if n > 0 && line != "end\n" => {
+                let off = self.pos;
+                self.pos += n as u64;
+                match Row::parse(line, off) {
+                    Some(row) => self.peeked = Some(row),
+                    None => {
+                        self.ended = true;
+                        self.bad = true;
+                    }
+                }
+            }
+            Ok(n) => {
+                self.ended = true;
+                if n == 0 {
+                    self.bad = true;
+                }
+            }
+            Err(_) => {
+                self.ended = true;
+                self.bad = true;
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Option<&Row> {
+        self.fill();
+        self.peeked.as_ref()
+    }
+
+    fn next_row(&mut self) -> Option<Row> {
+        self.fill();
+        self.peeked.take()
+    }
+
+    /// Where the next row would start: the place a row that is new to the list goes.
+    fn here(&mut self) -> u64 {
+        self.fill();
+        self.peeked.as_ref().map_or(self.pos, |r| r.off)
+    }
+
+    /// Reads on to the end of the list; true when every row was whole.
+    fn finish(&mut self) -> bool {
+        while self.next_row().is_some() {}
+        !self.bad
+    }
+}
+
+/// The list as the pass writes it: nothing while every folder holds its print (the list on disk is current), and,
+/// from the first folder that changed, a temporary copy that takes the rows before it as they were.
+enum Out {
+    Off,
+    On(Box<dyn Write>, Option<Rc<RefCell<Vec<u8>>>>),
+}
+
+/// A buffer the pass writes into when the list has no file.
+struct Shared(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Shared {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One pass over the history folders against the kept list. The list is read a row at a time and the new one written a
+/// row at a time, so what is held is one folder's names (the history folder's own are about 20,000), never the tree.
+struct Pass<'a> {
+    src: &'a Src,
+    history: &'a str,
+    old: Option<Rows>,
+    out: Out,
+    tmp: Option<String>,
+    changed: bool,
+    folders_read: u64,
+}
+
+impl Pass<'_> {
+    /// Starts writing the new list. The rows of the old one before byte `off` were all kept as they were.
+    fn begin_write(&mut self, off: u64) {
+        if matches!(self.out, Out::On(..)) {
+            return;
+        }
+        self.changed = true;
+        let (mut w, mem): (Box<dyn Write>, _) = match &self.tmp {
+            Some(p) => {
+                let f = fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(p);
+                match f {
+                    Ok(f) => (Box::new(BufWriter::with_capacity(64 * 1024, f)), None),
+                    Err(_) => (Box::new(std::io::sink()), None),
+                }
+            }
+            None => {
+                let b = Rc::new(RefCell::new(Vec::new()));
+                (Box::new(Shared(b.clone())), Some(b))
+            }
+        };
+        if off == 0 {
+            let _ = w.write_all(format!("{HEADER}\t{}\t{}\n", self.history, now_ms()).as_bytes());
+        } else if let Some(mut r) = self.src.open() {
+            let mut left = off;
+            let mut buf = vec![0u8; 64 * 1024];
+            while left > 0 {
+                let want = left.min(buf.len() as u64) as usize;
+                match r.read(&mut buf[..want]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = w.write_all(&buf[..n]);
+                        left -= n as u64;
+                    }
+                }
+            }
+        }
+        self.out = Out::On(w, mem);
+    }
+
+    fn put(&mut self, text: &str) {
+        if let Out::On(w, _) = &mut self.out {
+            let _ = w.write_all(text.as_bytes());
+        }
+    }
+
+    /// The old row for folder `rel`, when the old list has it next. Rows of folders that are gone are passed over.
+    fn old_row(&mut self, parent: &str, name: &str, rel: &str) -> Option<Row> {
+        loop {
+            let (at, off) = {
+                let row = self.old.as_mut()?.peek()?;
+                (row.rel(), row.off)
+            };
+            let first = if parent.is_empty() {
+                at.as_str()
+            } else {
+                at.strip_prefix(&format!("{parent}/"))
+                    .filter(|r| !r.is_empty())?
+            };
+            if at == rel {
+                return self.old.as_mut()?.next_row();
+            }
+            if first.split('/').next().unwrap_or("") >= name {
+                return None;
+            }
+            self.begin_write(off);
+            self.old.as_mut()?.next_row();
+        }
+    }
+
+    /// Passes over the old rows below `rel`: folders that are gone, or lie below the listed depth.
+    fn drop_below(&mut self, rel: &str) {
+        let prefix = format!("{rel}/");
+        loop {
+            let off = {
+                let Some(old) = self.old.as_mut() else { return };
+                let Some(row) = old.peek() else { return };
+                if !rel.is_empty() && !row.rel().starts_with(&prefix) {
+                    return;
+                }
+                row.off
+            };
+            self.begin_write(off);
+            if let Some(old) = self.old.as_mut() {
+                old.next_row();
+            }
+        }
+    }
+
+    /// Folder `dir` (list name `rel`, `depth` more levels below it): `known` is its row of the old list. Its row goes to
+    /// the new list, then its folders'. False when it is no folder any more.
+    fn visit(&mut self, dir: &Path, rel: &str, depth: usize, known: Option<Row>) -> bool {
+        let Some(md) = fs::metadata(dir).ok().filter(|m| m.is_dir()) else {
+            if let Some(k) = &known {
+                self.begin_write(k.off);
+            }
+            return false;
+        };
+        let (ms, ino) = print_of(&md);
+        let mut subs = Vec::<String>::new();
+        match known {
+            Some(k) if k.ms == ms && k.ino == ino => {
+                if depth > 0 {
+                    subs = k.names(k.subs).collect();
+                }
+                self.put(&k.line);
+            }
+            other => {
+                let Ok(ents) = fs::read_dir(dir) else {
+                    if let Some(k) = &other {
+                        self.begin_write(k.off);
+                    }
+                    return false;
+                };
+                let at = match &other {
+                    Some(k) => k.off,
+                    None => self.old.as_mut().map_or(0, Rows::here),
+                };
+                self.folders_read += 1;
+                self.begin_write(at);
+                let mut files = Vec::<String>::new();
+                for e in ents.flatten() {
+                    let (Ok(ft), Ok(name)) = (e.file_type(), e.file_name().into_string()) else {
+                        continue;
+                    };
+                    if ft.is_dir() {
+                        if depth > 0 {
+                            subs.push(name);
+                        }
+                    } else if ft.is_file() && name.ends_with(".jsonl") {
+                        files.push(name);
+                    }
+                }
+                subs.sort();
+                files.sort();
+                let mut line = String::new();
+                escape(rel, &mut line);
+                line.push_str(&format!("\t{ms}:{ino}\t"));
+                for (i, n) in subs.iter().enumerate() {
+                    if i > 0 {
+                        line.push(SEP);
+                    }
+                    escape(n, &mut line);
+                }
+                line.push('\t');
+                for (i, n) in files.iter().enumerate() {
+                    if i > 0 {
+                        line.push(SEP);
+                    }
+                    escape(n, &mut line);
+                }
+                line.push('\n');
+                self.put(&line);
+            }
+        }
+        for sub in subs {
+            let mut child = String::new();
+            if !rel.is_empty() {
+                child.push_str(rel);
+                child.push('/');
+            }
+            child.push_str(&sub);
+            let kid = self.old_row(rel, &sub, &child);
+            self.visit(&dir.join(&sub), &child, depth - 1, kid);
+        }
+        self.drop_below(rel);
+        true
+    }
+}
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
     /// The file the list of folders is kept in, or `None` to keep it in memory only.
     store: Option<String>,
-    tree: Option<Node>,
-    loaded: bool,
-    kept_at: Option<i64>,
-    listing: Option<Listing>,
+    mem: Rc<Vec<u8>>,
+    /// True once this look has brought the list up to date.
+    fresh: bool,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
@@ -119,281 +487,84 @@ impl Transcripts {
         Transcripts {
             history_dir: history_dir.to_string(),
             store: store.map(str::to_string),
-            tree: None,
-            loaded: false,
-            kept_at: None,
-            listing: None,
+            mem: Rc::new(Vec::new()),
+            fresh: false,
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
         }
     }
 
-    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// Ends the look, so the next one checks the folders again (and reads only the ones that changed).
     pub fn end_look(&mut self) {
-        self.listing = None;
+        self.fresh = false;
     }
 
-    fn load_kept(&mut self) {
-        if self.loaded {
-            return;
-        }
-        self.loaded = true;
-        let Some(store) = &self.store else { return };
-        let Ok(text) = fs::read_to_string(store) else {
-            return;
-        };
-        let mut lines = text.lines();
-        let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-        if head.len() != 3 || head[0] != HEADER || head[1] != self.history_dir {
-            return;
-        }
-        let Ok(at) = head[2].parse::<i64>() else {
-            return;
-        };
-        let mut rows: Vec<KeptRow> = Vec::new();
-        let mut complete = false;
-        for line in lines {
-            if line == "end" {
-                complete = true;
-                break;
-            }
-            let f: Vec<&str> = line.split('\t').collect();
-            let print: Vec<&str> = f.get(1).copied().unwrap_or("").split(':').collect();
-            let (Some(rel), 4, 2) = (f.first(), f.len(), print.len()) else {
-                return;
-            };
-            let (Ok(ms), Ok(ino)) = (print[0].parse(), print[1].parse()) else {
-                return;
-            };
-            let split = |s: &str| -> Vec<String> {
-                s.split(SEP)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            };
-            rows.push((rel.to_string(), ms, ino, split(f[2]), split(f[3])));
-        }
-        if !complete {
-            return;
-        }
-        let depth_of = |rel: &str| {
-            if rel.is_empty() {
-                0
-            } else {
-                rel.split('/').count()
-            }
-        };
-        let mut nodes: HashMap<String, Node> = rows
-            .into_iter()
-            .map(|(rel, ms, ino, subs, files)| {
-                // A folder at the lowest level listed has no folders below it in the tree.
-                let subs = if depth_of(&rel) < DEPTH {
-                    subs
-                } else {
-                    Vec::new()
-                };
-                let kids = subs.iter().map(|_| None).collect();
-                (
-                    rel,
-                    Node {
-                        ms,
-                        ino,
-                        subs,
-                        kids,
-                        files,
-                    },
-                )
-            })
-            .collect();
-        // Join each folder to its parent, deepest first.
-        let mut rels: Vec<String> = nodes.keys().cloned().collect();
-        rels.sort_by_key(|r| std::cmp::Reverse(depth_of(r)));
-        for rel in rels {
-            if rel.is_empty() {
-                continue;
-            }
-            let (parent, name) = match rel.rfind('/') {
-                Some(i) => (rel[..i].to_string(), rel[i + 1..].to_string()),
-                None => (String::new(), rel.clone()),
-            };
-            if let Some(kid) = nodes.remove(&rel) {
-                if let Some(p) = nodes.get_mut(&parent) {
-                    if let Some(k) = p.subs.iter().position(|s| *s == name) {
-                        p.kids[k] = Some(kid);
-                    }
-                }
-            }
-        }
-        if let Some(root) = nodes.remove("") {
-            if self.tree.is_none() {
-                self.tree = Some(root);
-            }
-        }
-        self.kept_at = Some(at);
-    }
-
-    /// Writes the folders to the list: the first listing with no list, then at most once in `KEEP_EVERY_MS`, when one changed.
-    fn keep(&mut self, changed: bool, now: i64) {
-        let Some(store) = self.store.clone() else {
-            return;
-        };
-        if let Some(at) = self.kept_at {
-            if !(changed && now - at >= KEEP_EVERY_MS) {
-                return;
-            }
-        }
-        self.kept_at = Some(now);
-        let mut out = format!("{HEADER}\t{}\t{now}\n", self.history_dir);
-        fn rows(rel: &str, node: &Node, out: &mut String) -> bool {
-            let bad = |s: &String| s.contains(['\t', '\n', SEP]);
-            if node.subs.iter().chain(node.files.iter()).any(bad) {
-                return false;
-            }
-            let join = |v: &Vec<String>| v.join(&SEP.to_string());
-            out.push_str(&format!(
-                "{rel}\t{}:{}\t{}\t{}\n",
-                node.ms,
-                node.ino,
-                join(&node.subs),
-                join(&node.files)
-            ));
-            for (k, sub) in node.subs.iter().enumerate() {
-                if let Some(kid) = &node.kids[k] {
-                    let at = if rel.is_empty() {
-                        sub.clone()
-                    } else {
-                        format!("{rel}/{sub}")
-                    };
-                    if !rows(&at, kid, out) {
-                        return false;
-                    }
-                }
-            }
-            true
-        }
-        let ok = self.tree.as_ref().is_some_and(|t| rows("", t, &mut out));
-        if !ok {
-            return;
-        }
-        out.push_str("end\n");
-        // The list is this engine's own cache: written whole, and a list without its last line is not used.
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(store)
-        {
-            let _ = std::io::Write::write_all(&mut f, out.as_bytes());
+    fn src(&self) -> Src {
+        match &self.store {
+            Some(p) => Src::File(p.clone()),
+            None => Src::Mem(self.mem.clone()),
         }
     }
 
-    /// The folder `dir` as it is now: `known` when its print still holds, else read again, keeping the folders below
-    /// that are still there. `None` when it is no folder or cannot be read.
-    fn read_folder(
-        &mut self,
-        dir: &Path,
-        known: Option<Node>,
-        depth: usize,
-        changed: &mut bool,
-    ) -> Option<Node> {
-        let md = fs::metadata(dir).ok()?;
-        if !md.is_dir() {
-            return None;
-        }
-        let (ms, ino) = print_of(&md);
-        if let Some(k) = &known {
-            if k.ms == ms && k.ino == ino {
-                return known;
-            }
-        }
-        let ents = fs::read_dir(dir).ok()?;
-        self.folders_read += 1;
-        *changed = true;
-        let mut subs = Vec::new();
-        let mut files = Vec::new();
-        for e in ents.flatten() {
-            let (Ok(ft), Ok(name)) = (e.file_type(), e.file_name().into_string()) else {
-                continue;
-            };
-            if ft.is_dir() {
-                if depth > 0 {
-                    subs.push(name);
-                }
-            } else if ft.is_file() && name.ends_with(".jsonl") {
-                files.push(name);
-            }
-        }
-        subs.sort();
-        files.sort();
-        let mut was: HashMap<String, Option<Node>> = HashMap::new();
-        if let Some(k) = known {
-            for (name, kid) in k.subs.into_iter().zip(k.kids) {
-                was.insert(name, kid);
-            }
-        }
-        let kids = subs.iter().map(|s| was.remove(s).flatten()).collect();
-        Some(Node {
-            ms,
-            ino,
-            subs,
-            kids,
-            files,
-        })
-    }
-
-    fn walk(
-        &mut self,
-        dir: &Path,
-        base: &str,
-        known: Option<Node>,
-        depth: usize,
-        changed: &mut bool,
-        l: &mut Listing,
-    ) -> Option<Node> {
-        let mut node = self.read_folder(dir, known, depth, changed)?;
-        for k in 0..node.subs.len() {
-            let sub = dir.join(&node.subs[k]);
-            let sub_base = format!("{base}{}/", node.subs[k]);
-            let kid = node.kids[k].take();
-            node.kids[k] = self.walk(&sub, &sub_base, kid, depth - 1, changed, l);
-        }
-        if !node.files.is_empty() {
-            l.bases.push(base.to_string());
-            let at = (l.bases.len() - 1) as u32;
-            for name in &node.files {
-                l.names.push(name.clone());
-                l.dir_of.push(at);
-            }
-        }
-        Some(node)
-    }
-
-    /// The listing of this look, made once per look.
-    fn list(&mut self, now: i64) {
-        if self.listing.is_some() {
+    /// Brings the list up to date once per look: each folder whose print holds is taken from the list as it is, the
+    /// others are read again. The list on disk is the only place the folders are kept.
+    fn refresh(&mut self) {
+        if self.fresh {
             return;
         }
-        self.load_kept();
+        self.fresh = true;
+        let src = self.src();
         let dir = self.history_dir.clone();
-        let mut l = Listing::default();
-        let mut changed = false;
-        let known = self.tree.take();
-        self.tree = self.walk(
-            Path::new(&dir),
-            &under(&dir),
-            known,
-            DEPTH,
-            &mut changed,
-            &mut l,
-        );
-        self.keep(changed, now);
-        self.listing = Some(l);
+        for attempt in 0..2 {
+            let old = if attempt == 0 {
+                Rows::open(&src, &dir)
+            } else {
+                None
+            };
+            let tmp = self.store.as_ref().map(|p| format!("{p}.tmp"));
+            let mut pass = Pass {
+                src: &src,
+                history: &dir,
+                old,
+                out: Out::Off,
+                tmp: tmp.clone(),
+                changed: false,
+                folders_read: 0,
+            };
+            if pass.old.is_none() {
+                pass.begin_write(0);
+            }
+            let known = pass.old.as_mut().and_then(Rows::next_row);
+            let known = known.filter(|k| k.rel.0 == k.rel.1);
+            pass.visit(Path::new(&dir), "", DEPTH, known);
+            let whole = pass.old.as_mut().is_none_or(Rows::finish);
+            self.folders_read += pass.folders_read;
+            if !whole && attempt == 0 {
+                continue;
+            }
+            if let Out::On(mut w, mem) = pass.out {
+                let _ = w.write_all(b"end\n");
+                let _ = w.flush();
+                drop(w);
+                match (tmp, mem) {
+                    (Some(t), _) => {
+                        if let Some(store) = &self.store {
+                            let _ = fs::rename(t, store);
+                        }
+                    }
+                    (None, Some(b)) => self.mem = Rc::new(b.borrow().clone()),
+                    _ => {}
+                }
+            }
+            break;
+        }
     }
 
-    fn listing(&mut self) -> &mut Listing {
-        self.list(now_ms());
-        self.listing.get_or_insert_with(Listing::default)
+    /// The rows of the list as it is now, after it is brought up to date.
+    fn rows(&mut self) -> Option<Rows> {
+        self.refresh();
+        Rows::open(&self.src(), &self.history_dir)
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
@@ -412,21 +583,23 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
-        let l = self.listing();
-        if l.by_name.is_none() {
-            let mut m: HashMap<String, Vec<u32>> = HashMap::new();
-            for (i, n) in l.names.iter().enumerate() {
-                m.entry(n.clone()).or_default().push(i as u32);
+        let want = format!("{id}.jsonl");
+        let base = under(&self.history_dir);
+        let mut found = Vec::new();
+        if let Some(mut rows) = self.rows() {
+            while let Some(row) = rows.next_row() {
+                if row.names(row.files).any(|n| n == want) {
+                    let rel = row.rel();
+                    let at = if rel.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{rel}/")
+                    };
+                    found.push(format!("{base}{at}{want}"));
+                }
             }
-            l.by_name = Some(m);
         }
-        let found = l
-            .by_name
-            .as_ref()
-            .and_then(|m| m.get(&format!("{id}.jsonl")))
-            .cloned()
-            .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        found
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -511,20 +684,31 @@ impl Transcripts {
                 .map(|s| s.split(is_name_end).next().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("/");
-            let count = self.listing().names.len() as u32;
-            for i in 0..count {
-                let l = self.listing();
-                let Some((mtime, size)) = l.stat(i) else {
-                    continue;
+            let base = under(&self.history_dir);
+            // The list could not be read: nothing can be said, so the path counts as taken.
+            let Some(mut rows) = self.rows() else {
+                return true;
+            };
+            while let Some(row) = rows.next_row() {
+                let rel = row.rel();
+                let at = if rel.is_empty() {
+                    String::new()
+                } else {
+                    format!("{rel}/")
                 };
-                let file = l.file(i);
-                if mtime < since || skip(&file) {
-                    continue;
-                }
-                match self.names_of(&file, size, &key, roots) {
-                    None => return true,
-                    Some(names) if names.contains(&want) => return true,
-                    Some(_) => {}
+                for name in row.names(row.files) {
+                    let file = format!("{base}{at}{name}");
+                    let Ok(md) = fs::metadata(&file) else {
+                        continue;
+                    };
+                    if mtime_ms(&md) < since || skip(&file) {
+                        continue;
+                    }
+                    match self.names_of(&file, md.len(), &key, roots) {
+                        None => return true,
+                        Some(names) if names.contains(&want) => return true,
+                        Some(_) => {}
+                    }
                 }
             }
             return false;
@@ -588,7 +772,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 fn read_lines(file: &str, from: u64, on_line: &mut dyn FnMut(&[u8])) -> Option<u64> {
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    let mut r = BufReader::with_capacity(64 * 1024, f.by_ref());
+    let mut r = BufReader::with_capacity(64 * 1024, Read::by_ref(&mut f));
     let mut at = from;
     let mut buf = Vec::new();
     loop {
