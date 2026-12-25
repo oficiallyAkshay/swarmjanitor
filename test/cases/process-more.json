@@ -567,5 +567,286 @@
 		"left": [
 			40
 		]
+	},
+	{
+		"id": "runaway-agent-command: a command holding over 40 percent while memory stayed critical goes, the agent and a small command stay",
+		"rule": "runaway-agent-command",
+		"memSpell": true,
+		"criticalSeconds": 30,
+		"totalMb": 1000,
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/homebrew/bin/codex"
+			},
+			{
+				"pid": 20,
+				"ppid": 10,
+				"command": "/bin/zsh -c run"
+			},
+			{
+				"pid": 30,
+				"ppid": 20,
+				"command": "node /srv/leak.mjs",
+				"mb": 500
+			},
+			{
+				"pid": 31,
+				"ppid": 30,
+				"command": "node /srv/leak-child.mjs",
+				"mb": 50
+			},
+			{
+				"pid": 40,
+				"ppid": 10,
+				"command": "/bin/zsh -c other"
+			},
+			{
+				"pid": 50,
+				"ppid": 40,
+				"command": "node /srv/small.mjs",
+				"mb": 100
+			}
+		],
+		"expect": [
+			{
+				"pid": 30,
+				"verdict": "go",
+				"act": "end"
+			}
+		],
+		"left": [
+			10,
+			20,
+			31,
+			40,
+			50
+		]
+	},
+	{
+		"id": "runaway-agent-command: a command of an agent's shell that holds 40 percent or less stays",
+		"rule": "runaway-agent-command",
+		"memSpell": true,
+		"criticalSeconds": 30,
+		"totalMb": 1375,
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/homebrew/bin/codex"
+			},
+			{
+				"pid": 20,
+				"ppid": 10,
+				"command": "/bin/zsh -c run"
+			},
+			{
+				"pid": 30,
+				"ppid": 20,
+				"command": "node /srv/leak.mjs",
+				"mb": 500
+			},
+			{
+				"pid": 31,
+				"ppid": 30,
+				"command": "node /srv/leak-child.mjs",
+				"mb": 50
+			},
+			{
+				"pid": 40,
+				"ppid": 10,
+				"command": "/bin/zsh -c other"
+			},
+			{
+				"pid": 50,
+				"ppid": 40,
+				"command": "node /srv/small.mjs",
+				"mb": 100
+			}
+		],
+		"expect": [],
+		"left": [
+			10,
+			20,
+			30,
+			31,
+			40,
+			50
+		]
+	},
+	{
+		"id": "runaway-agent-command: memory critical for under 20 seconds keeps the command",
+		"rule": "runaway-agent-command",
+		"memSpell": true,
+		"criticalSeconds": 10,
+		"totalMb": 1000,
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/homebrew/bin/codex"
+			},
+			{
+				"pid": 20,
+				"ppid": 10,
+				"command": "/bin/zsh -c run"
+			},
+			{
+				"pid": 30,
+				"ppid": 20,
+				"command": "node /srv/leak.mjs",
+				"mb": 500
+			},
+			{
+				"pid": 31,
+				"ppid": 30,
+				"command": "node /srv/leak-child.mjs",
+				"mb": 50
+			},
+			{
+				"pid": 40,
+				"ppid": 10,
+				"command": "/bin/zsh -c other"
+			},
+			{
+				"pid": 50,
+				"ppid": 40,
+				"command": "node /srv/small.mjs",
+				"mb": 100
+			}
+		],
+		"expect": [
+			{
+				"pid": 30,
+				"verdict": "keep",
+				"reason": "memory has not been critical for 20 seconds"
+			}
+		],
+		"left": [
+			10,
+			20,
+			31,
+			40,
+			50
+		]
+	},
+	{
+		"id": "runaway-agent-command: a command in a checkout with unsaved work stays",
+		"rule": "runaway-agent-command",
+		"memSpell": true,
+		"criticalSeconds": 30,
+		"totalMb": 1000,
+		"cwd": {
+			"30": "dirty"
+		},
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/homebrew/bin/codex"
+			},
+			{
+				"pid": 20,
+				"ppid": 10,
+				"command": "/bin/zsh -c run"
+			},
+			{
+				"pid": 30,
+				"ppid": 20,
+				"command": "node /srv/leak.mjs",
+				"mb": 500
+			},
+			{
+				"pid": 31,
+				"ppid": 30,
+				"command": "node /srv/leak-child.mjs",
+				"mb": 50
+			},
+			{
+				"pid": 40,
+				"ppid": 10,
+				"command": "/bin/zsh -c other"
+			},
+			{
+				"pid": 50,
+				"ppid": 40,
+				"command": "node /srv/small.mjs",
+				"mb": 100
+			}
+		],
+		"expect": [
+			{
+				"pid": 30,
+				"verdict": "keep",
+				"reason": "unsaved work: a git checkout with no remote"
+			}
+		],
+		"left": [
+			10,
+			20,
+			31,
+			40,
+			50
+		]
+	},
+	{
+		"id": "runaway-agent-command: a command whose folder cannot be read stays",
+		"rule": "runaway-agent-command",
+		"memSpell": true,
+		"criticalSeconds": 30,
+		"totalMb": 1000,
+		"cwd": {
+			"30": "unknown"
+		},
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/homebrew/bin/codex"
+			},
+			{
+				"pid": 20,
+				"ppid": 10,
+				"command": "/bin/zsh -c run"
+			},
+			{
+				"pid": 30,
+				"ppid": 20,
+				"command": "node /srv/leak.mjs",
+				"mb": 500
+			},
+			{
+				"pid": 31,
+				"ppid": 30,
+				"command": "node /srv/leak-child.mjs",
+				"mb": 50
+			},
+			{
+				"pid": 40,
+				"ppid": 10,
+				"command": "/bin/zsh -c other"
+			},
+			{
+				"pid": 50,
+				"ppid": 40,
+				"command": "node /srv/small.mjs",
+				"mb": 100
+			}
+		],
+		"expect": [
+			{
+				"pid": 30,
+				"verdict": "keep",
+				"reason": "the folder it runs in cannot be read, so its unsaved work cannot be checked"
+			}
+		],
+		"left": [
+			10,
+			20,
+			31,
+			40,
+			50
+		]
 	}
 ]
