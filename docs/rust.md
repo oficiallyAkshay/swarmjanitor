@@ -378,3 +378,14 @@ Program: the engine itself, `swarmjanitor-rs --dir <settings> --walk-root <root>
 Floors on the same Mac: an idle engine with no walk root holds 2.18 MB; the walk of the 3,000-repository tree (6,051 folders) with no cache file holds 3.31 to 3.39 MB. So with a 90,000-verdict cache the last 3.1 MB are the cache: the line being parsed (1,000 verdicts, one JSON tree) and the 3,000 verdicts kept.
 
 Result: the memory bar is not met. The loop read the whole cache before this change, which cost 60 MB; it now keeps only the found repositories' verdicts, which brings a 3,000-repository Mac to 6.4 MB (1.4 MB over the bar) and a 30,000-repository tree to 42.7 MB. The two numbers of 5.6 and 7.5 MB that came from a busy Mac were taken on smaller trees and are not this table. No quiet Mac was available to this run, so the quiet-Mac number is not read. What is left: the cost of a kept verdict (three strings each) and of the parsed line, and the walk's folder table (3.3 MB at 6,051 folders, 1.1 MB over the idle floor). `cacheVerdicts` in the `walk` log line now counts the verdicts held for the found repositories, not the whole file. Test: `reading_for_the_found_repositories_holds_only_their_verdicts` in `rust/tests/slow_port.rs`.
+
+### The loop's look on a quiet Mac (OSS-5994)
+
+Program and method as in the section above: `swarmjanitor-rs --dir <settings> --walk-root <root> --turns 3`, "peak memory footprint" of `/usr/bin/time -l`, three runs each, 2026-12-25, Apple silicon Mac (10 cores), macOS 26.4, release build of the commit above. The load average was 3.7 to 4.7 on 10 cores for the whole run, so the Mac was lightly loaded, not idle; a footprint is memory and the three runs of each row differ by under 0.1 MB. The tree and the 90,000-verdict `cache.json` (7.0 MB, one kept verdict for each repository, the rest for folders that are gone) come from `ops/footprint-tree.mjs`, which this section adds so the run can be repeated; it is not the tree of the section above, whose generator was not kept.
+
+| Repositories found | Peak footprint (three runs) | Against the 5 MB bar |
+|---|---|---|
+| 3,000 | 4.24, 4.29, 4.31 MB | under, by 0.7 MB |
+| 30,000 | 12.70, 12.70, 12.71 MB | over, by 7.7 MB |
+
+Result: on this tree the loop meets the 5 MB bar at 3,000 repositories and not at 30,000. The 6.4 MB of the section above is not a number of the same tree: its kept verdicts and folder layout differ, and the two builds were not run side by side, so the two tables are not compared here. The 30,000-repository figure is dominated by the loop's own list of found paths (see the 4.4 MB for 30,000 paths above), which the reading of the cache needs to know which verdicts to keep; cutting it needs a design change to that list, which this run did not make.
