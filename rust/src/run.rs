@@ -79,7 +79,7 @@ fn folders_once<W: Write>(
         return;
     }
     let cpu0 = crate::cpu_ms();
-    let look = (job.look)();
+    let mut look = (job.look)();
     let (mut keeps, mut removes) = (0, 0);
     for path in paths {
         let (mtime_ms, size_bytes) = std::fs::symlink_metadata(path)
@@ -94,6 +94,8 @@ fn folders_once<W: Write>(
             size_bytes,
         };
         let owner = (job.owner)(&f);
+        // The file flags are read for each folder, as `lookread::judge_folder` does.
+        look.system_flagged = crate::lookread::flagged_in(path);
         let git = (job.git)(&f);
         if crate::judge::judge_folder(&f, &owner, git, &look).is_keep() {
             keeps += 1;

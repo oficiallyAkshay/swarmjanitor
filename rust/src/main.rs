@@ -94,16 +94,8 @@ fn main() {
         t.attach_events();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
-    // The real readers of owners and git are not ported yet (`Unknown` keeps), so the turn only counts keeps for now.
-    let mut look = || swarmjanitor::judge::Look::default();
-    let mut owner = |f: &swarmjanitor::types::Folder| swarmjanitor::owners::owner_of_folder(f);
-    let mut git = |f: &swarmjanitor::types::Folder| swarmjanitor::owners::git_of_folder(f);
-    let folders = run::FolderJob {
-        look: &mut look,
-        owner: &mut owner,
-        git: &mut git,
-    };
-    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    // One look for each walk, read from the machine: working folders, open files, processes, the protected list and the
+    // session folders. The folder turn judges each folder the walk asked about with its real owner and git answer.
     let mut judging = swarmjanitor::lookread::Judging::new(
         swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
         std::env::var("CLAUDE_CONFIG_DIR").ok(),
@@ -113,6 +105,19 @@ fn main() {
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
+    let judging = std::cell::RefCell::new(judging);
+    let mut look = || {
+        use swarmjanitor::run::Judge;
+        judging.borrow_mut().begin();
+        judging.borrow().look().unwrap_or_default()
+    };
+    let mut owner = |f: &swarmjanitor::types::Folder| judging.borrow_mut().owner_of(&f.path);
+    let mut git = |f: &swarmjanitor::types::Folder| swarmjanitor::lookread::git_of_folder(&f.path);
+    let folders = run::FolderJob {
+        look: &mut look,
+        owner: &mut owner,
+        git: &mut git,
+    };
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -121,7 +126,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        judge: Some(&mut judging),
+        judge: None,
         transcripts,
     };
     run::run_jobs(

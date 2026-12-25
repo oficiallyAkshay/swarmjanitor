@@ -240,3 +240,58 @@ fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
     );
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn the_folder_turn_reads_the_real_look_and_owner_for_the_folders_a_walk_asked() {
+    use swarmjanitor::run::{run_jobs, FolderJob};
+    use swarmjanitor::types::{Folder, OwnerAnswer};
+    let h = home("fturn");
+    let paths = SessionPaths::under(h.to_str().unwrap());
+    let work = h.join("work/repo");
+    fs::create_dir_all(work.join(".git")).unwrap();
+    record(&paths, "s9", work.to_str().unwrap(), false);
+    let judging = std::cell::RefCell::new(Judging::new(paths, None, 0, None));
+    let mut look = || {
+        judging.borrow_mut().begin();
+        judging.borrow().look().expect("a look was taken")
+    };
+    let mut owner = |f: &Folder| judging.borrow_mut().owner_of(&f.path);
+    let mut git = |f: &Folder| swarmjanitor::lookread::git_of_folder(&f.path);
+    let fj = FolderJob {
+        look: &mut look,
+        owner: &mut owner,
+        git: &mut git,
+    };
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![h.join("work").to_str().unwrap().to_string()],
+        every_turns: 100,
+        cache_file: None,
+        hot: &mut hot,
+        rest: &mut rest,
+        level: &mut level,
+        events: None,
+        judge: None,
+        transcripts: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_jobs(
+        &mut log,
+        Some(1),
+        Duration::ZERO,
+        Some(job),
+        None,
+        None,
+        None,
+        Some(fj),
+    );
+    let out = String::from_utf8(log.into_inner()).unwrap();
+    let line = out
+        .lines()
+        .find(|l| l.contains("\"event\":\"folders\""))
+        .expect(&out);
+    assert!(line.contains("\"asked\":1") && line.contains("\"keeps\":1"), "{line}");
+    let mine = judging.borrow_mut().owner_of(work.to_str().unwrap());
+    assert!(matches!(mine, OwnerAnswer::Mine { .. }), "{mine:?}");
+    let _ = fs::remove_dir_all(&h);
+}
