@@ -166,3 +166,10 @@ Measured on Linux (musl, release build, a tree of 50,000 folders; a Linux number
 | Rust folder-time cache | 88.0 ms and 55.2 ms | 5.9 MB (cache itself 1.5 MB) |
 
 First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on this machine: it stats each folder as well as reading it. Not measured: a Mac run, `getattrlistbulk` (the pass still uses `read_dir`), and the CPU bar of one hundredth of Node.
+
+### The slow pass, the cache file and the loop (preview, OSS-5004, second part)
+
+- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
+- `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
+- `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
+- Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), `getattrlistbulk`, and a Mac measurement. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.

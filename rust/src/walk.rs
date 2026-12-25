@@ -36,7 +36,7 @@ impl<'a> Pacer<'a> {
     }
 
     /// Asked before each folder: waits while memory is hot, and rests once a slice of work is spent.
-    fn before_folder(&mut self) {
+    pub fn before_folder(&mut self) {
         while (self.hot)() {
             (self.rest)();
             self.since = Instant::now();

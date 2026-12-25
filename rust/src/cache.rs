@@ -29,6 +29,8 @@ pub struct HeldKeep {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hit {
+    /// The number of a look keep; reused only with the walk's look, which this port does not read yet.
+    Look(u32),
     Own(OwnKeep),
     Held(HeldKeep),
 }
@@ -161,6 +163,9 @@ pub struct Verdicts {
 impl Verdicts {
     pub fn get_mut(&mut self, path: &str) -> Option<&mut Hit> {
         self.map.get_mut(path)
+    }
+    pub fn take(&mut self, path: &str) -> Option<Hit> {
+        self.map.remove(path)
     }
     pub fn put(&mut self, path: &str, hit: Hit) {
         self.map.insert(path.to_string(), hit);
