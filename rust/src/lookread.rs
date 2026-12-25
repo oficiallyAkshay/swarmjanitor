@@ -22,6 +22,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::rc::Rc;
 
+/// Asks one owner command: its program and arguments, and the item's path.
+type RunOwner = dyn Fn(&[String], &str) -> Result<Answer, OwnerError>;
+
 /// Where the session records are (`platform.appSessionsDir`, `historyDir`, `headlessSessionsDir`, the registry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPaths {
@@ -168,7 +171,7 @@ impl Owners {
     fn ask_with(
         &mut self,
         path: &str,
-        run: &dyn Fn(&[String], &str) -> Result<Answer, OwnerError>,
+        run: &RunOwner,
     ) -> OwnerAnswer {
         let item = OwnerItem {
             path: path.to_string(),
