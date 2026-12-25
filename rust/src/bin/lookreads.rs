@@ -16,6 +16,7 @@ use swarmjanitor::cache::{Hit, OwnKeep};
 use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache, Cache};
 use swarmjanitor::json::Json;
 use swarmjanitor::lookprint::look_print;
+use swarmjanitor::lookread::{flagged_in, git_of_folder, read_processes};
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
@@ -24,6 +25,7 @@ use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
 use swarmjanitor::readings::{orphan_of, processes_where};
+use swarmjanitor::types::GitAnswer;
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -340,6 +342,52 @@ fn main() {
             }
             done("command", &format!("answered {yes}"));
         }
+        "cwdfds" => {
+            // the libproc part of the look: the list, then each process of this user's working folder and open files
+            let uid = current_uid();
+            let (mut procs, mut cwds, mut open, mut unreadable) = (0, 0, 0, false);
+            for _ in 0..arg(&args, 2) {
+                let p = read_processes(uid);
+                procs = p.procs.as_ref().map_or(0, Vec::len);
+                cwds = p.cwds.as_ref().map_or(0, Vec::len);
+                open = p.open_paths.as_ref().map_or(0, Vec::len);
+                unreadable = p.unreadable_may_be_in;
+            }
+            done(
+                "cwdfds",
+                &format!("procs {procs} cwds {cwds} open {open} unreadable {unreadable}"),
+            );
+        }
+        "gitflags" => {
+            // git and file flags for each folder directly under <root>, as the judge asks them
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads gitflags <root> <passes>");
+                std::process::exit(2);
+            };
+            let folders: Vec<String> = std::fs::read_dir(root)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| e.path().is_dir())
+                        .map(|e| e.path().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (mut unknown, mut flagged) = (0, 0);
+            for _ in 0..arg(&args, 3) {
+                unknown = folders
+                    .iter()
+                    .filter(|f| matches!(git_of_folder(f), GitAnswer::Unknown))
+                    .count();
+                flagged = folders.iter().map(|f| flagged_in(f).len()).sum();
+            }
+            done(
+                "gitflags",
+                &format!(
+                    "folders {} gitUnknown {unknown} flagged {flagged}",
+                    folders.len()
+                ),
+            );
+        }
         "board" => {
             let runs = arg(&args, 2);
             let board = board_rows(runs);
@@ -365,7 +413,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|cwdfds|gitflags|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
