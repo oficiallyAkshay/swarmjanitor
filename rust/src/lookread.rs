@@ -110,6 +110,9 @@ pub struct Owners {
 pub struct Kept {
     desktop: DesktopCache,
     headless: HashMap<String, Option<String>>,
+    /// The loop's own transcript reader, when it has one: every look asks it, so its kept folders and the file event
+    /// stream carry from one look to the next. `None` builds a fresh reader for each look.
+    transcripts: Option<Rc<RefCell<Transcripts>>>,
 }
 
 impl Owners {
@@ -128,7 +131,13 @@ impl Owners {
         for b in &conf.boards {
             boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
         }
-        let transcripts = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
+        let transcripts = match &kept.transcripts {
+            Some(shared) => {
+                shared.borrow_mut().end_look();
+                shared.clone()
+            }
+            None => Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None))),
+        };
         let registry = std::path::Path::new(&paths.registry)
             .exists()
             .then_some(paths.registry.as_str());
@@ -486,6 +495,13 @@ impl Judging {
             kept: Kept::default(),
             taken: None,
         }
+    }
+
+    /// Makes every look ask the loop's transcript reader, so a running engine reads the history folders once and
+    /// afterwards only the ones the event stream names.
+    pub fn with_transcripts(mut self, transcripts: Rc<RefCell<Transcripts>>) -> Judging {
+        self.kept.transcripts = Some(transcripts);
+        self
     }
 }
 
