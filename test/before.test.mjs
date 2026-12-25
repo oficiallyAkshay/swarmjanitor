@@ -185,7 +185,7 @@ test("before-full-log: span reads 200,000 lines, and a 300,000-line log of 150,0
 });
 
 test("before-gap: a log with lines before and after the window but none inside it does not cover it", () => {
-	const v = (t) => ({ at: at(t), action: "verdict", verdict: "hot", cause: "memory" });
+	const v = (t) => ({ at: at(t), action: "verdict", verdict: "cool", cause: null });
 	const gap = beforeNumbers(
 		{ virama: [v("01T00:00:00.000"), v("30T00:00:00.000")], runs: [run(at("01T00:00:00.000")), run(at("30T00:00:00.000"))], removals: [item("01T00:00:00.000", "uv", 1), item("30T00:00:00.000", "uv", 1)], events: [] },
 		WINDOW,
@@ -197,4 +197,38 @@ test("before-gap: a log with lines before and after the window but none inside i
 	assert.equal(gap.removed, null);
 	assert.deepEqual(gap.alerts, { virama: null, trashPanda: null });
 	assert.deepEqual(gap.partial, []);
+});
+
+test("before-spanning-spell: a hot spell that spans the window is counted, the line counts stay unknown, and the sentence is true", () => {
+	const virama = [
+		{ at: at("01T00:00:00.000"), action: "verdict", verdict: "hot", cause: "memory" },
+		{ at: at("30T00:00:00.000"), action: "verdict", verdict: "cool", cause: null },
+	];
+	const n = beforeNumbers({ virama, runs: [], removals: [], events: [] }, WINDOW);
+	assert.deepEqual(n.memory, { count: 1, longestSec: 7 * 86400 });
+	assert.deepEqual(n.cpu, { count: 0, longestSec: null });
+	assert.equal(n.ended, null);
+	assert.equal(n.paused, null);
+	assert.equal(n.alerts.virama, null);
+	assert.match(formatBefore(n), /^Memory-hot spells: 1, longest 168 h 0 min$/m);
+	// No spell and no line in the window: the logs began before it, and the report says so.
+	const none = formatBefore(beforeNumbers({ virama: [{ ...virama[1], at: at("01T00:00:00.000") }, virama[1]], runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(none, /^The old tools' logs have no entries in this window; they began 2026-12-01 00:00 UTC\.$/m);
+	const after = formatBefore(beforeNumbers({ virama: [{ ...virama[1], at: at("25T00:00:00.000") }], runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(after, /^No history exists yet: the old tools' logs began 2026-12-25 00:00 UTC\.$/m);
+});
+
+test("before-cli-json: `report --before --json` prints the numbers as JSON", () => {
+	const home = process.env.HOME;
+	mkdirSync(join(home, ".virama"), { recursive: true });
+	writeFileSync(join(home, ".virama", "log.jsonl"), `${JSON.stringify(VIRAMA[2])}\n${JSON.stringify(VIRAMA[8])}\n`);
+	try {
+		const r = spawnSync(process.execPath, [BIN, "report", "--before", "--json", "--to", at("21T00:00:00.000")], { encoding: "utf8", timeout: 30_000 });
+		assert.equal(r.status, 0, r.stderr);
+		const out = JSON.parse(r.stdout);
+		assert.equal(out.from, WINDOW.from);
+		assert.deepEqual(out.memory, { count: 1, longestSec: 250 });
+	} finally {
+		rmSync(join(home, ".virama"), { recursive: true, force: true });
+	}
 });

@@ -13,7 +13,7 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, covers, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
+import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, covers, duration, formatBefore, gb, known, least, most, noHistory, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
 
 const HOUR_MS = 3_600_000;
 const MB = 1048576;
@@ -144,8 +144,6 @@ export function afterNumbers(lines, { from, to }) {
 		partial,
 	};
 }
-
-const noHistory = (what, firstAt, to) => (firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : noHistoryLine(what, firstAt));
 
 /** The after numbers as text, one number a line, in the order of the before report. */
 export function formatAfter(n, { mac = null } = {}) {
