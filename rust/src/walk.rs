@@ -64,6 +64,18 @@ impl Tree {
         let b = name.as_bytes();
         // A name longer than a u16 cannot occur in a path component; the root is cut and is never compared.
         let len = b.len().min(u16::MAX as usize);
+        // Grow by an eighth, not by doubling: a doubled vector holds up to twice what it needs, and on a tree of
+        // 176,000 folders that slack was about 2 MB of the footprint.
+        if self.mtime.len() == self.mtime.capacity() {
+            let more = self.mtime.len() / 8 + 1024;
+            self.name_off.reserve_exact(more);
+            self.name_len.reserve_exact(more);
+            self.end.reserve_exact(more);
+            self.mtime.reserve_exact(more);
+        }
+        if self.names.capacity() - self.names.len() < len {
+            self.names.reserve_exact(self.names.len() / 8 + 4096 + len);
+        }
         self.name_off.push(self.names.len() as u32);
         self.name_len.push(len as u16);
         self.names.extend_from_slice(&b[..len]);
