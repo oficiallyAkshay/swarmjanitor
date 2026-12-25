@@ -28,6 +28,9 @@ pub struct WalkJob<'a> {
     pub every_turns: u64,
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
+    /// Claude's scratch root (`claude-<uid>` in the temp folder): each session folder in it is an item Node keys a
+    /// verdict by, as it keys a linked worktree. `None` finds none.
+    pub scratch_root: Option<String>,
     pub hot: &'a mut dyn FnMut() -> bool,
     /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
     pub level: &'a mut dyn FnMut() -> Option<i32>,
@@ -120,11 +123,15 @@ fn walk_once<W: Write>(
     let now = now_ms();
     // Verdicts are keyed as Node keys them: by the real path of an item a rule finds (a linked worktree), never by a
     // repository's own checkout.
-    let items: Vec<String> = repos
+    let mut items: Vec<String> = repos
         .found
         .iter()
         .flat_map(|r| linked_worktrees(r))
         .collect();
+    // A session scratch folder is keyed by its path under the real scratch root, as `scratchCandidates` gives it.
+    if let Some(root) = job.scratch_root.as_deref() {
+        items.extend(crate::find::scratch_candidates(root));
+    }
     let candidates = items.iter().map(|p| Candidate {
         path: p.clone(),
         print: Box::new(|| None),
@@ -154,7 +161,7 @@ fn walk_once<W: Write>(
     // A walk that found nothing (a root that could not be read) never empties the cache.
     // The found set is one sorted 64-bit hash for each repository, not its path: the paths, the asked list and the
     // plain folders are freed first, so the rewrite holds 8 bytes for each repository found.
-    let any_found = !repos.found.is_empty();
+    let any_found = !repos.found.is_empty() || !items.is_empty();
     let mut found: Vec<u64> = items.iter().map(|p| path_hash(p)).collect();
     drop(repos);
     drop(items);
@@ -424,6 +431,7 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            scratch_root: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
@@ -476,6 +484,7 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            scratch_root: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,

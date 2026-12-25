@@ -107,6 +107,11 @@ fn main() {
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
+        scratch_root: Some(format!(
+            "{}/claude-{}",
+            std::env::var("CLAUDE_CODE_TMPDIR").unwrap_or_else(|_| "/private/tmp".into()),
+            uid
+        )),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,

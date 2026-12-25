@@ -186,4 +186,18 @@ mod tests {
         assert_eq!(got, vec![wt.to_string_lossy().into_owned()]);
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn a_session_scratch_folder_is_keyed_by_its_real_path_and_a_plain_entry_is_not() {
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("sj-scratch-keys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let session = root.join("-work-proj/abc123");
+        fs::create_dir_all(&session).unwrap();
+        fs::create_dir_all(root.join("other/xyz")).unwrap();
+        let got = scratch_candidates(&root.to_string_lossy());
+        assert_eq!(got, vec![session.to_string_lossy().into_owned()]);
+        let _ = fs::remove_dir_all(&root);
+    }
 }
