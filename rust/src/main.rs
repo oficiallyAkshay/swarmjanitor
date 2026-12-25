@@ -10,6 +10,7 @@ use swarmjanitor::consts::{
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::readings::Kernel;
 use swarmjanitor::{readings, run, settings};
 
 fn main() {
@@ -73,6 +74,10 @@ fn main() {
         read: &mut read,
     };
     let report = dir.join(REPORT_FILE);
+    let mut kernel = Kernel::default();
+    let watching = run::WatchJob {
+        source: &mut kernel,
+    };
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
         dir: dir.clone(),
@@ -87,6 +92,7 @@ fn main() {
             Some(procs),
             Some(spell),
             Some(&report),
+            Some(watching),
         );
         return;
     }
@@ -147,6 +153,7 @@ fn main() {
         Some(procs),
         Some(spell),
         Some(&report),
+        Some(watching),
     );
 }
 
