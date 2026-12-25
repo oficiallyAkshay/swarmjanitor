@@ -633,6 +633,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             owns_cache: false,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: if with_look { Some(&mut rules_of) } else { None },
         };
         let mut log = Log::new(Vec::new());

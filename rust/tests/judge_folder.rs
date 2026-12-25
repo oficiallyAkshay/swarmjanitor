@@ -257,6 +257,7 @@ fn own_cache_walk_with(
         events: None,
         judge: Some(judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
     };
     let mut log = Log::new(Vec::new());
@@ -433,6 +434,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         events: None,
         judge: Some(&mut judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
     };
     let mut log = Log::new(Vec::new());

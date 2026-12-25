@@ -670,6 +670,8 @@ mod tests {
             roots: vec![r],
             every_turns: 100,
             cache_file: None,
+            owns_cache: false,
+            look: None,
             hot: &mut hot,
             rest: &mut rest,
             level: &mut level,
@@ -690,15 +692,15 @@ mod tests {
             .filter(|l| l.contains("\"event\":\"transcripts\"") && l.contains("\"answers\""))
             .collect();
         assert_eq!(lines.len(), 3, "{text}");
-        // Turn 0: no folder changed, so the root and both folders are trusted with no look.
+        // Turn 0: no folder changed, so both folders are trusted with no look.
         assert!(
-            lines[0].contains("\"answers\":5") && lines[0].contains("\"trusted\":3"),
+            lines[0].contains("\"answers\":5") && lines[0].contains("\"trusted\":2"),
             "{}",
             lines[0]
         );
-        // Turn 1: the stream named `a`, which got a file: it is opened, the root and `b` are trusted.
+        // Turn 1: the stream named `a`, which got a file: it is opened, `b` is trusted.
         assert!(
-            lines[1].contains("\"opened\":1") && lines[1].contains("\"trusted\":2"),
+            lines[1].contains("\"opened\":1") && lines[1].contains("\"trusted\":1"),
             "{}",
             lines[1]
         );
@@ -788,6 +790,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: Some(t.clone()),
+            ask: None,
             look_rules: None,
         };
         let mut log = Log::new(Vec::new());
@@ -853,6 +856,7 @@ mod tests {
             owns_cache: false,
             judge: Some(&mut judge),
             transcripts: None,
+            ask: None,
             look_rules: Some(&mut rules),
         };
         let mut log = Log::new(Vec::new());
