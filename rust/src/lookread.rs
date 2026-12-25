@@ -8,7 +8,7 @@
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
-use crate::judge::{judge_with, Look};
+use crate::judge::{judge_asked, Look};
 use crate::lookconf::{read_conf, LookConf};
 use crate::owners::board::{Board, BoardOwner};
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
@@ -243,10 +243,12 @@ pub struct Processes {
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
-    let table = crate::readings::processes_where(&|_| true);
+    let mut table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
+    // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
+    crate::readings::command_lines_where(&mut table, &|p| p.uid == uid);
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
@@ -416,7 +418,7 @@ pub fn take_look_with(
     let p = read_processes(uid);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
-    // The shipped entries read from the real process list, beside the user's own; unreadable when either is.
+    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
     let protected = match (&conf.protected, &p.procs) {
         (Some(own), Some(procs)) => {
             let mut all = own.clone();
@@ -427,6 +429,8 @@ pub fn take_look_with(
             }
             Some(all)
         }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
         _ => None,
     };
     Taken {
@@ -451,8 +455,30 @@ pub fn take_look_with(
     }
 }
 
+/// What changes when the folder at `path` is replaced or changed: its inode and times, as `folderPrint` of
+/// `src/act.mjs` writes them; `None` when it cannot be read or is no folder.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        m.ino(),
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec())
+    ))
+}
+
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
 pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
+    judge_folder_asked(taken, path).0
+}
+
+/// As `judge_folder`, with the number of the question that decided it (what the cache records beside a keep).
+pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     let owner = taken
         .owners
         .as_mut()
@@ -463,7 +489,7 @@ pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    judge_asked(&Item::Folder(folder, owner, git_of_folder(path)), &look)
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
@@ -475,6 +501,8 @@ pub struct Judging {
     dir: Option<std::path::PathBuf>,
     kept: Kept,
     taken: Option<Taken>,
+    /// The look was taken for its print: the next `begin` keeps it.
+    fresh: bool,
 }
 
 impl Judging {
@@ -491,6 +519,7 @@ impl Judging {
             dir,
             kept: Kept::default(),
             taken: None,
+            fresh: false,
         }
     }
 
@@ -503,7 +532,22 @@ impl Judging {
 }
 
 impl crate::run::Judge for Judging {
+    fn look_print(&mut self) -> Option<String> {
+        self.begin();
+        self.fresh = true;
+        let look = &self.taken.as_ref()?.look;
+        Some(crate::lookprint::look_print(
+            look.owners_readable,
+            look.procs.is_some(),
+            None,
+            look.low_space,
+        ))
+    }
+
     fn begin(&mut self) {
+        if std::mem::take(&mut self.fresh) {
+            return;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -515,6 +559,12 @@ impl crate::run::Judge for Judging {
                 protected: Some(Vec::new()),
                 ..LookConf::default()
             },
+        };
+        // The shipped protected list (`src/facts.json`) comes before the user's own.
+        let shipped = crate::lookconf::with_shipped(conf.protected.clone(), crate::lookconf::FACTS);
+        let conf = LookConf {
+            protected: shipped,
+            ..conf
         };
         self.taken = Some(take_look_with(
             &self.paths,
@@ -528,16 +578,23 @@ impl crate::run::Judge for Judging {
     }
 
     fn ask(&mut self, path: &str) -> Verdict {
+        self.ask_asked(path).0
+    }
+
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
         match self.taken.as_mut() {
-            Some(t) => judge_folder(t, path),
-            None => crate::judge::judge(&Item::Folder(
-                Folder {
-                    path: path.to_string(),
-                    ..Folder::default()
-                },
-                OwnerAnswer::Unknown,
-                GitAnswer::Unknown,
-            )),
+            Some(t) => judge_folder_asked(t, path),
+            None => crate::judge::judge_asked(
+                &Item::Folder(
+                    Folder {
+                        path: path.to_string(),
+                        ..Folder::default()
+                    },
+                    OwnerAnswer::Unknown,
+                    GitAnswer::Unknown,
+                ),
+                &crate::judge::Look::default(),
+            ),
         }
     }
 }
@@ -622,6 +679,25 @@ mod tests {
         let paths = SessionPaths::under("/nonexistent-home");
         let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
         assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
-        assert_eq!(l.protected.is_some(), l.procs.is_some());
+        // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
+        assert!(l.protected.is_some());
+    }
+}
+
+#[cfg(test)]
+mod print_tests {
+    use super::folder_print;
+
+    #[test]
+    fn a_folder_has_a_print_and_a_file_or_a_missing_path_has_none() {
+        let dir = std::env::temp_dir().join(format!("sj-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = folder_print(dir.to_str().unwrap()).unwrap();
+        assert_eq!(p.split(':').count(), 3);
+        let f = dir.join("f");
+        std::fs::write(&f, "x").unwrap();
+        assert!(folder_print(f.to_str().unwrap()).is_none());
+        assert!(folder_print("/no/such/path").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

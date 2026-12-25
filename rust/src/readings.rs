@@ -314,29 +314,45 @@ pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
-/// The candidate rule of the run loop: a process of the caller's own user whose parent is `launchd` (pid 1), which is
-/// what a finished session leaves behind. Never pid 0 or 1 themselves.
-pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
-    move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
-}
-
-/// The command line in a raw `KERN_PROCARGS2` answer: the arguments (the program name first) joined by one space, as
-/// `ps` prints them. The answer is a 4-byte count, the program path, padding zeros, then that many arguments.
-pub fn parse_procargs(raw: &[u8]) -> Option<String> {
-    let argc = u32::from_le_bytes(raw.get(..4)?.try_into().ok()?) as usize;
-    let rest = &raw[4..];
-    let exec_end = rest.iter().position(|&c| c == 0)?;
-    let rest = &rest[exec_end..];
+/// The command line in a raw `KERN_PROCARGS2` answer: a 4-byte argument count, the executable path, its padding of
+/// NULs, then the arguments, each ended by a NUL. The environment that follows is never read. `None` when the answer
+/// is too short or holds no argument.
+pub fn parse_procargs(buf: &[u8]) -> Option<String> {
+    let argc = i32::from_le_bytes(buf.get(..4)?.try_into().ok()?);
+    let rest = buf.get(4..)?;
+    let after_path = rest.iter().position(|&c| c == 0)?;
+    let rest = &rest[after_path..];
     let start = rest.iter().position(|&c| c != 0)?;
-    let args: Vec<String> = rest[start..]
-        .split(|&c| c == 0)
-        .take(argc)
-        .map(|a| String::from_utf8_lossy(a).into_owned())
-        .collect();
+    let mut args = Vec::new();
+    for a in rest[start..].split(|&c| c == 0).take(argc.max(0) as usize) {
+        args.push(String::from_utf8_lossy(a).into_owned());
+    }
     if args.is_empty() {
         return None;
     }
     Some(args.join(" "))
+}
+
+/// Replaces the short name of each process the rule accepts with its full command line, read from the kernel with no
+/// program started. A process that cannot be read keeps its name. Returns how many were read.
+pub fn command_lines_where(procs: &mut [Process], rule: &dyn Fn(&Process) -> bool) -> usize {
+    let mut read = 0;
+    for p in procs.iter_mut().filter(|p| rule(p)) {
+        if let Some(line) = crate::sys::kern_procargs(p.pid)
+            .as_deref()
+            .and_then(parse_procargs)
+        {
+            p.command = line;
+            read += 1;
+        }
+    }
+    read
+}
+
+/// The candidate rule of the run loop: a process of the caller's own user whose parent is `launchd` (pid 1), which is
+/// what a finished session leaves behind. Never pid 0 or 1 themselves.
+pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
+    move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
 /// The processes of `uid` with their full command lines, for the judge. A process whose line cannot be read keeps the
@@ -348,7 +364,7 @@ pub fn lines_of(uid: u32) -> Vec<crate::types::ProcRef> {
             pid: p.pid,
             ppid: p.ppid,
             uid: p.uid,
-            command: crate::sys::proc_args_raw(p.pid)
+            command: crate::sys::kern_procargs(p.pid)
                 .and_then(|r| parse_procargs(&r))
                 .unwrap_or(p.command),
         })
@@ -406,5 +422,25 @@ mod raw_tests {
         } else {
             assert!(got.is_empty());
         }
+    }
+
+    #[test]
+    fn the_command_line_is_the_arguments_after_the_path_and_never_the_environment() {
+        let mut buf = 3i32.to_le_bytes().to_vec();
+        buf.extend(b"node-bin\0\0\0node\0run.js\0--x\0TERM=dumb\0");
+        assert_eq!(parse_procargs(&buf).as_deref(), Some("node run.js --x"));
+        assert_eq!(parse_procargs(&[1, 0]), None);
+        assert_eq!(parse_procargs(&0i32.to_le_bytes()), None);
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_read_keeps_its_name() {
+        let mut list = vec![Process {
+            pid: i32::MAX,
+            command: "node".into(),
+            ..Process::default()
+        }];
+        assert_eq!(command_lines_where(&mut list, &|_| true), 0);
+        assert_eq!(list[0].command, "node");
     }
 }

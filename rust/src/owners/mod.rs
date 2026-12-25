@@ -397,6 +397,61 @@ pub fn chosen_pids(procs: &[Process], roots: &[i32]) -> Vec<i32> {
     out
 }
 
+/// An owner reader that can be asked about one item.
+pub trait Reader {
+    fn ask_item(&mut self, item: &Item) -> Answer;
+}
+
+impl Reader for desktop::DesktopOwner {
+    fn ask_item(&mut self, item: &Item) -> Answer {
+        self.ask(item)
+    }
+}
+
+impl Reader for headless::HeadlessOwner {
+    fn ask_item(&mut self, item: &Item) -> Answer {
+        self.ask(item)
+    }
+}
+
+impl Reader for board::BoardOwner {
+    fn ask_item(&mut self, item: &Item) -> Answer {
+        self.ask(item)
+    }
+}
+
+/// The owner of one folder read from every reader, as the Node judge reads them: any reader that says `No` makes the
+/// owner alive; else any `Yes` makes it over; else no reader claims it. `item` names the folder and, when a rule
+/// knows them, its session id and short scratch number.
+pub fn owner_from_readers(readers: &mut [&mut dyn Reader], item: &Item) -> OwnerAnswer {
+    let mut over: Option<String> = None;
+    for r in readers.iter_mut() {
+        match r.ask_item(item) {
+            Answer::No(why) => return OwnerAnswer::Mine { who: why },
+            Answer::Yes(why) => {
+                over = over.or_else(|| Some(why.unwrap_or_else(|| "its session".into())))
+            }
+            Answer::NotMine => {}
+        }
+    }
+    match over {
+        Some(who) => OwnerAnswer::Over { who },
+        None if readers.is_empty() => OwnerAnswer::Unknown,
+        None => OwnerAnswer::NotMine,
+    }
+}
+
+/// The processes of the list that `chosen_pids` names for these roots: the slice the session-mark and launchd-job
+/// readers are handed, so no other process has its environment read.
+pub fn chosen_processes(procs: &[Process], roots: &[i32]) -> Vec<Process> {
+    let want = chosen_pids(procs, roots);
+    procs
+        .iter()
+        .filter(|p| want.binary_search(&p.pid).is_ok())
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +471,17 @@ mod tests {
         assert_eq!(chosen_pids(&procs, &[11]), vec![10, 11, 12]);
         assert_eq!(chosen_pids(&procs, &[]), Vec::<i32>::new());
         assert_eq!(chosen_pids(&procs, &[11, 12]), vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn the_readers_are_handed_only_the_chosen_processes() {
+        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        let got: Vec<i32> = chosen_processes(&procs, &[11])
+            .iter()
+            .map(|q| q.pid)
+            .collect();
+        assert_eq!(got, vec![10, 11, 12]);
+        assert!(chosen_processes(&procs, &[]).is_empty());
     }
 
     #[test]

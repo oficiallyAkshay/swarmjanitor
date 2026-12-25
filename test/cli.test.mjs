@@ -103,3 +103,10 @@ test("cli-help-flags: --help and -h list the commands and --version prints the v
 	assert.equal(v.status, 0, v.stderr);
 	assert.equal(v.stdout, `swarmjanitor ${version}\n`);
 });
+
+test("cli-help-narrow: no help row passes 100 columns", () => {
+	const r = runWith("help");
+	const rows = r.stdout.split("\n").filter((l) => /^  [a-z]/.test(l));
+	assert.ok(rows.length >= 14, rows.join());
+	for (const row of rows) assert.ok(row.length <= 100, `${row.length} columns: ${row}`);
+});
