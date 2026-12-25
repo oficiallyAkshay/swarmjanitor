@@ -17,6 +17,7 @@ use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
 use crate::owners::{Answer, Item as OwnerItem};
+use crate::run::Judge as _;
 use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
