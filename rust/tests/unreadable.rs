@@ -153,3 +153,69 @@ fn a_job_app_with_no_board_records_is_a_keep() {
     let got = judge_process("gone-job-app", &app, &readable());
     assert!(got.is_keep(), "{got:?}");
 }
+
+#[test]
+fn an_idle_tool_server_needs_heat_open_files_and_a_readable_never_touch_list() {
+    use swarmjanitor::shapes::{find, FindCtx, OpenFile};
+    let at = |pid, ppid, cmd: &str, min: i64| Process {
+        pid,
+        ppid,
+        uid: 501,
+        started_ms: 1_800_000_000_000 - min * 60_000,
+        command: cmd.into(),
+        ..Process::default()
+    };
+    let procs = vec![
+        at(5, 1, "claude", 300),
+        at(11, 5, "node /opt/tools/files-server", 120),
+        at(12, 5, "node /opt/tools/files-server", 120),
+    ];
+    let mut files = std::collections::HashMap::new();
+    files.insert(
+        11,
+        vec![OpenFile {
+            kind: "IPv4".into(),
+            dev: "0x1".into(),
+            name: "127.0.0.1:1->127.0.0.1:2".into(),
+        }],
+    );
+    files.insert(12, Vec::new());
+    let ctx = FindCtx {
+        hot: true,
+        now_ms: 1_800_000_000_000,
+        idle_minutes: 10.0,
+        open_files: Some(files),
+        ..FindCtx::default()
+    };
+    let pids = |c: &FindCtx| {
+        find("idle-tool-servers", &procs, c)
+            .iter()
+            .map(|p| p.pid)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pids(&ctx), vec![12]);
+    assert!(
+        pids(&FindCtx {
+            hot: false,
+            ..ctx.clone()
+        })
+        .is_empty(),
+        "a cool Mac keeps every copy"
+    );
+    assert!(
+        pids(&FindCtx {
+            open_files: None,
+            ..ctx.clone()
+        })
+        .is_empty(),
+        "no open files, no proof"
+    );
+    assert!(
+        pids(&FindCtx {
+            never_touch_set: true,
+            ..ctx.clone()
+        })
+        .is_empty(),
+        "a pattern list it cannot read keeps it"
+    );
+}

@@ -33,6 +33,8 @@ pub struct Rule {
     pub owner: OwnerKind,
     pub act: String,
     pub rebuildable: bool,
+    /// The rule's finds are a session's spare parts: in a memory spell it reaches under an open session.
+    pub in_sessions: bool,
     pub grace_minutes: Option<f64>,
     pub idle_minutes: Option<f64>,
     pub quiet_minutes: Option<f64>,
@@ -64,6 +66,7 @@ pub fn rules() -> &'static [Rule] {
                 },
                 act: v.get("act").and_then(Value::str).unwrap_or("").to_string(),
                 rebuildable: v.get("rebuildable").and_then(Value::bool).unwrap_or(false),
+                in_sessions: v.get("inSessions").and_then(Value::bool).unwrap_or(false),
                 grace_minutes: v
                     .get("marks")
                     .and_then(|m| m.get("graceMinutes"))
@@ -120,6 +123,8 @@ pub struct Look {
     pub boards: Vec<crate::owners::board::Board>,
     /// Rules the user switched off.
     pub off: HashSet<String>,
+    /// The user's never-touch list holds patterns this part cannot match (no regex): such a list keeps the item.
+    pub never_touch_set: bool,
 }
 
 /// A headless agent job: its working folder, and how long its transcript has been quiet.
@@ -152,8 +157,17 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
     let mut list: Vec<Entry> = protected::default_list().to_vec();
     list.extend(protected::user_entries(&look.user_apps));
     let procs = look.procs.as_deref().unwrap_or(&[]);
+    // What an entry matches itself is never touched; what is only under one may be, in a memory spell.
+    if let Some(own) = protected::protected_by(p, &[], &list, &look.home) {
+        return Verdict::Keep(format!("on the protected list: {own}"));
+    }
+    let mut reach: Option<String> = None;
     if let Some(by) = protected::protected_by(p, procs, &list, &look.home) {
-        return Verdict::Keep(format!("on the protected list: {by}"));
+        if rule.in_sessions && look.mem_long {
+            reach = Some(by);
+        } else {
+            return Verdict::Keep(format!("on the protected list: {by}"));
+        }
     }
     if look.off.contains(rule_name) {
         return Verdict::keep("its rule is off");
@@ -192,6 +206,21 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
         Some(_) => {}
     }
     // The checks of one rule.
+    if rule_name == "idle-tool-servers" {
+        if !procs
+            .iter()
+            .any(|q| q.pid == p.pid && q.started_ms == p.started_ms)
+        {
+            return Verdict::keep("the process is gone");
+        }
+        if let Some(why) = crate::shapes::never_end_reason(&p.command, look.never_touch_set) {
+            return Verdict::Keep(format!("never ended: {why}"));
+        }
+        let idle = rule.idle_minutes.unwrap_or(10.0);
+        if look.now_ms - p.started_ms < (idle * 60_000.0) as i64 {
+            return Verdict::Keep(format!("started less than {} minutes ago", minutes(idle)));
+        }
+    }
     if rule_name == "idle-dev-server" {
         match look.tcp.get(&p.pid) {
             None => return Verdict::keep("its ports could not be read"),
@@ -287,6 +316,12 @@ pub fn judge_process(rule_name: &str, p: &Process, look: &Look) -> Verdict {
                 minutes(idle)
             ));
         }
+    }
+    if let Some(by) = reach {
+        return Verdict::Remove(format!(
+            "rule {rule_name}: {}; under {by}, it can be rebuilt and memory is hot",
+            rule.about
+        ));
     }
     let why = match owner {
         Owner::Over => "its owner is gone",

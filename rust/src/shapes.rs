@@ -362,6 +362,23 @@ pub struct FindCtx {
     pub boards: Vec<crate::owners::board::Board>,
     /// The process ids of the headless agent jobs the session files name.
     pub headless_pids: Vec<i32>,
+    /// The Mac is hot on memory or CPU.
+    pub hot: bool,
+    pub now_ms: i64,
+    /// The idle mark of `idle-tool-servers`, in minutes.
+    pub idle_minutes: f64,
+    /// The open files of each process; `None` when they could not be read, and then nothing is found.
+    pub open_files: Option<std::collections::HashMap<i32, Vec<OpenFile>>>,
+    /// True when the user's never-touch list holds patterns; this part cannot match them, so it finds nothing.
+    pub never_touch_set: bool,
+}
+
+/// One open file of a process, as `lsof -F pftdn` names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenFile {
+    pub kind: String,
+    pub dev: String,
+    pub name: String,
 }
 
 /// The file a process runs from: its program, or the script a script host runs. `None` when it is not an absolute path.
@@ -389,7 +406,8 @@ fn in_job_folder(file: &str, boards: &[crate::owners::board::Board]) -> bool {
 }
 
 /// The rules whose finding code is ported. A rule not here finds nothing and is named by `rulejudge::not_ported`.
-pub const PORTED: [&str; 8] = [
+pub const PORTED: [&str; 9] = [
+    "idle-tool-servers",
     "gone-job-app",
     "idle-simulator",
     "idle-dev-server",
@@ -476,6 +494,7 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
             .filter(|p| headless_profile(&p.command, &ctx.temp_roots).is_some())
             .cloned()
             .collect(),
+        "idle-tool-servers" => idle_tool_servers(procs, ctx),
         "quiet-headless-job" => procs
             .iter()
             .filter(|p| ctx.headless_pids.contains(&p.pid))
@@ -483,6 +502,218 @@ pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+// ── idle-tool-servers ───────────────────────────────────────────────────────
+
+/// `label` of `src/names.mjs`: the program, with its script when a script host runs one.
+fn label(command: &str) -> String {
+    let t = split_exe(command);
+    let head = t.first().map(|x| base(x)).unwrap_or("?");
+    let host = matches!(head, "node" | "bash" | "sh" | "zsh" | "bun" | "deno")
+        || head
+            .strip_prefix("python")
+            .is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()));
+    match t.get(1) {
+        Some(a) if host && !a.starts_with('-') => format!("{head} {}", base(a)),
+        _ => head.to_string(),
+    }
+}
+
+fn is_agent(command: &str) -> bool {
+    let l = label(command);
+    ["claude", "codex"]
+        .iter()
+        .any(|n| l == *n || l.ends_with(&format!(" {n}")))
+}
+
+fn is_npx(command: &str) -> bool {
+    matches!(
+        label(command).as_str(),
+        "npx" | "node npx" | "node npx-cli.js"
+    ) || command
+        .strip_prefix("npm exec")
+        .is_some_and(|r| r.is_empty() || r.starts_with(' '))
+}
+
+fn is_shell(command: &str) -> bool {
+    let first = split_exe(command).first().map(|x| base(x).to_string());
+    matches!(
+        first.as_deref().map(|f| f.strip_prefix('-').unwrap_or(f)),
+        Some("sh" | "bash" | "zsh" | "dash")
+    )
+}
+
+/// `(^|/)name( |$)` somewhere in `c`.
+fn word_at(c: &str, name: &str) -> bool {
+    c.match_indices(name).any(|(i, m)| {
+        (i == 0 || c.as_bytes()[i - 1] == b'/')
+            && c[i + m.len()..].chars().next().is_none_or(|a| a == ' ')
+    })
+}
+
+/// Why a process is never ended (`neverEndReason` of `src/virama.mjs`), or None. A user never-touch list is a pattern
+/// list this part cannot match: when one is set, nothing counts as free to end.
+pub fn never_end_reason(command: &str, never_touch_set: bool) -> Option<&'static str> {
+    if is_agent(command) {
+        return Some("an agent session");
+    }
+    let app = ["claude", "codex"].iter().any(|n| {
+        command.contains(&format!(".app/Contents/MacOS/{n}")) && {
+            let at = command
+                .find(&format!(".app/Contents/MacOS/{n}"))
+                .unwrap_or(0);
+            command[at + format!(".app/Contents/MacOS/{n}").len()..]
+                .chars()
+                .next()
+                .is_none_or(|a| a == ' ')
+        }
+    });
+    if app {
+        return Some("an agent session");
+    }
+    let home_apps = command
+        .strip_prefix("/Users/")
+        .and_then(|r| r.split_once('/'))
+        .is_some_and(|(u, rest)| !u.is_empty() && rest.starts_with("Applications/"));
+    if command.starts_with("/Applications/") || home_apps {
+        return Some("an app");
+    }
+    if command.contains("/Outcome Factory/engine/") || word_at(command, "outcome-factory") {
+        return Some("the Outcome Factory engine");
+    }
+    let built_in = command.starts_with("/System/")
+        || command.starts_with("/usr/libexec/")
+        || command.starts_with("/sbin/")
+        || [
+            "launchd",
+            "WindowServer",
+            "kernel_task",
+            "qemu",
+            "limactl",
+            "colima",
+        ]
+        .iter()
+        .any(|n| word_at(command, n))
+        || command.contains("com.apple.Virtualization")
+        || command.contains("swarmjanitor");
+    (built_in || never_touch_set).then_some("never touched")
+}
+
+fn subtree(root: &Process, procs: &[Process]) -> Vec<Process> {
+    let mut out = vec![root.clone()];
+    let mut i = 0;
+    while i < out.len() {
+        let at = out[i].pid;
+        for q in procs {
+            if q.ppid == at && !out.iter().any(|o| o.pid == q.pid) {
+                out.push(q.clone());
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A copy has connected when it holds a network connection, or a pipe or local socket whose other end is neither its
+/// own nor held by the session that started it (and the npx and shell between them).
+fn connected(
+    proc: &Process,
+    chain: &[&Process],
+    files: &std::collections::HashMap<i32, Vec<OpenFile>>,
+) -> bool {
+    let mut ends = std::collections::HashSet::new();
+    for q in std::iter::once(proc).chain(chain.iter().copied()) {
+        for f in files.get(&q.pid).into_iter().flatten() {
+            if !f.dev.is_empty() {
+                ends.insert(f.dev.as_str());
+            }
+        }
+    }
+    files.get(&proc.pid).into_iter().flatten().any(|f| {
+        if f.kind == "IPv4" || f.kind == "IPv6" {
+            return f.name.contains("->");
+        }
+        (f.kind == "PIPE" || f.kind == "unix")
+            && f.name.starts_with("->0x")
+            && !ends.contains(&f.name[2..])
+    })
+}
+
+/// A tool server: not a session, npx or shell, whose parent is a session, or npx under one (through one shell).
+fn tool_servers(procs: &[Process]) -> Vec<(Process, Vec<Process>)> {
+    let by = |pid: i32| procs.iter().find(|q| q.pid == pid);
+    let mut out = Vec::new();
+    for p in procs {
+        if is_agent(&p.command) || is_npx(&p.command) || is_shell(&p.command) {
+            continue;
+        }
+        let mut chain: Vec<Process> = Vec::new();
+        let mut cur = by(p.ppid);
+        if let Some(c) = cur.filter(|c| is_shell(&c.command)) {
+            chain.push(c.clone());
+            cur = by(c.ppid).filter(|n| is_npx(&n.command));
+            if cur.is_none() {
+                continue;
+            }
+        }
+        if let Some(c) = cur.filter(|c| is_npx(&c.command)) {
+            chain.push(c.clone());
+            cur = by(c.ppid);
+        }
+        match cur.filter(|c| is_agent(&c.command)) {
+            Some(c) => {
+                chain.push(c.clone());
+                out.push((p.clone(), chain));
+            }
+            None => continue,
+        }
+    }
+    out
+}
+
+/// A tool server copy: the process, the processes above it up to its session, and its tree.
+type Copy = (Process, Vec<Process>, Vec<Process>);
+
+fn idle_tool_servers(procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
+    // An unreadable state is no proof: no heat, no open files, or a list of patterns to match, and nothing is found.
+    let Some(files) = ctx.open_files.as_ref().filter(|_| ctx.hot) else {
+        return Vec::new();
+    };
+    let mut groups: Vec<(String, Vec<Copy>)> = Vec::new();
+    for (p, chain) in tool_servers(procs) {
+        let tree = subtree(&p, procs);
+        match groups.iter_mut().find(|(c, _)| *c == p.command) {
+            Some((_, g)) => g.push((p, chain, tree)),
+            None => groups.push((p.command.clone(), vec![(p, chain, tree)])),
+        }
+    }
+    let old = |p: &Process| ctx.now_ms - p.started_ms >= (ctx.idle_minutes * 60_000.0) as i64;
+    let used = |s: &Copy| {
+        let all: Vec<&Process> = s.2.iter().chain(s.1.iter()).collect();
+        s.2.iter().any(|p| connected(p, &all, files))
+    };
+    let kept = |s: &Copy| {
+        let n = s.1.len().saturating_sub(1);
+        s.2.iter()
+            .chain(s.1[..n].iter())
+            .any(|p| never_end_reason(&p.command, ctx.never_touch_set).is_some())
+    };
+    let mut out = Vec::new();
+    for (_, copies) in groups
+        .iter()
+        .filter(|(_, c)| c.len() > 1 && c.iter().any(|s| old(&s.0)))
+    {
+        if !copies.iter().any(used) {
+            continue;
+        }
+        for s in copies {
+            if old(&s.0) && s.2.iter().all(|p| files.contains_key(&p.pid)) && !used(s) && !kept(s) {
+                out.extend(s.2.iter().cloned());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
