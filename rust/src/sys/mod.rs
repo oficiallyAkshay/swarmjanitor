@@ -55,38 +55,52 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
 }
 
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn sysctlbyname(
-        name: *const std::ffi::c_char,
-        oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize,
-        newp: *mut std::ffi::c_void,
-        newlen: usize,
-    ) -> i32;
-}
+// ── readings: memory pressure, CPU ticks and processes, read from the kernel with no program started ──
 
-/// The memory pressure level of the Mac: 1 normal, 2 warn, 4 critical (`kern.memorystatus_vm_pressure_level`, as the
-/// Swift probe reads it). `None` when it cannot be read, and always on another system.
 #[cfg(target_os = "macos")]
-pub fn pressure_level() -> Option<i32> {
-    let mut level: i32 = 0;
-    let mut len = std::mem::size_of::<i32>();
-    // SAFETY: the name is a NUL-ended literal; `level` and `len` are live and `len` is its size in bytes.
-    let rc = unsafe {
-        sysctlbyname(
-            c"kern.memorystatus_vm_pressure_level".as_ptr(),
-            (&mut level as *mut i32).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0).then_some(level)
-}
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{
+    cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level, proc_table,
+};
 
+/// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 pub fn pressure_level() -> Option<i32> {
+    None
+}
+
+/// `(idle, total)` CPU ticks of the whole machine, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn cpu_ticks() -> Option<(u64, u64)> {
+    None
+}
+
+/// The raw process table, one entry for each process of every owner.
+#[cfg(not(target_os = "macos"))]
+pub fn proc_table() -> Option<Vec<u8>> {
+    None
+}
+
+/// `(cpu_ms, footprint_kb)` of one process, or `None` (the process is another user's or gone).
+#[cfg(not(target_os = "macos"))]
+pub fn pid_cpu_footprint(_pid: i32) -> Option<(u64, u64)> {
+    None
+}
+
+/// The program path of one process, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_path(_pid: i32) -> Option<String> {
+    None
+}
+
+/// Calls `each` with the raw socket record of every socket one process holds open; none off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
+
+/// The raw arguments and environment of one process; none off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
     None
 }
 
@@ -247,8 +261,23 @@ extern "C" {
         newlen: usize,
     ) -> i32;
     fn getuid() -> u32;
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
+    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    fn proc_pidfdinfo(
+        pid: i32,
+        fd: i32,
+        flavor: i32,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -422,7 +451,7 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     const RUSAGE_INFO_V4: i32 = 4;
     let mut buf = [0u64; 64];
     // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
-    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
 }
 
@@ -501,4 +530,77 @@ mod stream {
     pub fn start(_roots: &[String]) -> bool {
         false
     }
+}
+
+/// The ids of every process the caller may list (`proc_listpids`, all). `None` when it cannot be read, and always on
+/// another system.
+#[cfg(target_os = "macos")]
+pub fn proc_pids() -> Option<Vec<i32>> {
+    // SAFETY: a null buffer asks only for the size in bytes.
+    let need = unsafe { proc_listpids(1, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0i32; need as usize / 4 + 64];
+    // SAFETY: `buf` is live and the size given is its size in bytes.
+    let got = unsafe { proc_listpids(1, 0, buf.as_mut_ptr().cast(), (buf.len() * 4) as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize / 4);
+    buf.retain(|p| *p > 0);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_pids() -> Option<Vec<i32>> {
+    None
+}
+
+/// One `proc_pidinfo` answer (`flavor`, `arg`) for `pid`, as the bytes the kernel filled: `size` is the buffer size
+/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `None` when the process
+/// cannot be read (it ended, or belongs to another user), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>> {
+    let size = if size == 0 {
+        // SAFETY: a null buffer asks only for the size in bytes.
+        let need = unsafe { proc_pidinfo(pid, flavor, arg, std::ptr::null_mut(), 0) };
+        if need <= 0 {
+            return None;
+        }
+        need as usize + 8 * 16
+    } else {
+        size
+    };
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is live and the size given is its length.
+    let got = unsafe { proc_pidinfo(pid, flavor, arg, buf.as_mut_ptr().cast(), size as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Option<Vec<u8>> {
+    None
+}
+
+/// The vnode path information of one open file (`proc_pidfdinfo`, flavor 2) as the bytes the kernel filled.
+#[cfg(target_os = "macos")]
+pub fn proc_fd_path_info(pid: i32, fd: i32, size: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is live and the size given is its length.
+    let got = unsafe { proc_pidfdinfo(pid, fd, 2, buf.as_mut_ptr().cast(), size as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_fd_path_info(_pid: i32, _fd: i32, _size: usize) -> Option<Vec<u8>> {
+    None
 }
