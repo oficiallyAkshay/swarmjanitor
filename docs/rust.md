@@ -67,7 +67,7 @@ Budget for the engine, footprint in MB:
 | Floor | 1.2 | Measured. |
 | Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
 | Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
-| Owner readers: board records file (6,000 runs, 6,000 tickets, 400 asks) | 2.8 | **Measured** on a synthetic copy: 4.39 to 4.41 MB peak for one pass against a 1.57 MB floor (see "The board file reader on a Mac"). Over its share: the total below does not hold it, and with it the 5 MB bar is missed unless the rows are freed between parts. The other readers have rows below. |
+| Owner readers: board records file (real board: 20,400 runs, 7,403 tickets, 400 asks) | 2.8 | **Measured** on the real rows of a board on a Mac: 8.2 MB peak for one pass against a 2.0 MB floor (6.2 MB over its share of 2.8), 18.2 MB after 100 passes (see "The board file reader on a Mac"). Over its share and over the 5 MB bar alone: the rows must not be kept whole. The other readers have rows below. |
 | Owner reader: process (400 asks) | 0.1 | **Measured**: 1.62 to 1.66 MB peak against the 1.57 MB floor, about 0.1 MB over; 0.2 to 0.4 ms CPU for each pass (list build and 400 asks). The list itself is the "Process list and owners" row. |
 | Owner reader: command (`ownerCommands`) | 0.5 | **Measured**: 2.05 to 2.15 MB peak, 0.5 to 0.6 MB over the floor; about 1.1 s of wall time and 1.1 CPU ms for each ask, because each ask starts a program. |
 | Owner reader: desktop app records | 7.2 | **Measured, over the bar**: 8.77 to 9.06 MB peak with 578 record files (190 MB of records) on the dev Mac; 2.7 s CPU for the first read, then 0.01 s for each later pass in the same program (the cache holds). One reader alone misses the 5 MB bar and the CPU bar. |
@@ -587,7 +587,23 @@ Reading:
 - **Transcripts**: misses both bars by a wide margin. A look that must read every changed transcript holds 36 to 44 MB and costs 36 to 38 s CPU; the list of folders is 5.6 MB on disk. Keeping the list makes a new engine open 3 folders instead of 22,541 but does not shorten the time to read the changed transcripts. This reader needs a streaming read that keeps no names, and a short window.
 - With desktop and transcripts read in the engine, the sum of the readers is far above the 5 MB bar. Both need a smaller design before the Rust engine can replace Node's owner part.
 
-Not measured: a real board records file. The dev Mac holds none (the board runs on another machine), so the board reader's cost for the board's true row count is still open.
+### On a real board (OSS-5965, 2026-12-25)
+
+The Mac that holds the board has a live records file (1.95 GB, WAL mode, in use). The bench reads only the two columns the reader reads, so the run used a copy of just those: `runs` (id, state) and `tickets` (id, stage), made with one read-only `sqlite3` attach, never the live file itself. Real rows: 20,400 runs (about 0.68 MB of text) and 7,403 tickets (about 0.09 MB); the copy is 1.0 MB. Same program and commands as above, 400 asks each pass, Apple silicon, macOS 26.4.
+
+| Run | Peak memory | CPU |
+|---|---|---|
+| Floor: start, read nothing (`0 0`) | 2.02 MB | 7.2 ms to start |
+| 1 pass, 400 asks (three runs) | 8.23 MB | read 4.5 to 5.4 ms, 400 asks 6.4 to 7.0 ms |
+| 20 passes | 13.94 MB | read 4.6 ms, asks 5.5 ms for each pass |
+| 100 passes | 18.22 MB | read 4.9 ms, asks 5.9 ms for each pass |
+
+Reading:
+
+- One pass holds 6.2 MB over the floor: over the 2.8 MB share and over the 5 MB bar by itself. The synthetic copy of 6,000 runs had predicted about 2.8 MB; the real file has 3.4 times the runs and the cost grew 2.2 times.
+- Memory climbs with repeated passes, 10 MB over the floor after 100 (the allocator keeps freed rows). An engine that rereads the file each pass will not hold the bar; it must read once and keep little, or read only the runs not over.
+- CPU is 11 to 12 ms for each pass (read about 5 ms, 400 asks about 6 ms). Against the bar of 0.03 ms each second: a pass every 2 minutes (120 s) is about 0.1 ms each second, 3 times the bar; a pass each second is 11 to 12 ms each second, far over.
+- The part that grows is the rows held as `String` pairs; the next change is to keep only the ids of runs not over, or to ask the file for one run at a time.
 
 
 ## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
