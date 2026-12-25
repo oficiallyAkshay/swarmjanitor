@@ -224,8 +224,76 @@ mod bulk {
 }
 #[cfg(target_os = "macos")]
 extern "C" {
+    fn sysctl(
+        name: *mut i32,
+        namelen: u32,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+    fn getuid() -> u32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
     fn getpid() -> i32;
+}
+
+/// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
+/// fill it. `None` when the kernel refuses, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    let mut mib = [1, 14, 0]; // CTL_KERN, KERN_PROC, KERN_PROC_ALL
+    for _ in 0..3 {
+        let mut len = 0usize;
+        // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        len += len / 8 + 4096; // processes may start between the two calls
+        let mut buf = vec![0u8; len];
+        // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(len);
+            return Some(buf);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn kern_proc_all() -> Option<Vec<u8>> {
+    None
+}
+
+/// The user id of this process.
+#[cfg(target_os = "macos")]
+pub fn current_uid() -> u32 {
+    // SAFETY: `getuid` takes no argument, reads no memory and cannot fail.
+    unsafe { getuid() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn current_uid() -> u32 {
+    u32::MAX
 }
 
 /// Physical footprint of this process now and at its highest, in bytes, read with `proc_pid_rusage` as
