@@ -459,6 +459,7 @@ pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>
     // SAFETY: `buf` is live and the size given is its length.
     let got = unsafe { proc_pidinfo(pid, flavor, arg, buf.as_mut_ptr().cast(), size as i32) };
     if got <= 0 {
+        keep_errno_while_dropping(buf);
         return None;
     }
     buf.truncate(got as usize);
@@ -486,4 +487,40 @@ pub fn proc_fd_path_info(pid: i32, fd: i32, size: usize) -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn proc_fd_path_info(_pid: i32, _fd: i32, _size: usize) -> Option<Vec<u8>> {
     None
+}
+
+/// The error number of the last failed `proc_info` of this thread: 3 (`ESRCH`) is "no such process", which libproc also
+/// gives for a zombie. Such a process holds no folder and no file, so it hides no one; any other error (a refusal)
+/// does not clear a process.
+#[cfg(target_os = "macos")]
+pub fn last_proc_error_is_gone() -> bool {
+    std::io::Error::last_os_error().raw_os_error() == Some(3)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn last_proc_error_is_gone() -> bool {
+    false
+}
+
+/// Frees `buf` without letting the free change the error number of the call that just failed.
+#[cfg(target_os = "macos")]
+fn keep_errno_while_dropping(buf: Vec<u8>) {
+    extern "C" {
+        fn __error() -> *mut i32;
+    }
+    // SAFETY: `__error` returns the address of this thread's error number.
+    let e = unsafe { *__error() };
+    drop(buf);
+    // SAFETY: as above.
+    unsafe { *__error() = e };
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod gone_tests {
+    #[test]
+    fn a_process_that_does_not_exist_is_gone_and_a_readable_one_reads() {
+        assert!(super::proc_info(2_000_000_000, 9, 0, 2352).is_none());
+        assert!(super::last_proc_error_is_gone());
+        assert!(super::proc_info(std::process::id() as i32, 9, 0, 2352).is_some());
+    }
 }

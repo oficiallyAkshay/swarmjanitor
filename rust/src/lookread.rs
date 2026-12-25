@@ -251,12 +251,13 @@ pub fn read_processes(uid: u32) -> Processes {
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
         else {
-            unreadable = true;
+            // A process that ended since the list was read, or a zombie, hides no one.
+            unreadable |= !crate::sys::last_proc_error_is_gone();
             continue;
         };
         cwds.extend(parse_cwd(&info));
         let Some(fds) = crate::sys::proc_info(p.pid, PIDLISTFDS, 0, 0) else {
-            unreadable = true;
+            unreadable |= !crate::sys::last_proc_error_is_gone();
             continue;
         };
         for fd in parse_vnode_fds(&fds) {

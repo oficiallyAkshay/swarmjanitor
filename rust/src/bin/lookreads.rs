@@ -358,6 +358,30 @@ fn main() {
                 &format!("procs {procs} cwds {cwds} open {open} unreadable {unreadable}"),
             );
         }
+        "cwdfaults" => {
+            // which processes of this user the libproc read cannot read, and the error each one gives
+            let uid = current_uid();
+            let table = processes_where(&|_| true);
+            let (mut mine, mut bad) = (0, 0);
+            for p in table.iter().filter(|p| p.uid == uid) {
+                mine += 1;
+                let cwd = swarmjanitor::sys::proc_info(p.pid, 9, 0, 2352);
+                let e1 = std::io::Error::last_os_error();
+                let fds = swarmjanitor::sys::proc_info(p.pid, 1, 0, 0);
+                let e2 = std::io::Error::last_os_error();
+                if cwd.is_none() || fds.is_none() {
+                    bad += 1;
+                    println!(
+                        "pid {} cwd_ok {} ({e1}) fds_ok {} ({e2}) {}",
+                        p.pid,
+                        cwd.is_some(),
+                        fds.is_some(),
+                        p.command
+                    );
+                }
+            }
+            done("cwdfaults", &format!("mine {mine} unreadable {bad}"));
+        }
         "gitflags" => {
             // git and file flags for each folder directly under <root>, as the judge asks them
             let Some(root) = args.get(2) else {
