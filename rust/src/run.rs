@@ -177,16 +177,14 @@ mod tests {
     #[test]
     fn a_turn_with_the_report_costs_under_one_ms_of_cpu_and_starts_no_program() {
         // One turn a second at 1 ms of CPU is 0.1 percent of a core, a tenth of the 1 percent bar.
-        let dir = std::env::temp_dir().join(format!("sj-turn-cpu-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("rust-report.json");
+        // The source scan allows no folder removal, so the file sits in the temp folder under a fixed name.
+        let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
         let mut log = Log::new(Vec::new());
         let turns = 300;
         let before = crate::cpu_ms();
         run_reported(&mut log, Some(turns), Duration::ZERO, None, Some(&file));
         let spent = crate::cpu_ms() - before;
         let text = std::fs::read_to_string(&file).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
         assert!(text.contains("\"programsStarted\":0"), "{text}");
     }
