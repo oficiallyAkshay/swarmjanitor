@@ -110,11 +110,11 @@ fn walk_once<W: Write>(
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
+    // The found set takes the strings of `repos.found` as they are (a move), so no second copy of each path is made.
+    let any_found = !repos.found.is_empty();
+    let found: HashSet<String> = repos.found.into_iter().collect();
     let rewrite = match job.cache_file.as_deref() {
-        Some(file) if !repos.found.is_empty() => {
-            let found: HashSet<String> = repos.found.iter().cloned().collect();
-            rewrite_keeping(file, &found)
-        }
+        Some(file) if any_found => rewrite_keeping(file, &found),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
