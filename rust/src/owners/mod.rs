@@ -414,6 +414,17 @@ pub fn owner_from_readers(readers: &mut [&mut dyn Reader], item: &Item) -> Owner
     }
 }
 
+/// The processes of the list that `chosen_pids` names for these roots: the slice the session-mark and launchd-job
+/// readers are handed, so no other process has its environment read.
+pub fn chosen_processes(procs: &[Process], roots: &[i32]) -> Vec<Process> {
+    let want = chosen_pids(procs, roots);
+    procs
+        .iter()
+        .filter(|p| want.binary_search(&p.pid).is_ok())
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +444,17 @@ mod tests {
         assert_eq!(chosen_pids(&procs, &[11]), vec![10, 11, 12]);
         assert_eq!(chosen_pids(&procs, &[]), Vec::<i32>::new());
         assert_eq!(chosen_pids(&procs, &[11, 12]), vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn the_readers_are_handed_only_the_chosen_processes() {
+        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        let got: Vec<i32> = chosen_processes(&procs, &[11])
+            .iter()
+            .map(|q| q.pid)
+            .collect();
+        assert_eq!(got, vec![10, 11, 12]);
+        assert!(chosen_processes(&procs, &[]).is_empty());
     }
 
     #[test]
