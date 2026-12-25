@@ -6,7 +6,7 @@
 //! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
-use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_cache};
+use crate::cachefile::{read_cache, read_cache_for, rewrite_keeping_with, write_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -143,6 +143,17 @@ fn path_hash(p: &str) -> u64 {
     h.finish()
 }
 
+/// The parent folders of the repositories found, each once, as the cache file keys its verdicts.
+fn parents_of(found: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = found
+        .iter()
+        .map(|p| p.rfind('/').map_or("\0", |i| &p[..i]).to_string())
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
 fn walk_once<W: Write>(
@@ -181,14 +192,19 @@ fn walk_once<W: Write>(
     let (head, mut verdicts) = match cache {
         Some(c) => (c.head, c.verdicts),
         None if owns => Default::default(),
+        // Not the owner of the file: only the verdicts of the folders that hold a found repository are read, a line
+        // at a time, so the footprint follows the repositories found and not the size of the file.
         None => (
             Default::default(),
             job.cache_file
                 .as_deref()
-                .and_then(read_verdicts)
+                .and_then(|f| read_cache_for(f, &parents_of(&repos.found)))
+                .map(|c| c.verdicts)
                 .unwrap_or_default(),
         ),
     };
+    // What the walk line's `cacheVerdicts` counts: the verdicts read for this walk's found repositories (every
+    // verdict when the loop owns the file).
     let known = verdicts.len();
     let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();

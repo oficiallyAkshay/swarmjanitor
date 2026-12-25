@@ -203,7 +203,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // None of the fixture's folders holds a repository the walk found, so none of its verdicts is read.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"), "{}", walks[0]);
     assert!(walks[0].contains("\"candidates\":5"));
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
@@ -698,4 +699,46 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(by_set, by_fn);
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_reads_only_the_verdicts_of_folders_that_hold_found_repositories() {
+    let root = tree_with_repos("readsome");
+    let state = std::env::temp_dir().join(format!("sj-rs-readsome-state-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state);
+    fs::create_dir_all(&state).unwrap();
+    let cache = state.join("cache.json");
+    // Two verdicts under the folder that holds the found repositories, two under a folder the walk never found.
+    let top = root.to_string_lossy().into_owned();
+    let text = format!(
+        "{{\"format\":4,\"records\":{{}},\"seen\":{{}},\"short\":{{}},\"mentions\":{{}}}}\n\
+         {{\"{top}\":{{\"g0\":[3,5000000000000],\"g1\":[3,5000000000000]}}}}\n\
+         {{\"/elsewhere\":{{\"a\":[3,5000000000000],\"b\":[3,5000000000000]}}}}\n"
+    );
+    fs::write(&cache, text).unwrap();
+    let (mut hot, mut rest) = (|| false, || ());
+    let mut level = || None;
+    let job = WalkJob {
+        roots: vec![top.clone()],
+        every_turns: 3,
+        cache_file: Some(cache.clone()),
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: None,
+        transcripts: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
+    assert!(walk.contains("\"cacheVerdicts\":2"), "{walk}");
+    assert!(
+        walk.contains("\"cacheKept\":2") && walk.contains("\"cacheDropped\":2"),
+        "{walk}"
+    );
 }
