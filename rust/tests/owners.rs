@@ -392,3 +392,26 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_kept_listing_answers_a_repeat_look_and_a_miss_is_checked_again() {
+    let dir = temp("kept-listing");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    let first = t.folders_read;
+
+    // A repeat look within the keep time walks nothing, even when a folder changed: the hit is answered as listed.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.folders_read, first, "a repeat look walked the folders");
+
+    // A transcript the kept listing lacks is looked for again before the answer is none.
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.folders_read, first + 1, "a miss did not list again");
+}

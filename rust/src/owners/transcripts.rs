@@ -20,6 +20,9 @@ use std::path::Path;
 const DEPTH: usize = 3;
 /// The list is written again at most this often once it exists, and only when a folder changed.
 const KEEP_EVERY_MS: i64 = 60 * 60_000;
+/// A listing made by one look answers the looks that follow within this long without walking the folders again.
+/// An answer of "none" is always checked against a listing made in the look itself.
+const LISTING_KEEP_MS: i64 = 5_000;
 const HEADER: &str = "swarmjanitor-transcripts 1";
 const SEP: char = '\u{1f}';
 
@@ -108,6 +111,9 @@ pub struct Transcripts {
     loaded: bool,
     kept_at: Option<i64>,
     listing: Option<Listing>,
+    /// When the listing was made (ms), and whether it was made in the look that is running now.
+    listed_at: i64,
+    fresh: bool,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
@@ -123,15 +129,28 @@ impl Transcripts {
             loaded: false,
             kept_at: None,
             listing: None,
+            listed_at: 0,
+            fresh: false,
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
         }
     }
 
-    /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
+    /// Ends a look. The listing is kept for `LISTING_KEEP_MS` (its file readings are not), so a repeat look walks nothing.
     pub fn end_look(&mut self) {
-        self.listing = None;
+        self.fresh = false;
+        if let Some(l) = self.listing.as_mut() {
+            l.stats.clear();
+        }
+    }
+
+    /// Lists again now, reading only the folders that changed.
+    fn relist(&mut self) {
+        if !self.fresh {
+            self.listing = None;
+            self.list(now_ms());
+        }
     }
 
     fn load_kept(&mut self) {
@@ -371,7 +390,7 @@ impl Transcripts {
 
     /// The listing of this look, made once per look.
     fn list(&mut self, now: i64) {
-        if self.listing.is_some() {
+        if self.listing.is_some() && (self.fresh || now - self.listed_at < LISTING_KEEP_MS) {
             return;
         }
         self.load_kept();
@@ -389,6 +408,8 @@ impl Transcripts {
         );
         self.keep(changed, now);
         self.listing = Some(l);
+        self.listed_at = now;
+        self.fresh = true;
     }
 
     fn listing(&mut self) -> &mut Listing {
@@ -412,6 +433,16 @@ impl Transcripts {
         if !direct.is_empty() {
             return direct;
         }
+        let mut found = self.named(id);
+        if found.is_empty() && !self.fresh {
+            self.relist();
+            found = self.named(id);
+        }
+        found
+    }
+
+    /// The transcripts of the listing that carry session `id`'s name.
+    fn named(&mut self, id: &str) -> Vec<String> {
         let l = self.listing();
         if l.by_name.is_none() {
             let mut m: HashMap<String, Vec<u32>> = HashMap::new();
@@ -488,6 +519,21 @@ impl Transcripts {
     /// True when a transcript changed at or after `since` (ms) names `path` by its full name, or a path inside it.
     /// `roots` are the `(dir, depth)` folders whose children are asked about; `skip` says which files to leave out.
     pub fn mentioned(
+        &mut self,
+        roots: &[(String, usize)],
+        skip: &dyn Fn(&str) -> bool,
+        path: &str,
+        since: f64,
+    ) -> bool {
+        let found = self.mentioned_in(roots, skip, path, since);
+        if !found && !self.fresh {
+            self.relist();
+            return self.mentioned_in(roots, skip, path, since);
+        }
+        found
+    }
+
+    fn mentioned_in(
         &mut self,
         roots: &[(String, usize)],
         skip: &dyn Fn(&str) -> bool,
