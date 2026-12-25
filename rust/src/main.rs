@@ -117,6 +117,8 @@ fn main() {
             read: &mut read,
         }),
         events: if streaming { Some(&mut events) } else { None },
+        look: None,
+        owns_cache: false,
         judge: Some(&mut judging),
         transcripts,
     };
