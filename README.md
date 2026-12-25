@@ -252,7 +252,7 @@ Every act goes through one queue, one at a time (`src/act.mjs`). A process is en
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
 resumed the same way: an id the system gave to another process since is never touched. A folder is removed only while
 it is the folder that was judged, after a fresh check of its saved work. Each act is one log line, done or refused,
-with what it freed: `{"act":{"act":"end","subject":"process","target":"4242 (node)","rule":"...","why":"...","done":true,"freedMb":310}}`.
+with what it freed: `{"act":{"act":"end","subject":"process","target":"4242 (node)","rule":"...","why":"...","done":true,"freedMb":310,"freedCpuPct":87.5}}` (on `end` and `pause`, `freedCpuPct` is the process's CPU at the reading judged, in percent of one core, `null` with no reading).
 
 The process rules that ship, each ending what it matches (marks in brackets):
 
