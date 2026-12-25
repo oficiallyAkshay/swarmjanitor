@@ -91,6 +91,13 @@ fn main() {
         let list = dir.join("transcripts.list");
         Transcripts::for_loop(h, list.to_str())
     });
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -99,6 +106,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        judge: Some(&mut judging),
         transcripts: transcripts.as_mut(),
     };
     run::run_jobs(
