@@ -1,8 +1,8 @@
 //! The parts without a body know nothing; the judge with no look taken keeps every item (its rules: `judge_port.rs`).
 
 use swarmjanitor::judge::{judge, kind_of};
+use swarmjanitor::owners;
 use swarmjanitor::types::*;
-use swarmjanitor::{owners, readings};
 
 fn process() -> Process {
     Process {
@@ -20,9 +20,7 @@ fn folder() -> Folder {
 }
 
 #[test]
-fn the_parts_without_a_body_know_nothing() {
-    assert!(readings::processes().is_empty());
-    assert_eq!(readings::pressure(), None);
+fn the_owner_part_without_a_body_knows_nothing() {
     assert_eq!(owners::owner_of_process(&owners::NamedOwners::default(), &process()), OwnerAnswer::Unknown);
     assert_eq!(owners::owner_of_folder(&owners::NamedOwners::default(), &folder()), OwnerAnswer::Unknown);
     assert_eq!(owners::git_of_folder(&folder()), GitAnswer::Unknown);
