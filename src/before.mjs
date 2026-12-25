@@ -155,7 +155,8 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	}
 	const alertsTrashPanda = covers(hSpan) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
 
-	return { from, to, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+	const firsts = [vSpan, hSpan, rSpan].filter(Boolean).map((x) => x.first);
+	return { from, to, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
 }
 
 const UNKNOWN = "unknown";
@@ -181,9 +182,11 @@ export function formatBefore(n) {
 		virama === null && trashPanda === null
 			? UNKNOWN
 			: `${virama === null || trashPanda === null ? UNKNOWN : virama + trashPanda} (Trash Panda run warnings ${known(trashPanda)}, Virama ${known(virama)}; Trash Panda's low-disk alerts are not logged)`;
+	const head = ["Before Swarm Janitor: Virama and Trash Panda, from their logs", `Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`];
+	const nothing = [n.memory, n.cpu, n.lowestFreeBytes, n.freedBytes, n.ended, n.paused, n.removed, n.alerts.virama, n.alerts.trashPanda].every((v) => v === null);
+	if (nothing) return `${[...head, `No history exists yet: the old tools' logs ${n.firstAt == null ? "have no entries" : `began ${stamp(n.firstAt)}`}.`].join("\n")}\n`;
 	const lines = [
-		"Before Swarm Janitor: Virama and Trash Panda, from their logs",
-		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
+		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
 		`CPU-hot spells: ${spellsLine(n.cpu)}`,
 		`Lowest free disk: ${known(n.lowestFreeBytes, gb)}`,
