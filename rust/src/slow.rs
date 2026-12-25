@@ -7,8 +7,8 @@
 //! A whole pass leaves in the cache only the verdicts of the candidates it saw.
 
 use crate::cache::{
-    look_answer, own_keep_after_check, record_judged as record_own_judged, reuse_own, Hit,
-    LookKeep, Reuse, Verdicts,
+    look_answer, own_keep_after_check, record_judged as record_own_judged, reuse_own, Hit, Reuse,
+    Verdicts,
 };
 use crate::judge::judge_with;
 use crate::types::{Item, Verdict};
@@ -37,7 +37,7 @@ pub struct SlowPass {
 /// answers only under `look`, for the rule `rule_of` names for the item, and a held one only before its time.
 pub struct Look<'a> {
     pub look: &'a str,
-    pub keeps: &'a [Option<LookKeep>],
+    pub keeps: &'a dyn crate::cache::KeepAt,
     /// Space is low: a keep found with room is asked again.
     pub low: bool,
     pub rule_of: &'a dyn Fn(&str) -> Option<String>,

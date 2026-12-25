@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use swarmjanitor::cache::Hit;
-use swarmjanitor::cachefile::{read_cache_for, write_cache, Cache};
+use swarmjanitor::cachefile::{read_for_walk, write_cache, Cache};
 use swarmjanitor::find::find_code_repos;
 use swarmjanitor::json::Json;
 use swarmjanitor::slow::{slow_pass_with, Candidate, Look};
@@ -79,9 +79,9 @@ fn one_pass(
                 .map(|d| d.to_string_lossy().into_owned())
         })
         .collect();
-    let cache = read_cache_for(Path::new(file), &dirs).expect("cache");
-    let keeps = cache.keeps();
-    let mut verdicts = cache.verdicts;
+    let read = read_for_walk(Path::new(file), &dirs).expect("cache");
+    let keeps = read.keeps;
+    let mut verdicts = read.verdicts;
     let rule_of = |_: &str| None;
     let look = Look {
         look: LOOK,

@@ -5,7 +5,7 @@
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
 //! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
 
-use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
+use crate::cache::{record_judged, record_look_judged, KeepAt, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
@@ -190,26 +190,44 @@ fn walk_once<W: Write>(
     };
     // The look keeps of the cache answer only under this walk's own look. The Rust loop that owns the file has its
     // look print in `job.look`; otherwise the print is taken (once) from the judge, and only when the cache holds keeps.
-    let keep_list = if owns {
-        cache.as_ref().map(|c| c.keeps()).unwrap_or_default()
+    // A walk that does not own the file reads the verdicts of the folders it found and only the keeps they name (a cache
+    // of 90,000 keeps is never held whole); a file it cannot read that way is read the whole way, as before.
+    let dirs: Vec<String> = repos
+        .found
+        .iter()
+        .filter_map(|p| {
+            std::path::Path::new(p)
+                .parent()
+                .map(|d| d.to_string_lossy().into_owned())
+        })
+        .collect();
+    let narrow = if owns {
+        None
     } else {
         job.cache_file
             .as_deref()
-            .and_then(crate::cachefile::read_head)
-            .map(|c| c.keeps())
-            .unwrap_or_default()
+            .and_then(|f| crate::cachefile::read_for_walk(f, &dirs))
     };
-    let (head, mut verdicts) = match cache {
-        Some(c) => (c.head, c.verdicts),
-        None if owns => Default::default(),
-        None => (
-            Default::default(),
-            job.cache_file
+    let (keep_list, head, mut verdicts): (Box<dyn KeepAt>, _, _) = match (cache, narrow) {
+        (Some(c), _) => (Box::new(c.keeps()), c.head, c.verdicts),
+        (None, Some(n)) => (Box::new(n.keeps), Default::default(), n.verdicts),
+        (None, None) if owns => (Box::new(Vec::new()), Default::default(), Default::default()),
+        (None, None) => {
+            let keeps = job
+                .cache_file
+                .as_deref()
+                .and_then(crate::cachefile::read_head)
+                .map(|c| c.keeps())
+                .unwrap_or_default();
+            let verdicts = job
+                .cache_file
                 .as_deref()
                 .and_then(read_verdicts)
-                .unwrap_or_default(),
-        ),
+                .unwrap_or_default();
+            (Box::new(keeps), Default::default(), verdicts)
+        }
     };
+    let has_keeps = keep_list.any();
     let known = verdicts.len();
     let mut keeps = LookKeeps::from_head(&head);
     let now = now_ms();
@@ -223,7 +241,7 @@ fn walk_once<W: Write>(
     let spec = job.look.as_ref().filter(|_| owns);
     let print = match spec {
         Some(l) => Some(l.print.clone()),
-        None if keep_list.is_empty() => None,
+        None if !has_keeps => None,
         None => match job.look_rules.as_deref_mut() {
             // The walk's look print from the rules print (the registered rules are not ported).
             Some(f) => Some(crate::lookprint::look_print(
@@ -238,7 +256,7 @@ fn walk_once<W: Write>(
     let rule_of = |_: &str| spec.and_then(|l| l.rule.clone());
     let look = print.as_deref().map(|p| SlowLook {
         look: p,
-        keeps: &keep_list,
+        keeps: &*keep_list,
         low: spec.is_some_and(|l| l.low),
         rule_of: &rule_of,
     });

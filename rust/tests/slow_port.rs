@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::cache::{Hit, OwnKeep, Verdicts};
 use swarmjanitor::cachefile::{
-    read_cache, read_cache_for, read_head, read_verdicts, rewrite_cache, write_cache,
+    read_cache, read_cache_for, read_for_walk, read_head, read_verdicts, rewrite_cache, write_cache,
 };
 use swarmjanitor::log::Log;
 use swarmjanitor::run::{run_with, WalkJob};
@@ -203,7 +203,9 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // `cacheVerdicts` counts the verdicts of the folders the walk found, which are the only ones it reads: the seven of
+    // the fixture are under no folder of this tree.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"));
     assert!(walks[0].contains("\"candidates\":5"));
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
@@ -719,4 +721,50 @@ fn the_rewrite_can_keep_by_a_test_of_each_path_so_no_path_list_is_held() {
     assert_eq!(by_set, by_fn);
     assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_walk_reads_only_the_keeps_its_verdicts_name() {
+    use swarmjanitor::json::Json;
+    let dir = std::env::temp_dir().join(format!("sj-narrow-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    let mut cache = swarmjanitor::cachefile::Cache::default();
+    let list = (0..3_000)
+        .map(|i| {
+            Json::Obj(vec![
+                // a look with a quote, a backslash, a brace and a bracket inside the text
+                ("look".into(), Json::Str(format!("l\"{i}\\}}]{{[x"))),
+                ("verdict".into(), Json::Str("keep".into())),
+                ("low".into(), Json::Bool(i % 2 == 0)),
+            ])
+        })
+        .collect();
+    cache.head.push(("keeps".into(), Json::Arr(list)));
+    cache.head.push(("walkedAt".into(), Json::Num(5.0)));
+    cache.verdicts.put("/r/a/one", Hit::Look(7));
+    cache.verdicts.put(
+        "/r/a/two",
+        Hit::Held(swarmjanitor::cache::HeldKeep {
+            number: 2_999,
+            until: 9,
+            hold: None,
+        }),
+    );
+    cache.verdicts.put("/r/b/other", Hit::Look(100));
+    write_cache(&file, &cache).unwrap();
+    let whole = read_cache(&file).unwrap().keeps();
+    let got = read_for_walk(&file, &["/r/a".to_string()]).unwrap();
+    assert_eq!(got.verdicts.len(), 2);
+    let mut numbers: Vec<_> = got.keeps.keys().copied().collect();
+    numbers.sort();
+    assert_eq!(numbers, vec![7, 2_999]);
+    for n in numbers {
+        assert_eq!(got.keeps[&n].look, whole[n as usize].as_ref().unwrap().look);
+        assert_eq!(got.keeps[&n].low, n % 2 == 0);
+    }
+    // a file that is no cache is no cache
+    fs::write(dir.join("bad.json"), "{\"format\":3}\n").unwrap();
+    assert!(read_for_walk(&dir.join("bad.json"), &[]).is_none());
+    fs::remove_dir_all(&dir).unwrap();
 }

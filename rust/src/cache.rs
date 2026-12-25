@@ -241,13 +241,39 @@ pub struct LookKeep {
     pub low: bool,
 }
 
+/// The look keeps a walk reads by number: a whole list, or only the entries its verdicts name (a cache with 90,000
+/// keeps is never held whole by a walk that finds a few hundred repositories).
+pub trait KeepAt {
+    fn keep_at(&self, number: u32) -> Option<&LookKeep>;
+    /// Whether it holds any keep.
+    fn any(&self) -> bool;
+}
+
+impl KeepAt for Vec<Option<LookKeep>> {
+    fn keep_at(&self, number: u32) -> Option<&LookKeep> {
+        self.get(number as usize)?.as_ref()
+    }
+    fn any(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl KeepAt for std::collections::HashMap<u32, LookKeep> {
+    fn keep_at(&self, number: u32) -> Option<&LookKeep> {
+        self.get(&number)
+    }
+    fn any(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
 /// Port of `of` of `lookKeeps` in `src/slow.mjs`: the verdict a cached look keep gives for an item whose cached value is
 /// `hit` (a number, or a keep held for a while with its time), or `None` when it does not answer. It answers only under
 /// the walk's own `look` and for the item's `rule`, and a held one only before its `until`. A entry that was not whole
 /// is `None` in `keeps`, so every other number still names its own entry. When space is `low`, a keep found with room
 /// is asked again: that only costs a look and never keeps what Node would let go.
 pub fn look_answer<'a>(
-    keeps: &'a [Option<LookKeep>],
+    keeps: &'a dyn KeepAt,
     hit: &Hit,
     rule: Option<&str>,
     look: &str,
@@ -259,7 +285,7 @@ pub fn look_answer<'a>(
         Hit::Held(h) if h.until > now => h.number,
         _ => return None,
     };
-    let k = keeps.get(number as usize)?.as_ref()?;
+    let k = keeps.keep_at(number)?;
     if k.look != look || k.rule.as_deref() != rule || (low && !k.low) {
         return None;
     }
