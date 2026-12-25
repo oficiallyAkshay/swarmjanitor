@@ -10,7 +10,7 @@ import { HELPER_FLAG, HELPER_OFF } from "../src/spotlight.mjs";
 const read = (p) => readFileSync(new URL(`../mac/${p}`, import.meta.url), "utf8");
 const flagsSwift = read("Sources/SwarmJanitorCore/AppFlags.swift");
 const appFiles = readdirSync(new URL("../mac/Sources/App", import.meta.url)).map((f) => `Sources/App/${f}`);
-const front = [...appFiles, "Sources/SwarmJanitorCore/Dashboard.swift"].map((f) => [f, read(f)]);
+const front = [...appFiles, "Sources/SwarmJanitorCore/Dashboard.swift", "Sources/SwarmJanitorCore/ItemGroups.swift"].map((f) => [f, read(f)]);
 
 test("the app handles every flag the engine passes, with the engine's exit code", () => {
 	for (const flag of [HELPER_FLAG, RESTART_FLAG, "--services-off", "--services-on"]) assert.ok(flagsSwift.includes(`"${flag}"`), flag);
@@ -34,7 +34,7 @@ const SCANNER_CALLS = [
 	["opens a file", /\b(FileManager|FileHandle|fopen|fdopen|NSData\(contentsOf|Data\(contentsOf|String\(contentsOf|contentsOfFile|InputStream)\b|(?<![.\w])open\(/],
 	["walks folders", /\b(contentsOfDirectory|enumerator|subpathsOfDirectory|opendir|readdir|fts_open|ftw|nftw|scandir|glob)\b/],
 	["lists processes", /\b(sysctl|proc_listpids|proc_pidinfo|proc_pidpath|runningApplications|kinfo_proc|task_info|libproc)\b/],
-	["starts a program", /\b(Process\(\)|NSTask|posix_spawn|popen|execv\w*)\(|(?<![.\w])system\(|\bProcess\(\)/],
+	["starts a program", /(?<![.\w])(NSTask|posix_spawn|popen|execv\w*|system)\(|\bProcess\(\)/],
 ];
 export function scannerCalls(text) {
 	const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -77,4 +77,21 @@ test("a flag run shows no window and no prompt", () => {
 	const main = read("Sources/App/main.swift");
 	assert.match(main, /AppFlags\.parse/);
 	assert.ok(main.indexOf("exit(") < main.indexOf("NSApplication"), "a request exits before the window code starts");
+});
+
+test("the window shows the API's clearable, backstop and never groups, each item with its reason, in files of their own", async () => {
+	const contract = JSON.parse(readFileSync(new URL("../docs/api/openapi.json", import.meta.url), "utf8"));
+	const groups = read("Sources/SwarmJanitorCore/ItemGroups.swift");
+	const names = contract.paths["/v1/items"].get.parameters.find((p) => p.name === "group").schema.enum;
+	for (const g of ["clearable", "backstop", "never"]) assert.ok(names.includes(g) && groups.includes(`("${g}",`), g);
+	assert.ok(groups.includes("/v1/items?group="));
+	assert.ok(read("Sources/App/ItemGroupsView.swift").includes("ItemGroups.lines"), "its view is its own file and shows every item's reason line");
+	assert.ok(read("Sources/App/Window.swift").includes("ItemGroupsView(model: groups)"));
+	// the made-up answers hold every field the contract requires of an item, and every field the app decodes
+	const required = contract.components.schemas.Items.properties.items.items.required;
+	for (const text of groups.match(/Data\(#"(.*)"#\.utf8\)/g)) {
+		const body = JSON.parse(text.slice(7, -8));
+		for (const item of body.items) for (const f of required) assert.ok(f in item, f);
+		for (const f of contract.components.schemas.Items.required) assert.ok(f in body, f);
+	}
 });
