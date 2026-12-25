@@ -93,19 +93,13 @@ fn main() {
         t.attach_events();
         t
     });
-    let uid = swarmjanitor::current_uid();
-    let mut look = move || {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        swarmjanitor::ownlook::take_look(swarmjanitor::ownlook::Reading {
-            now_ms: now,
-            boot_ms: 0,
-            user_id: uid,
-            low_space: false,
-            processes: swarmjanitor::readings::processes(),
-        })
-    };
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -114,7 +108,7 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        look: Some(&mut look),
+        judge: Some(&mut judging),
         transcripts: transcripts.as_mut(),
     };
     run::run_jobs(
