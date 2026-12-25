@@ -118,6 +118,14 @@ pub struct Transcripts {
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
+    /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
+    events: bool,
+    /// True once one full look ran in event mode and no event has been lost since.
+    synced: bool,
+    /// Folders the stream named since the last look (paths as the stream gives them, no trailing slash).
+    dirty: HashSet<String>,
+    /// The folders a look trusted with no `lstat`, in all.
+    pub folders_trusted: u64,
 }
 
 impl Transcripts {
@@ -134,7 +142,33 @@ impl Transcripts {
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
+            events: false,
+            synced: false,
+            dirty: HashSet::new(),
+            folders_trusted: 0,
         }
+    }
+
+    /// Feeds this reader from the file event stream: after one full look, a look reads only the folders named by
+    /// `note_dirty` and trusts the rest with no `lstat`. `history_dir` must be given as the stream names paths (every
+    /// symlink resolved).
+    pub fn attach_events(&mut self) {
+        self.events = true;
+        self.synced = false;
+    }
+
+    /// The stream named these folders as changed since the last call.
+    pub fn note_dirty(&mut self, folders: &[String]) {
+        if self.events {
+            self.dirty
+                .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
+        }
+    }
+
+    /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
+    pub fn events_lost(&mut self) {
+        self.synced = false;
+        self.dirty.clear();
     }
 
     /// Ends a look. The listing is kept for `LISTING_KEEP_MS` (its file readings are not), so a repeat look walks nothing.
@@ -316,6 +350,15 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
+        if self.events && self.synced && known.is_some() {
+            let named = dir
+                .to_str()
+                .is_some_and(|d| self.dirty.contains(d.trim_end_matches('/')));
+            if !named {
+                self.folders_trusted += 1;
+                return known;
+            }
+        }
         let md = fs::metadata(dir).ok()?;
         if !md.is_dir() {
             return None;
@@ -407,6 +450,11 @@ impl Transcripts {
             &mut l,
         );
         self.keep(changed, now);
+        if self.events {
+            // The stream has said everything since this look began, or it has not started: either way this look is whole.
+            self.synced = true;
+            self.dirty.clear();
+        }
         self.listing = Some(l);
         self.listed_at = now;
         self.fresh = true;
