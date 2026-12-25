@@ -49,20 +49,17 @@ export function readOldLogs(home) {
 	return { virama: log("virama", "log.jsonl"), runs: log("trash-panda", "history.jsonl"), removals: log("trash-panda", "removals.jsonl"), events: log("trash-panda", "events.jsonl") };
 }
 
-const timeOf = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
+const timeOfLine = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
 
-/** The first and last time a log holds, or null for an empty log. */
-export function span(lines) {
+// Lowest and highest of a list by loop: a spread of a long list overflows the call stack.
+export const least = (xs) => xs.reduce((a, b) => (b < a ? b : a));
+export const most = (xs) => xs.reduce((a, b) => (b > a ? b : a));
+
+/** The first and last time a log holds (`timeOf` reads a line's time), or null for an empty log. */
+export function span(lines, timeOf = timeOfLine) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	if (!ts.length) return null;
-	// A loop, never a spread: a full engine log holds more lines than a call can take as arguments.
-	let first = Infinity;
-	let last = -Infinity;
-	for (const t of ts) {
-		if (t < first) first = t;
-		if (t > last) last = t;
-	}
-	return { first, last };
+	return { first: least(ts), last: most(ts) };
 }
 
 /**
@@ -75,7 +72,7 @@ export function hotSpells(lines) {
 	let cur = null;
 	let lastAt = null;
 	for (const l of lines) {
-		const t = timeOf(l);
+		const t = timeOfLine(l);
 		if (!Number.isFinite(t)) continue;
 		if (cur && l.action === "start") {
 			cur.end = lastAt;
@@ -115,7 +112,7 @@ function processCounts(lines) {
  */
 export function beforeNumbers({ virama, runs, removals = [], events }, { from, to }) {
 	const inside = (l) => {
-		const t = timeOf(l);
+		const t = timeOfLine(l);
 		return t >= from && t < to;
 	};
 	const covers = (s) => s !== null && s.first < to && s.last >= from;
@@ -152,7 +149,7 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 
 	// Free space is known only from a reading inside the window.
 	const free = [...runs.filter(inside).flatMap((r) => [r.freeBefore, r.freeAfter]), ...events.filter(inside).map((e) => e.freeBytes)].filter(Number.isFinite);
-	const lowestFreeBytes = free.length ? free.reduce((a, b) => (b < a ? b : a)) : null;
+	const lowestFreeBytes = free.length ? least(free) : null;
 	let freedBytes = null;
 	let unsized = null;
 	let removed = null;
