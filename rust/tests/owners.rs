@@ -426,3 +426,11 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_full_miss_gap_is_one_walk_pass() {
+    assert_eq!(
+        swarmjanitor::consts::FULL_MISS_GAP_S,
+        swarmjanitor::consts::WALK_EVERY_S
+    );
+}
