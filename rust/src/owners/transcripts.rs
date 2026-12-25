@@ -10,7 +10,6 @@
 //! every folder. A look that finds nothing changed reads no folder (`folders_read` counts the folders opened).
 
 use super::under;
-use crate::events::Dirty;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -113,12 +112,14 @@ pub struct Transcripts {
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
-    /// The file event stream: gives the folders it named since the last call. `None` keeps the stat of every folder.
-    events: Option<Box<dyn FnMut() -> Dirty>>,
-    /// True once a look has run with the stream on: only then may a folder the stream did not name be trusted.
-    primed: bool,
-    /// The folders the stream named, for the look being listed.
-    dirty: Option<HashSet<String>>,
+    /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
+    events: bool,
+    /// True once one full look ran in event mode and no event has been lost since.
+    synced: bool,
+    /// Folders the stream named since the last look (paths as the stream gives them, no trailing slash).
+    dirty: HashSet<String>,
+    /// The folders a look trusted with no `lstat`, in all.
+    pub folders_trusted: u64,
 }
 
 impl Transcripts {
@@ -133,31 +134,37 @@ impl Transcripts {
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
-            events: None,
-            primed: false,
-            dirty: None,
+            events: false,
+            synced: false,
+            dirty: HashSet::new(),
+            folders_trusted: 0,
         }
     }
 
-    /// Feeds the reader from the file event stream (events since the stream started). The first look still checks every
-    /// folder; each later look checks only the folders the stream named, and all of them after lost events.
-    pub fn use_events(&mut self, source: Box<dyn FnMut() -> Dirty>) {
-        self.events = Some(source);
-        self.primed = false;
+    /// Feeds this reader from the file event stream: after one full look, a look reads only the folders named by
+    /// `note_dirty` and trusts the rest with no `lstat`. `history_dir` must be given as the stream names paths (every
+    /// symlink resolved).
+    pub fn attach_events(&mut self) {
+        self.events = true;
+        self.synced = false;
     }
 
-    /// Starts the file event stream over the history folder (its own queue, beside the walk's) and feeds the reader from
-    /// it. False, and the reader keeps the stat of every folder, when no stream can start (another system than macOS).
-    pub fn watch_history(&mut self) -> bool {
-        if !crate::start_history_events(&self.history_dir) {
-            return false;
+    /// The stream named these folders as changed since the last call.
+    pub fn note_dirty(&mut self, folders: &[String]) {
+        if self.events {
+            self.dirty
+                .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
         }
-        self.use_events(Box::new(crate::take_history_dirty));
-        true
     }
 
-    /// One look for the engine turn: lists the history (only the folders the stream named, after the first look),
-    /// lets go of the listing and gives the folders opened by this look.
+    /// The stream lost events: the next look checks every folder again, then goes back to trusting the stream.
+    pub fn events_lost(&mut self) {
+        self.synced = false;
+        self.dirty.clear();
+    }
+
+    /// One look for the engine turn: lists the history (only the folders the stream named, once it is in step), lets go
+    /// of the listing and gives the folders opened by this look.
     pub fn look(&mut self) -> u64 {
         let before = self.folders_read;
         self.list(now_ms());
@@ -333,12 +340,12 @@ impl Transcripts {
         depth: usize,
         changed: &mut bool,
     ) -> Option<Node> {
-        // The stream did not name this folder: its entries are as kept, and no call is made for it.
-        if let (Some(d), Some(_)) = (&self.dirty, &known) {
-            if !dir
+        if self.events && self.synced && known.is_some() {
+            let named = dir
                 .to_str()
-                .is_some_and(|p| d.contains(p.trim_end_matches('/')))
-            {
+                .is_some_and(|d| self.dirty.contains(d.trim_end_matches('/')));
+            if !named {
+                self.folders_trusted += 1;
                 return known;
             }
         }
@@ -424,30 +431,6 @@ impl Transcripts {
         let mut l = Listing::default();
         let mut changed = false;
         let known = self.tree.take();
-        // Folders the stream named since the last look; `None` means check every folder.
-        let mut dirty: Option<HashSet<String>> = None;
-        if let Some(source) = self.events.as_mut() {
-            let d = source();
-            if self.primed && !d.rescan {
-                // The stream names real paths; the folders here are walked by the name the history folder was given.
-                let real = fs::canonicalize(&dir)
-                    .ok()
-                    .and_then(|p| p.to_str().map(str::to_string))
-                    .unwrap_or_else(|| dir.clone());
-                let given = dir.trim_end_matches('/');
-                dirty = Some(
-                    d.folders
-                        .into_iter()
-                        .map(|f| match f.strip_prefix(&real) {
-                            Some(rest) => format!("{given}{rest}"),
-                            None => f,
-                        })
-                        .collect(),
-                );
-            }
-            self.primed = true;
-        }
-        self.dirty = dirty;
         self.tree = self.walk(
             Path::new(&dir),
             &under(&dir),
@@ -456,8 +439,12 @@ impl Transcripts {
             &mut changed,
             &mut l,
         );
-        self.dirty = None;
         self.keep(changed, now);
+        if self.events {
+            // The stream has said everything since this look began, or it has not started: either way this look is whole.
+            self.synced = true;
+            self.dirty.clear();
+        }
         self.listing = Some(l);
     }
 

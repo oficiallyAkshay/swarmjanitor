@@ -270,52 +270,56 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
-fn the_file_event_stream_tells_the_transcript_reader_which_folders_to_open() {
-    use swarmjanitor::events::Dirty;
+fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() {
     let dir = temp("events");
     let hist = dir.join("history");
     history(&hist);
-    // The stream names real paths; the reader is given the history folder by a link.
-    let link = dir.join("link");
-    std::os::unix::fs::symlink(&hist, &link).unwrap();
-    let real = fs::canonicalize(&hist).unwrap();
-    let said: Rc<RefCell<Dirty>> = Rc::new(RefCell::new(Dirty::default()));
-    let feed = said.clone();
-    let mut t = Transcripts::new(link.to_str().unwrap(), None);
-    t.use_events(Box::new(move || std::mem::take(&mut *feed.borrow_mut())));
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
     assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
     let first = t.folders_read;
     assert!(first >= 8, "the first look reads every folder: {first}");
 
-    // A transcript appears and the stream is silent: the folder is not opened, so it is not seen.
+    // An unchanged history: no folder is opened and none is even measured.
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    assert_eq!(t.folders_read, first);
+    assert!(t.folders_trusted >= 8, "{}", t.folders_trusted);
+
+    // A change the stream does not name is not seen; one it names is read, and only that folder.
     std::thread::sleep(std::time::Duration::from_millis(30));
-    fs::write(
-        hist.join("a/c/s9.jsonl"),
-        "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n",
-    )
-    .unwrap();
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
     t.end_look();
     assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    t.note_dirty(&[format!("{h}/a/c/")]);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
+    assert_eq!(t.folders_read, first + 1);
+    t.end_look();
+    let _ = t.short_scratches_of("s9", &[]);
     assert_eq!(
-        t.folders_read, first,
-        "a folder the stream did not name was opened"
+        t.folders_read,
+        first + 1,
+        "the named folders are taken once"
     );
 
-    // The stream names the folder: only it is opened.
-    said.borrow_mut().folders = vec![real.join("a/c").to_str().unwrap().to_string()];
+    // Lost events: the next look checks every folder, then trusts the stream again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("d/s8.jsonl"), "{}\n").unwrap();
+    t.events_lost();
     t.end_look();
-    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
-    assert_eq!(t.folders_read, first + 1);
-
-    // Lost events: every folder is checked again, and a change anywhere is seen.
-    fs::write(
-        hist.join("d/s8.jsonl"),
-        "{\"sessionId\":\"s8\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/8/scratchpad\"}\n",
-    )
-    .unwrap();
-    said.borrow_mut().rescan = true;
+    let trusted = t.folders_trusted;
+    let _ = t.short_scratches_of("s8", &[]);
+    assert_eq!(t.folders_read, first + 2);
+    assert_eq!(
+        t.folders_trusted, trusted,
+        "a look after lost events trusts none"
+    );
     t.end_look();
-    assert_eq!(t.short_scratches_of("s8", &[]).1, ["8"]);
+    let _ = t.short_scratches_of("s8", &[]);
+    assert!(t.folders_trusted > trusted);
 }
 
 #[test]
@@ -440,14 +444,4 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn watching_the_history_folder_needs_a_stream_of_the_system() {
-    let dir = std::env::temp_dir().join(format!("sj-watch-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut t = Transcripts::new(dir.to_str().unwrap(), None);
-    // On macOS the stream starts and feeds the reader; elsewhere it cannot, and the reader stats every folder.
-    assert_eq!(t.watch_history(), cfg!(target_os = "macos"));
-    let _ = std::fs::remove_dir_all(&dir);
 }

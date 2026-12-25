@@ -3,15 +3,10 @@
 //! pass. It prints the CPU time of each pass and, at the end, the footprint and the peak footprint of its own process.
 //! Trial program: it reads only (it is not the engine). Read the peak from outside as well, with `/usr/bin/time -l`.
 
-#[cfg(target_os = "macos")]
 use swarmjanitor::cpu_ms;
-#[cfg(target_os = "macos")]
 use swarmjanitor::judge::judge;
-#[cfg(target_os = "macos")]
 use swarmjanitor::log::{Log, Value};
-use swarmjanitor::types::Process;
-#[cfg(target_os = "macos")]
-use swarmjanitor::types::{Item, OwnerAnswer};
+use swarmjanitor::types::{Item, OwnerAnswer, Process};
 
 /// Bytes of one `kinfo_proc` on macOS (arm64 and x86_64), and the offsets of the fields read from it.
 const KINFO_SIZE: usize = 648;
