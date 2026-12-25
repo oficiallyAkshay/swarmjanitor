@@ -527,10 +527,25 @@ impl Transcripts {
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        self.with_short_scratches(id, cwds, |own, all| (own.map(str::to_string), all.to_vec()))
+    }
+
+    /// As `short_scratches_of`, but `f` sees the answer by borrow: a kept answer is given with no copy.
+    pub fn with_short_scratches<R>(
+        &mut self,
+        id: &str,
+        cwds: &[String],
+        f: impl FnOnce(Option<&str>, &[String]) -> R,
+    ) -> R {
         if let Some(a) = self.answers.get(id).filter(|a| a.cwds == cwds) {
             self.answers_hit += 1;
-            return (a.own.clone(), a.all.clone());
+            return f(a.own.as_deref(), &a.all);
         }
+        let (own, all) = self.read_short_scratches(id, cwds);
+        f(own.as_deref(), &all)
+    }
+
+    fn read_short_scratches(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let (files, direct) = self.transcripts_of(id, cwds);
         let (own, all) = self.read_short(id, files);
         if self.events {

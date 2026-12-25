@@ -487,3 +487,23 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_kept_answer_is_lent_by_borrow_and_equals_the_copy() {
+    let dir = temp("borrow");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    let owned = t.short_scratches_of("s2", &[]);
+    let read = t.folders_read;
+    t.end_look();
+    let lent = t.with_short_scratches("s2", &[], |own, all| {
+        (own.map(str::to_string), all.to_vec())
+    });
+    assert_eq!(lent, owned);
+    assert_eq!(t.folders_read, read);
+    assert_eq!(t.answers_hit(), 1);
+}

@@ -305,8 +305,11 @@ fn main() {
                 match part {
                     "transcripts" | "transcripts-events" => {
                         for (id, cwds) in &asks {
-                            let (own, all) = transcripts.borrow_mut().short_scratches_of(id, cwds);
-                            answered += usize::from(own.is_some()) + all.len();
+                            answered += transcripts.borrow_mut().with_short_scratches(
+                                id,
+                                cwds,
+                                |own, all| usize::from(own.is_some()) + all.len(),
+                            );
                         }
                     }
                     "desktop" => {

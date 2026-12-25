@@ -547,3 +547,15 @@ Built and run on a dev Mac (Apple silicon, macOS 26.4, rust 1.101.0, release bui
 | Node, 1 / 201 passes (2 runs) | 406.7 / 3,166.9 and 3,089.2 ms | 28.4 MB |
 
 Repeat pass over 500 sessions: Rust without events 7.7 ms (from 101 and 1,001 passes: 7.76 s less 0.81 s over 900), Rust with kept answers 0.158 to 0.161 ms (0.32 microseconds for each session), Node 13.4 to 13.8 ms. Rust with kept answers costs **1.2 percent** of Node's CPU for the same pass, about 85 times less than Node and 48 times less than Rust without events. The one hundredth bar (0.134 to 0.138 ms) is **missed by about 17 percent**. Read as the 0.15 ms bar for one session's lookup it is met by a wide margin (0.0003 ms). What is left in the 0.32 microseconds is the hash of the session id and the copy of the kept answer (three small allocations); a call that gives back a borrow instead of a copy is the next cut. Not measured: a real session store, and the cost of `note_dirty` when the stream names many folders (it checks each named folder against each kept answer).
+
+### The repeat transcript look with a borrowed answer (2026-12-25)
+
+Built and run on a dev Mac (Apple silicon, macOS 26.4, rust 1.101.0, release build). `cargo test --locked --test owners` passes (11 of 11, including `a_kept_answer_is_lent_by_borrow_and_equals_the_copy`), clippy with `-D warnings` and `cargo fmt --check` are clean. `Transcripts::with_short_scratches` gives a kept answer to a closure by borrow, so a repeat lookup copies nothing; `short_scratches_of` is the same call with the copy made in the closure, and the `lookreads transcripts` bench part uses the borrow. Same synthetic tree as above (`lookreads gensessions <root> 500`; 20 lines in each transcript), CPU the whole process, read inside, each repeat pass the difference of two runs divided by the extra passes.
+
+| Run | CPU in all | Peak memory footprint |
+|---|---|---|
+| Rust, events, 1,001 passes (3 runs) | 105.4 / 98.2 / 71.4 ms | 2.4 MB |
+| Rust, events, 10,001 passes (3 runs) | 497.0 / 555.3 / 550.6 ms | 2.4 MB |
+| Node, 1 / 201 passes (2 runs) | 386.2 / 2,857.9 and 2,740.4 ms | 21.5 / 28.0 MB |
+
+Repeat pass over 500 sessions: Rust 0.044 to 0.053 ms (about 0.1 microsecond for each session), Node 11.8 to 12.4 ms. Rust costs **0.4 percent** of Node's CPU for the same pass; the one hundredth bar (0.118 to 0.124 ms) is **met**, with about 2.5 times to spare. The earlier copy-returning call measured 0.158 to 0.161 ms on the same Mac. Not measured: a real session store, and the cost of `note_dirty` when the stream names many folders.
