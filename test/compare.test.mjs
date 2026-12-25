@@ -3,7 +3,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareMeter, computeHour } from "../src/compare.mjs";
+import { compareMeter, computeHour, countStarts, nodeSample } from "../src/compare.mjs";
 
 const at = "2026-12-25T10:00:00.000Z";
 const s = (own, prog) => ({ own: { mb: own[0], cpuMs: own[1] }, programs: { mb: prog[0], cpuMs: prog[1], started: prog[2] } });
@@ -39,4 +39,22 @@ test("compare-again: an hour recorded and computed again, also from its JSON, gi
 	for (const x of rust) m.sample("rust", x);
 	assert.deepEqual(m.line({ differs: 1, rustActs: 2, floorMb: 1.2 }), a);
 	assert.equal(m.line().compare.compare.node.memMb, null, "the next hour starts empty");
+});
+
+test("compare-footprint: the Node engine is read as physical footprint, its probe counted with it, its programs apart", () => {
+	const fp = { engineMb: 70, probeMb: 2.5, programsMb: 12.25 };
+	assert.deepEqual(nodeSample({ footprint: fp, rssMb: 99, ownCpuMs: 1000, totalCpuMs: 1400, started: 3 }), s([72.5, 1000], [12.25, 400, 3]));
+	// No footprint (no probe): the resident size stands in and no program memory is claimed.
+	assert.deepEqual(nodeSample({ footprint: null, rssMb: 99, ownCpuMs: 1000, totalCpuMs: null, started: 0 }), s([99, 1000], [0, 0, 0]));
+});
+
+test("compare-starts: every program the process starts is counted until stopped", async () => {
+	const { execFile } = await import("node:child_process");
+	const c = countStarts();
+	await new Promise((done) => execFile(process.execPath, ["-e", ""], done));
+	await new Promise((done) => execFile(process.execPath, ["-e", ""], done));
+	assert.equal(c.started(), 2);
+	c.stop();
+	await new Promise((done) => execFile(process.execPath, ["-e", ""], done));
+	assert.equal(c.started(), 2);
 });

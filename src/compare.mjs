@@ -8,8 +8,13 @@
  * A sample is one reading: `{ own: { mb, cpuMs }, programs: { mb, cpuMs, started } }`; `cpuMs` and `started` count
  * from the engine's start. `computeHour` is pure over the recorded samples, so an hour computed again gives the same.
  */
+import { ChildProcess } from "node:child_process";
+
 export const MB_DECIMALS = 3;
 export const CPU_DECIMALS = 1;
+
+/** The smallest possible program, an empty one that sleeps, read as a physical footprint on the dev Mac (docs/rust.md, 2026-12-24). */
+export const EMPTY_PROGRAM_MB = 1.2;
 
 const round = (n, d) => Math.round(n * 10 ** d) / 10 ** d;
 const num = (v) => (Number.isFinite(v) ? v : 0);
@@ -67,4 +72,35 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 			return hour;
 		},
 	};
+}
+
+/**
+ * Counts the programs this process starts (every spawn, which execFile and spawn go through), from now on. Returns
+ * `{ started(), stop() }`. A program started by a synchronous call (execFileSync) is not counted: the engine starts
+ * one such git call every few minutes, and the probe's own count of running programs is read beside it.
+ */
+export function countStarts(cp = ChildProcess) {
+	const original = cp.prototype.spawn;
+	let n = 0;
+	cp.prototype.spawn = function (...args) {
+		n++;
+		return original.apply(this, args);
+	};
+	return {
+		started: () => n,
+		stop() {
+			cp.prototype.spawn = original;
+		},
+	};
+}
+
+/**
+ * One reading of the Node engine in the form `engineHour` takes, memory as the physical footprint. `footprint` is the
+ * probe's reading ({ engineMb, probeMb, programsMb }); the engine's own memory is its process plus the probe it keeps.
+ * Without it (no probe, or an old one) the resident size stands in, and programs hold nothing.
+ */
+export function nodeSample({ footprint, rssMb, ownCpuMs, totalCpuMs, started }) {
+	const own = footprint ? footprint.engineMb + footprint.probeMb : rssMb;
+	const programs = footprint ? footprint.programsMb : 0;
+	return { own: { mb: own, cpuMs: ownCpuMs }, programs: { mb: programs, cpuMs: totalCpuMs == null ? 0 : Math.max(0, totalCpuMs - ownCpuMs), started } };
 }

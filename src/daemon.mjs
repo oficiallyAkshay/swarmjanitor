@@ -105,7 +105,7 @@ import { createApi } from "./api.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
-import { compareMeter } from "./compare.mjs";
+import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -748,11 +748,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	helperTimer.unref();
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();
-	let startedPrograms = 0;
+	const starts = countStarts();
 	const sampleNode = async () => {
 		const total = (await probe?.cpuMs()) ?? null;
 		const own = ownCpuMs();
-		compare.sample("node", { own: { mb: process.memoryUsage.rss() / 1048576, cpuMs: own }, programs: { mb: probe?.helperMb() ?? 0, cpuMs: total == null ? 0 : Math.max(0, total - own), started: startedPrograms } });
+		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
 	};
 	self.tick();
 	if (!stopped)
@@ -788,6 +788,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				const line = await hour();
 				if (line && !stopped) log({ selfHour: line });
 				self.hour();
+				await sampleNode().catch(() => {});
+				const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+				if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
 				const free = disk.line();
 				if (free && !stopped) log({ diskHour: free });
 				const claimed = claims.line();
@@ -805,6 +808,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		clearInterval(timer);
 		clearInterval(hourTimer);
 		clearInterval(helperTimer);
+		starts.stop();
 		probe?.stop();
 		done();
 	}
