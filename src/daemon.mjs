@@ -86,6 +86,7 @@ import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
+import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -620,7 +621,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const status = statusRows({ sizes: keptSizes });
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
-		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
+		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
 		// Only what may go is held past its verdict, and only until its batch was acted on, so a walk of 70,000 kept
 		// folders holds none of them and one of 43,000 idle folders holds 1,000.
 		const verdicts = new Map();
@@ -636,7 +637,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!item.rule) return;
 			asked[item.rule] = (asked[item.rule] ?? 0) + 1;
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
-			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
+			if (v.keep) hold(held.kept, () => ({ path: item.path, rule: item.rule, why: v.keep, maker: makerOf({ subject: "folder", path: item.path, rule: item.rule, agent: v.agent, session: v.session }) }));
 		};
 		// Waste the walk's time ran out on before it was removed.
 		let waiting = 0;
