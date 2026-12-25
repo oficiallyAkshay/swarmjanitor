@@ -196,9 +196,12 @@ export async function holdProcess({ pid, startKey, was = [] }, how, { processes,
 	return { held: true };
 }
 
+/** The CPU the process used at the reading judged, in percent of one core (the process list's `cpu`); null with no reading. */
+const cpuOf = (proc) => (Number.isFinite(proc?.cpu) ? proc.cpu : null);
+
 /**
  * Runs one act and gives its record to `report.act`: `{ act, subject, target, rule, why, done }`, with `freedBytes`
- * (a folder's size just before it went, null when nothing could size it: counted by its last check, or listed by `size`, one `du`, when the check counts none) or `freedMb` (a process's resident memory), or `refused` (why it did
+ * (a folder's size just before it went, null when nothing could size it: counted by its last check, or listed by `size`, one `du`, when the check counts none) or `freedMb` (a process's resident memory), or, on `end` and `pause`, `freedCpuPct` (its CPU at the reading judged, null with none), or `refused` (why it did
  * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder), or `{ act, proc }` for a process:
  * `end` (endProcess), or `pause`, `slow`, `lower` or `resume` (holdProcess), with its `rule` and `why`. Gives the record.
  */
@@ -226,11 +229,11 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 		// The memory it held alone, read before it ends; null when it cannot be read, never its resident size (shared pages).
 		const footprintMb = await readFootprint(proc.pid, footprint);
 		const r = await endProcess(proc, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb, freedCpuPct: Number.isFinite(proc.cpu) ? proc.cpu : 0 } : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), freedCpuPct: cpuOf(proc), ...(r.ended ? { freedMb: footprintMb } : { refused: r.why }) };
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, ...(r.held ? {} : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, freedCpuPct: cpuOf(proc), ...(r.held ? {} : { refused: r.why }) };
 	} else throw new Error(`no act ${act}`);
 	report.act(record);
 	return record;
