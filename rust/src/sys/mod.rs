@@ -63,7 +63,8 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level, proc_table,
+    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
+    proc_table,
 };
 
 /// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.

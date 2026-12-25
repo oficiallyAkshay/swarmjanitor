@@ -277,4 +277,3 @@ pub fn boot_ms() -> Option<i64> {
     };
     (rc == 0 && len == 16 && tv[0] > 0).then(|| tv[0] * 1000 + (tv[1] as i32 as i64) / 1000)
 }
-
