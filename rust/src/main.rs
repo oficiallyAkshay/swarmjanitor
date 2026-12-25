@@ -42,6 +42,7 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let report = dir.join(REPORT_FILE);
     if roots.is_empty() {
@@ -50,16 +51,22 @@ fn main() {
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
     let mut hot = || swarmjanitor::pressure_level().is_some_and(|l| l >= 2);
+    let mut level = swarmjanitor::pressure_level;
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     let mut processes = swarmjanitor::readings::processes;
     let mut read = swarmjanitor::owners::read_owners;
+    // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
+    let mut events = || swarmjanitor::take_dirty();
+    let streaming = swarmjanitor::start_events(&roots);
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         hot: &mut hot,
+        level: &mut level,
         rest: &mut rest,
         owners: Some(run::OwnersJob { processes: &mut processes, read: &mut read }),
+        events: if streaming { Some(&mut events) } else { None },
     };
     run::run_reported(&mut log, turns, wait, Some(job), Some(&report));
 }
