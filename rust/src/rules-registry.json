@@ -1,0 +1,304 @@
+[
+ {
+  "name": "chrome-copies",
+  "subject": "folder",
+  "owner": "none",
+  "judge": "chrome",
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "claude-vm-images",
+  "subject": "folder",
+  "owner": "none",
+  "judge": "vm",
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "closed-ticket-folders",
+  "subject": "folder",
+  "owner": "session",
+  "judge": null,
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "dead-test-runs",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "bulk": "",
+   "neverTouch": ""
+  }
+ },
+ {
+  "name": "dev-caches",
+  "subject": "folder",
+  "owner": "none",
+  "judge": "devCache",
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "finished-board-runs",
+  "subject": "folder",
+  "owner": "session",
+  "judge": null,
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "gone-job-app",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "graceMinutes": 2
+  }
+ },
+ {
+  "name": "gone-session-leftover",
+  "subject": "process",
+  "owner": "parent",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "graceMinutes": 2
+  }
+ },
+ {
+  "name": "idle-dev-server",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "idleMinutes": 60,
+   "activityMs": 200
+  }
+ },
+ {
+  "name": "idle-node-modules",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "idleDays": 7
+  }
+ },
+ {
+  "name": "idle-simulator",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "idleMinutes": 30
+  }
+ },
+ {
+  "name": "idle-tool-servers",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "idleMinutes": 10,
+   "neverTouch": ""
+  }
+ },
+ {
+  "name": "listed-run-folders",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "roots": "",
+   "idleDays": 14
+  }
+ },
+ {
+  "name": "lower-bulk-work",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "bulk": "",
+   "neverTouch": ""
+  }
+ },
+ {
+  "name": "module-caches",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "moduleCacheDirs": ""
+  }
+ },
+ {
+  "name": "orphan-headless-browser",
+  "subject": "process",
+  "owner": "parent",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "graceMinutes": 5
+  }
+ },
+ {
+  "name": "orphan-test-run",
+  "subject": "process",
+  "owner": "parent",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "graceMinutes": 2
+  }
+ },
+ {
+  "name": "pause-bulk-work",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "bulk": "",
+   "neverTouch": "",
+   "lowerOnly": "(^|/)git( |$)",
+   "lowerOnlyUnder": "",
+   "pauseForeground": false
+  }
+ },
+ {
+  "name": "plain-copies",
+  "subject": "folder",
+  "owner": "session",
+  "judge": "plainCopy",
+  "on": true,
+  "marks": {
+   "idleDays": 7,
+   "repoRoots": ""
+  }
+ },
+ {
+  "name": "playwright-browsers",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "private-tmp-folders",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "idleDays": 7
+  }
+ },
+ {
+  "name": "quiet-headless-job",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "quietMinutes": 30
+  }
+ },
+ {
+  "name": "rebuildable-folders",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "idleDays": 7
+  }
+ },
+ {
+  "name": "resume-bulk-work",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "bulk": "",
+   "neverTouch": ""
+  }
+ },
+ {
+  "name": "session-scratch",
+  "subject": "folder",
+  "owner": "session",
+  "judge": "scratch",
+  "on": true,
+  "marks": {
+   "idleDays": 7
+  }
+ },
+ {
+  "name": "temp-entries",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "prefixes": "",
+   "unlisted": true,
+   "idleDays": 7,
+   "perPass": 1000
+  }
+ },
+ {
+  "name": "test-folders",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "testDirs": ""
+  }
+ },
+ {
+  "name": "unconnected-tool-server",
+  "subject": "process",
+  "owner": "parent",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "graceMinutes": 2
+  }
+ },
+ {
+  "name": "uv-cache-entries",
+  "subject": "folder",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {}
+ },
+ {
+  "name": "worktrees",
+  "subject": "folder",
+  "owner": "session",
+  "judge": "worktree",
+  "on": true,
+  "marks": {
+   "idleDays": 7,
+   "worktreesAnywhere": true,
+   "repoRoots": ""
+  }
+ }
+]
