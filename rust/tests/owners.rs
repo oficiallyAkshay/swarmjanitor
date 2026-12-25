@@ -411,7 +411,7 @@ fn a_cold_folder_checked_lately_costs_no_stat_on_a_repeat_look() {
     assert_eq!(t.folders_stat, 2 * first, "live folders are read each look");
 
     // Now every folder counts as cold and was checked a moment ago: no stat at all.
-    t.cold_age_ms = 0;
+    t.cold_age_ms = -1;
     t.end_look();
     let _ = t.short_scratches_of("s1", &[]);
     assert_eq!(t.folders_stat, 2 * first, "a cold folder was read again");
