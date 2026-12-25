@@ -7,7 +7,7 @@
 //!   command <passes> <asks>                  `asks` runs of `/bin/sh -c "echo no"`
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
-//!   transcripts <passes> <history dir> <list file> <since ms ago>
+//!   transcripts <passes> <history dir> <list file> <since ms ago>   (`LIMIT=1`: limit full misses to one in 900 s)
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -125,6 +125,9 @@ fn main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            if std::env::var("LIMIT").is_ok() {
+                t.limit_misses(Duration::from_secs(900));
+            }
             let roots = vec![(arg(3), 1usize)];
             let path = format!("{}/zz-no-such-folder/x", arg(3));
             for p in 0..passes {
