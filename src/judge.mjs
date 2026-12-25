@@ -18,7 +18,7 @@
  * remove.
  */
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -203,12 +203,12 @@ const lastYoung = new Map();
 const LAST_YOUNG_MAX = 5000;
 
 /** The time of the entry held for `key` when it is still after `since` (or at it, with `orAt`), else null: the entry is then let go. */
-function stillYoung(key, since, orAt = false) {
+function stillYoung(key, since, orAt = false, ctime = true) {
 	const entry = lastYoung.get(key);
 	if (entry === undefined) return null;
 	try {
 		const st = lstatSync(entry);
-		const at = Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs);
+		const at = ctime ? Math.max(st.birthtimeMs, st.ctimeMs, st.mtimeMs) : st.mtimeMs;
 		if (orAt ? at >= since : at > since) return at;
 	} catch {}
 	lastYoung.delete(key);
@@ -236,16 +236,16 @@ function changedAtTop(path, since) {
  * The time (ms) of the first change after `since` found in `path` or anything inside it but `skip`, Infinity when it
  * could not be read, or null when nothing changed after `since`. No link is followed.
  */
-function changeAfter(path, since, skip) {
-	const key = skip ? `${path}\0${skip}` : path;
-	const held = stillYoung(key, since);
+function changeAfter(path, since, skip, ctime = true) {
+	const key = `${skip ? `${path}\0${skip}` : path}${ctime ? "" : "\0mtime"}`;
+	const held = stillYoung(key, since, false, ctime);
 	if (held !== null) return held;
 	try {
 		const stack = [path];
 		while (stack.length) {
 			const cur = stack.pop();
 			const st = lstatSync(cur);
-			const at = Math.max(st.mtimeMs, st.ctimeMs);
+			const at = ctime ? Math.max(st.mtimeMs, st.ctimeMs) : st.mtimeMs;
 			if (at > since) {
 				holdYoung(key, path, cur);
 				return at;
@@ -322,6 +322,11 @@ const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnp
 // A developer cache downloads or builds again; it is worth removing only under the low mark.
 /** A folder under 1 MB frees nothing worth the act, and a tool often makes it again at once. */
 const worthRemoving = ({ path }) => (holdsBytes(path, RELIEF.backMinBytes) ? null : "it is under 1 MB, too small to free anything");
+// A tool in daily use makes its cache again within minutes of its removal, so a cache whose newest file changed within this time stays.
+export const DEV_CACHE_USED_MS = 60 * 60 * 1000;
+function usedLately({ path, now = Date.now() }) {
+	return changeAfter(path, now - DEV_CACHE_USED_MS, undefined, false) === null ? null : "a file in it changed within the last hour, or that could not be checked";
+}
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
 const moduleListsKnown = ({ cwds, open }) => (!Array.isArray(cwds) || !Array.isArray(open) ? OPEN_FILES_FAILED : null);
@@ -929,6 +934,47 @@ const noNestedOrLinkOut = ({ path }) => nestedRepoOrLinkOut(path);
 export const UNMATCHED_COPY = "its files match no commit on the remote";
 
 /**
+ * The first commit on a remote branch whose tree is `tree`, or null: the history is read as git prints it, a chunk at a
+ * time, and the read ends at the match, so a repository of a million commits is never held as one text or one list of lines.
+ */
+export function commitOfTree(repoPath, tree, { cmd = "git", timeoutMs = 60_000 } = {}) {
+	const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+	for (const name of GIT_POINTERS) delete env[name];
+	return new Promise((done, fail) => {
+		const child = spawn(cmd, [...GIT_SAFE, "-C", repoPath, "log", "--remotes", "--format=%T %H"], { env, stdio: ["ignore", "pipe", "ignore"] });
+		const want = `${tree} `;
+		let rest = "";
+		let found = null;
+		let over = false;
+		const timer = setTimeout(() => {
+			over = true;
+			child.kill();
+		}, timeoutMs);
+		const take = (line) => {
+			if (found === null && line.startsWith(want)) found = line.slice(want.length).trim();
+		};
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (chunk) => {
+			const parts = (rest + chunk).split("\n");
+			rest = parts.pop();
+			for (const line of parts) take(line);
+			if (found !== null) child.kill();
+		});
+		child.on("error", (e) => {
+			clearTimeout(timer);
+			fail(e);
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			take(rest);
+			if (found !== null) return done(found);
+			// A history git could not print whole proves nothing about a missing match.
+			return code === 0 && !over ? done(null) : fail(new Error(over ? "git log timed out" : `git log exited ${code}`));
+		});
+	});
+}
+
+/**
  * The copy's files, all of them, are the tree of one commit the known
  * repository has from its remote, and that remote still exists and holds it.
  */
@@ -938,8 +984,7 @@ async function matchesPushedCommit(it) {
 	const algo = (await git(["-C", repo.realRepo, "rev-parse", "--show-object-format"], run).catch(() => "sha1")) || "sha1";
 	const tree = folderTreeId(path, algo);
 	if (!tree) return "an empty folder";
-	const lines = (await git(["-C", repo.realRepo, "log", "--remotes", "--format=%T %H"], run)).split("\n");
-	const commit = lines.find((l) => l.startsWith(`${tree} `))?.slice(tree.length + 1);
+	const commit = await commitOfTree(repo.realRepo, tree);
 	if (!commit) return UNMATCHED_COPY;
 	if ((await commitsMissingFromRemote(repo.realRepo, run, { revs: [commit], anyOnly: true })) !== 0) return "the commit it matches is on no remote that still exists, or git could not say";
 	it.found.commit = commit;
@@ -1236,7 +1281,7 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths)],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), usedLately],
 	uvEntry: [spaceIsLow, plainDir, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],
