@@ -62,7 +62,7 @@ export const goModCacheDir = (env = process.env) => env.GOMODCACHE || join(Strin
 export const devCacheDirs = [
 	...[".npm/_cacache", ".npm/_npx", ".cache/pre-commit", ".cache/gh", "Library/Caches/go-build"].map((p) => join(homedir(), p)),
 	goModCacheDir(),
-	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData"].map((p) => join(homedir(), p)),
+	...["Library/Caches/org.swift.swiftpm", "Library/Developer/Xcode/DerivedData", "Library/Caches/Google/Chrome", ".cache/huggingface"].map((p) => join(homedir(), p)),
 ];
 /** Where the Mac app may be installed. */
 export const appDirs = (home = homedir()) => ["/Applications", join(home, "Applications")];

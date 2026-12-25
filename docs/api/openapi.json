@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Swarm Janitor engine API",
-    "version": "1.1.0",
-    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a left-alone folder is sized at low priority over later passes, one inside another is counted once in the outer one, so `sized` reaches `counts` once the sizing has caught up. `maker` in the history is the rule that found the item."
+    "version": "1.2.0",
+    "description": "Read-only JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a left-alone folder is sized at low priority over later passes, one inside another is counted once in the outer one, so `sized` reaches `counts` once the sizing has caught up. `maker` in the history is the rule that found the item. `scorecard` gives each number of the proof for the last 6 hours, a day, a week and a month, each worked out as `swarmjanitor report --since` works it out, and the hot times as points over time. A number the engine does not record yet is null (not measured), never zero."
   },
   "paths": {
     "/v1/state": {
@@ -37,7 +37,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.1.0",
+                  "apiVersion": "1.2.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-1",
@@ -150,7 +150,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.1.0",
+                  "apiVersion": "1.2.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-2",
@@ -292,7 +292,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.1.0",
+                  "apiVersion": "1.2.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-3",
@@ -410,7 +410,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.1.0",
+                  "apiVersion": "1.2.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-4",
@@ -479,7 +479,7 @@
                   ]
                 },
                 "example": {
-                  "apiVersion": "1.1.0",
+                  "apiVersion": "1.2.0",
                   "changed": true,
                   "at": "2026-12-24T10:00:00.000Z",
                   "cursor": "1798100000000-5",
@@ -497,6 +497,174 @@
                     "freedBytes": 52428800,
                     "freedMb": 0
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/scorecard": {
+      "get": {
+        "operationId": "getScorecard",
+        "summary": "The scorecard: every number of the proof for 6 hours, a day, a week and a month, and the hot times as points.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Scorecard"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.2.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-6",
+                  "windows": [
+                    {
+                      "window": "6h",
+                      "from": "2026-12-24T04:00:00.000Z",
+                      "to": "2026-12-24T10:00:00.000Z",
+                      "numbers": {
+                        "right": null,
+                        "wrong": null,
+                        "missed": null,
+                        "unclassifiedGb": null,
+                        "diskFreedBytes": 52428800,
+                        "memoryFreedMb": 512,
+                        "cpuFreed": null,
+                        "ownMemoryMb": 55,
+                        "ownCpuPct": 0.6,
+                        "processesStopped": 2,
+                        "stepIns": 5,
+                        "hotTimes": 1
+                      },
+                      "hot": [
+                        {
+                          "kind": "memory",
+                          "start": "2026-12-24T08:55:00.000Z",
+                          "end": "2026-12-24T09:00:00.000Z",
+                          "seconds": 300
+                        }
+                      ]
+                    },
+                    {
+                      "window": "1d",
+                      "from": "2026-12-23T10:00:00.000Z",
+                      "to": "2026-12-24T10:00:00.000Z",
+                      "numbers": {
+                        "right": null,
+                        "wrong": null,
+                        "missed": null,
+                        "unclassifiedGb": null,
+                        "diskFreedBytes": 104857600,
+                        "memoryFreedMb": 512,
+                        "cpuFreed": null,
+                        "ownMemoryMb": 55,
+                        "ownCpuPct": 0.6,
+                        "processesStopped": 2,
+                        "stepIns": 5,
+                        "hotTimes": 1
+                      },
+                      "hot": [
+                        {
+                          "kind": "memory",
+                          "start": "2026-12-24T08:55:00.000Z",
+                          "end": "2026-12-24T09:00:00.000Z",
+                          "seconds": 300
+                        }
+                      ]
+                    },
+                    {
+                      "window": "1w",
+                      "from": "2026-12-17T10:00:00.000Z",
+                      "to": "2026-12-24T10:00:00.000Z",
+                      "numbers": {
+                        "right": null,
+                        "wrong": null,
+                        "missed": null,
+                        "unclassifiedGb": null,
+                        "diskFreedBytes": 157286400,
+                        "memoryFreedMb": 512,
+                        "cpuFreed": null,
+                        "ownMemoryMb": 55,
+                        "ownCpuPct": 0.6,
+                        "processesStopped": 2,
+                        "stepIns": 5,
+                        "hotTimes": 1
+                      },
+                      "hot": [
+                        {
+                          "kind": "memory",
+                          "start": "2026-12-24T08:55:00.000Z",
+                          "end": "2026-12-24T09:00:00.000Z",
+                          "seconds": 300
+                        }
+                      ]
+                    },
+                    {
+                      "window": "1mo",
+                      "from": "2026-11-24T10:00:00.000Z",
+                      "to": "2026-12-24T10:00:00.000Z",
+                      "numbers": {
+                        "right": null,
+                        "wrong": null,
+                        "missed": null,
+                        "unclassifiedGb": null,
+                        "diskFreedBytes": 209715200,
+                        "memoryFreedMb": 512,
+                        "cpuFreed": null,
+                        "ownMemoryMb": 55,
+                        "ownCpuPct": 0.6,
+                        "processesStopped": 2,
+                        "stepIns": 5,
+                        "hotTimes": 1
+                      },
+                      "hot": [
+                        {
+                          "kind": "memory",
+                          "start": "2026-12-24T08:55:00.000Z",
+                          "end": "2026-12-24T09:00:00.000Z",
+                          "seconds": 300
+                        }
+                      ]
+                    }
+                  ]
                 }
               }
             }
@@ -1045,6 +1213,186 @@
               },
               "freedMb": {
                 "type": "number"
+              }
+            }
+          }
+        }
+      },
+      "Scorecard": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "windows"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "window",
+                "from",
+                "to",
+                "numbers",
+                "hot"
+              ],
+              "properties": {
+                "window": {
+                  "enum": [
+                    "6h",
+                    "1d",
+                    "1w",
+                    "1mo"
+                  ]
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "numbers": {
+                  "type": "object",
+                  "description": "Each number is null when the engine does not record it or its log does not reach the window: not measured, never zero. right, wrong, missed and unclassifiedGb are not recorded yet. cpuFreed is the percent of one core the ended processes used, summed.",
+                  "required": [
+                    "right",
+                    "wrong",
+                    "missed",
+                    "unclassifiedGb",
+                    "diskFreedBytes",
+                    "memoryFreedMb",
+                    "cpuFreed",
+                    "ownMemoryMb",
+                    "ownCpuPct",
+                    "processesStopped",
+                    "stepIns",
+                    "hotTimes"
+                  ],
+                  "properties": {
+                    "right": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "wrong": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "missed": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "unclassifiedGb": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "diskFreedBytes": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "memoryFreedMb": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "cpuFreed": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "ownMemoryMb": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "ownCpuPct": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "processesStopped": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "stepIns": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "hotTimes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "hot": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "The memory and CPU hot spells that touch the window, oldest first; seconds is cut to the window.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "start",
+                      "end",
+                      "seconds"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "memory",
+                          "cpu"
+                        ]
+                      },
+                      "start": {
+                        "type": "string"
+                      },
+                      "end": {
+                        "type": "string"
+                      },
+                      "seconds": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
               }
             }
           }
