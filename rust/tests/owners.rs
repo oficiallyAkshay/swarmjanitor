@@ -323,6 +323,33 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn a_look_no_event_touched_walks_no_folder_and_still_counts_them_trusted() {
+    let dir = temp("idle");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    let _ = t.short_scratches_of("s2", &[]);
+    let all = t.folders_read;
+    t.end_look();
+    let _ = t.short_scratches_of("s2", &[]);
+    t.end_look();
+    let before = t.folders_trusted;
+    // A folder added with no event naming it is not noticed: the look reuses the listing and walks nothing.
+    let line = "{\"sessionId\":\"s9\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n";
+    fs::create_dir_all(hist.join("z")).unwrap();
+    fs::write(hist.join("z/s9.jsonl"), line).unwrap();
+    assert!(t.short_scratches_of("s9", &[]).1.is_empty());
+    assert_eq!(t.folders_trusted - before, all);
+    assert_eq!(t.folders_read, all);
+    // Once the stream names the folder, the listing is made again and the new folder is read.
+    t.end_look();
+    t.note_dirty(&[h.to_string()]);
+    assert_eq!(t.short_scratches_of("s9", &[]).1, ["9"]);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");

@@ -54,6 +54,8 @@ fn print_of(md: &fs::Metadata) -> (u64, u64) {
 /// The transcripts of one look: `names[i]` is the file's name and `bases[dir_of[i]]` its folder.
 #[derive(Default)]
 struct Listing {
+    /// The folders the look that made this listing went through.
+    folders: u64,
     bases: Vec<String>,
     names: Vec<String>,
     dir_of: Vec<u32>,
@@ -109,6 +111,8 @@ pub struct Transcripts {
     loaded: bool,
     kept_at: Option<i64>,
     listing: Option<Listing>,
+    /// Event mode: the last look's folder listing, kept so a look that no event touched walks nothing.
+    idle: Option<Listing>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
@@ -132,6 +136,7 @@ impl Transcripts {
             loaded: false,
             kept_at: None,
             listing: None,
+            idle: None,
             short: HashMap::new(),
             mentions: HashMap::new(),
             folders_read: 0,
@@ -162,11 +167,18 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.idle = None;
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
     pub fn end_look(&mut self) {
-        self.listing = None;
+        let l = self.listing.take();
+        if self.events && self.synced {
+            self.idle = l.map(|mut l| {
+                l.stats.clear();
+                l
+            });
+        }
     }
 
     fn load_kept(&mut self) {
@@ -397,6 +409,7 @@ impl Transcripts {
         l: &mut Listing,
     ) -> Option<Node> {
         let mut node = self.read_folder(dir, known, depth, changed)?;
+        l.folders += 1;
         for k in 0..node.subs.len() {
             let sub = dir.join(&node.subs[k]);
             let sub_base = format!("{base}{}/", node.subs[k]);
@@ -419,6 +432,15 @@ impl Transcripts {
         if self.listing.is_some() {
             return;
         }
+        if self.events && self.synced && self.dirty.is_empty() {
+            if let Some(l) = self.idle.take() {
+                // No event named a folder since the last look: its listing still holds, and nothing is walked.
+                self.folders_trusted += l.folders;
+                self.listing = Some(l);
+                return;
+            }
+        }
+        self.idle = None;
         self.load_kept();
         let dir = self.history_dir.clone();
         let mut l = Listing::default();
