@@ -4,7 +4,7 @@
 
 #![cfg(target_os = "macos")]
 
-use swarmjanitor::owners::{chosen_pids, launchd_jobs, session_marks};
+use swarmjanitor::owners::{launchd_jobs, session_marks};
 use swarmjanitor::readings::{fill_usage, processes};
 use swarmjanitor::{cpu_ms, peak_rss_bytes};
 
@@ -24,7 +24,7 @@ fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[ignore]
 fn measure_the_readers() {
     let mut list = timed("process list", processes);
-    let all = chosen_pids(&list, |_| true);
+    let all: Vec<i32> = list.iter().map(|p| p.pid).filter(|p| *p > 1).collect();
     let ten: Vec<i32> = all.iter().copied().take(10).collect();
     println!(
         "processes {}, chosen all {}, chosen few {}",
