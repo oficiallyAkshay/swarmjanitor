@@ -413,7 +413,9 @@ Tests: `a_look_after_the_stream_stats_only_the_files_it_named` (`cargo test --lo
 
 The trial program starts the stream: `lookreads transcripts <root> <passes> stream` calls `start_file_events` over the history folder and, before each look, `take_grown` then `note_grown`. Without `stream`, every look stats every file. `lookreads` is the only transcript reader that exists in the engine's binaries; `main.rs` has no transcript job, so there is nothing in the engine for the stream to feed yet.
 
-Not done: the measure of the repeat look against one hundredth of Node's CPU. It needs a Mac: run `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` with and without `stream` and read "peak memory footprint" and the CPU line. No number is claimed here (this machine is Linux). Starting the stream in the engine waits for a transcript job in `main.rs`.
+The engine's judge look now uses it: `Judging` starts the file level stream once over the history folder (`sys::start_file_events`) and keeps one `Transcripts` between looks (`Kept::reader`), which gets `take_grown` then `note_grown` before each look, so a repeat look stats only the files that grew. With no stream (another system, or it cannot start) every look stats every file, as before. The kept reader holds the last `(mtime, size)` of each file between looks: its memory is not measured yet. Test: `a_look_keeps_one_transcript_reader_so_its_stats_survive` (`cargo test --locked --lib`, Linux musl, passes; the stream itself is macOS only and not run here).
+
+Not done: the measure of the repeat look against one hundredth of Node's CPU. It needs a Mac: run `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` with and without `stream` and read "peak memory footprint" and the CPU line. No number is claimed here (this machine is Linux). The engine start is wired as above.
 
 ## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
 

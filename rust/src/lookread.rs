@@ -110,6 +110,29 @@ pub struct Owners {
 pub struct Kept {
     desktop: DesktopCache,
     headless: HashMap<String, Option<String>>,
+    /// The transcript reader, kept so its last stats survive a look. Fed by the file level stream when `fed`.
+    transcripts: Option<Rc<RefCell<Transcripts>>>,
+    /// True once the file level stream feeds `transcripts`: a look then stats only the files it named.
+    pub fed: bool,
+}
+
+impl Kept {
+    /// The kept transcript reader over `history`; before each look, the files the stream named are handed to it.
+    fn reader(&mut self, history: &str) -> Rc<RefCell<Transcripts>> {
+        let t = self
+            .transcripts
+            .get_or_insert_with(|| Rc::new(RefCell::new(Transcripts::new(history, None))))
+            .clone();
+        {
+            let mut r = t.borrow_mut();
+            r.end_look();
+            if self.fed {
+                let g = crate::sys::take_grown();
+                r.note_grown(g.files, g.rescan);
+            }
+        }
+        t
+    }
 }
 
 impl Owners {
@@ -128,7 +151,7 @@ impl Owners {
         for b in &conf.boards {
             boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
         }
-        let transcripts = Rc::new(RefCell::new(Transcripts::new(&paths.history_dir, None)));
+        let transcripts = kept.reader(&paths.history_dir);
         let registry = std::path::Path::new(&paths.registry)
             .exists()
             .then_some(paths.registry.as_str());
@@ -474,6 +497,14 @@ impl Judging {
 
 impl crate::run::Judge for Judging {
     fn begin(&mut self) {
+        // The file level stream starts once, over the history folder as the system names it; with none, every look stats.
+        if !self.kept.fed {
+            let h = std::fs::canonicalize(&self.paths.history_dir).ok();
+            self.kept.fed = h
+                .as_deref()
+                .and_then(|h| h.to_str())
+                .is_some_and(crate::sys::start_file_events);
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -515,6 +546,18 @@ impl crate::run::Judge for Judging {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_keeps_one_transcript_reader_so_its_stats_survive() {
+        let mut k = Kept::default();
+        let a = k.reader("/nowhere");
+        k.fed = true;
+        let b = k.reader("/nowhere");
+        assert!(
+            Rc::ptr_eq(&a, &b),
+            "the second look reads through the same reader"
+        );
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("sj-look-{}-{name}", std::process::id()));
