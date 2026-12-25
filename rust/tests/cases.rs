@@ -1,0 +1,150 @@
+//! The recorded cases of `test/cases/*.json`: what the Node engine judges, as data. Each process case whose rule is
+//! ported must give the same verdict, act and reason here. A rule not ported must keep every item it is given.
+
+use std::fs;
+
+use swarmjanitor::json::{self, Value};
+use swarmjanitor::judge::{judge_process, not_ported, rule, Look};
+use swarmjanitor::shapes::{find, FindCtx, PORTED};
+use swarmjanitor::types::{Process, Verdict};
+
+const NOW: i64 = 1_800_000_000_000;
+const MINUTE: i64 = 60_000;
+const USER: u32 = 501;
+
+fn cases() -> Vec<Value> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases");
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .expect("test/cases")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .flat_map(|f| {
+            json::parse(&fs::read_to_string(f).expect("read"))
+                .expect("valid json")
+                .arr()
+                .to_vec()
+        })
+        .collect()
+}
+
+fn world(c: &Value) -> Vec<Process> {
+    let now = c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64);
+    c.get("processes")
+        .map(Value::arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|p| {
+            let age = p.get("ageMinutes").and_then(Value::num).unwrap_or(120.0);
+            let other = p.get("other").and_then(Value::bool).unwrap_or(false);
+            Process {
+                pid: p.get("pid").and_then(Value::num).unwrap_or(0.0) as i32,
+                ppid: p.get("ppid").and_then(Value::num).unwrap_or(0.0) as i32,
+                uid: if other { USER + 1 } else { USER },
+                started_ms: now - (age * MINUTE as f64) as i64,
+                command: p
+                    .get("command")
+                    .and_then(Value::str)
+                    .unwrap_or("")
+                    .to_string(),
+                ..Process::default()
+            }
+        })
+        .collect()
+}
+
+fn look(c: &Value, procs: Vec<Process>) -> Look {
+    Look {
+        procs: Some(procs),
+        sessions_readable: true,
+        user_id: Some(USER),
+        now_ms: c.get("now").and_then(Value::num).map_or(NOW, |n| n as i64),
+        home: "/Users/test".into(),
+        ..Look::default()
+    }
+}
+
+#[test]
+fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
+    let mut ran = 0;
+    for c in cases().iter().filter(|c| c.get("tree").is_none()) {
+        let name = c.get("rule").and_then(Value::str).unwrap();
+        if !PORTED.contains(&name) {
+            continue;
+        }
+        let id = c.get("id").and_then(Value::str).unwrap();
+        let procs = world(c);
+        let l = look(c, procs.clone());
+        let ctx = FindCtx {
+            scratch_root: Some("/var/scratch/claude-501".into()),
+            temp_roots: vec!["/tmp".into()],
+        };
+        let found = find(name, &procs, &ctx);
+        for e in c.get("expect").unwrap().arr() {
+            let pid = e.get("pid").and_then(Value::num).unwrap() as i32;
+            let p = found
+                .iter()
+                .find(|p| p.pid == pid)
+                .unwrap_or_else(|| panic!("{id}: {pid} is not found"));
+            let got = judge_process(name, p, &l);
+            match e.get("verdict").and_then(Value::str).unwrap() {
+                "go" => {
+                    assert!(
+                        matches!(got, Verdict::Remove(_)),
+                        "{id}: {pid} gave {got:?}"
+                    );
+                    assert_eq!(
+                        e.get("act").and_then(Value::str),
+                        Some(rule(name).unwrap().act.as_str()),
+                        "{id}"
+                    );
+                }
+                _ => assert_eq!(
+                    got,
+                    Verdict::Keep(e.get("reason").and_then(Value::str).unwrap().to_string()),
+                    "{id}: {pid}"
+                ),
+            }
+            ran += 1;
+        }
+        let mut left: Vec<i32> = procs
+            .iter()
+            .map(|p| p.pid)
+            .filter(|pid| !found.iter().any(|f| f.pid == *pid))
+            .collect();
+        left.sort();
+        let want: Vec<i32> = c
+            .get("left")
+            .unwrap()
+            .arr()
+            .iter()
+            .map(|v| v.num().unwrap() as i32)
+            .collect();
+        assert_eq!(left, want, "{id}: the processes the rule leaves");
+    }
+    assert!(ran >= 9, "the cases ran: {ran}");
+}
+
+#[test]
+fn a_rule_not_ported_keeps_every_process_it_is_given() {
+    let names = not_ported();
+    assert!(names.contains(&"idle-dev-server") && !names.contains(&"orphan-test-run"));
+    for c in cases().iter().filter(|c| c.get("tree").is_none()) {
+        let name = c.get("rule").and_then(Value::str).unwrap();
+        if PORTED.contains(&name) {
+            continue;
+        }
+        let procs = world(c);
+        let l = look(c, procs.clone());
+        for p in &procs {
+            assert!(
+                judge_process(name, p, &l).is_keep(),
+                "{name}: {} must stay",
+                p.pid
+            );
+        }
+    }
+}

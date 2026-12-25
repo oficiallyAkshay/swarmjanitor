@@ -54,6 +54,8 @@ pub enum GitAnswer {
 pub enum Verdict {
     Keep(String),
     Remove(String),
+    /// A process with a live owner while the Mac is hot: paused, never ended (the Node `pause`). Preview: never acted on.
+    Pause(String),
 }
 
 impl Verdict {

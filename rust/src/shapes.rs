@@ -1,0 +1,401 @@
+//! The shape of a command line, and the finding code of the process rules that go by shape. Ported from
+//! `src/shapes.mjs` and `src/rules/` (orphan-test-run, gone-session-leftover, unconnected-tool-server,
+//! orphan-headless-browser). No regex crate: each pattern of the Node files is written out by hand, and each is tested
+//! against the same command lines.
+
+use std::path::Path;
+
+use crate::types::Process;
+
+/// `split(/\s+/)` of a trimmed command, with a program path that holds a space put back together (`ps` prints the
+/// command unquoted): for an absolute path the shortest space-separated prefix that exists is the program.
+pub fn split_exe(command: &str) -> Vec<String> {
+    let cmd = command.trim();
+    let plain = || {
+        cmd.split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    if !cmd.starts_with('/') {
+        return plain();
+    }
+    for (i, _) in cmd.match_indices(' ') {
+        if i > 0 && Path::new(&cmd[..i]).exists() {
+            let mut out = vec![cmd[..i].to_string()];
+            out.extend(cmd[i + 1..].split_whitespace().map(str::to_string));
+            return out;
+        }
+    }
+    plain()
+}
+
+fn base(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The program's own name: the last path part of the command's first word.
+pub fn program_of(command: &str) -> String {
+    split_exe(command)
+        .first()
+        .map(|t| base(t).to_string())
+        .unwrap_or_default()
+}
+
+/// A program that runs a script it is handed: node, bun, deno, ruby, python, python3, python3.12.
+pub fn is_script_host(command: &str) -> bool {
+    let p = program_of(command);
+    matches!(p.as_str(), "node" | "bun" | "deno" | "ruby")
+        || p.strip_prefix("python")
+            .is_some_and(|r| r.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// The processes of `found` whose parent is not also in `found`: the root of each matched tree.
+pub fn roots(found: &[Process]) -> Vec<Process> {
+    found
+        .iter()
+        .filter(|p| !found.iter().any(|q| q.pid == p.ppid))
+        .cloned()
+        .collect()
+}
+
+fn is_ws(c: char) -> bool {
+    c.is_whitespace()
+}
+
+/// True when `needle` occurs in `s` at a place where the text after it is whitespace or the end.
+fn word_end(rest: &str) -> bool {
+    rest.chars().next().is_none_or(is_ws)
+}
+
+// ── orphan-test-run ─────────────────────────────────────────────────────────
+
+/// The test regex of `src/rules/orphan-test-run.mjs`, one alternative at a time.
+fn test_words(c: &str) -> bool {
+    // (?:^|\s)--test(?:\s|=|$)
+    for (i, _) in c.match_indices("--test") {
+        let before = c[..i].chars().next_back();
+        let after = c[i + 6..].chars().next();
+        if before.is_none_or(is_ws) && after.is_none_or(|a| is_ws(a) || a == '=') {
+            return true;
+        }
+    }
+    // [^\s/]\.(?:test|spec)\.[cm]?[jt]sx?(?:\s|$)
+    for marker in [".test.", ".spec."] {
+        for (i, _) in c.match_indices(marker) {
+            if !c[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|b| !is_ws(b) && b != '/')
+            {
+                continue;
+            }
+            let mut r = &c[i + marker.len()..];
+            if r.starts_with('c') || r.starts_with('m') {
+                r = &r[1..];
+            }
+            let Some(r) = r.strip_prefix('j').or_else(|| r.strip_prefix('t')) else {
+                continue;
+            };
+            let Some(r) = r.strip_prefix('s') else {
+                continue;
+            };
+            let r = r.strip_prefix('x').unwrap_or(r);
+            if word_end(r) {
+                return true;
+            }
+        }
+    }
+    // (?:^|\/)test_[^\s/]+\.py(?:\s|$)  and  [^\s/]_test\.(?:py|go)(?:\s|$)
+    for (i, _) in c.match_indices("test_") {
+        if i == 0 || c[..i].ends_with('/') {
+            let tok: &str = c[i + 5..]
+                .split(|ch: char| is_ws(ch) || ch == '/')
+                .next()
+                .unwrap_or("");
+            let end = i + 5 + tok.len();
+            if tok.len() > 3 && tok.ends_with(".py") && word_end(&c[end..]) {
+                return true;
+            }
+        }
+    }
+    for ext in ["py", "go"] {
+        let marker = format!("_test.{ext}");
+        for (i, _) in c.match_indices(&marker) {
+            if c[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|b| !is_ws(b) && b != '/')
+                && word_end(&c[i + marker.len()..])
+            {
+                return true;
+            }
+        }
+    }
+    // \s(?:test|tests)(?:\s|$)
+    for w in ["test", "tests"] {
+        for (i, _) in c.match_indices(w) {
+            if c[..i].chars().next_back().is_some_and(is_ws) && word_end(&c[i + w.len()..]) {
+                return true;
+            }
+        }
+    }
+    // \/node_modules\/\S*\/(?:workers?|forks?|child)[^\s/]*\.[cm]?js(?:\s|$)
+    for (i, _) in c.match_indices("/node_modules/") {
+        let tail = &c[i + 14..];
+        let tok = tail.split(is_ws).next().unwrap_or("");
+        if let Some(slash) = tok.rfind('/') {
+            let name = &tok[slash + 1..];
+            let suffix = [".js", ".cjs", ".mjs"].iter().find(|s| name.ends_with(*s));
+            let prefix = ["worker", "fork", "child"]
+                .iter()
+                .find(|p| name.starts_with(*p));
+            if let (Some(s), Some(p)) = (suffix, prefix) {
+                if name.len() >= s.len() + p.len() {
+                    return true;
+                }
+            }
+        }
+    }
+    // \.xctest(?:\/|\s|$)
+    xctest(c)
+}
+
+fn xctest(c: &str) -> bool {
+    c.match_indices(".xctest").any(|(i, m)| {
+        c[i + m.len()..]
+            .chars()
+            .next()
+            .is_none_or(|a| a == '/' || is_ws(a))
+    })
+}
+
+/// True when `command` is a test process: a script host, a package's own program or a test bundle, running a test.
+pub fn test_shaped(command: &str) -> bool {
+    if !test_words(command) {
+        return false;
+    }
+    is_script_host(command)
+        || command.contains("/node_modules/")
+        || xctest(command)
+        || command.contains("/.build/")
+}
+
+// ── gone-session-leftover ───────────────────────────────────────────────────
+
+/// True when `command` was started by an agent session's shell or runs from its scratch folder under `scratch_root`.
+pub fn session_shaped(command: &str, scratch_root: Option<&str>) -> bool {
+    if command.contains("/.claude/shell-snapshots/") {
+        return true;
+    }
+    // /claude-[0-9a-f]{4,}-cwd(?:\s|$)
+    for (i, m) in command.match_indices("/claude-") {
+        let rest = &command[i + m.len()..];
+        let hex = rest
+            .chars()
+            .take_while(|c| matches!(c, '0'..='9' | 'a'..='f'))
+            .count();
+        if hex >= 4 {
+            if let Some(after) = rest[hex..].strip_prefix("-cwd") {
+                if word_end(after) {
+                    return true;
+                }
+            }
+        }
+    }
+    scratch_root.is_some_and(|r| !r.is_empty() && command.contains(&format!("{r}/")))
+}
+
+// ── unconnected-tool-server ─────────────────────────────────────────────────
+
+fn runner_cache(s: &str) -> bool {
+    ["/_npx/", "/uv/tools/", "/.cache/uv/", "/bunx-"]
+        .iter()
+        .any(|m| s.contains(m))
+        || s.match_indices("/uv/archive-v").any(|(i, m)| {
+            s[i + m.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        })
+}
+
+/// True when `command` is a tool server started by a package runner, or that runner itself.
+pub fn tool_server_shaped(command: &str) -> bool {
+    let program = program_of(command);
+    if matches!(program.as_str(), "npx" | "uvx" | "bunx" | "pnpx") {
+        return true;
+    }
+    for name in ["/npx", "/uvx"] {
+        for (i, m) in command.match_indices(name) {
+            let rest = &command[i + m.len()..];
+            if word_end(rest) || rest.strip_prefix("-cli.js").is_some_and(word_end) {
+                return true;
+            }
+        }
+    }
+    let toks: Vec<&str> = command.split_whitespace().collect();
+    let first = toks.first().map(|t| base(t)).unwrap_or("");
+    // The words need a whitespace after the last one, so a command that ends there does not match.
+    let spaced = command.trim_end() != command;
+    let n = toks.len();
+    let words = (matches!(first, "npm" | "pnpm" | "yarn")
+        && toks.get(1).is_some_and(|w| matches!(*w, "exec" | "dlx"))
+        && (n > 2 || spaced)
+        && command.starts_with(toks[0]))
+        || (first == "uv"
+            && toks.get(1) == Some(&"tool")
+            && toks.get(2) == Some(&"run")
+            && (n > 3 || spaced));
+    if words {
+        return true;
+    }
+    (is_script_host(command) || runner_cache(command.split(' ').next().unwrap_or("")))
+        && runner_cache(command)
+}
+
+// ── orphan-headless-browser ─────────────────────────────────────────────────
+
+fn driven(c: &str) -> bool {
+    [
+        "headless",
+        "enable-automation",
+        "remote-debugging-pipe",
+        "remote-debugging-port",
+    ]
+    .iter()
+    .any(|f| {
+        let marker = format!("--{f}");
+        c.match_indices(&marker).any(|(i, m)| {
+            c[..i].chars().next_back().is_some_and(is_ws)
+                && c[i + m.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|a| a == '=' || is_ws(a))
+        })
+    })
+}
+
+/// The temporary profile folder of a headless or test browser's main process, or None.
+pub fn headless_profile(command: &str, roots: &[String]) -> Option<String> {
+    let exe = command.split(" --").next().unwrap_or("").trim_end();
+    let last = base(exe).to_lowercase();
+    if !(last.contains("chrome") || last.contains("chromium"))
+        || !driven(command)
+        || command
+            .match_indices("--type=")
+            .any(|(i, _)| command[..i].chars().next_back().is_some_and(is_ws))
+    {
+        return None;
+    }
+    let at = command.find("--user-data-dir=")? + 16;
+    let rest = &command[at..];
+    let dir = match rest
+        .strip_prefix('"')
+        .and_then(|q| q.find('"').filter(|n| *n > 0).map(|n| &q[..n]))
+    {
+        Some(d) => d,
+        None => rest.split(is_ws).next().filter(|d| !d.is_empty())?,
+    };
+    roots
+        .iter()
+        .any(|r| dir.starts_with(&format!("{r}/")))
+        .then(|| dir.to_string())
+}
+
+// ── find ────────────────────────────────────────────────────────────────────
+
+/// What a rule's `find` reads besides the process list.
+#[derive(Debug, Clone, Default)]
+pub struct FindCtx {
+    pub scratch_root: Option<String>,
+    pub temp_roots: Vec<String>,
+}
+
+/// The rules whose finding code is ported. A rule not here finds nothing and is named by `judge::NOT_PORTED`.
+pub const PORTED: [&str; 4] = [
+    "orphan-test-run",
+    "gone-session-leftover",
+    "unconnected-tool-server",
+    "orphan-headless-browser",
+];
+
+/// The processes `rule` finds in the list, as the Node rule's `find` does; empty for a rule not ported.
+pub fn find(rule: &str, procs: &[Process], ctx: &FindCtx) -> Vec<Process> {
+    match rule {
+        "orphan-test-run" => roots(
+            &procs
+                .iter()
+                .filter(|p| test_shaped(&p.command))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        "gone-session-leftover" => roots(
+            &procs
+                .iter()
+                .filter(|p| session_shaped(&p.command, ctx.scratch_root.as_deref()))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        "unconnected-tool-server" => roots(
+            &procs
+                .iter()
+                .filter(|p| tool_server_shaped(&p.command))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        "orphan-headless-browser" => procs
+            .iter()
+            .filter(|p| headless_profile(&p.command, &ctx.temp_roots).is_some())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_shapes_match_the_node_regex() {
+        assert!(test_shaped("/usr/local/bin/node --test test/a.test.mjs"));
+        assert!(test_shaped(
+            "node /code/a/node_modules/vitest/dist/workers/forks.js"
+        ));
+        assert!(test_shaped("python3 -m pytest tests/test_api.py"));
+        assert!(test_shaped("/x/node_modules/.bin/jest test"));
+        assert!(!test_shaped("node server.js"));
+        assert!(!test_shaped("node --test-reporter=tap run.js"));
+        assert!(!test_shaped("bash -c test a.test.mjs"));
+    }
+
+    #[test]
+    fn session_and_runner_shapes() {
+        assert!(session_shaped(
+            "/bin/zsh -c pwd -P >| /var/f/T/claude-ab1c-cwd",
+            None
+        ));
+        assert!(!session_shaped("x /claude-abc-cwd", None));
+        assert!(session_shaped(
+            "node /var/s/claude-501/a/poll.js",
+            Some("/var/s/claude-501")
+        ));
+        assert!(tool_server_shaped("npm exec @a/b"));
+        assert!(tool_server_shaped("uvx acme"));
+        assert!(!tool_server_shaped("npm exec"));
+        assert!(tool_server_shaped(
+            "node /h/.npm/_npx/1a/node_modules/.bin/x"
+        ));
+        assert!(!tool_server_shaped("node server.js"));
+    }
+
+    #[test]
+    fn headless_browser_needs_automation_and_a_temp_profile() {
+        let roots = vec!["/tmp".to_string()];
+        let c = "/opt/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --enable-automation --user-data-dir=/tmp/pw-1";
+        assert_eq!(headless_profile(c, &roots).as_deref(), Some("/tmp/pw-1"));
+        assert!(headless_profile(&c.replace("/tmp/pw-1", "/home/x"), &roots).is_none());
+        assert!(headless_profile(&format!("{c} --type=renderer"), &roots).is_none());
+        assert!(headless_profile(&c.replace("--enable-automation", ""), &roots).is_none());
+    }
+}
