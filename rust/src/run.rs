@@ -7,11 +7,14 @@ use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
+use crate::judge::judge_with;
 use crate::log::{Log, Value};
+use crate::lookread::LookReader;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Process, Verdict};
 use crate::walk::{Pacer, Walker};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -40,6 +43,64 @@ pub struct WalkJob<'a> {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// The look at every process of this user, and the folder question asked with it. `None` reads no look.
+    pub look: Option<LookJob<'a>>,
+}
+
+/// The re-read of the processes' working folders and open files (`LookReader`), run on each tick of the process job,
+/// and the folder question the loop asks with what it read: the first folder the last slow pass had to ask about.
+pub struct LookJob<'a> {
+    pub reader: LookReader,
+    /// Every process, whatever its owner.
+    pub all: &'a mut dyn FnMut() -> Vec<Process>,
+    pub cwd: &'a dyn Fn(i32) -> Option<String>,
+    pub files: &'a dyn Fn(i32) -> Option<Vec<String>>,
+    pub uid: u32,
+}
+
+/// One re-read of the look and, when the slow pass named a folder, the judge's answer for it. Logs one `look` line and
+/// one `folder` line (the verdict and its reason, never the path).
+fn look_once<W: Write>(log: &mut Log<W>, job: &mut LookJob, first: Option<&str>) {
+    let cpu0 = crate::cpu_ms();
+    let list = (job.all)();
+    let read = job.reader.refresh(&list, job.uid, job.cwd, job.files);
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("look")),
+        ("processes", Value::Int(read.processes as i64)),
+        ("fresh", Value::Int(read.fresh as i64)),
+        ("reread", Value::Int(read.reread as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
+    let Some(path) = first else { return };
+    let cpu1 = crate::cpu_ms();
+    let now = now_ms();
+    let look = job.reader.look(&list, now, 0, job.uid);
+    let mtime_ms = std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    let folder = Folder {
+        path: path.to_string(),
+        mtime_ms,
+        size_bytes: 0,
+    };
+    let verdict = judge_with(
+        &Item::Folder(folder, OwnerAnswer::NotMine, GitAnswer::Unknown),
+        &look,
+    );
+    let (answer, why) = match &verdict {
+        Verdict::Keep(why) => ("keep", why.as_str()),
+        Verdict::Remove(why) => ("remove", why.as_str()),
+    };
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("folder")),
+        ("verdict", Value::Str(answer)),
+        ("why", Value::Str(why)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu1) as i64)),
+    ]);
 }
 
 fn now_ms() -> i64 {
@@ -77,7 +138,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
-) {
+) -> Option<String> {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
     for root in &job.roots {
@@ -117,6 +178,7 @@ fn walk_once<W: Write>(
         ("differs", Value::Int(slow.differs as i64)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
+    slow.asked.into_iter().next()
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -230,11 +292,13 @@ pub fn run_jobs<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    // The first folder the last slow pass had to ask about; the look job asks the judge about it.
+    let mut first_asked: Option<String> = None;
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j, &mut report);
+                first_asked = walk_once(log, &mut walker, j, &mut report).or(first_asked);
             } else {
                 events_once(log, &mut walker, j);
             }
@@ -249,6 +313,9 @@ pub fn run_jobs<W: Write>(
                     ("candidates", Value::Int(list.len() as i64)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
+                if let Some(l) = p.look.as_mut() {
+                    look_once(log, l, first_asked.as_deref());
+                }
             }
         }
         if let Some(s) = spell.as_mut() {
@@ -292,6 +359,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            look: None,
         };
         run_jobs(
             &mut log,

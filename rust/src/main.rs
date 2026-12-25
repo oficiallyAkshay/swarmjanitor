@@ -49,9 +49,17 @@ fn main() {
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
     let mut read = || readings::processes_where(&rule);
+    let mut all = || readings::processes_where(&|_| true);
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
+        look: Some(run::LookJob {
+            reader: swarmjanitor::lookread::LookReader::default(),
+            all: &mut all,
+            cwd: &swarmjanitor::proc_cwd,
+            files: &swarmjanitor::proc_open_paths,
+            uid,
+        }),
     };
     let report = dir.join(REPORT_FILE);
     let mut level = swarmjanitor::pressure_level;

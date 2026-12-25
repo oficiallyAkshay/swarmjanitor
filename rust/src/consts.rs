@@ -7,8 +7,8 @@ pub const SETTINGS_DIR_NAME: &str = ".swarmjanitor";
 pub const LOCK_FILE: &str = "rust.lock";
 /// The one-second watch: the length of one turn of the run loop, in milliseconds.
 pub const WATCH_MS: u64 = 1_000;
-/// The process list is read every 30 seconds.
-pub const PROCESS_LIST_EVERY_S: u64 = 30;
+/// The process list and the look at every process are read every 60 seconds.
+pub const PROCESS_LIST_EVERY_S: u64 = 60;
 /// The disk walk runs every 15 minutes.
 pub const WALK_EVERY_S: u64 = 900;
 /// Memory bar of the whole engine at its highest, in bytes (docs/rust.md, 5 MB).
