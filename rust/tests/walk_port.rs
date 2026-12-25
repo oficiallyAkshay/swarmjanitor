@@ -300,6 +300,7 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
         question: 2 + 3,
         print: "p1".into(),
         until: 1_000,
+        ..Default::default()
     };
     // Before `until`: held with no look at the item.
     assert_eq!(
@@ -335,6 +336,7 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
             question: q,
             print: "p".into(),
             until: i64::MAX,
+            ..Default::default()
         };
         assert_eq!(
             reuse_own("/x", &mut h, 0, || Some("p".into())),
