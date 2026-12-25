@@ -49,7 +49,7 @@ fn i32_at(b: &[u8], at: usize) -> i32 {
 /// so a narrow rule reads the list without building every entry. A short last entry is ignored.
 pub fn parse_where(table: &[u8], rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     let mut out = Vec::new();
-    for rec in table.chunks_exact(KINFO_SIZE) {
+    for rec in table.as_chunks::<KINFO_SIZE>().0 {
         let comm = &rec[OFF_COMM..OFF_COMM + COMM_LEN];
         let comm = &comm[..comm.iter().position(|&c| c == 0).unwrap_or(COMM_LEN)];
         let raw = Raw {
