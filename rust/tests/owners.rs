@@ -307,6 +307,47 @@ fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
 }
 
 #[test]
+fn one_look_builds_one_index_that_answers_every_question() {
+    let dir = temp("index");
+    let hist = dir.join("history");
+    history(&hist);
+    fs::write(
+        hist.join("d/s3.jsonl"),
+        "{\"cwd\":\"/work/root/alpha/src\"}\n",
+    )
+    .unwrap();
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let none = |_: &str| false;
+
+    let mut t = Transcripts::new(h, None);
+    assert!(t.mentioned(&roots, &none, "/work/root/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &none, "/work/root/zeta", 0.0));
+    assert!(!t.mentioned(&roots, &none, "/work/root/omega", 0.0));
+    assert_eq!(t.full_looks, 3);
+    assert_eq!(t.index_builds, 1, "each question walked the transcripts");
+
+    // A file the question skips does not count; a later time leaves it out.
+    assert!(!t.mentioned(
+        &roots,
+        &|f: &str| f.ends_with("s3.jsonl"),
+        "/work/root/alpha",
+        0.0
+    ));
+    assert!(!t.mentioned(&roots, &none, "/work/root/alpha", 1e18));
+    assert_eq!(t.index_builds, 1);
+
+    // An index built for a later time is built again for an earlier one, and again for the next look.
+    let mut late = Transcripts::new(h, None);
+    assert!(!late.mentioned(&roots, &none, "/work/root/alpha", 1e18));
+    assert!(late.mentioned(&roots, &none, "/work/root/alpha", 0.0));
+    assert_eq!(late.index_builds, 2);
+    late.end_look();
+    assert!(late.mentioned(&roots, &none, "/work/root/alpha", 0.0));
+    assert_eq!(late.index_builds, 3);
+}
+
+#[test]
 fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() {
     let dir = temp("events");
     let hist = dir.join("history");

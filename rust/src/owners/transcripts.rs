@@ -527,6 +527,30 @@ struct ShortHit {
     own: Option<String>,
 }
 
+/// One look's answer to "does a transcript changed since a time name this": built once for each look by walking the
+/// transcripts, so each ask is a lookup and not a walk of every path (docs/rust.md, "The event-fed repeat look").
+/// Only the transcripts that name something (or cannot be read) are held, each with its path for the `skip` test.
+struct MentionIndex {
+    key: String,
+    /// The oldest `since` the index was built for: a transcript older than this was left out.
+    floor: f64,
+    /// `(mtime in ms, path)` of each held transcript.
+    files: Vec<(f64, String)>,
+    by_name: HashMap<String, Vec<u32>>,
+    /// Transcripts that could not be read: they name every name.
+    unknown: Vec<u32>,
+}
+
+impl MentionIndex {
+    fn asks(&self, want: &str, since: f64, skip: &dyn Fn(&str) -> bool) -> bool {
+        let named = self.by_name.get(want).map_or(&[][..], Vec::as_slice);
+        named.iter().chain(&self.unknown).any(|&i| {
+            let (mtime, file) = &self.files[i as usize];
+            *mtime >= since && !skip(file)
+        })
+    }
+}
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -545,6 +569,8 @@ pub struct Transcripts {
     listed: bool,
     /// `(mtime in ms, size)` of each transcript of this look by its ordinal: NaN until read, minus infinity when gone.
     stats: Vec<(f64, u64)>,
+    /// What this look knows of the transcripts that name something under the roots; made by the first ask.
+    index: Option<MentionIndex>,
     short: HashMap<String, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
@@ -555,6 +581,8 @@ pub struct Transcripts {
     pub folders_read: u64,
     /// The full looks over every transcript that `mentioned` has made.
     pub full_looks: u64,
+    /// The indexes of what transcripts name that looks have built: one for each look (and for an older `since`).
+    pub index_builds: u64,
     /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
     events: bool,
     /// True once one full look ran in event mode and no event has been lost since.
@@ -577,12 +605,14 @@ impl Transcripts {
             kept_at: None,
             listed: false,
             stats: Vec::new(),
+            index: None,
             short: HashMap::new(),
             mentions: HashMap::new(),
             miss_gap: None,
             missed: HashMap::new(),
             folders_read: 0,
             full_looks: 0,
+            index_builds: 0,
             events: false,
             synced: false,
             dirty: HashSet::new(),
@@ -634,6 +664,7 @@ impl Transcripts {
     pub fn end_look(&mut self) {
         self.listed = false;
         self.stats = Vec::new();
+        self.index = None;
     }
 
     fn load_kept(&mut self) {
@@ -1127,6 +1158,55 @@ impl Transcripts {
         (last_own, all)
     }
 
+    /// Walks the transcripts changed at or after `since` once and holds what each names under `roots`.
+    fn build_index(&mut self, key: &str, roots: &[(String, usize)], since: f64) -> MentionIndex {
+        let base = under(&self.history_dir);
+        let Transcripts {
+            kept,
+            stats,
+            mentions,
+            ..
+        } = &mut *self;
+        if stats.is_empty() {
+            *stats = vec![(f64::NAN, 0); kept.total()];
+        }
+        let mut ix = MentionIndex {
+            key: key.to_string(),
+            floor: since,
+            files: Vec::new(),
+            by_name: HashMap::new(),
+            unknown: Vec::new(),
+        };
+        kept.each_file(&base, &mut |i, file, _| {
+            if stats[i].0.is_nan() {
+                stats[i] = match fs::metadata(file) {
+                    Ok(m) => (mtime_ms(&m), m.len()),
+                    Err(_) => (f64::NEG_INFINITY, 0),
+                };
+            }
+            let (mtime, size) = stats[i];
+            if mtime == f64::NEG_INFINITY || mtime < since {
+                return false;
+            }
+            let at = ix.files.len() as u32;
+            match names_of(mentions, file, size, key, roots) {
+                None => {
+                    ix.files.push((mtime, file.to_string()));
+                    ix.unknown.push(at);
+                }
+                Some(names) if !names.is_empty() => {
+                    ix.files.push((mtime, file.to_string()));
+                    for n in names {
+                        ix.by_name.entry(n.clone()).or_default().push(at);
+                    }
+                }
+                Some(_) => {}
+            }
+            false
+        });
+        ix
+    }
+
     /// True when a transcript changed at or after `since` (ms) names `path` by its full name, or a path inside it.
     /// `roots` are the `(dir, depth)` folders whose children are asked about; `skip` says which files to leave out.
     pub fn mentioned(
@@ -1160,34 +1240,18 @@ impl Transcripts {
                 .join("/");
             self.list(now_ms());
             self.full_looks += 1;
-            let base = under(&self.history_dir);
-            let Transcripts {
-                kept,
-                stats,
-                mentions,
-                ..
-            } = &mut *self;
-            if stats.is_empty() {
-                *stats = vec![(f64::NAN, 0); kept.total()];
+            let stale = self
+                .index
+                .as_ref()
+                .is_none_or(|ix| ix.key != key || since < ix.floor);
+            if stale {
+                self.index_builds += 1;
+                self.index = Some(self.build_index(&key, roots, since));
             }
-            let mut found = false;
-            kept.each_file(&base, &mut |i, file, _| {
-                if stats[i].0.is_nan() {
-                    stats[i] = match fs::metadata(file) {
-                        Ok(m) => (mtime_ms(&m), m.len()),
-                        Err(_) => (f64::NEG_INFINITY, 0),
-                    };
-                }
-                let (mtime, size) = stats[i];
-                if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
-                    return false;
-                }
-                found = match names_of(mentions, file, size, &key, roots) {
-                    None => true,
-                    Some(names) => names.contains(&want),
-                };
-                found
-            });
+            let found = self
+                .index
+                .as_ref()
+                .is_some_and(|ix| ix.asks(&want, since, skip));
             if !found && self.miss_gap.is_some() {
                 self.missed
                     .insert(path.to_string(), std::time::Instant::now());
