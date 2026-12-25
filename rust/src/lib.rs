@@ -24,6 +24,7 @@ pub mod log;
 pub mod lookprint;
 pub mod owners;
 pub mod readings;
+pub mod registry;
 pub mod report;
 pub mod run;
 pub mod settings;
