@@ -200,7 +200,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         "{}",
         walks[1]
     );
-    assert!(walks[0].contains("\"cacheVerdicts\":7"));
+    // Only the lines that name a folder holding a found repository are read: none of the fixture's seven is one.
+    assert!(walks[0].contains("\"cacheVerdicts\":0"), "{}", walks[0]);
     assert!(walks[0].contains("\"candidates\":5"));
     // The loop rewrote the cache file with only the verdicts of the repositories it found: none of the fixture's
     // seven paths is under the made-up tree, so all seven are dropped, and the head line is kept.
