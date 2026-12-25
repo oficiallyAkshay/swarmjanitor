@@ -65,6 +65,12 @@ Budget for the engine, footprint in MB:
 | Floor | 1.2 | Measured. |
 | Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
 | Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
+| Owner readers: board records file (6,000 runs, 6,000 tickets, 400 asks) | 2.8 | **Measured** on a synthetic copy: 4.39 to 4.41 MB peak for one pass against a 1.57 MB floor (see "The board file reader on a Mac"). Over its share: the total below does not hold it, and with it the 5 MB bar is missed unless the rows are freed between parts. The other readers have rows below. |
+| Owner reader: process (400 asks) | 0.1 | **Measured**: 1.62 to 1.66 MB peak against the 1.57 MB floor, about 0.1 MB over; 0.2 to 0.4 ms CPU for each pass (list build and 400 asks). The list itself is the "Process list and owners" row. |
+| Owner reader: command (`ownerCommands`) | 0.5 | **Measured**: 2.05 to 2.15 MB peak, 0.5 to 0.6 MB over the floor; about 1.1 s of wall time and 1.1 CPU ms for each ask, because each ask starts a program. |
+| Owner reader: desktop app records | 7.2 | **Measured, over the bar**: 8.77 to 9.06 MB peak with 578 record files (190 MB of records) on the dev Mac; 2.7 s CPU for the first read, then 0.01 s for each later pass in the same program (the cache holds). One reader alone misses the 5 MB bar and the CPU bar. |
+| Owner reader: headless session files | 0.1 | **Measured**: 1.66 MB peak for 5 files, 20 passes 2.02 MB; 0.5 ms to read, 1.1 ms for 400 asks. |
+| Owner reader: transcripts (6,778 history folders) | 34 | **Measured, far over the bar**: 35.7 to 43.7 MB peak; a look for changes in the last day read 22,541 folders on the first run (38 s CPU) and 3 on the next with the list kept (36 s CPU, since the changed transcripts are read again); a look for the last hour took 1.9 s CPU. See "The owner readers on a Mac".
 | Walk, 40,000 folders | 0.6 | Measured. |
 | Log | 0.02 | **Estimate**. |
 | Wait (`kevent`) | 0.0 | Measured. |
@@ -226,7 +232,8 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 - An owner command is started by `owners::command::run_command` (`ask_program`): the item's path as the last argument, the session id in `SWARMJANITOR_SESSION_ID`, a 10 second limit after which only that child is ended, and any failure keeps the item. It is the one file that starts a program or ends a process, and `rust/tests/no_harm.rs` allows only that file.
 - The crate has no SQLite crate. `Board::from_file` reads a board's records file read only through the system `libsqlite3`, loaded with `dlopen` when a board is read (`rust/src/sys/sqlite.rs`, all `unsafe` there), so a WAL file is read as SQLite reads it. A missing library, file or `runs` table keeps every item; a missing `tickets` table means no ticket is closed. A test build linked statically (musl) cannot load a library, so the board file test skips there and runs on the Mac.
 - The transcript history has about 20,000 folders. The list of folders is kept on disk (`Transcripts::new(history, Some(list file))`, one text line for each folder, a last line `end`; a list without it, or kept for another history folder, is not used). A folder whose time and inode have not changed is not opened again: `folders_read` counts the folders opened, and `rust/tests/owners.rs` shows a second look, and a new engine, opens none. This is the only file the crate writes besides its lock; it is its own cache.
-- Memory and CPU of these readers are **not measured** yet: no budget row exists for them, and the Linux build only proves the answers. Measure on the Mac before the engine wires them.
+- **Event mode.** `Transcripts::attach_events` makes a look trust every folder the file event stream did not name (no `lstat`): `note_dirty` takes the named folders, `events_lost` makes the next look check every folder again. The run loop feeds both from the same stream as `Walker::apply` (`WalkJob.transcripts`, `events_once` in `run.rs`). The engine binary builds the reader (`main.rs`: history folder from `settings::history_dir`, list kept in `transcripts.list` in the settings folder), attaches events and adds the history folder to the stream's roots; with no history folder or no stream it passes `None`. Not done: no loop turn asks the reader a question yet, cargo is absent on the Linux machine this was written on (the code and its tests were not compiled or run), and no Mac CPU number exists for the event-fed reader.
+- Memory and CPU of the process owner and the process list were measured on a Mac (section "The loop's look reads on a Mac" at the end). The transcript list, the board reader and the command, desktop and headless readers were measured too, in the same section; they have no budget row of their own yet.
 
 ## The disk walk and its cache in Rust (preview, OSS-5004)
 
@@ -357,6 +364,40 @@ Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
 
+## The loop's look reads on a Mac (OSS-5947)
+
+Program: `rust/src/bin/lookreads.rs`, release profile, ad-hoc signed. It measures one part for each run, so `/usr/bin/time -l` ("peak memory footprint") is that part's own peak: `lookreads procs <all|orphan> <passes>` (the process list through `processes_where`, the whole list or the candidate rule `orphan_of`), `owners <passes>` (`ProcessOwner` built from the whole list, then one `ask` for each process), `print <rules> <passes>` (`look_print` over a rules text of that many made-up rules), and `keeps <file> <passes>` (`read_cache` and `keeps()`) on a file made by `gen <file> <keeps> <verdicts>`. The CPU is user plus system of the whole process, read inside by `getrusage`, so it includes the start. Added in the second pass: `head <file> <passes>` (`read_head`, the first line only), `found <file> <folders> <passes>` (`read_cache_for`, the first line and the verdicts of the first `<folders>` made-up folders), and the owner readers on a made-up tree of 500 sessions made by `gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`; one history folder, one app record and one headless file for each session, each asked about once each pass), `command <passes>` (`ask_program` on `/bin/sh -c 'echo yes'`), `board <runs> <passes>` (`BoardOwner` over rows in memory, one ask for each run) and `boardfile <db> <passes>` (`Board::from_file` over a SQLite file of 3,000 runs and 3,000 tickets made with the `sqlite3` tool). Tests: `the_made_up_cache_reads_back_with_its_keeps_and_verdicts` and `the_made_up_sessions_are_read_by_each_owner` (`cargo test --locked --bin lookreads`), and `a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for` (`cargo test --locked --test slow_port`).
+
+Measured on an Apple silicon Mac (macOS 26.4, 769 processes running, 2026-12-25; the second pass below, M5, 755 processes), three runs each unless one value is shown, footprint in MB:
+
+| Read | Peak footprint | Over the floor | CPU |
+|---|---|---|---|
+| Floor (`lookreads floor`: start, read the footprint, end) | 1.57 | 0 | 10.5 to 11.2 ms to start |
+| Process list, candidate rule (389 built) | 2.18 | 0.61 | 11.5 to 12.3 ms in all; 100 passes 62.8 ms, so 0.5 ms for each pass |
+| Process list, whole (769 built) | 2.28 | 0.71 | 11.4 to 11.9 ms in all; 100 passes 63.4 ms, so 0.5 ms for each pass |
+| Owner map and 769 questions | 2.33 to 2.34 | 0.76 to 0.77 | 10.2 to 12.5 ms in all; 100 passes (76,900 questions) 29.3 ms, so 0.2 ms for each pass |
+| `look_print` over 40 rules (2,221 bytes) | 1.61 | 0.04 | 1,000 passes 46.4 ms, so 0.04 ms for each print |
+| Keeps in the first line of the cache: 2,000 keeps, no verdicts (139,236 bytes) | 2.72 to 2.74 | 1.15 to 1.17 | 15.5 to 16.1 ms in all, so about 5 ms for the read |
+| Same, with 90,000 made-up verdicts (8,060,368 bytes) | 38.9 | 37.3 | 234 to 269 ms in all |
+| First line only (`read_head`), same file | 2.69 to 2.72 | 1.12 to 1.15 | 13 to 15 ms in all; 100 passes 288 ms, so 2.8 ms for each read |
+| First line and the verdicts of 5 folders (900 verdicts) (`read_cache_for`), same file | 3.80 to 3.83 | 2.2 to 2.3 | 25 to 44 ms in all; 100 passes 2,399 ms, so 24 ms for each read |
+| Same, 20 folders (3,600 verdicts) | 5.47 to 5.52 | 3.9 to 3.95 | 63 to 70 ms in all; 100 passes 6,750 ms, so 67 ms for each read |
+| Transcript list: 500 sessions, one transcript for each (two files in each of 500 folders) | 2.03 to 2.11 | 0.46 to 0.54 | 38 to 57 ms in all; 20 looks 205 ms, so about 10 ms for each look after the first |
+| Desktop reader: 500 app records, 500 asks | 3.23 to 3.26 | 1.65 to 1.69 | 88 to 91 ms in all; 20 passes 471 ms, so about 23 ms for each pass |
+| Headless reader: 500 session files, 500 asks | 2.38 to 2.43 | 0.8 to 0.86 | 142 to 177 ms in all; 20 passes 2,598 ms, so about 130 ms for each pass |
+| Owner command: one start | 1.59 to 1.61 | 0.02 to 0.04 | 11 to 12 ms in all; 50 starts 67 ms, so about 1.1 ms for each start in this process (the child's own time is not counted) |
+| Board reader, rows in memory: 3,000 runs and 3,000 tickets, 3,000 asks | 2.72 to 2.75 | 1.15 to 1.18 | 28.5 ms in all; 100 passes 1,251 ms, so 12 ms for each pass |
+| Board records file (`Board::from_file`): 3,000 runs and 3,000 tickets | 2.65 | 1.08 | 9 to 16 ms in all; 100 reads 352 ms, so 3.4 ms for each read |
+
+Reading:
+
+- The process list and the owner map fit the 0.9 MB budget of "Process list and owners" (0.6 to 0.8 over the floor). The candidate rule does not make the list cheaper in time here: the table is read once either way, and 389 of 769 entries are built against 769.
+- Memory does not meet the 5 MB bar when the cache file holds many verdicts: `read_cache` keeps every verdict, 38.9 MB for 90,000 on this file shape (the earlier 93.3 MB number was for a cache written by Node with longer verdicts). `read_head` and `read_cache_for` are built (`rust/src/cachefile.rs`): the first line costs 1.1 MB over the floor whatever the size of the file, and each verdict kept costs about 0.6 KB (2,700 more verdicts, 1.7 MB more footprint), so the bar of 5 MB holds up to about 3,000 verdicts of the found folders with 2,000 keeps in the first line (20 folders here, 3,600 verdicts, reads 5.5 MB: over). A line that does not name a found folder is not parsed (a text search of the line), which took the read of 20 folders from 150 ms to 67 ms and of 5 folders to 24 ms. The loop does not call them yet: it has no look of its own (see the decision above), so no loop reads the file.
+- The five other readers each fit the 5 MB bar alone (peak footprint 2.0 to 3.3 MB for 500 sessions or 3,000 runs). They were not run together in one process, so the sum is not a measured number; added by their "over the floor" column it is about 8 MB if every reader's tables were alive at once, which is over the bar. They do not need to be: a reader's tables are dropped after the pass, and the readers can run one after another, but that is a loop design that no code yet does.
+- CPU of the five readers, against the bar of 0.03 ms each second, with a pass every 2 minutes (120 s): desktop 23 ms is 0.19 ms each second (6 times the bar), headless 130 ms is 1.1 ms each second (36 times), transcripts 10 ms is 0.08 (3 times), board in memory 12 ms is 0.1 (3 times), board file 3.4 ms is 0.03 (at the bar), and a command start is 1.1 ms in this process each time it is asked. So the bar is met by the board file read alone; the others need a longer pass, fewer asks for each pass (the headless cost is mostly the 500 asks, about 0.26 ms each, each ask looking at every running session's folder), or an answer kept between passes. This is a made-up tree of 500 sessions; the size of a real one is not known here, so these are costs per session, not a claim about a real look.
+- CPU: each read costs 0.04 to 0.5 ms. One hundredth of Node's steady CPU is about 0.03 ms each second. A look read once each pass (a pass runs every few minutes, not each second) costs well under that bar on average (about 1 ms of reads per pass is under 0.01 ms each second at a 2 minute pass); read each second, the process list alone is 0.5 ms, about 17 times the bar. The first read in a process costs 5 to 7 ms more than a later one (first owner lookups and page faults).
+- Not measured: the readers on a real session store (the folders were made up and small: 20 lines in each transcript), and the readers run together in one process.
+
 ### Rewriting `cache.json` a chunk at a time
 
 `cachefile::rewrite_keeping(file, found)` reads the Node engine's format 4 file a line at a time, copies the head line as it is, keeps only the verdicts whose path is one of the repositories the loop found (`found`), and writes them 1,000 to a line (`CHUNK`, as `src/cache.mjs`) into a temporary file with mode 0600, then renames it over the file. One line is in memory at a time, never the whole file. A missing, cut or other-format file is left as it is. `json.rs` gained `Json::write` (the `JSON.stringify` form). Test: `the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time` in `rust/tests/slow_port.rs` (90,000 verdicts, one third kept).
@@ -370,3 +411,63 @@ Node reads the file Rust rewrote: A script that runs `readCache` on both outputs
 On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+## The board file reader on a Mac (OSS-5499)
+
+Test: `cargo test --locked --release --test owners a_board_is_read_from_its_records_file` ran on the dev Mac (Apple silicon, macOS 26.4) and passed with no `SKIPPED` line, so the system `libsqlite3` was loaded with `dlopen` and a WAL-mode-free file with an extra column was read as the Node reader reads it.
+
+Program: `rust/src/bin/ownerbench.rs`, release profile. `ownerbench <file> <passes> <items>` reads the file with `Board::from_file`, builds the owner and asks it about `items` worktree folders, each pass. File: a synthetic copy made for the run (6,000 runs, 6,000 tickets, 0.6 MB); no live board file was opened. Peak memory is read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU inside by `getrusage`.
+
+| Run | Peak memory | CPU |
+|---|---|---|
+| Floor: start, read nothing (`0 0`) | 1.57 MB | 11.5 ms to start |
+| 1 pass, 400 asks (three runs) | 4.39 to 4.41 MB | read 8.3 to 8.7 ms, 400 asks 8.6 to 9.0 ms |
+| 20 passes | 5.21 MB | read 6.3 ms, asks 7.4 ms for each pass |
+| 100 passes | 5.36 MB | read 5.0 ms, asks 5.9 ms for each pass |
+
+Reading: one pass holds 2.8 MB over the floor, and repeated passes rise to 3.8 MB over (the allocator keeps freed rows), so the reader alone takes most of the 5 MB bar for a board of this size. The CPU is about 11 to 17 ms for each pass, which is far above the one-hundredth CPU bar when a pass runs each second; the 400 asks cost about as much as reading the file. The rows are two `String` pairs each, so memory and CPU grow with the board's row count: a smaller or pruned file costs less, and the real size of the board's file was not measured. The fix to try next is to read only the rows of runs not over, or to ask the file for one run at a time, instead of keeping every row.
+
+
+## The owner readers on a Mac (OSS-5499)
+
+Program: `rust/src/bin/ownersbench.rs`, release profile: `ownersbench <reader> <passes> ...` for `process`, `command`, `desktop`, `headless` and `transcripts`. It reads only: the desktop app's own session records and registry, `~/.claude/sessions`, and `~/.claude/projects`; the transcript list goes to a file in `/tmp`. Peak memory comes from `/usr/bin/time -l` ("peak memory footprint"), CPU from `getrusage` inside. Dev Mac, Apple silicon, macOS 26.4, 2026-12-25; floor 1.57 MB.
+
+| Reader | Run | Peak memory | CPU |
+|---|---|---|---|
+| Process | 1 pass, a list of 400 built in memory, 400 asks (3 runs) | 1.62 to 1.66 MB | 0.2 to 0.4 ms |
+| | 100 passes | 1.70 MB | 0.17 ms for each pass |
+| Command | 20 asks of `/bin/sh -c "echo no"` | 2.05 MB | 22.6 ms CPU, 3.3 s wall |
+| | 60 asks | 2.15 MB | 62.8 ms CPU, 10.2 s wall |
+| Desktop | 1 pass, 578 record files, 400 asks (2 runs) | 8.77 to 8.85 MB | 2.71 to 2.73 s to read, 1.2 to 1.3 ms for the asks |
+| | 20 passes in one program | 9.06 MB | 2.96 s in all (the first pass is nearly all of it) |
+| Headless | 1 pass, 5 files, 400 asks (2 runs) | 1.66 MB | 0.5 ms to read, 1.1 to 1.2 ms for the asks |
+| | 20 passes | 2.02 MB | 6.1 ms to read and 21.6 ms for the asks, in all |
+| Transcripts | look for changes in the last day, no list file yet | 38.1 MB | 38.2 s, then 0.7 s for the second look (22,541 folders opened) |
+| | the same, list file kept (5.6 MB) | 43.7 MB | 35.6 s, then 0.6 s (3 folders opened) |
+| | look for changes in the last hour, list file kept | 35.7 MB | 1.5 s, then 0.4 s |
+
+Reading:
+
+- **Process, headless**: well inside the budget. This bench builds the process list in memory, so only the lookup is measured here; the list itself is the 400-process pass above.
+- **Command**: memory is fine; the cost is the program each ask starts, 1.1 s of wall time. 400 asks would take about 7 minutes, so a command reader must be asked only for the items the other readers did not settle.
+- **Desktop**: misses both bars on this Mac. The records are 190 MB on disk and the reader keeps a cut copy of each of 578; the first read takes 2.7 s. The cache keeps later passes cheap, so a long-lived engine pays once, but the reader alone is 7.2 MB over the floor. The next change to try is to keep only the ids and paths of each record.
+- **Transcripts**: misses both bars by a wide margin. A look that must read every changed transcript holds 36 to 44 MB and costs 36 to 38 s CPU; the list of folders is 5.6 MB on disk. Keeping the list makes a new engine open 3 folders instead of 22,541 but does not shorten the time to read the changed transcripts. This reader needs a streaming read that keeps no names, and a short window.
+- With desktop and transcripts read in the engine, the sum of the readers is far above the 5 MB bar. Both need a smaller design before the Rust engine can replace Node's owner part.
+
+Not measured: a real board records file. The dev Mac holds none (the board runs on another machine), so the board reader's cost for the board's true row count is still open.
+
+
+## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
+
+`rust/src/lookread.rs` takes the look and calls the judge for each folder the slow pass asks about. `Judging` (the `run::Judge` of a `WalkJob`) takes one look at the start of a walk that has folders to judge, and `judge_folder` asks the judge about each folder. The walk line gains `judged`, `wouldRemove` and `keptByJudge`; nothing is removed, and a `Remove` is only counted.
+
+| Part of the look | How it is read | Fails closed how |
+|---|---|---|
+| Owner | the desktop app's session records and Claude's headless session files, with the transcript history (`owners::desktop`, `owners::headless`), asked in the Node order: one `no` keeps, one `yes` is over | a record that cannot be read makes `owners_readable` false and every folder keeps |
+| Processes, working folders, open files | `sysctl` for the list, then libproc `proc_pidinfo` (`PROC_PIDVNODEPATHINFO`, `PROC_PIDLISTFDS`) and `proc_pidfdinfo` for each process of this user | a process of this user that cannot be read sets `unreadable_may_be_in`; no list keeps |
+| Git | no program is started: a `.git` entry in the folder, inside it (8 levels, 20,000 entries) or above it answers `Unknown`, else `NotARepo` | any doubt is `Unknown`, which keeps |
+| File flags | `st_flags` of each entry inside (`uchg`, `uappnd`, `schg`, `sappnd`, `sunlnk`) | a scan that cannot finish names the folder, which keeps |
+
+Board runs (`boards` of `settings.json`, read through the system SQLite library, read only) and the user's protected apps (`protected` of `rules.json`) are read into the look at each walk (`rust/src/lookconf.rs`). Owner commands are not run, because the preview starts no program: when `settings.json` names one, the look keeps every folder. A board file that cannot be read keeps every folder too. Not read yet, so left to the Node engine: owner commands, the scratch-folder number of an item, and the boot time (0, so the idle days alone set the backstop, which keeps at least as much). No cost of these reads was measured; this build was written on a machine with no Rust toolchain, so it was not compiled or run there.
+
+Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
