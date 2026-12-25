@@ -81,10 +81,12 @@ import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
+import { readTop, realMb, withRealMemory } from "./memreader.mjs";
 import { appendHistory } from "./history.mjs";
 import { refreshUpdateJob } from "./setup.mjs";
 import { createHooks, hooksFile, hooksSettings } from "./hooks.mjs";
 import { createMetrics, errorClass } from "./metrics.mjs";
+import { makerOf } from "./makers.mjs";
 import { loadOwners, newAnswers } from "./owners/index.mjs";
 import { platform } from "./platform/index.mjs";
 import { JUDGE_KINDS, useRules } from "./judge.mjs";
@@ -166,7 +168,10 @@ export async function engineLook({ processes = readProcesses, dir = platform.set
 	let procs = null;
 	try {
 		procs = await processes();
-	} catch {}
+	} catch (e) {
+		// How often the list fails, and why, goes to the log: every folder is kept and asked again on the next pass.
+		log({ procs: "unreadable", error: String(e?.killed ? `ps killed after ${e.signal ?? "timeout"}` : (e?.message ?? e)).split("\n")[0].slice(0, 200) });
+	}
 	const { boards, ownerCommands } = settings.current();
 	const answers = newAnswers();
 	const owners = loadOwners({ sessionsDir: platform.appSessionsDir, registryPath: platform.worktreeRegistryPath(), headlessDir: platform.headlessSessionsDir, historyDir: platform.historyDir, boards, commands: ownerCommands, execImpl: execFileP, cache, alive, answers });
@@ -348,6 +353,16 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	let reading = false;
 	let known = false;
 	const memMark = coolMark();
+	// One `top` reading at most every 10 seconds, shared by the passes of a memory spell (a test passes `topText`).
+	let topAt = -Infinity;
+	let topText = null;
+	const topReader = async () => {
+		if (Date.now() - topAt >= 10_000) {
+			topAt = Date.now();
+			topText = await (actDeps.topText ?? readTop)();
+		}
+		return topText;
+	};
 	const diskMark = coolMark();
 	const memSpells = memorySpells({ dir, log });
 	// True while the last fast pass of a memory spell past its pause mark had nothing left to end.
@@ -358,13 +373,13 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
 	act ??= realAct({ report, processes: listProcesses, ...actDeps });
-	const relief = createRelief({ dir, log, actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
+	const relief = createRelief({ dir, log, onBack: (b) => report.cameBack?.(b), actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
 			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
 			// A stop ends a batch of removals at its next folder, so the walk ends, and saves its verdicts, within the stop's wait.
 			if ((stopped || canary.halted()) && item.act !== "resume") return {};
 			const r = await act(item);
 			if (item.act === "slow" || item.act === "pause") spells.acted(item);
-			if (r?.ended && item.rssKb) memSpells.freed(item.rssKb / 1024);
+			if (r?.ended && realMb(item) > 0) memSpells.freed(realMb(item));
 			return r;
 		},
 	});
@@ -383,6 +398,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		endedSessions: () => endedSessions(dir),
 		lastSlowAt: cache.data.walkedAt ?? null,
 		onFast: async ({ processes }) => {
+			// While memory is short every process is ranked and logged by the memory macOS counts (compressed memory
+			// included), not its resident size, which a compressed or swapped process shows far too small.
+			if (memMark.pressed()) withRealMemory(processes, await topReader());
 			const seen = { kept: [], unmatched: [] };
 			const onSeen = (p, v, kind) => {
 				if (kind === "no-rule-process") seen.unmatched.push(procHolder(p, kind, v.keep ?? null));
@@ -601,7 +619,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const status = statusRows();
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
-		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(o);
+		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
 		// Only what may go is held past its verdict, and only until its batch was acted on, so a walk of 70,000 kept
 		// folders holds none of them and one of 43,000 idle folders holds 1,000.
 		const verdicts = new Map();
@@ -617,7 +635,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			if (!item.rule) return;
 			asked[item.rule] = (asked[item.rule] ?? 0) + 1;
 			if (item.rule === "no-rule-folder") hold(held.unmatched, { path: item.path, rule: item.rule });
-			if (v.keep) hold(held.kept, { path: item.path, rule: item.rule, why: v.keep });
+			if (v.keep) hold(held.kept, () => ({ path: item.path, rule: item.rule, why: v.keep, maker: makerOf({ subject: "folder", path: item.path, rule: item.rule, agent: v.agent, session: v.session }) }));
 		};
 		// Waste the walk's time ran out on before it was removed.
 		let waiting = 0;

@@ -7,6 +7,7 @@
 
 import { platform } from "../platform/index.mjs";
 import { roots } from "../shapes.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 // The session's shell: it sources a snapshot of the person's shell, and writes its working folder to a temp file.
 const SESSION_SHELL = /\/\.claude\/shell-snapshots\/|\/claude-[0-9a-f]{4,}-cwd(?:\s|$)/;
@@ -18,14 +19,7 @@ export function sessionShaped(command, scratchRoot) {
 }
 
 export default {
-	name: "gone-session-leftover",
-	about: "a process tree a gone agent session started through its shell or from its scratch folder",
-	subject: "process",
-	owner: "parent",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { graceMinutes: 2 },
+	...ruleFacts("gone-session-leftover"),
 	find({ processes, scratchRoot = platform?.scratchRoot?.() }) {
 		return roots(processes.filter((p) => sessionShaped(p.command, scratchRoot)));
 	},

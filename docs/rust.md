@@ -1,15 +1,113 @@
-# Rust watcher: trial results
+# Rust guide
 
-Two trial programs in `rust/` measure the design in the ticket rulings: one always-running watcher, the
+Read this before you edit `rust/`. It says what the Rust engine may use, what each part may cost, and how to measure it.
+
+**State of the evidence (2026-12-24).** The budget table is measured on the dev Mac (Rust 1.100.1, [mac.rs](rust-experiments/mac.rs)). Numbers marked Linux come from an earlier run on a Linux machine (musl, [walk.rs](rust-experiments/walk.rs)); a Linux number is a proxy and never a Mac number.
+- **Source** means a link to the primary text.
+- **Estimate** means arithmetic, not a measurement; each is marked.
+
+## The bars (owner, 2026-12-24)
+
+- CPU: at most one hundredth of the Node engine's.
+- Memory: at most 5 MB physical footprint at its highest.
+- Fixed: one watcher that always runs, with the one-second watch. No start-on-demand design.
+- Floor: a program that only sleeps holds 1.18 MB in C, 1.22 MB in Rust with no standard library and 1.23 MB in Rust with it, on the dev Mac (owner's measurement, 2026-12-24). The Node engine holds 76 MB, 115 MB at its highest. So 5 MB leaves about 3.8 MB for everything the engine does.
+
+## Lessons of the first try
+
+Trash Panda pull request 92 was slower and heavier than Node because it was written before anyone checked what costs time and memory. Rules taken from that:
+
+1. Measure each part as a small program first, on the target Mac, before it joins the engine.
+2. A size on disk is not memory in use. Compare like with like (see Forma and Sculta below).
+3. Every part has a budget in this file. A part with no budget is not merged.
+
+## Choices
+
+| Topic | Choice | Reason and source |
+|---|---|---|
+| Crates | `libc` only (MIT or Apache-2.0). Add another only with a measured gain in this file. | `libc` declares every call this engine needs for macOS: `proc_listpids`, `proc_pidinfo`, `proc_pid_rusage`, `proc_pidpath`, `proc_name`, `getattrlistbulk`, `host_statistics64`, `task_info`, `sysctlbyname`, `kevent`, and the struct `rusage_info_v4` with `ri_phys_footprint` ([libc source, apple/mod.rs](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). `mach_task_self` was not found in that file; declare it by hand (see Unsafe). No async runtime, no `serde` (hand-write the one-line JSON logs), no `regex`, no `sysinfo`. Allocator stays the system one: alternative allocators "are likely to increase binary size" ([Perf Book, build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). |
+| Threads | One thread. | Each extra thread costs a stack and runtime state; the walk of 40,000 folders is 97 percent system time on one thread (measured, below), so threads would not cut it, and it is slowed on purpose (`walkRestMs`). A thread pool buys nothing the bar needs. Reopen only with a measured case. |
+| Processes | `sysctl KERN_PROC_ALL` for pids and owners (all owners; libproc `proc_pidinfo` saw only the caller's), `proc_pid_rusage` for the footprint of chosen candidates. The existing Swift probe reads `sysctl` `KERN_PROC` and libproc the same way ([Probe.swift](../mac/Sources/SwarmJanitorCore/Probe.swift)). Never start `ps` or `top`. | Node's `top -l 1` takes about a quarter second per reading and starts a program ([memreader.mjs](../src/memreader.mjs)). `ri_phys_footprint` is the physical footprint, the number the bar is stated in ([libc struct](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). |
+| Memory pressure | Level: `sysctlbyname("kern.memorystatus_vm_pressure_level")`, as the probe does now. Wait without polling: a `kqueue` with `EVFILT_VM` / `NOTE_VM_PRESSURE` ([xnu sys/event.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)), or the dispatch memory-pressure source ([Apple docs](https://developer.apple.com/documentation/dispatch/dispatch_source_type_memorypressure)). | The one-second watch can be one `kevent` call with a one-second timeout: it sleeps in the kernel. Mac: a `kevent` wait with `EVFILT_VM` held 1.20 MB; no event arrived during the test, so delivery is not yet observed (see Still owed). |
+| Folders | One thread, depth first, a stack of folders. `getattrlistbulk` reads names and types for many entries per call ([man page](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getattrlistbulk.2.html)); fall back to `readdir`. Cache one 16-byte entry per folder (a 64-bit hash of its path and its mtime); never keep the paths. | Mac, measured: 40,201 folders, `getattrlistbulk` with an 8 KB buffer and a fixed table of 65,536 eight-byte entries: 1.8 MB peak, about 1.2 s CPU (see the budget table). `std::fs::read_dir` with a `HashMap` held 3.8 MB. Linux proxy: 1.9 MB, 0.23 s. |
+| Changes | FSEvents ([docs](https://developer.apple.com/documentation/coreservices/file_system_events)) only if a budget row proves it cheaper than the timed walk. It is not in the first build. | It needs CoreServices linking and a run loop thread. Unmeasured. |
+| Errors | `Result<T, E>` with one small enum error; no `unwrap` or `expect` outside tests; `panic = "abort"` so a panic ends the process and launchd restarts it. One JSON log line per error, same fields as [docs/telemetry.md](telemetry.md). | [Rust API guidelines](https://rust-lang.github.io/api-guidelines/): functions return `Result` with meaningful error types. [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html): `panic = "abort"` terminates the process on panic. |
+| Unsafe | Allowed only in `rust/src/sys/`, one small function per system call, each with a `// SAFETY:` comment, returning a safe type. Nothing else in the crate uses `unsafe` (`#![deny(unsafe_code)]` outside `sys`). Each wrapper has a test that runs the real call on the test machine (macOS) and checks the shape, and a test that feeds the parser a captured buffer. | [Rustonomicon, FFI](https://doc.rust-lang.org/nomicon/ffi.html); [The Rust Book, unsafe](https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html). |
+| Build profile | `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. | Defaults are `opt-level 3`, `lto false`, `codegen-units 16`, `panic unwind`, `strip none` ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)). The Perf Book names these settings for size and says to benchmark ([build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). Measured (Linux musl, sleep and walk programs): 370 KB and 388 KB on disk. Binary size does not set memory in use; resident code pages do, so measure both. |
+| Signing and start | On Apple silicon the program must carry a signature to run; `codesign -s - <binary>` gives an ad-hoc one (see [Apple, code signing](https://developer.apple.com/documentation/security/code_signing_services)). launchd starts it with `KeepAlive` and a low-priority `ProcessType` ([launchd.plist man page](https://developer.apple.com/library/archive/documentation/Darwin/Reference/ManPages/man5/launchd.plist.5.html)); the Node engine's job file already does the restart. | Not measured. |
+
+## Memory and CPU budget
+
+Peak physical footprint on the dev Mac (Apple silicon, 2026-12-24), in MB, read with `proc_pid_rusage` (`ri_lifetime_max_phys_footprint`) at the end of each throwaway program ([mac.rs](rust-experiments/mac.rs), release profile above, ad-hoc signed). "Over floor" is the footprint minus the 1.2 MB a sleeping program holds.
+
+| Part | Way tried | Footprint | Over floor | CPU | Picked |
+|---|---|---|---|---|---|
+| Sleep loop, one wake each second | `thread::sleep` | 1.20 | 0.00 | 2.8 ms in 20 s | |
+| | `kevent` with 1 s timeout, `EVFILT_VM` registered | 1.20 (peak 1.22) | 0.00 | 1.1 ms more per extra 60 s (3.6 ms at 5 s, 4.7 ms at 65 s) | **yes**: one call is the wait and the pressure watch |
+| Memory pressure | `sysctlbyname kern.memorystatus_vm_pressure_level` (read gave 1, normal) | 1.20 | 0.00 | 3 ms with start | level read once on each event or tick |
+| | `kqueue` `EVFILT_VM` `NOTE_VM_PRESSURE`, no polling | 1.20 | 0.00 | as above | **yes**. Registration works; no pressure event happened in 85 s, so event delivery is **not observed**. The dispatch source was not built. |
+| Process list, owners | `sysctl KERN_PROC_ALL` (674 processes, 36 owners, offsets from `struct kinfo_proc`, 648 bytes, uid at 420) | 1.97 to 2.19 | 0.8 to 1.0 | 0.18 ms for each pass (50 passes 9 ms) | **yes**: sees every owner |
+| | `proc_listpids` + `proc_pidinfo` + `proc_pid_rusage` | 1.28 to 1.30 | 0.1 | 1.2 ms for each pass | footprint of chosen candidates only: as a normal user it saw 404 processes of one owner, not the others |
+| | uid to name by `getpwuid` against reading `/etc/passwd` (131 entries) | 1.97 against 2.19 | | same | `getpwuid`, one lookup for each distinct uid, cached |
+| Walk, 40,201 folders, cache | `std::fs::read_dir`, `HashMap<u64,i64>` | 3.78 | 2.6 | 1.40 s | |
+| | `getattrlistbulk` 32 KB buffer, `HashMap` | 3.3 to 3.6 | 2.1 to 2.4 | 1.2 s (0.04 user, 1.2 system) | |
+| | `getattrlistbulk` 8 KB buffer, fixed table of 65,536 u64 (32 bits of hash, 32 bits of mtime), no growth | 1.78 to 1.83 | 0.6 | 1.16 to 1.23 s | **yes** |
+
+Findings on the way: the `HashMap` growth is most of the walk's memory (the table doubles and both copies live at once); a fixed table halves the footprint. `libc` 0.2.161 has no `kinfo_proc` and no `PROC_ALL_PIDS`: declare the offsets and the constant by hand and test them against a `sysctl` read. The walk is 97 percent system time, so the folder count, not the code, sets its CPU.
+
+Budget for the engine, footprint in MB:
+
+| Part | Budget | Basis |
+|---|---|---|
+| Floor | 1.2 | Measured. |
+| Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor (400 processes would hold less). |
+| Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
+| Walk, 40,000 folders | 0.6 | Measured. |
+| Log | 0.02 | **Estimate**. |
+| Wait (`kevent`) | 0.0 | Measured. |
+| **Total, if nothing is freed between parts** | **2.9** | Under the 5 MB bar with 2.1 MB left. Parts run one after another, so the true peak may be lower; the allocator may keep freed pages, so do not count on it. |
+
+Node, same Mac, read from the live engine: footprint 76 MB, peak 111 MB (`footprint <pid>`); `cpuPct` 0.3 to 0.4 in its own log (steady, one minute windows), a slow pass costs 336 ms of CPU in one logged case. One hundredth of Node's steady CPU is about 0.003 percent of one core, 0.03 ms each second.
+
+**CPU: the bar is not met by these ways, and this is the gap.** The wait costs about 0.018 ms each second (0.002 percent), inside the bar. A process list each second costs 0.18 ms (sysctl), six times the bar alone. One walk of 40,000 folders costs 1.2 s; every 15 minutes that is 1.3 ms each second, about 40 times the bar. To fit the bar the walk would run only about every 11 hours, or most passes would skip folders from the cache (a pass that only checks folder times was not measured), and the list would need to run on a change, not each second, which the fixed one-second design does not allow. This needs an owner call on the cadence; the memory bar is met on paper (2.9 of 5 MB), the CPU bar is not.
+
+## How to measure
+
+- Memory: `proc_pid_rusage` with `RUSAGE_INFO_V4`, field `ri_phys_footprint`, read for the program's own pid at the end of a run and after each part; or `footprint <pid>` on the Mac. CPU: `ri_user_time` plus `ri_system_time` from the same call. Do not use RSS alone: macOS compresses memory, and RSS misses it ([memreader.mjs](../src/memreader.mjs) says fseventsd once held 28 GB compressed with RSS 240 MB).
+- Linux proxy: [rust-experiments/run.sh](rust-experiments/run.sh) polls `VmHWM` and CPU ticks; the programs are `sleep1.rs` and `walk.rs`, the profile is `Cargo.toml.txt`. Build for the musl target (no C linker was on the run machine).
+- Node baseline, same method: node sleeping on a timer, Linux: 46.5 MB peak, so Node's floor alone is ten times the whole Rust budget.
+
+## Small Rust tools and licences
+
+| Tool | What it teaches | Licence |
+|---|---|---|
+| `ripgrep` and the `ignore` crate, `fd` | Parallel folder walk; we do not copy it (threads cost memory). | MIT or Unlicense / MIT or Apache-2.0 |
+| `libc` crate | The calls above. | MIT or Apache-2.0 |
+| Forma / Sculta ([README](https://github.com/wrong-nebula/forma)) | Single static binary, musl and LTO. | GPL-3.0-or-later per its README (one site lists MIT): **do not reuse its code.** |
+
+Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated from memory of their repositories, not read in this run. Read the `LICENSE` files before any reuse.
+
+**Forma and Sculta, compared like with like.** The README table gives "Binary / Install Footprint" 953 MB for Blender against about 5.7 to 7.2 MB native (2.96 MB WASM) for Sculta, and "Peak Memory RSS" 223 MB against about 6 to 14 MB (6.1 MB on macOS, 13.5 MB on Linux). Size on disk and memory are two numbers: the disk row mixes an install folder with one binary, and the memory row is RSS, not footprint. Even the small one needs 6.1 MB of RSS on macOS, above our 5 MB bar, so a small file is no proof of low memory. What they left out is the desktop stack, scripting and import of `.blend` files, which need an optional Blender bridge; their README names only "self-contained LTO musl binaries" and `wasm-opt -Oz`, no opt-level, codegen-units, panic or strip settings, and the method sits in two reports the run could not read.
+
+## Still owed
+
+1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
+2. Meeting the CPU and memory bars with the folder-times walk: the trial measured 117 to 133 ms and 6.2 MB, so neither bar is met yet. Cadence stays as today (owner ruling in the trial section); the cadence call above is settled by that ruling.
+3. Judge and log measured once the engine has them.
+4. Licence read of `ripgrep`, `fd` and `ignore`.
+
+## Trial programs in `rust/` (second try, after the budget above)
+
+Three trial programs in `rust/` measure the design in the ticket rulings: one always-running watcher, the
 one-second watch kept, the walk every 15 minutes and the process list every 30 seconds kept. The bar for Rust is
 at most one hundredth of Node's CPU and at most 5 MB of memory (read as the footprint the Mac charges to the process, the figure in Activity Monitor's Memory column, with the resident size written beside it), reached by cheaper work, not by less of it.
-The Node engine is unchanged. Build with `cargo build --release` in `rust/`; test with `cargo test --bin walk`.
+The Node engine is unchanged. Build with `cargo build --release` in `rust/`; test with `cargo test --bin walk` and `cargo test --bin events`.
 
-## Cadence
+### Cadence
 
 Kept as it is today. A slower walk or process list is not a way to meet the bar.
 
-## Walk pass that reads folder times only
+### Walk pass that reads folder times only
 
 `walk` stats every known folder and opens a folder only when its time changed. State is one byte arena of
 paths, one time per folder and a set of path hashes. Tree: 40,000 folders, 100 of them changed before each
@@ -21,16 +119,14 @@ pass, Apple silicon Mac, release build, `rust/target/release/walk run <root> 4 1
 | Rust, first pass (reads everything once) | 1,110 ms | 6.1 MB |
 | Rust, later passes (stat all, open 100) | 117 to 133 ms | 6.2 MB |
 
-Memory reading (owner call): the bar is the footprint, the memory the Mac charges to the process. Shared system
-libraries are in memory anyway, so they are not a cost of this program. The Rust walk alone has a footprint of
-1.6 MB, with a resident size of 5.8 MB (the table's peak, 6.1 to 6.2 MB, is resident size). The Node figure in the
-table is resident size only; its footprint was not measured here, so the two are compared on resident size until
-it is (the compare lines must use one measure for both). The walk is within the memory bar. The bar itself is met
-only when the highest footprint of the whole running watcher is at most 5 MB, read on the Mac in the side-by-side
-run (OSS-5004); until then it is not called met. Memory stays as far below 5 MB as is sensible: keep any cheap saving.
+Memory reading: the bar is the footprint, the memory the Mac charges to the process. The Rust walk alone has a
+footprint of 1.6 MB, with a resident size of 5.8 MB (the table's peak, 6.1 to 6.2 MB, is resident size). Shared system
+libraries are in memory anyway, so they are not a cost of this program. The Node figure in the table is resident size
+only, so the two are compared on resident size here. The bar is met only when the highest footprint of the whole
+running watcher is at most 5 MB, read on the Mac in the side-by-side run; until then it is not called met.
 
 Result: about 25 times less CPU than the Node full read, 9 times less resident memory. The CPU is not one hundredth,
-so the CPU bar is not met. The stat of 40,000 folders is the floor
+so the CPU bar is not met by this pass alone; the footprint is within the memory bar. The stat of 40,000 folders is the floor
 of this design (about 120 ms). Choice for OSS-5001: keep the folder-times pass, and meet the CPU bar by
 spending the 120 ms on stats once per 15 minutes only (0.013 percent of one core), and by letting the
 one-second watch use the file event stream for the hot folders, not this pass. The first version of this
@@ -41,12 +137,75 @@ Caveat: a folder's time does not change when a file deeper down changes. It chan
 that folder is added, removed or renamed. A file written inside a subfolder is not seen by this pass. The rules that
 need file contents or sizes (build outputs that grow in place) still need a read, or the event stream.
 
-## Memory pressure event with no polling
+### Walk design that meets the bar: the file event stream
+
+`events` does not walk. It asks the system's file event stream (FSEvents, folder level, one second of coalescing) which
+folders changed, so the cost follows the changes and not the 40,000 folders. It keeps no list of folders: the engine marks
+the folders the stream names as dirty and reads only those. Same tree as above (40,000 folders), a second process adds a
+file to some folders, release build, Apple silicon Mac: `rust/target/release/events watch <root> <seconds> [since]` and
+`events touch <root> <count>`.
+
+| Watcher | CPU | Memory |
+|---|---|---|
+| Folder-times pass, every pass | 117 to 133 ms | 6.2 MB peak |
+| Event stream, 10 s idle | 0.4 ms in total | 1.6 MB private |
+| Event stream, 100 folders changed | 0.5 ms for the batch | 1.6 MB private |
+| Event stream, 1,000 folders changed | 3.0 ms for the batch | 1.6 MB private |
+
+Result: 100 changed folders cost about 0.5 ms against 120 ms, about 240 times less, so the one hundredth bar is met with
+room and with no stat of every folder; the 15 minute cadence of the folder-times pass is no longer needed for this part.
+Memory: the private footprint of the process (`footprint`) is 1.6 MB, the same as the pressure trial. The resident size
+that `ps` and `getrusage` report is 5.7 to 5.9 MB because it counts the shared system library pages of CoreServices; those
+pages belong to no one process. The bar is physical footprint, not resident size ("The bars" above), so the 1.6 MB is the
+number that counts and it is under the 5 MB bar.
+
+Restart: the stream takes an event id and replays what happened since. A run that stopped after event 43054093 and
+restarted replayed all 1,001 changes made meanwhile (0 rescans asked). The engine stores the last event id. The stream
+asks for a rescan of a subtree (`MustScanSubDirs`) when the kernel dropped events; the engine then runs one full walk of
+that subtree, which is the folder-times pass kept as the fallback.
+
+The same caveat holds: the stream names the folder whose entries changed, not a file written in place deeper down. Turn on
+the file level flag (`kFSEventStreamCreateFlagFileEvents`) for the rules that need those, at the cost of more events.
+
+### Memory pressure event with no polling
 
 `pressure` registers a libdispatch memory pressure source (normal, warn, critical) and sleeps in the dispatch loop.
 Idle cost, measured after the program had waited: 0.01 s CPU in total, 1.4 MB resident, no timer.
 
 Event seen: no. `memory_pressure -S` (the system's own simulation) needs root on this Mac (`sysctl:
 kern.memorypressure_manual_trigger failed: Operation not permitted`) and no password-free sudo exists, so the
-event was neither simulated nor seen. The Mac was not pressed into real shortage. To finish: run `pressure`,
-then `sudo memory_pressure -S -l warn -s 3` once; the guide must say the event was simulated.
+event was neither simulated nor seen. The Mac was not pressed into real shortage. Owner ruling: no
+simulation is run with a password. The event stays unseen here; the side-by-side run records a real one when it
+happens.
+
+## The engine crate (`rust/`, preview)
+
+The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two trial programs. It is preview only: it holds a lock (`rust.lock` in the settings folder, taken with `flock`, so it never touches the Node engine's `engine.pid`), writes JSON log lines on standard output and runs an empty one-second loop. It never ends a process, removes a folder or writes the hot or cool verdict or the status file; `rust/tests/no_harm.rs` fails the build if a source file names such a call. It has no dependency, no thread and no runtime.
+
+Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
+
+Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
+
+## The disk walk and its cache in Rust (preview, OSS-5004)
+
+Ported from `src/slow.mjs`, `src/cache.mjs`, `src/worktrees-find.mjs`, `src/worktree-git.mjs` and `src/worktree-liveness.mjs`, plus `guardedGit` and `protectedBranches` of `src/judge.mjs`. It reads only. Where each part lives: `find.rs` (repository finder, scratch folders), `walk.rs` (folder-time cache and the walk that rests), `cache.rs` (when a cached keep answers without a look), `gitq.rs` (porcelain parse, guarded git arguments, protected branches), `liveness.rs` (live folders, lsof parse). The three constants the walk takes from the judge (`PROTECTED_BRANCHES`, `GIT_SAFE`, `GIT_POINTERS`) are in `consts.rs`, so the judge port reads the same values.
+
+- **Same candidates as Node.** `test/rust-walk-parity.test.mjs` builds a tree of 50,000 folders and `rust/tests/walk_port.rs` builds the same tree; each compares to `rust/tests/fixtures/walk-50k.json` (100 repositories, 320 plain folders).
+- **Rests while memory is hot.** `Pacer` waits before each folder while the hot flag is set, and rests `WALK_REST_MS` after each `SLICE_MS` of work, as `slowPass` does with `hold` and `pause`.
+- **Folder cache.** One record for each folder: name, time, end of subtree (18 bytes plus the name), no path kept. The first pass opens every folder; a repeat pass reads one `lstat` for each folder and opens none unless its time changed. Same caveat as above: a file written deeper down does not change a folder's time.
+
+Measured on Linux (musl, release build, a tree of 50,000 folders; a Linux number, not a Mac number), `rust/target/<target>/release/walkcpu <root>` against `walkDirs` of `src/walk.mjs` over the same tree (`process.cpuUsage`), two repeat passes each:
+
+| Walk | CPU, repeat pass with nothing changed | Peak memory |
+|---|---|---|
+| Node (`walkDirs`, reads every folder each time) | 239.5 ms and 206.4 ms | 63 MB |
+| Rust folder-time cache | 88.0 ms and 55.2 ms | 5.9 MB (cache itself 1.5 MB) |
+
+First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on this machine: it stats each folder as well as reading it. Not measured: a Mac run, `getattrlistbulk` (the pass still uses `read_dir`), and the CPU bar of one hundredth of Node.
+
+### The slow pass, the cache file and the loop (preview, OSS-5004, second part)
+
+- `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
+- `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
+- `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
+- Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), `getattrlistbulk`, and a Mac measurement. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.

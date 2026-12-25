@@ -7,8 +7,10 @@
  * down inside a repository folder.
  */
 
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { ruleFacts } from "../facts.mjs";
+import { listDir } from "../walk.mjs";
 import { boardOwner } from "../owners/board.mjs";
 
 const isDir = (p) => {
@@ -28,16 +30,8 @@ const isLinkedWorktree = (p) => {
 	}
 };
 
-const names = (dir) => {
-	try {
-		return readdirSync(dir);
-	} catch {
-		return [];
-	}
-};
-
 /** The run folders under each board's worktrees folder, each named by a run or not: `{ path, run }`. */
-export function boardFolders(boards, ask) {
+function boardFolders(boards, ask) {
 	const found = [];
 	for (const { worktrees } of boards) {
 		let root;
@@ -46,11 +40,11 @@ export function boardFolders(boards, ask) {
 		} catch {
 			continue;
 		}
-		for (const first of names(root)) {
+		for (const first of listDir(root)) {
 			const path = join(root, first);
 			if (!isDir(path)) continue;
 			// A folder a run names is a run folder; one no run names may be a repository folder that holds them.
-			const level = ask({ path }) === "not mine" ? names(path).map((n) => join(path, n)) : [path];
+			const level = ask({ path }) === "not mine" ? listDir(path).map((n) => join(path, n)) : [path];
 			for (const p of level) if (isDir(p) && !isLinkedWorktree(p)) found.push({ path: p });
 		}
 	}
@@ -58,14 +52,7 @@ export function boardFolders(boards, ask) {
 }
 
 export default {
-	name: "finished-board-runs",
-	about: "a board run's folder whose run is over, that nothing uses and no unsaved git work sits in",
-	subject: "folder",
-	owner: "session",
-	rebuildable: false,
-	act: "remove",
-	on: true,
-	marks: {},
+	...ruleFacts("finished-board-runs"),
 	find(ctx) {
 		const boards = ctx.boards ?? [];
 		if (!boards.length) return [];

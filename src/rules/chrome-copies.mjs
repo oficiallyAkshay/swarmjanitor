@@ -8,19 +8,12 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { listDir } from "../walk.mjs";
 import { join } from "node:path";
 import { platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const COPY_PREFIX = "code_sign_clone.";
 
 export default {
-	name: "chrome-copies",
-	about: "a code_sign_clone folder Chrome left inside its copy root, which no process has open and no older Chrome runs beside",
-	subject: "folder",
-	owner: "none",
-	judge: "chrome",
-	rebuildable: false,
-	act: "remove",
-	on: true,
-	marks: {},
+	...ruleFacts("chrome-copies"),
 	find({ chromeRoots = platform.chromeCopyRoots?.() ?? [], chromeRootRe = platform.CHROME_ROOT_RE, uid = platform.userId?.() } = {}) {
 		const found = [];
 		for (const root of chromeRoots) {

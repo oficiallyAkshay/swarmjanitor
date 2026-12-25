@@ -28,6 +28,7 @@ import { DEFAULT_PROTECTED, neverReached, protectedBy } from "./protected.mjs";
 import { commitsMissingFromRemote, git } from "./probes.mjs";
 import { parseWorktreePorcelain } from "./worktree-git.mjs";
 import { dirHasLiveCwd } from "./worktree-liveness.mjs";
+import { RELIEF, holdsBytes } from "./relief.mjs";
 import { holdsAny, isInside, platform, within } from "./platform/index.mjs";
 
 const { OPEN_FILES_FAILED, PROCESSES_FAILED } = platform;
@@ -303,7 +304,7 @@ const isChrome = (args) => CHROME_EXEC_RE.test(args.split(" -")[0].trimEnd());
 // birth counts as started before it.
 const PS_CLOCK_SLACK_MS = 5_000;
 
-const chromeListsKnown = ({ look }) => (!Array.isArray(look.openPaths) ? OPEN_FILES_FAILED : !Array.isArray(look.procs) ? PROCESSES_FAILED : null);
+const chromeListsKnown = ({ look }) => (!Array.isArray(look?.openPaths) ? OPEN_FILES_FAILED : !Array.isArray(look?.procs) ? PROCESSES_FAILED : null);
 const noOpenFile = ({ path, look }) => (holdsAny(look.openPaths, path) ? "a process has a file open inside" : null);
 function noOlderChrome({ path, look }) {
 	const st = lstatSync(path);
@@ -319,6 +320,8 @@ function noOlderChrome({ path, look }) {
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
 
 // A developer cache downloads or builds again; it is worth removing only under the low mark.
+/** A folder under 1 MB frees nothing worth the act, and a tool often makes it again at once. */
+const worthRemoving = ({ path }) => (holdsBytes(path, RELIEF.backMinBytes) ? null : "it is under 1 MB, too small to free anything");
 const spaceIsLow = ({ look }) => (look.lowSpace ? null : "space is not low");
 
 const moduleListsKnown = ({ cwds, open }) => (!Array.isArray(cwds) || !Array.isArray(open) ? OPEN_FILES_FAILED : null);
@@ -1233,7 +1236,7 @@ const KINDS = {
 	service: [serviceKnown, serviceNotProtected],
 	chrome: [chromeListsKnown, plainDir, noOpenFile, noOlderChrome],
 	vm: [notInUse],
-	devCache: [spaceIsLow, plainDir, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths)],
+	devCache: [spaceIsLow, plainDir, worthRemoving, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths)],
 	uvEntry: [spaceIsLow, plainDir, notInUse, ({ path, look }) => unreadableInside(path, look.openPaths), uvEntryFree],
 	moduleCache: [moduleListsKnown, noRepoLinks, noLockfileNeeds, noInstallRuns],
 	playwright: [openKnown, noPlaywrightNeeds, buildNotInUse],

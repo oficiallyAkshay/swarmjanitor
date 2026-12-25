@@ -13,14 +13,22 @@
 import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { readHistory } from "./history.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
-export const API_VERSION = "1.1.0";
+// Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
+export const API_VERSION = "1.2.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+// The scorecard's windows, each ending now.
+const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
+// What the engine does not record yet: each is null, never zero, until a line for it exists in the log.
+const NOT_MEASURED = { right: null, wrong: null, missed: null, unclassifiedGb: null };
+const MEASURED = ["diskFreedBytes", "memoryFreedMb", "cpuFreed", "ownMemoryMb", "ownCpuPct", "processesStopped", "stepIns", "hotTimes"];
 const WHY = {
 	clearable: "the judge lets it go now",
 	backstop: "no owner is known and it changed lately: it goes once unchanged since the last restart or for the idle days",
@@ -95,6 +103,17 @@ export function createApi({ dir, state, now = Date.now }) {
 		return historyLines;
 	};
 
+	let logKey = null;
+	let logLines = [];
+	const engineLog = () => {
+		const key = `${stamp(join(dir, "engine.log"))}|${stamp(join(dir, "engine.log.1"))}`;
+		if (key !== logKey) {
+			logKey = key;
+			logLines = readEngineLog(dir);
+		}
+		return logLines;
+	};
+
 	const reads = {
 		state() {
 			const s = state();
@@ -159,6 +178,20 @@ export function createApi({ dir, state, now = Date.now }) {
 			const list = [...sums.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, s]) => ({ [by]: key, ...s }));
 			return { page: list, data: { by, hours } };
 		},
+		scorecard() {
+			// Every number comes from afterNumbers, the one the proof command `report --since` prints, so the two agree.
+			const to = Math.floor(now() / MINUTE_MS) * MINUTE_MS;
+			const lines = engineLog();
+			const windows = WINDOWS.map(([window, ms]) => {
+				const range = { from: to - ms, to };
+				const n = afterNumbers(lines, range);
+				const hot = n.covered ? [...spellPoints(lines, "memory", range), ...spellPoints(lines, "cpu", range)].sort((a, b) => a.at - b.at).map(({ at, ...p }) => p) : null;
+				const numbers = { ...NOT_MEASURED, ...Object.fromEntries(MEASURED.map((k) => [k, null])) };
+				if (n.covered) Object.assign(numbers, { diskFreedBytes: n.freedBytes, memoryFreedMb: n.freedMb, cpuFreed: n.freedCpuPct, ownMemoryMb: n.self?.peakMb ?? null, ownCpuPct: n.self?.meanCpuPct ?? null, processesStopped: n.ended, stepIns: n.ended + n.paused + n.removed.total, hotTimes: n.memory.count + n.cpu.count });
+				return { window, from: new Date(range.from).toISOString(), to: new Date(to).toISOString(), numbers, hot };
+			});
+			return { data: { windows } };
+		},
 		totals() {
 			const saved = readJson(reportFile(dir));
 			const acts = Object.entries(saved?.acts ?? {})
@@ -168,13 +201,13 @@ export function createApi({ dir, state, now = Date.now }) {
 			return { data: { since: Number.isFinite(saved?.dayFrom) ? new Date(saved.dayFrom).toISOString() : null, acts, total } };
 		},
 	};
-	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals" };
+	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/scorecard": "scorecard" };
 
 	function answer(path, q = new URLSearchParams()) {
 		try {
 			const name = ROUTES[path];
 			if (!name) throw new Refused(404, "not-found", "no such read");
-			const page = name === "state" || name === "totals" ? null : pageOf(q);
+			const page = name === "state" || name === "totals" || name === "scorecard" ? null : pageOf(q);
 			const r = reads[name](q);
 			// The cursor follows the whole data, never the page asked for, so a reader's `since` holds across pages.
 			const fingerprint = JSON.stringify([r.data, r.page ?? null]);

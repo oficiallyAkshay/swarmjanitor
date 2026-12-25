@@ -12,12 +12,12 @@ import { probePath, startProbe } from "../src/probe.mjs";
 const cool = { pressure: "normal", cpuPct: 10, freePct: 50 };
 
 /** An engine on a fake clock; `run(seconds, reading)` ticks once a second and returns the loops started, in order. */
-function rig({ ended = () => [], lastSlowAt } = {}) {
+function rig({ ended = () => [], lastSlowAt, marks } = {}) {
 	let t = 0;
 	let reading = cool;
 	const started = [];
 	const verdicts = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks,
 		now: () => t,
 		sample: () => reading,
 		processes: async () => [],
@@ -43,6 +43,9 @@ function rig({ ended = () => [], lastSlowAt } = {}) {
 		},
 	};
 }
+
+// The session-end gap these tests pin is 10 minutes: the default is longer (MARKS.sessionWalkGapMs).
+const GAP10 = { ...MARKS, sessionWalkGapMs: 10 * 60_000 };
 
 test("engine-memory: memory pressure at warn or critical starts the fast loop at once, not the slow loop", async () => {
 	const r = rig();
@@ -137,7 +140,7 @@ test("engine-one-at-a-time: a session end while the slow loop runs joins that wa
 	let release;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks: GAP10,
 		now: () => t,
 		sample: () => cool,
 		processes: async () => [],
@@ -178,7 +181,7 @@ test("engine-session-gap: sessions that end within 10 minutes of a walk's start 
 	let ended = [];
 	// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
 	const marks = { ...MARKS, slowEveryMs: 60 * 60_000 };
-	const engine = createEngine({ now: () => t, marks, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	const engine = createEngine({ now: () => t, marks: { ...marks, sessionWalkGapMs: 10 * 60_000 }, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
 	const tick = async (n = 1) => {
 		for (let i = 0; i < n; i++) {
 			t += 1000;
@@ -242,10 +245,10 @@ test("engine-session-join: session ends during a long walk join it, and the next
 	let release = null;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks: GAP10,
 		now: () => t,
 		// The walk over every folder is out of this test: a session end's walk does not move its 15-minute clock.
-		marks: { ...MARKS, slowEveryMs: 60 * 60_000, slowDeadlineMs: 60 * 60_000 },
+		marks: { ...MARKS, sessionWalkGapMs: 10 * 60_000, slowEveryMs: 60 * 60_000, slowDeadlineMs: 60 * 60_000 },
 		sample: () => cool,
 		processes: async () => [],
 		endedSessions: () => ended.splice(0),
@@ -289,7 +292,7 @@ test("engine-canary-clocks: a canary walk moves no walk clock, and a session tha
 	let release = null;
 	const runs = [];
 	let ended = [];
-	const engine = createEngine({
+	const engine = createEngine({ marks: GAP10,
 		now: () => t,
 		sample: () => cool,
 		processes: async () => [],
@@ -456,9 +459,33 @@ test("self-sampler: the engine's own resident memory, heap and CPU since the las
 	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576, external: 3.21 * 1048576, arrayBuffers: 0.52 * 1048576 }), cpuUsage: () => cpu, now: () => t });
 	cpu = { user: 300_000, system: 300_000 };
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, avgPct: 1, hourPct: 1 });
+	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, cpuMs: 600, cpuSec: 60, avgPct: 1, hourPct: 1 });
 	const live = selfSampler()();
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
+});
+
+test("self-sampler-short-window: a reading under one second after the start gives no CPU share, a full window gives numbers", () => {
+	let us = 0;
+	let t = 0;
+	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 0 }), cpuUsage: () => ({ user: us, system: 0 }), now: () => t });
+	us = 130_000; // 130 ms of CPU in 10 ms of wall time: 1300 percent if it were counted
+	t = 10;
+	const first = read();
+	assert.equal(first.cpuPct, null);
+	assert.equal(first.cpuMs, null);
+	assert.equal(first.cpuSec, null);
+	assert.equal(first.avgPct, null);
+	assert.equal(first.hourPct, null);
+	assert.equal(first.rssMb, 80, "the memory stays");
+	us = 730_000;
+	t = 60_000;
+	const full = read();
+	assert.equal(full.cpuPct, 1.2);
+	// The short reading kept the baseline, so this line covers all 730 ms over the 60 s
+	assert.equal(full.cpuMs, 730);
+	assert.equal(full.cpuSec, 60);
+	assert.equal(full.avgPct, 1.22);
+	assert.ok(full.hourPct <= 100);
 });
 
 test("self-average: the self line gives the CPU average since the start and over the last hour", () => {
@@ -468,7 +495,7 @@ test("self-average: the self line gives the CPU average since the start and over
 	// A walk: 30 s of CPU in the first minute, then 0.3 s a minute for 89 minutes.
 	us = 30e6;
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, avgPct: 50, hourPct: 50 });
+	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, cpuMs: 30000, cpuSec: 60, avgPct: 50, hourPct: 50 });
 	let line;
 	for (let m = 2; m <= 90; m++) {
 		us += 0.3e6;
@@ -476,6 +503,8 @@ test("self-average: the self line gives the CPU average since the start and over
 		line = read();
 	}
 	assert.equal(line.cpuPct, 0.5);
+	assert.equal(line.cpuMs, 300);
+	assert.equal(line.cpuSec, 60);
 	// Since the start: 56.7 s in 90 minutes. The last hour (minutes 30 to 90): 18 s, the walk no longer in it.
 	assert.equal(line.avgPct, 1.05);
 	assert.equal(line.hourPct, 0.5);
@@ -582,7 +611,7 @@ test("engine-start-after-walk: a start within 10 minutes of the last walk walks 
 	let t = 5 * 60_000;
 	const runs = [];
 	let ended = [1];
-	const engine = createEngine({ now: () => t, lastSlowAt: 0, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
+	const engine = createEngine({ now: () => t, lastSlowAt: 0, marks: GAP10, sample: () => cool, processes: async () => [], endedSessions: () => ended.splice(0), onSlow: async ({ reason }) => runs.push(reason) });
 	for (; t < 10 * 60_000; t += 1000) {
 		engine.tick();
 		await engine.settled();
@@ -611,8 +640,8 @@ test("engine-first-canary: with no walk known the canary walk is a real walk, an
 		}
 		return runs;
 	};
-	// A first start: the canary walk was the full walk, so the session end waits 10 minutes after it.
-	assert.deepEqual(await walks(null), ["canary@0", "session-end@10"]);
+	// A first start: the canary walk was the full walk, and no session end has had a walk yet, so it walks at once.
+	assert.deepEqual(await walks(null), ["canary@0", "session-end@1"]);
 	// A walk 10 minutes before the start: the canary walk moves no clock, so the session end walks at once.
 	assert.deepEqual(await walks(-10 * 60_000), ["canary@0", "session-end@1"]);
 });
@@ -693,7 +722,7 @@ test("engine-own-cpu: the engine's own CPU time is its user and system time in m
 test("engine-session-scope: a session end's walk does not move the 15-minute walk over every folder", async () => {
 	let ended = [];
 	// The last whole walk began just before this start.
-	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0 });
+	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0, marks: GAP10 });
 	const walks = [];
 	for (let minute = 1; minute <= 16; minute++) {
 		// A session ends each minute; its walks come at most once in 10 minutes.
@@ -759,4 +788,48 @@ test("self-helper: the self line and its peak hold the memory of the engine and 
 	const watch = selfWatch({ now: () => 0, rssMb: () => 60, line: () => ({ rssMb: 60, heapMb: 9 }), helperMb: () => helper, log: (o) => lines.push(o.self) });
 	watch.tick();
 	assert.deepEqual(lines[0], { rssMb: 67, engineMb: 60, helperMb: 7, heapMb: 9, peakMb: 67 });
+});
+
+test("engine-verdict-flicker: a hot time that ends and returns within a minute is one hot line in the log", async () => {
+	let t = 0;
+	let reading = cool;
+	const lines = [];
+	const engine = createEngine({ now: () => t, sample: () => reading, processes: async () => [], onFast: async () => {}, onSlow: async () => {}, log: (l) => l.verdict && l.was !== undefined && lines.push(`${t / 1000}s:${l.verdict}`) });
+	const run = async (seconds, r) => {
+		reading = r;
+		for (let i = 0; i < seconds; i++) {
+			t += MARKS.tickMs;
+			engine.tick();
+			await engine.settled();
+		}
+	};
+	const warn = { ...cool, pressure: "warn" };
+	await run(1, cool);
+	await run(5, warn);
+	await run(10, cool);
+	await run(5, warn);
+	await run(5, cool);
+	await run(20, warn);
+	// Cool for a whole minute: the one cool line comes, after the hold.
+	await run(70, cool);
+	assert.deepEqual(lines, ["1s:cool", "2s:hot", "107s:cool"]);
+});
+
+test("walk-gap: a session end's walk waits 30 minutes after the last walk, so a busy Mac does not walk every ten", () => {
+	assert.equal(MARKS.sessionWalkGapMs, 30 * 60_000);
+});
+
+test("walk-gap-six-hours: with sessions ending every minute, the walk every 15 minutes does not hold off a session end's walk", async () => {
+	let ended = [];
+	const r = rig({ ended: () => ended.splice(0), lastSlowAt: 0 });
+	const at = { "slow:session-end": [], "slow:every-15min": [] };
+	for (let minute = 1; minute <= 6 * 60; minute++) {
+		ended = [1];
+		for (const walk of await r.run(60)) at[walk]?.push(minute);
+	}
+	const gaps = at["slow:session-end"].map((m, i, all) => m - (all[i - 1] ?? 0));
+	assert.ok(gaps.length >= 11, `session-end walks at minutes ${at["slow:session-end"]}`);
+	assert.ok(gaps.every((g) => g >= 30 && g <= 31), `gaps ${gaps}`);
+	// The walk over every folder keeps its own 15 minutes.
+	assert.ok(at["slow:every-15min"].length >= 23, `whole walks at minutes ${at["slow:every-15min"]}`);
 });

@@ -8,20 +8,20 @@
  *      crash resumes what the last engine left paused or slowed.
  *
  * Anything that comes back within 10 minutes of being ended (a process with the same command started after the end,
- * a removed folder that has grown back to half its size, and at least 1 MB) is respawning: for a day after it is only
- * named, kept in `respawning.json`. A folder that is there again but small (a cache a tool makes again, empty, on its
- * next run) did not come back: it goes again under pressure. An act the system refused for want of permission (EACCES,
+ * a removed folder that is there again), by any rule, is respawning: for a day after it is only named, kept in
+ * `respawning.json`. A folder too small to be worth removing is skipped by its own rule (dev-caches, under 1 MB). An act the system refused for want of permission (EACCES,
  * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
 
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 
 export const RELIEF = { coolHoldMs: 60_000, respawnMs: 10 * 60_000, respawnHoldMs: 24 * 60 * 60_000, deniedMs: 24 * 60 * 60_000, changedMs: 60 * 60_000, backMinBytes: 1024 * 1024 };
 
 /** True when the folder at `path` holds at least `want` bytes; it stops counting once it has them. No link is followed. */
-function holdsBytes(path, want) {
+export function holdsBytes(path, want) {
 	let bytes = 0;
 	const stack = [path];
 	try {
@@ -36,6 +36,15 @@ function holdsBytes(path, want) {
 		// gone, or unreadable inside: what was counted stands
 	}
 	return bytes >= want;
+}
+
+/** True when a folder is at `path` again. */
+function isFolderNow(path) {
+	try {
+		return lstatSync(path).isDirectory();
+	} catch {
+		return false;
+	}
 }
 
 /** The error codes of an act the system refuses for want of permission: trying again changes nothing. */
@@ -61,7 +70,7 @@ export function coolMark({ now = Date.now, holdMs = RELIEF.coolHoldMs } = {}) {
 
 const isFolder = (item) => typeof item.path === "string";
 const keyOf = (item) => (isFolder(item) ? item.path : item.command);
-const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : (item.rssKb ?? 0) * 1024);
+const sizeOf = (item) => (isFolder(item) ? (item.verdict?.bytes ?? 0) : realMb(item) * 1024 * 1024);
 const isWaste = (item) => (isFolder(item) ? item.verdict?.waste : item.waste) !== false;
 const actOf = (item) => (isFolder(item) ? (item.verdict?.act ?? "remove") : item.act);
 const bySize = (a, b) => sizeOf(b) - sizeOf(a);
@@ -87,7 +96,7 @@ function writeList(file, list) {
  * nothing. `actMany(items)`, when given, removes many folders as one act and gives one such result for each, in
  * order, or `{ error }` where its delete failed. `dir` keeps the paused list and the respawning names.
  */
-export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {} }) {
+export function createRelief({ act, actMany = null, now = Date.now, dir = null, marks = RELIEF, log = () => {}, onBack = () => {} }) {
 	const files = dir && { paused: join(dir, "paused.json"), respawning: join(dir, "respawning.json"), denied: join(dir, "denied.json"), endedDay: join(dir, "ended-day.json") };
 	if (dir) mkdirSync(dir, { recursive: true });
 	// A list written before slows were kept holds pauses only.
@@ -139,9 +148,11 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		writeList(files.endedDay, [...endedDay]);
 	};
 	const cameBack = (key) => {
+		const folder = ended.get(key)?.folder ?? false;
 		ended.delete(key);
 		respawning.set(key, now());
 		log({ relief: "respawning", name: key });
+		onBack({ name: key, folder });
 		save();
 	};
 
@@ -202,7 +213,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 			const t = now();
 			for (const [key, e] of ended) {
 				if (t - e.at > marks.respawnMs) ended.delete(key);
-				else if (e.folder ? holdsBytes(key, Math.max(e.bytes / 2, marks.backMinBytes)) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
+				else if (e.folder ? isFolderNow(key) : (processes ?? []).some((p) => p.command === key && (p.started ?? 0) >= e.at)) cameBack(key);
 			}
 		},
 

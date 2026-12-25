@@ -8,23 +8,28 @@
 
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
-import { listDir } from "../walk.mjs";
+import { listDir, listDirStrict } from "../walk.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { JUDGE_CHECKS } from "../judge.mjs";
 import { platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const execFileP = promisify(execFile);
 const UV_ARCHIVE = "archive-v0";
 // A command line that runs uv or uvx: the program's own name, at any path.
 const UV_COMMAND = /(?:^|\/)uvx?(?:\s|$)/;
 
-/** The links in the cache's `environments-v*` folders, by the archive entry each points to. */
+/**
+ * The links in the cache's `environments-v*` folders, by the archive entry each points to. A bucket that cannot be
+ * read throws: with its links unknown, an entry a live process names could be offered, so the rule finds nothing.
+ */
 function uvEnvLinks(cacheDir) {
 	const links = new Map();
-	for (const bucket of listDir(cacheDir).filter((n) => /^environments-v\d+$/.test(n))) {
-		for (const name of listDir(join(cacheDir, bucket))) {
+	for (const { name: bucket } of listDirStrict(cacheDir)) {
+		if (!/^environments-v\d+$/.test(bucket)) continue;
+		for (const { name } of listDirStrict(join(cacheDir, bucket))) {
 			const link = join(cacheDir, bucket, name);
 			try {
 				const target = realpathSync(link);
@@ -41,16 +46,8 @@ function uvEnvLinks(cacheDir) {
 const stillThere = ({ path }) => (lstatSync(path, { throwIfNoEntry: false }) ? null : "gone since it was listed");
 
 export default {
-	name: "uv-cache-entries",
-	about: "an archive entry of uv's cache, found while a uv holds the cache lock, which no process uses and which is a day old",
-	subject: "folder",
-	owner: "none",
+	...ruleFacts("uv-cache-entries"),
 	checks: [stillThere, ...JUDGE_CHECKS.uvEntry],
-	rebuildable: true,
-	ownChecks: true,
-	act: "remove",
-	on: true,
-	marks: {},
 	// uv always runs from the home folder: a run a session started sits in that session's folder, which can be removed.
 	// `processes` is the walk's process list (the slow loop gives it): the lock's holder is a uv, so only the uv
 	// processes are asked for it, and with none running nothing holds it and no program starts at all.

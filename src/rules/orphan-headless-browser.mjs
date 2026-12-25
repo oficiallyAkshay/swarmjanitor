@@ -6,6 +6,7 @@
 
 import { tmpdir } from "node:os";
 import { isInside, platform } from "../platform/index.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 // A Chromium-family browser's own program: its last path part, before the first option, ends in chrome or chromium
 // (Google Chrome, Chromium, Chrome for Testing, chrome-headless-shell). A helper or renderer carries --type=.
@@ -25,14 +26,7 @@ export function headlessProfile(command, roots) {
 }
 
 export default {
-	name: "orphan-headless-browser",
-	about: "a browser started headless or by a test with a temporary profile, whose parent process or test is gone",
-	subject: "process",
-	owner: "parent",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { graceMinutes: 5 },
+	...ruleFacts("orphan-headless-browser"),
 	find({ processes, tempRoots = [...(platform?.tempRoots?.() ?? []), tmpdir()] }) {
 		return processes.filter((p) => typeof p.command === "string" && headlessProfile(p.command, tempRoots));
 	},

@@ -4,7 +4,7 @@
 
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -29,16 +29,16 @@ test("act-log: each act is logged with what, why and the space or memory it free
 	const report = createReport({ log: (o) => lines.push(o), notify: async () => assert.fail("no alert") });
 	const item = { path, check: async () => null };
 	const r = await logAct({ act: "remove", item, judged: folderPrint(path), rule: "test-folders", why: "its owner is gone" }, { report, size: async () => 3 * GB });
-	assert.deepEqual(r, { act: "remove", subject: "folder", target: path, rule: "test-folders", why: "its owner is gone", done: true, freedBytes: 3 * GB });
+	assert.deepEqual(r, { act: "remove", subject: "folder", target: path, rule: "test-folders", why: "its owner is gone", maker: { app: "unknown", company: "unknown", type: "test folder", source: "unknown", agent: "unknown", session: "unknown" }, done: true, freedBytes: 3 * GB });
 	assert.equal(existsSync(path), false);
 
 	const proc = { pid: 4242, startKey: "1", rssKb: 512 * 1024, command: "/opt/tool/orphan --serve" };
 	const ended = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: async () => [], kill: () => assert.fail("not signalled") });
-	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", done: false, refused: "its id now belongs to another process, or it is gone" });
+	assert.deepEqual(ended, { act: "end", subject: "process", target: "4242 (orphan)", rule: "test-orphans", why: "its parent process is gone", maker: { app: "unknown", company: "unknown", type: "process", source: "unknown", agent: "unknown", session: "unknown" }, done: false, refused: "its id now belongs to another process, or it is gone" });
 
 	let calls = 0;
 	const procs = async () => (calls++ === 0 ? [{ pid: 4242, startKey: "1" }] : []);
-	const stopped = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: procs, kill: () => {}, sleep: async () => {} });
+	const stopped = await logAct({ act: "end", proc, rule: "test-orphans", why: "its parent process is gone" }, { report, processes: procs, kill: () => {}, sleep: async () => {}, footprint: async () => "PID COMMAND MEM\n4242 orphan 512M\n" });
 	assert.equal(stopped.freedMb, 512);
 	assert.deepEqual(
 		lines.map((l) => [l.act.act, l.act.done]),
@@ -390,7 +390,7 @@ test("act-log-freed: every remove or end that is done carries what, why and the 
 	await logAct({ act: "remove", item: { path: unsized, check: async () => null }, judged: folderPrint(unsized), rule: "r", why: "its owner is gone" }, { report, size: null });
 	const proc = { pid: 4343, startKey: "1", rssKb: 256 * 1024, command: "/opt/tool/orphan" };
 	let calls = 0;
-	await logAct({ act: "end", proc, rule: "p", why: "its parent process is gone" }, { report, processes: async () => (calls++ === 0 ? [{ pid: 4343, startKey: "1" }] : []), kill: () => {}, wait: async () => {} });
+	await logAct({ act: "end", proc, rule: "p", why: "its parent process is gone" }, { report, processes: async () => (calls++ === 0 ? [{ pid: 4343, startKey: "1" }] : []), kill: () => {}, wait: async () => {}, footprint: async () => "PID COMMAND MEM\n4343 orphan 256M\n" });
 	const acts = lines.map((l) => l.act);
 	assert.equal(acts.length, 4);
 	for (const a of acts) {
@@ -491,4 +491,42 @@ test("restart-two-alerts: two alert conditions less than an hour apart, with an 
 	assert.equal(sent.length, 2);
 	assert.equal(other.tick({ diskLow: true, hot: false }), null);
 	assert.equal(sent.length, 2);
+});
+
+test("counts-are-real: an act that comes back leaves the saved sums, an ended process counts its own footprint, shared files count the rise in free disk", async () => {
+	const report = createReport({ log: () => {}, sizes: async () => new Map() });
+	report.act({ act: "remove", subject: "folder", target: "/made/up/cache", rule: "caches", done: true, freedBytes: 5 * GB });
+	report.act({ act: "end", subject: "process", target: "77 (widgetd)", rule: "orphans", done: true, freedMb: 300 });
+	report.act({ act: "end", subject: "process", target: "78 (gadgetd)", rule: "orphans", done: true, freedMb: null });
+	report.cameBack({ name: "/made/up/cache", folder: true });
+	report.cameBack({ name: "/opt/x/widgetd --serve", folder: false });
+	report.cameBack({ name: "/made/up/cache", folder: true }); // nothing left to take out twice
+	const dir = mkdtempSync(join(tmpdir(), "counts-real-"));
+	const kept = createReport({ log: () => {}, dir, sizes: async () => new Map() });
+	kept.act({ act: "remove", subject: "folder", target: "/made/up/cache", rule: "caches", done: true, freedBytes: 5 * GB });
+	kept.cameBack({ name: "/made/up/cache", folder: true });
+	await kept.stop();
+	const saved = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+	assert.equal(saved.acts.caches.freedBytes, 0);
+	assert.equal(saved.acts.caches.count, 1);
+
+	// An ended process: the private footprint from `top`, null when it cannot be read.
+	const top = "PID    COMMAND      MEM\n77     widgetd      120M\n";
+	const proc = (pid) => ({ pid, startKey: "1", rssKb: 900 * 1024, command: "/opt/x/widgetd" });
+	for (const [read, want] of [[async () => top, 120], [async () => null, null]]) {
+		let calls = 0;
+		const r = await logAct({ act: "end", proc: proc(77), rule: "orphans", why: "w" }, { report: { act() {} }, footprint: read, processes: async () => (calls++ === 0 ? [{ pid: 77, startKey: "1" }] : []), kill: () => {}, sleep: async () => {} });
+		assert.equal(r.freedMb, want);
+	}
+
+	// A folder whose files another path still holds counts only the rise in free disk.
+	const root = mkdtempSync(join(tmpdir(), "counts-links-"));
+	mkdirSync(join(root, "keep"));
+	mkdirSync(join(root, "gone"));
+	writeFileSync(join(root, "keep", "a"), "x");
+	linkSync(join(root, "keep", "a"), join(root, "gone", "a"));
+	const free = [100, 100 + 2 * GB];
+	const rec = await logAct({ act: "remove", item: { path: join(root, "gone"), check: async () => ({}) }, judged: folderPrint(join(root, "gone")), rule: "r", why: "w" }, { report: { act() {} }, size: async () => 3 * GB, freeBytes: () => free.shift(), settleMs: 0 });
+	assert.equal(rec.freedBytes, 2 * GB);
+	assert.equal(rec.listedBytes, 3 * GB);
 });

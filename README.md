@@ -49,8 +49,8 @@ so merges in a row never cut every walk.
   goes to `~/.swarmjanitor/verdict` (one word) at each change and every 10 seconds, so other tools can run less while
   the Mac is hot. A file older than 30 seconds means the engine is down.
 - **Slow loop (disk):** a walk when free disk falls under 20 percent, 15 minutes after the last walk ended, and when a
-  session ends (at most once in 10 minutes after the last walk ended: a session that ends sooner waits for those 10
-  minutes); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
+  session ends (at most once in 30 minutes after the last session end's walk ended, or after a restart the last walk began: a session that ends sooner waits for those 30
+  minutes or for the 15-minute walk, whichever comes first); a session that ends while a walk runs joins that walk, so sessions that end one after another never walk
   back to back. A session end's walk reads only the rules whose owner is a session (session scratch, worktrees, plain copies) and the verdicts cached for them, never the backstop's tens of thousands of folders, hands over to no clearing and leaves the 15-minute clock alone; under low space it is a whole walk. High CPU never starts it. The 15-minute walk and a session end's walk rest 1 s after each 50 ms slice of work (`walkRestMs`); the rest is no part of the pass's time, so the pass keeps its 3.5 s of work while its CPU spreads over minutes. Open files are read only for
   what may go, after it was found, so a folder whose file was opened during the walk
   is kept, and a walk that lets nothing go reads no open-file list; a kept verdict holds for 7.5 to 15 minutes with
@@ -84,7 +84,7 @@ so merges in a row never cut every walk.
   in `transcripts.list` (written at most once an hour), so a new engine reads only the folders that changed, not all
   20,000 of them (3 seconds of its first walk). When the last walk began is kept there
   too: a restart walks for low disk only when no walk began in the last 15 minutes, and for a session end only once
-  10 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its
+  30 minutes have passed since it began. A restart after a longer gap walks over every folder 15 minutes after its
   start, not at once, unless the disk is low: until then the cached verdicts stand. The code folders a walk judges
   are the last ones found (kept there as well), found again beside the walk once they are an hour old. A removal the
   system refuses for want of permission (EACCES) is only named for a day after.
@@ -179,7 +179,7 @@ Every rule and the judge ask the same readers (`src/owners/`) whether a thing's 
   process is paused, and keeps its things.
 - **Headless sessions:** Claude's per-process session files (`claude -p` jobs).
 - **Board runs:** the setting `boards` in `~/.swarmjanitor/settings.json`, a list of
-  `{ "db": <the board's records file>, "worktrees": <its run worktrees> }` (absolute paths). The engine reads it again
+  `{ "db": <the board's records file>, "worktrees": <its run worktrees>, "work": <optional, its folder per ticket> }` (absolute paths). The engine reads it again
   whenever it changes and gives it to the process rules on each fast-loop pass; an entry that is not two absolute
   paths is refused and named in the log.
   A running or waiting run keeps its worktree; a done, failed or cancelled run is over.
@@ -222,6 +222,11 @@ git work in it is saved only there; a running or waiting run keeps its folder, a
 looks inside a repository folder one level down. A linked git worktree stays with the `worktrees` rule. With no board set
 it finds nothing.
 
+`closed-ticket-folders` clears the folders a board keeps per ticket (the `work` of a `boards` entry, folders named by
+ticket id such as `oss4507` or `oss-4507-job`). A folder whose ticket is closed (stage `done` in the board's `tickets`
+table) goes once nothing uses it and no git work in it is saved only there. A folder of an open ticket stays, and so
+does one whose ticket the board does not know; the report names it. With no `work` folder set it finds nothing.
+
 A rule file that does not load, or a part of `rules.json` that fits no rule, mark or type, is refused and named in
 the log; the engine runs the rest.
 
@@ -240,9 +245,8 @@ What the judge lets go goes through relief (`src/relief.mjs`), in this order, on
 - **Paused and slowed work resumes when cool.** The list is kept in `~/.swarmjanitor/paused.json`, so a restart
   resumes what the last engine left paused or slowed.
 - **Respawning:** anything that comes back within 10 minutes of being ended (a process with the same command, a
-  removed folder grown back to half its size and at least 1 MB) is respawning, kept in
-  `~/.swarmjanitor/respawning.json`, and only named for a day. A cache a tool makes again small on its next run did
-  not come back: it goes again under pressure. A list an older engine wrote (bare names) is dropped.
+  removed folder that is there again), by any rule, is respawning, kept in
+  `~/.swarmjanitor/respawning.json`, and only named for a day. The dev-caches rule skips a cache under 1 MB. A list an older engine wrote (bare names) is dropped.
 
 Every act goes through one queue, one at a time (`src/act.mjs`). A process is ended by its id and start time (asked to
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
@@ -273,7 +277,7 @@ The judge asks both before any rule's own checks (`src/protected.mjs`).
 - **Never reached, in code:** the Downloads folder, the Trash, browser profiles, app data (`~/Library/Application
   Support`, `Containers`, `Group Containers`) and Claude's session history. A folder inside one, or holding one, is
   kept, and no setting changes this.
-- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`src/protected.json`)
+- **The protected list, in the rules config:** processes no rule ends or pauses. The shipped list (`protected` in `src/facts.json`)
   holds the owner's apps (a program in an Applications folder, not started headless), open Claude sessions and the
   Outcome Factory engine, each session and the engine with every process under it. In a memory spell only, a rule
   marked `inSessions` (idle tool servers) reaches under a session, as a rebuildable thing; the session, the engine
@@ -329,7 +333,10 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 - **Act lines:** each act is logged, done or refused: `{"act":{"act","subject","target","rule","why","done",
   "freedBytes"|"freedMb"|"refused"}}`. A folder's space is its listed size just before it went (cloned files on a Mac count in full, so the disk can get back
   less; `test/clone-free-space.test.mjs` measures it); a process's memory
-  is its resident size (`src/act.mjs` `logAct`).
+  is its resident size (`src/act.mjs` `logAct`). Each act line and each kept item also carries `maker`: `{app, company, type,
+  source, agent, session}`, `unknown` where nothing shows it (`src/makers.mjs`; the public apps are the data file
+  `src/makers.json`, one line each). The source and session stay in this Mac's log; metrics count only known or unknown.
+  The day line gives `unknownShare`, the share of cleared bytes whose app is unknown.
 - **Spell line, once per CPU-hot spell:** a spell starts when CPU stays over 80 percent for 1 minute and ends at the
   first reading back under: `{"cpuSpell":{"start","end","lengthMs","slowed","paused","handStep"}}`, its start the
   moment CPU went over, the processes slowed and paused in it, and the hand step asked (the stays-hot alert) or null.
@@ -397,10 +404,10 @@ CI runs both on macOS, Swift first.
 ## The API for the dashboard
 
 The engine answers a dashboard through one written contract, [docs/api/openapi.json](docs/api/openapi.json) (OpenAPI 3.1, version
-1.1.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
+1.2.0, an example answer for each read). It is JSON over HTTP on `api.sock` in `~/.swarmjanitor`, mode 0600, so only this user can
 open it; there is no network port. Reads only (`GET`): `/v1/state` (hot or cool, disk, memory, the engine's own load),
 `/v1/space` (folders by agent, session or kind), `/v1/items` (the folders of one group, each with its reason), `/v1/history` (by hour
-or by maker) and `/v1/totals` (the help so far today). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
+or by maker), `/v1/totals` (the help so far today) and `/v1/scorecard` (every number of the proof for 6 hours, a day, a week and a month, worked out as `report --since` works it out from `engine.log`, and the hot times as points; a number the engine does not record yet is null, never zero). Lists take `limit` and `after`; every answer holds a `cursor`, and `since=<cursor>`
 answers `{ "changed": false }` while nothing changed. Answers come from what the engine keeps (its state, `status.json`, `report.json`,
 `history.jsonl`): a read starts no walk. The files stay as they are for their readers. `swarmjanitor api-standin [<socket>]` serves the
 examples with no engine. `test/_lib/openapi.mjs` holds the contract tests, which run against any engine on a socket: a field added to an

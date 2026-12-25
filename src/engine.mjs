@@ -5,8 +5,9 @@
  *   fast loop (memory and CPU): one process list when memory pressure reaches warn or critical, every 5 seconds
  *   while it stays there, when CPU stays over 80 percent for 1 minute, and every 30 seconds.
  *   slow loop (disk): a folder walk as soon as free space falls under the 20 percent low mark, 15 minutes after the
- *   last walk ended, and when a session ends (after its process exits), at most once in 10 minutes after the last walk ended: a session
- *   that ends sooner waits for those 10 minutes, and one that ends while a walk runs joins that walk, so a swarm whose
+ *   last walk ended, and when a session ends (after its process exits), at most once in 30 minutes after the last session end's walk
+ *   ended (after a restart: after the last walk began): a session that ends sooner waits for those 30 minutes or for the
+ *   walk over every folder, whichever comes first, and one that ends while a walk runs joins that walk, so a swarm whose
  *   sessions end every minute is not walked back to back. High CPU never starts it. A canary walk judges only the
  *   canaries (src/daemon.mjs): it moves none of these clocks, and a session end waits for the real walk after it. On a
  *   first start (no walk known) the canary walk is a full walk, and counts as one.
@@ -38,8 +39,10 @@ export const MARKS = {
 	// 30-second scan.
 	memProcsEveryMs: 5000,
 	verdictEveryMs: 10_000,
+	// A hot time that ends and comes back within this long is one hot time in the log: its cool line waits this long.
+	coolLogHoldMs: 60_000,
 	slowEveryMs: 15 * 60_000,
-	sessionWalkGapMs: 10 * 60_000,
+	sessionWalkGapMs: 30 * 60_000,
 	selfEveryMs: 60_000,
 	codeEveryMs: 60_000,
 	selfMaxMb: 150,
@@ -151,12 +154,13 @@ export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
  * knows of (`externalMb`: what its C++ objects hold, the buffers among them; `arrayBuffersMb`: the buffers alone), and
  * its CPU in percent of one core (`process.memoryUsage()`, `process.cpuUsage()`), no program. Resident memory over the
  * heap and `externalMb` is the allocator's and the program's own: pages freed but not given back, and code read in. `avgPct` is its CPU over all the time since the sampler
- * began (the engine's start), and `hourPct` over the last hour (since the start, in the first hour): one minute's
- * `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
+ * began (the engine's start), and `hourPct` over the last hour (since the start, in the first hour): `cpuMs` and `cpuSec` are
+ * the CPU time and the seconds one minute's `cpuPct` covers (null with it), so an average over lines is their two sums. One minute's `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
  */
 export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = process.cpuUsage, now = Date.now, hourMs = MARKS.selfHourMs } = {}) {
 	const usOf = ({ user, system }) => user + system;
-	const pct = (us, ms, digits) => (ms > 0 ? Math.round((us / 1000 / ms) * 100 * digits) / digits : null);
+	// A window under one second means nothing (the first call after a start can span a few milliseconds): no share.
+	const pct = (us, ms, digits) => (ms >= 1000 ? Math.round((us / 1000 / ms) * 100 * digits) / digits : null);
 	let lastUs = usOf(cpuUsage());
 	let lastAt = now();
 	// The readings of the last hour, oldest first, from the start on: the first is at or before an hour ago.
@@ -167,14 +171,21 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		const us = usOf(cpuUsage());
 		const t = now();
 		const cpuPct = pct(us - lastUs, t - lastAt, 10);
-		lastUs = us;
-		lastAt = t;
+		// The same window as `cpuPct`, as two figures that add up: lines are averaged by summing `cpuMs` and `cpuSec`.
+		const whole = t - lastAt >= 1000;
+		const cpuMs = whole ? Math.round((us - lastUs) / 1000) : null;
+		const cpuSec = whole ? Math.round((t - lastAt) / 100) / 10 : null;
+		// A too short window keeps its baseline, so the next reading covers the whole time since the last share.
+		if (t - lastAt >= 1000) {
+			lastUs = us;
+			lastAt = t;
+		}
 		hour.push({ at: t, us });
 		while (hour.length > 2 && t - hour[1].at >= hourMs) hour.shift();
 		const avgPct = pct(us - start.us, t - start.at, 100);
 		const hourPct = pct(us - hour[0].us, t - hour[0].at, 100);
 		const mb = (bytes) => Math.round((bytes / MB) * 10) / 10;
-		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, avgPct, hourPct };
+		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, cpuMs, cpuSec, avgPct, hourPct };
 	};
 }
 
@@ -307,15 +318,18 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	// walks at once), and whether a session ended that no walk since has seen. A restart so never walks again at once:
 	// a walk costs seconds of CPU, and the walk before it saw the same folders.
 	let walkBeganAt = lastSlowAt;
-	// When the last walk ended (null until one ends here: a restart counts from when the one before began).
-	let walkEndedAt = null;
-	// The same for the last whole walk: a session end's walk reads only the folders of sessions (src/daemon.mjs), so it
+	// When the last session end's walk ended: the gap before the next is counted from it alone, so the walk over every
+	// folder, which comes more often than the gap, never puts it off. A restart counts from when the last walk began.
+	let sessionWalkAt = lastSlowAt;
+	// When the last whole walk began and ended: a session end's walk reads only the folders of sessions (src/daemon.mjs), so it
 	// never moves the 15-minute clock of the walk over every folder. A start after a longer gap counts that clock from the
 	// start: the cached verdicts on disk stand for the folders until then, and a whole walk with its clearing at once cost
 	// most of the 20 s of CPU the first minutes took. A low disk still walks at once.
 	let wholeBeganAt = walked ? state.lastSlowAt : now();
 	let wholeEndedAt = null;
 	let sessionEnded = false;
+	// The cool line of the log, held until the Mac has stayed cool for `coolLogHoldMs`; null when none waits.
+	let coolLine = null;
 	// The walk that runs: "real", "canary" (the canaries alone), or null when none runs.
 	let walking = null;
 
@@ -340,8 +354,8 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 	const endSlow = () => {
 		running.slow = null;
 		state.slowSince = null;
-		if (walking === "real") walkEndedAt = now();
-		if (walking === "real" && began.reason !== "session-end") wholeEndedAt = walkEndedAt;
+		if (walking === "real" && began.reason === "session-end") sessionWalkAt = now();
+		else if (walking === "real") wholeEndedAt = now();
 		walking = null;
 		if (slowAgain) {
 			const again = slowAgain;
@@ -441,16 +455,21 @@ export function createEngine({ sample, processes, endedSessions = () => [], last
 			// A session that ends while a real walk runs joins it: sessions end about every minute on a busy Mac, and a walk
 			// for each would walk the whole tree back to back. Its leftovers are judged by the next walk.
 			if (endedSessions().length > 0) sessionEnded = walking === null || walking === "canary";
-			const lastWalkAt = walkEndedAt ?? walkBeganAt;
 			if (diskLow && !state.diskLow) slow("disk-low", reading);
-			else if (sessionEnded && walking === null && (lastWalkAt === null || t - lastWalkAt >= marks.sessionWalkGapMs)) slow("session-end", reading);
+			else if (sessionEnded && walking === null && (sessionWalkAt === null || t - sessionWalkAt >= marks.sessionWalkGapMs)) slow("session-end", reading);
 			else if (walking === null && t - Math.max(wholeBeganAt, wholeEndedAt ?? -Infinity) >= marks.slowEveryMs) slow("every-15min", reading);
 
 			Object.assign(state, { memHot, cpuHot, diskLow });
 
 			const verdict = memHot || cpuHot ? "hot" : "cool";
+			if (coolLine && verdict === "cool" && t - coolLine.at >= (marks.coolLogHoldMs ?? MARKS.coolLogHoldMs)) {
+				log(coolLine.line);
+				coolLine = null;
+			}
 			if (verdict !== state.verdict || t - state.lastVerdictAt >= marks.verdictEveryMs) {
-				if (verdict !== state.verdict) log({ verdict, was: state.verdict, memory: reading.pressure ?? null, cpuPct: reading.cpuPct });
+				if (verdict === "cool" && state.verdict === "hot") coolLine = { at: t, line: { verdict, was: "hot", memory: reading.pressure ?? null, cpuPct: reading.cpuPct } };
+				else if (verdict === "hot" && coolLine) coolLine = null;
+				else if (verdict !== state.verdict) log({ verdict, was: state.verdict, memory: reading.pressure ?? null, cpuPct: reading.cpuPct });
 				Object.assign(state, { verdict, lastVerdictAt: t });
 				try {
 					onVerdict(verdict);

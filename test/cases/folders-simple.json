@@ -1,0 +1,687 @@
+[
+	{
+		"id": "temp-entries: an old unlisted folder goes, a listed one in use, a recent one stays",
+		"rule": "temp-entries",
+		"ctx": {
+			"tempRoot": "$ROOT/tmp",
+			"tempRootRe": "."
+		},
+		"marks": {
+			"prefixes": "job-",
+			"unlisted": true
+		},
+		"tree": [
+			{
+				"path": "tmp/job-old",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-old/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-busy",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-busy/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-new",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "tmp/job-new/f",
+				"type": "file",
+				"ageDays": 0
+			},
+			{
+				"path": "tmp/odd-old",
+				"type": "dir",
+				"ageDays": 90
+			},
+			{
+				"path": "tmp/odd-old/f",
+				"type": "file",
+				"ageDays": 90
+			},
+			{
+				"path": "tmp/com.example.app",
+				"type": "dir",
+				"ageDays": 90
+			},
+			{
+				"path": "tmp/com.example.app/f",
+				"type": "file",
+				"ageDays": 90
+			}
+		],
+		"openFiles": [
+			"tmp/job-busy/f"
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "tmp/com.example.app",
+				"verdict": "keep",
+				"reason": "an app's own name"
+			},
+			{
+				"path": "tmp/job-busy",
+				"verdict": "keep",
+				"reason": "a process has it open or works inside"
+			},
+			{
+				"path": "tmp/job-new",
+				"verdict": "keep",
+				"reason": "changed too recently"
+			},
+			{
+				"path": "tmp/job-old",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/odd-old",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "temp-entries: a listed old folder goes and a link is kept, an unlisted entry is not looked at when unlisted is off",
+		"rule": "temp-entries",
+		"ctx": {
+			"tempRoot": "$ROOT/tmp",
+			"tempRootRe": "."
+		},
+		"marks": {
+			"prefixes": "job-",
+			"unlisted": false
+		},
+		"tree": [
+			{
+				"path": "tmp/job-a",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-a/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/plain-old",
+				"type": "dir",
+				"ageDays": 90
+			},
+			{
+				"path": "tmp/plain-old/f",
+				"type": "file",
+				"ageDays": 90
+			},
+			{
+				"path": "tmp/job-link",
+				"type": "link",
+				"to": "$ROOT/tmp/job-a"
+			}
+		],
+		"left": [
+			"tmp/plain-old"
+		],
+		"expect": [
+			{
+				"path": "tmp/job-a",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "tmp/job-link",
+				"verdict": "keep",
+				"reason": "a link, socket or pipe"
+			}
+		]
+	},
+	{
+		"id": "temp-entries: a folder a live process names stays, a git checkout with no remote stays",
+		"rule": "temp-entries",
+		"ctx": {
+			"tempRoot": "$ROOT/tmp",
+			"tempRootRe": "."
+		},
+		"marks": {
+			"prefixes": "job-",
+			"unlisted": false
+		},
+		"tree": [
+			{
+				"path": "tmp/job-named",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-named/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-repo",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-repo/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-repo/.git/HEAD",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "tmp/job-repo/.git/config",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"processes": [
+			{
+				"pid": 900,
+				"command": "node $ROOT/tmp/job-named/run.js"
+			}
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "tmp/job-named",
+				"verdict": "keep",
+				"reason": "a live process names it"
+			},
+			{
+				"path": "tmp/job-repo",
+				"verdict": "keep",
+				"reason": "a git checkout with no remote"
+			}
+		]
+	},
+	{
+		"id": "private-tmp-folders: an old folder goes, a recent one and one in use stay, a plain file is not a folder",
+		"rule": "private-tmp-folders",
+		"ctx": {
+			"sharedTempRoot": "$ROOT/shared",
+			"sharedTempRe": "."
+		},
+		"tree": [
+			{
+				"path": "shared/old-run",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "shared/old-run/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "shared/busy-run",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "shared/busy-run/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "shared/new-run",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "shared/new-run/f",
+				"type": "file",
+				"ageDays": 0
+			},
+			{
+				"path": "shared/a-file",
+				"type": "file",
+				"ageDays": 90
+			}
+		],
+		"openFiles": [
+			"shared/busy-run/f"
+		],
+		"left": [
+			"shared/a-file"
+		],
+		"expect": [
+			{
+				"path": "shared/busy-run",
+				"verdict": "keep",
+				"reason": "a process has it open or works inside"
+			},
+			{
+				"path": "shared/new-run",
+				"verdict": "keep",
+				"reason": "changed too recently"
+			},
+			{
+				"path": "shared/old-run",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "listed-run-folders: an old folder under a listed root goes, one with a process inside stays",
+		"rule": "listed-run-folders",
+		"ctx": {
+			"runRoots": [
+				"$ROOT/base/a/runs"
+			],
+			"home": "$ROOT/base"
+		},
+		"tree": [
+			{
+				"path": "base/a/runs/run-1",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "base/a/runs/run-1/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "base/a/runs/run-2",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "base/a/runs/run-2/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "base/a/runs/run-3",
+				"type": "dir",
+				"ageDays": 0
+			},
+			{
+				"path": "base/a/runs/run-3/f",
+				"type": "file",
+				"ageDays": 0
+			}
+		],
+		"processes": [
+			{
+				"pid": 900,
+				"command": "node $ROOT/base/a/runs/run-2/x.js"
+			}
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "base/a/runs/run-1",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "base/a/runs/run-2",
+				"verdict": "keep",
+				"reason": "a live process names it"
+			},
+			{
+				"path": "base/a/runs/run-3",
+				"verdict": "keep",
+				"reason": "changed too recently"
+			}
+		]
+	},
+	{
+		"id": "test-folders: a folder of an ended test run goes, one whose run is alive stays",
+		"rule": "test-folders",
+		"marks": {
+			"testDirs": "$ROOT/runs"
+		},
+		"alive": [
+			4242
+		],
+		"tree": [
+			{
+				"path": "runs/4141-a",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "runs/4141-a/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "runs/4242-b",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "runs/4242-b/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "runs/notes",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "runs/notes/f",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"left": [
+			"runs/notes"
+		],
+		"expect": [
+			{
+				"path": "runs/4141-a",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "runs/4242-b",
+				"verdict": "keep",
+				"reason": "process 4242 is running"
+			}
+		]
+	},
+	{
+		"id": "chrome-copies: a code-sign clone goes, any other folder is left",
+		"rule": "chrome-copies",
+		"ctx": {
+			"chromeRoots": [
+				"$ROOT/chrome"
+			],
+			"chromeRootRe": "."
+		},
+		"tree": [
+			{
+				"path": "chrome/code_sign_clone.AbCd",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "chrome/code_sign_clone.AbCd/f",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "chrome/Keep",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "chrome/Keep/f",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"left": [
+			"chrome/Keep"
+		],
+		"expect": [
+			{
+				"path": "chrome/code_sign_clone.AbCd",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "claude-vm-images: the VM bundle goes when nothing uses it, one a process holds stays",
+		"rule": "claude-vm-images",
+		"ctx": {
+			"vmRoots": [
+				"$ROOT/app/Claude/vm_bundles",
+				"$ROOT/app/Claude-3p/vm_bundles"
+			]
+		},
+		"tree": [
+			{
+				"path": "app/Claude/vm_bundles/claudevm.bundle",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "app/Claude/vm_bundles/claudevm.bundle/rootfs.img",
+				"type": "file",
+				"ageDays": 60
+			},
+			{
+				"path": "app/Claude-3p/vm_bundles/claudevm.bundle",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "app/Claude-3p/vm_bundles/claudevm.bundle/rootfs.img",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"openFiles": [
+			"app/Claude-3p/vm_bundles/claudevm.bundle/rootfs.img"
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "app/Claude-3p/vm_bundles/claudevm.bundle",
+				"verdict": "keep",
+				"reason": "a process has a file open inside"
+			},
+			{
+				"path": "app/Claude/vm_bundles/claudevm.bundle",
+				"verdict": "go",
+				"act": "remove"
+			}
+		]
+	},
+	{
+		"id": "dev-caches: a listed cache goes, one a process holds open stays, go's cache stays when go is missing",
+		"rule": "dev-caches",
+		"ctx": {
+			"devCacheDirs": [
+				"$ROOT/c/cargo",
+				"$ROOT/c/busy",
+				"$ROOT/c/gomod",
+				"$ROOT/c/none"
+			],
+			"goModCacheDir": "$ROOT/c/gomod",
+			"goBin": null
+		},
+		"tree": [
+			{
+				"path": "c/cargo",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "c/cargo/f",
+				"type": "file",
+				"bytes": 1500000,
+				"ageDays": 60
+			},
+			{
+				"path": "c/busy",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "c/busy/f",
+				"type": "file",
+				"bytes": 1500000,
+				"ageDays": 60
+			},
+			{
+				"path": "c/gomod",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "c/gomod/f",
+				"type": "file",
+				"bytes": 1500000,
+				"ageDays": 60
+			}
+		],
+		"openFiles": [
+			"c/busy/f"
+		],
+		"lowSpace": true,
+		"left": [],
+		"expect": [
+			{
+				"path": "c/busy",
+				"verdict": "keep",
+				"reason": "a process has a file open inside"
+			},
+			{
+				"path": "c/cargo",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "c/gomod",
+				"verdict": "keep",
+				"reason": "go not found"
+			}
+		]
+	},
+	{
+		"id": "dev-caches: nothing is removed while space is not low",
+		"rule": "dev-caches",
+		"ctx": {
+			"devCacheDirs": [
+				"$ROOT/c/cargo"
+			],
+			"goModCacheDir": null,
+			"goBin": null
+		},
+		"tree": [
+			{
+				"path": "c/cargo",
+				"type": "dir",
+				"ageDays": 60
+			},
+			{
+				"path": "c/cargo/f",
+				"type": "file",
+				"ageDays": 60
+			}
+		],
+		"lowSpace": false,
+		"left": [],
+		"expect": [
+			{
+				"path": "c/cargo",
+				"verdict": "keep",
+				"reason": "space is not low"
+			}
+		]
+	},
+	{
+		"id": "finished-board-runs: a finished run's folder goes, a live run's and a waiting run's stay",
+		"rule": "finished-board-runs",
+		"boards": [
+			{
+				"runs": {
+					"run-done": "done",
+					"run-live": "running",
+					"run-wait": "waiting"
+				}
+			}
+		],
+		"tree": [
+			{
+				"path": "worktrees/run-done",
+				"type": "dir"
+			},
+			{
+				"path": "worktrees/run-live",
+				"type": "dir"
+			},
+			{
+				"path": "worktrees/run-wait",
+				"type": "dir"
+			}
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "worktrees/run-done",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "worktrees/run-live",
+				"verdict": "keep",
+				"reason": "its owner is alive: its board run is live"
+			},
+			{
+				"path": "worktrees/run-wait",
+				"verdict": "keep",
+				"reason": "its owner is alive: its board run is live"
+			}
+		]
+	},
+	{
+		"id": "closed-ticket-folders: a closed ticket's folder goes, an open ticket's and an unknown one's stay",
+		"rule": "closed-ticket-folders",
+		"boards": [
+			{
+				"tickets": {
+					"ABC-1": "done",
+					"ABC-2": "running"
+				}
+			}
+		],
+		"tree": [
+			{
+				"path": "work/abc-1-job",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-2-job",
+				"type": "dir"
+			},
+			{
+				"path": "work/abc-9-job",
+				"type": "dir"
+			}
+		],
+		"left": [],
+		"expect": [
+			{
+				"path": "work/abc-1-job",
+				"verdict": "go",
+				"act": "remove"
+			},
+			{
+				"path": "work/abc-2-job",
+				"verdict": "keep",
+				"reason": "its owner is alive: its ticket ABC-2 is open"
+			},
+			{
+				"path": "work/abc-9-job",
+				"verdict": "keep",
+				"reason": "its owner is alive: no known ticket for the folder abc-9-job"
+			}
+		]
+	}
+]

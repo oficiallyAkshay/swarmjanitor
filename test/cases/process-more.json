@@ -1,0 +1,571 @@
+[
+	{
+		"id": "idle-simulator: a booted device nothing used for the mark goes, one a build names stays",
+		"rule": "idle-simulator",
+		"quietMinutes": 600,
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/opt/Sim/Devices/AAAAAAAA-1111-2222-3333-444444444444/data/launchd_sim"
+			},
+			{
+				"pid": 20,
+				"ppid": 1,
+				"command": "/opt/Sim/Devices/BBBBBBBB-1111-2222-3333-444444444444/data/launchd_sim"
+			},
+			{
+				"pid": 30,
+				"ppid": 1,
+				"command": "xcodebuild test -destination id=BBBBBBBB-1111-2222-3333-444444444444"
+			}
+		],
+		"expect": [
+			{
+				"pid": 10,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 20,
+				"verdict": "keep",
+				"reason": "a session used it within 30 minutes"
+			}
+		],
+		"left": [
+			30
+		]
+	},
+	{
+		"id": "idle-dev-server: a quiet server that listens and has no client goes, one with a client stays",
+		"rule": "idle-dev-server",
+		"quietMinutes": 600,
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "node /code/app/node_modules/.bin/vite dev"
+			},
+			{
+				"pid": 20,
+				"ppid": 1,
+				"command": "node /code/web/node_modules/.bin/vite dev"
+			},
+			{
+				"pid": 30,
+				"ppid": 1,
+				"command": "npm run dev"
+			}
+		],
+		"tcp": {
+			"10": {
+				"listening": 1,
+				"connected": 0
+			},
+			"20": {
+				"listening": 1,
+				"connected": 1
+			},
+			"30": {
+				"listening": 0,
+				"connected": 0
+			}
+		},
+		"expect": [
+			{
+				"pid": 10,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 20,
+				"verdict": "keep",
+				"reason": "a client is connected now"
+			},
+			{
+				"pid": 30,
+				"verdict": "keep",
+				"reason": "it listens on no TCP port"
+			}
+		],
+		"left": []
+	},
+	{
+		"id": "idle-dev-server: a server that served a request within the mark stays",
+		"rule": "idle-dev-server",
+		"quietMinutes": 2,
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "node /code/app/node_modules/.bin/vite dev"
+			}
+		],
+		"tcp": {
+			"10": {
+				"listening": 1,
+				"connected": 0
+			}
+		},
+		"expect": [
+			{
+				"pid": 10,
+				"verdict": "keep",
+				"reason": "it served a request within 60 minutes"
+			}
+		],
+		"left": []
+	},
+	{
+		"id": "dead-test-runs: a test run of an ended session goes while memory is hot, one of a live session stays",
+		"rule": "dead-test-runs",
+		"heat": {
+			"memHot": true,
+			"cpuHot": false
+		},
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/bin/zsh -c eval 'node --test test/a.test.mjs'",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 11,
+				"ppid": 10,
+				"command": "node --test test/a.test.mjs",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 20,
+				"ppid": 1,
+				"command": "/bin/zsh -c eval 'node --test test/b.test.mjs'",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 21,
+				"ppid": 20,
+				"command": "node --test test/b.test.mjs",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 900,
+				"ppid": 1,
+				"command": "/usr/local/bin/helper-session",
+				"ageMinutes": 120
+			}
+		],
+		"owners": {
+			"10": {
+				"pid": 800,
+				"session": "s-ended"
+			},
+			"11": {
+				"pid": 800,
+				"session": "s-ended"
+			},
+			"20": {
+				"pid": 900,
+				"session": "s-live"
+			},
+			"21": {
+				"pid": 900,
+				"session": "s-live"
+			}
+		},
+		"expect": [
+			{
+				"pid": 11,
+				"verdict": "go",
+				"act": "end"
+			}
+		],
+		"left": [
+			10,
+			20,
+			21,
+			900
+		]
+	},
+	{
+		"id": "dead-test-runs: a hot memory is the condition, a cool one keeps the run",
+		"rule": "dead-test-runs",
+		"heat": {
+			"memHot": false,
+			"cpuHot": false
+		},
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/bin/zsh -c eval 'node --test test/a.test.mjs'",
+				"ageMinutes": 60
+			},
+			{
+				"pid": 11,
+				"ppid": 10,
+				"command": "node --test test/a.test.mjs",
+				"ageMinutes": 60
+			}
+		],
+		"owners": {
+			"10": {
+				"pid": 800,
+				"session": "s-ended"
+			},
+			"11": {
+				"pid": 800,
+				"session": "s-ended"
+			}
+		},
+		"expect": [],
+		"left": [
+			10,
+			11
+		]
+	},
+	{
+		"id": "idle-tool-servers: a copy that never connected goes beside one that did, while the Mac is hot",
+		"rule": "idle-tool-servers",
+		"heat": {
+			"memHot": true,
+			"cpuHot": false
+		},
+		"processes": [
+			{
+				"pid": 5,
+				"ppid": 1,
+				"command": "claude",
+				"ageMinutes": 300
+			},
+			{
+				"pid": 11,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 120
+			},
+			{
+				"pid": 12,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 120
+			},
+			{
+				"pid": 13,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 2
+			},
+			{
+				"pid": 14,
+				"ppid": 5,
+				"command": "node /opt/tools/other-server",
+				"ageMinutes": 120
+			}
+		],
+		"openFiles": {
+			"11": [
+				{
+					"type": "IPv4",
+					"dev": "0x1",
+					"name": "127.0.0.1:1->127.0.0.1:2"
+				}
+			],
+			"12": [
+				{
+					"type": "REG",
+					"dev": "0x2",
+					"name": "/opt/tools/log"
+				}
+			],
+			"13": [],
+			"14": []
+		},
+		"expect": [
+			{
+				"pid": 12,
+				"verdict": "go",
+				"act": "end"
+			}
+		],
+		"left": [
+			5,
+			11,
+			13,
+			14
+		],
+		"memSpell": true
+	},
+	{
+		"id": "idle-tool-servers: a cool Mac keeps every copy",
+		"rule": "idle-tool-servers",
+		"heat": {
+			"memHot": false,
+			"cpuHot": false
+		},
+		"processes": [
+			{
+				"pid": 5,
+				"ppid": 1,
+				"command": "claude",
+				"ageMinutes": 300
+			},
+			{
+				"pid": 11,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 120
+			},
+			{
+				"pid": 12,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 120
+			}
+		],
+		"openFiles": {
+			"11": [
+				{
+					"type": "IPv4",
+					"dev": "0x1",
+					"name": "127.0.0.1:1->127.0.0.1:2"
+				}
+			],
+			"12": []
+		},
+		"expect": [],
+		"left": [
+			5,
+			11,
+			12
+		]
+	},
+	{
+		"id": "idle-tool-servers: a copy under an open session stays unless memory has stayed hot",
+		"rule": "idle-tool-servers",
+		"heat": {
+			"memHot": true,
+			"cpuHot": false
+		},
+		"processes": [
+			{
+				"pid": 5,
+				"ppid": 1,
+				"command": "claude",
+				"ageMinutes": 300
+			},
+			{
+				"pid": 11,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 120
+			},
+			{
+				"pid": 12,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 120
+			},
+			{
+				"pid": 13,
+				"ppid": 5,
+				"command": "node /opt/tools/files-server",
+				"ageMinutes": 2
+			},
+			{
+				"pid": 14,
+				"ppid": 5,
+				"command": "node /opt/tools/other-server",
+				"ageMinutes": 120
+			}
+		],
+		"openFiles": {
+			"11": [
+				{
+					"type": "IPv4",
+					"dev": "0x1",
+					"name": "127.0.0.1:1->127.0.0.1:2"
+				}
+			],
+			"12": [
+				{
+					"type": "REG",
+					"dev": "0x2",
+					"name": "/opt/tools/log"
+				}
+			],
+			"13": [],
+			"14": []
+		},
+		"expect": [
+			{
+				"pid": 12,
+				"verdict": "keep",
+				"reason": "on the protected list: open sessions"
+			}
+		],
+		"left": [
+			5,
+			11,
+			13,
+			14
+		]
+	},
+	{
+		"id": "gone-job-app: an app from a finished run's folder goes, one from a live run's folder stays",
+		"rule": "gone-job-app",
+		"boards": [
+			{
+				"worktrees": "/var/jobs/board/wt",
+				"runs": [
+					{
+						"id": "T-1#10",
+						"state": "done"
+					},
+					{
+						"id": "T-2#11",
+						"state": "running"
+					}
+				]
+			}
+		],
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/var/jobs/board/wt/proj/T-1-10/dist/proof-app --port 3000"
+			},
+			{
+				"pid": 20,
+				"ppid": 1,
+				"command": "/var/jobs/board/wt/proj/T-2-11/dist/proof-app --port 3001"
+			},
+			{
+				"pid": 30,
+				"ppid": 1,
+				"command": "/var/jobs/board/wt/proj/T-9-99/dist/proof-app"
+			},
+			{
+				"pid": 40,
+				"ppid": 1,
+				"command": "/opt/other/app"
+			}
+		],
+		"expect": [
+			{
+				"pid": 10,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 20,
+				"verdict": "keep",
+				"reason": "its board run is live"
+			},
+			{
+				"pid": 30,
+				"verdict": "keep",
+				"reason": "no board run names its folder"
+			}
+		],
+		"left": [
+			40
+		]
+	},
+	{
+		"id": "gone-job-app: with no board set every app stays",
+		"rule": "gone-job-app",
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "/var/jobs/board/wt/proj/T-1-10/dist/proof-app"
+			}
+		],
+		"expect": [],
+		"left": [
+			10
+		]
+	},
+	{
+		"id": "quiet-headless-job: a job quiet past the mark with no live run goes, one that wrote lately or has a live run stays",
+		"rule": "quiet-headless-job",
+		"boards": [
+			{
+				"worktrees": "/var/jobs/board/wt",
+				"runs": [
+					{
+						"id": "T-1#10",
+						"state": "done"
+					},
+					{
+						"id": "T-2#11",
+						"state": "running"
+					}
+				]
+			}
+		],
+		"headless": [
+			{
+				"pid": 10,
+				"sessionId": "s-quiet",
+				"cwd": "/var/jobs/board/wt/proj/T-1-10",
+				"wroteMinutesAgo": 500
+			},
+			{
+				"pid": 20,
+				"sessionId": "s-busy",
+				"cwd": "/var/jobs/board/wt/proj/T-1-10",
+				"wroteMinutesAgo": 1
+			},
+			{
+				"pid": 30,
+				"sessionId": "s-live",
+				"cwd": "/var/jobs/board/wt/proj/T-2-11",
+				"wroteMinutesAgo": 500
+			}
+		],
+		"processes": [
+			{
+				"pid": 10,
+				"ppid": 1,
+				"command": "node /opt/agents/job-runner.js one"
+			},
+			{
+				"pid": 20,
+				"ppid": 1,
+				"command": "node /opt/agents/job-runner.js two"
+			},
+			{
+				"pid": 30,
+				"ppid": 1,
+				"command": "node /opt/agents/job-runner.js three"
+			},
+			{
+				"pid": 40,
+				"ppid": 1,
+				"command": "/opt/other/app"
+			}
+		],
+		"expect": [
+			{
+				"pid": 10,
+				"verdict": "go",
+				"act": "end"
+			},
+			{
+				"pid": 20,
+				"verdict": "keep",
+				"reason": "it wrote output within 30 minutes"
+			},
+			{
+				"pid": 30,
+				"verdict": "keep",
+				"reason": "its board run is live"
+			}
+		],
+		"left": [
+			40
+		]
+	}
+]

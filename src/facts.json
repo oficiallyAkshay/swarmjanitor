@@ -1,0 +1,371 @@
+{
+	"rules": {
+		"chrome-copies": {
+			"about": "a code_sign_clone folder Chrome left inside its copy root, which no process has open and no older Chrome runs beside",
+			"subject": "folder",
+			"owner": "none",
+			"judge": "chrome",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {}
+		},
+		"claude-vm-images": {
+			"about": "the claudevm.bundle image in a Claude app's vm_bundles folder, which no process uses",
+			"subject": "folder",
+			"owner": "none",
+			"judge": "vm",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {}
+		},
+		"closed-ticket-folders": {
+			"about": "a board folder for a ticket that is closed, that nothing uses and no unsaved git work sits in",
+			"subject": "folder",
+			"owner": "session",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {}
+		},
+		"dead-test-runs": {
+			"about": "a node --test run left by a Claude Code session that has ended, with its session's marks on every process above it",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"bulk": "",
+				"neverTouch": ""
+			}
+		},
+		"dev-caches": {
+			"about": "a developer cache (npm, npx, pre-commit, gh, Go, SwiftPM, Xcode) that is made again when needed, unused while space is low",
+			"subject": "folder",
+			"owner": "none",
+			"judge": "devCache",
+			"act": "remove",
+			"on": true,
+			"rebuildable": true,
+			"marks": {}
+		},
+		"finished-board-runs": {
+			"about": "a board run's folder whose run is over, that nothing uses and no unsaved git work sits in",
+			"subject": "folder",
+			"owner": "session",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {}
+		},
+		"gone-job-app": {
+			"about": "a process running from a board job's folder whose board run is over",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"graceMinutes": 2
+			}
+		},
+		"gone-session-leftover": {
+			"about": "a process tree a gone agent session started through its shell or from its scratch folder",
+			"subject": "process",
+			"owner": "parent",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"graceMinutes": 2
+			}
+		},
+		"idle-dev-server": {
+			"about": "a development server that served no request for its idle minutes",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"idleMinutes": 60,
+				"activityMs": 200
+			}
+		},
+		"idle-node-modules": {
+			"about": "a node_modules folder in a checkout unchanged since the last restart or for the idle days, with its package file and lockfile present",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {
+				"idleDays": 7
+			}
+		},
+		"idle-simulator": {
+			"about": "a booted device simulator no session used for its idle minutes",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"idleMinutes": 30
+			}
+		},
+		"idle-tool-servers": {
+			"about": "a tool server copy an agent session started, over 10 minutes old, that never connected while another copy with the same command line did",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"inSessions": true,
+			"marks": {
+				"idleMinutes": 10,
+				"neverTouch": ""
+			}
+		},
+		"listed-run-folders": {
+			"about": "an old run folder inside a folder the person lists, that nothing uses and no unpushed git work sits in",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {
+				"roots": "",
+				"idleDays": 14
+			}
+		},
+		"lower-bulk-work": {
+			"about": "a process of a bulk run (the bulk list) that holds no never-touch process, lowered while the Mac is hot",
+			"subject": "process",
+			"owner": "none",
+			"act": "lower",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"bulk": "",
+				"neverTouch": ""
+			}
+		},
+		"module-caches": {
+			"about": "a hash-named cache folder in a listed module cache folder that no repository links to, no lockfile hash names and nothing uses",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {
+				"moduleCacheDirs": ""
+			}
+		},
+		"orphan-headless-browser": {
+			"about": "a browser started headless or by a test with a temporary profile, whose parent process or test is gone",
+			"subject": "process",
+			"owner": "parent",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"graceMinutes": 5
+			}
+		},
+		"orphan-test-run": {
+			"about": "a test run whose runner, its parent process, is gone",
+			"subject": "process",
+			"owner": "parent",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"graceMinutes": 2
+			}
+		},
+		"pause-bulk-work": {
+			"about": "the newest bulk run that holds no git command, no never-touch process and is no one's foreground work, paused while the Mac is hot",
+			"subject": "process",
+			"owner": "none",
+			"act": "pause",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"bulk": "",
+				"neverTouch": "",
+				"lowerOnly": "(^|/)git( |$)",
+				"lowerOnlyUnder": "",
+				"pauseForeground": false
+			}
+		},
+		"plain-copies": {
+			"about": "a folder with no .git under the repo roots that holds the files of a known repository",
+			"subject": "folder",
+			"owner": "session",
+			"judge": "plainCopy",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"idleDays": 7,
+				"repoRoots": ""
+			}
+		},
+		"playwright-browsers": {
+			"about": "a browser build in the Playwright browsers folder that no installed playwright names and nothing has open",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {}
+		},
+		"private-tmp-folders": {
+			"about": "an old folder of this user in the shared /private/tmp that nothing uses and no unpushed git work sits in",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {
+				"idleDays": 7
+			}
+		},
+		"quiet-headless-job": {
+			"about": "a headless agent job with no output for its quiet minutes and no live board run",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"quietMinutes": 30
+			}
+		},
+		"rebuildable-folders": {
+			"about": "a node_modules or Swift .build folder in a linked worktree that git ignores, with no unfinished work, no use, and a committed lockfile",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": true,
+			"ownChecks": true,
+			"marks": {
+				"idleDays": 7
+			}
+		},
+		"resume-bulk-work": {
+			"about": "a stopped bulk run, the oldest first, resumed once the Mac is cool",
+			"subject": "process",
+			"owner": "none",
+			"act": "resume",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"bulk": "",
+				"neverTouch": ""
+			}
+		},
+		"session-scratch": {
+			"about": "a session's scratch folder in Claude's scratch root",
+			"subject": "folder",
+			"owner": "session",
+			"judge": "scratch",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"idleDays": 7
+			}
+		},
+		"temp-entries": {
+			"about": "an old entry in the user's macOS temp folder that nothing uses and no unpushed git work sits in",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {
+				"prefixes": "",
+				"unlisted": true,
+				"idleDays": 7,
+				"perPass": 1000
+			}
+		},
+		"test-folders": {
+			"about": "a <pid>-<name> folder in a listed test folder whose process is gone and that no file is open in",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"ownChecks": true,
+			"marks": {
+				"testDirs": ""
+			}
+		},
+		"unconnected-tool-server": {
+			"about": "a tool server a package runner started, whose client process is gone so no client can connect to it",
+			"subject": "process",
+			"owner": "parent",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"graceMinutes": 2
+			}
+		},
+		"uv-cache-entries": {
+			"about": "an archive entry of uv's cache, found while a uv holds the cache lock, which no process uses and which is a day old",
+			"subject": "folder",
+			"owner": "none",
+			"act": "remove",
+			"on": true,
+			"rebuildable": true,
+			"ownChecks": true,
+			"marks": {}
+		},
+		"worktrees": {
+			"about": "a linked git worktree of a known repository, whose session is over or that nothing owns and nothing touched",
+			"subject": "folder",
+			"owner": "session",
+			"judge": "worktree",
+			"act": "remove",
+			"on": true,
+			"rebuildable": false,
+			"marks": {
+				"idleDays": 7,
+				"worktreesAnywhere": true,
+				"repoRoots": ""
+			}
+		}
+	},
+	"protected": [
+		{
+			"name": "apps",
+			"about": "the owner's own apps: a program in an Applications folder, not started headless",
+			"app": "*"
+		},
+		{
+			"name": "open sessions",
+			"about": "a running Claude session, and every process under it",
+			"program": "(^|/)claude$",
+			"tree": true
+		},
+		{
+			"name": "Outcome Factory engine",
+			"about": "the Outcome Factory engine, and every process under it",
+			"command": "/Outcome Factory/engine/",
+			"tree": true
+		}
+	]
+}
