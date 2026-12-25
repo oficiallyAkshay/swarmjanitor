@@ -330,7 +330,7 @@ pub enum PathsError {
 }
 
 /// The working folder and open files of one process, read with `proc_pidinfo` (`PROC_PIDVNODEPATHINFO`,
-/// `PROC_PIDLISTFDS`, `PROC_PIDFDVNODEPATHINFO`): no program is started. Only the files of vnode type are named.
+/// `PROC_PIDLISTFDS`, then `proc_pidfdinfo` with `PROC_PIDFDVNODEPATHINFO`): no program is started. Only the files of vnode type are named.
 #[cfg(target_os = "macos")]
 pub fn proc_paths(pid: i32) -> Result<ProcPaths, PathsError> {
     const PIDLISTFDS: i32 = 1;
@@ -398,10 +398,10 @@ pub fn proc_paths(pid: i32) -> Result<ProcPaths, PathsError> {
         }
         // SAFETY: the buffer is live and exactly the size passed.
         let rc = unsafe {
-            proc_pidinfo(
+            proc_pidfdinfo(
                 pid,
+                fd,
                 PIDFDVNODEPATHINFO,
-                fd as u64,
                 one.as_mut_ptr().cast(),
                 one.len() as i32,
             )
