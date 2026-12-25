@@ -264,6 +264,20 @@ Memory pressure: `pressure` (libdispatch memory pressure source) was started on 
 
 `spell.rs` ports the spell tracker of `src/spells.mjs` (warn or critical starts a spell, normal ends it; the carry mark is 10 minutes) and logs a `memorySpell` line when one ends. `spellfile.rs` is the one source file that writes, renames or removes: it keeps an open spell as `spell.json` in the settings folder at a stop (a temporary name, then a rename) and reads and removes it at the next start, in the shape the Node engine writes, so either engine goes on with the other's spell. `rust/tests/no_harm.rs` exempts only that file, checks that it names no other forbidden call and no other `.json` path, and that only `run.rs` calls it. Not done: the process list in the spell (`freedMb` is 0 and no hand step is seen), and the nested `tried` counts in the log line. Tests ran on Linux (musl); not run on a Mac.
 
+## The event stream feeds the engine turn (OSS-5611)
+
+`swarmjanitor-rs` with `--walk-root` starts the file event stream (`sys::start_events`: FSEvents, folder level, one second of coalescing, the system's own dispatch queue, so this process adds no thread). `events.rs` holds what the stream named until the next turn (each folder once, sorted; a lost event or more than 10,000 folders turns into one full pass). On a turn that is not a walk turn, `run.rs` takes the queue and calls `Walker::apply`, which re-reads only the named folders and copies every other known folder with no `lstat`; the loop logs one `events` line with `named`, `folders`, `opened`, `changed` and `cpuMs`. Another system has no stream, so the timed walk stands alone there.
+
+Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --walk-root <folder>`, one `events` log line read for the turn after 100 folders changed (a new file in each):
+
+| Tree | Named | `cpuMs` of the `events` turn | One hundredth of Node's repeat pass (2,676 ms) |
+|---|---|---|---|
+| 601 folders | 97 to 99 (opened 97 to 99) | 5, 8, 9, 10 (four runs) | about 27 ms: met |
+| 601 folders, re-run on the merged code (fresh tree) | 92 (opened 90) | 9 (one run; later runs on the same tree add no new file, so no folder time changes) | about 27 ms: met |
+| 40,401 folders | 100 | 8, 9, 8, 9 (four runs) | about 27 ms: met |
+
+On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long in wall time, so most touches landed while it ran and `opened` shows only 6 to 11 of the 100 named folders; the turn's cost is the copy of the known tree plus the named folders, and the 601-folder runs show every named folder opened. Peak memory footprint of the whole run on the 601-folder tree: 2.2 MB. A bug found by this run and fixed: the stream names real paths (`/private/tmp/...`), so a `--walk-root` given through a symlink (`/tmp/...`) matched no known folder and every turn opened 0 folders; `main` now resolves each root (`events::real_roots`) before the stream and the walk start.
+
 ### Owner marks and the judge's question list (preview, OSS-5001 remainder)
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
