@@ -363,3 +363,20 @@ Measured on Linux (x86-64, musl build, rust 1.101, release profile; not a Mac nu
 The loop in `run.rs` now calls the rewrite after each walk with the repositories the walk found (a walk that found none leaves the file alone), and the `walk` log line carries `cacheKept` and `cacheDropped`. On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+## The loop's own look on a Mac, measured against the bars (OSS-5990)
+
+Machine: Apple silicon Mac, macOS 26.4, release build of `swarmjanitor-rs` (`cargo build --release --locked`), 2026-12-25. Command: `/usr/bin/time -l target/release/swarmjanitor-rs --dir <settings folder> --walk-root <tree> --turns 5`, "peak memory footprint" and CPU read from that output. The tree held 38,582 folders: 300 git repositories one level under the root (the finder reads two levels) and four deep trees of plain folders. The process list ran in the same loop (about 400 candidates, 1 ms). Fixture generator: a Node script that wrote a format 4 `cache.json` of 90,000 verdicts (11.8 MB, 1,000 to a line); none of the verdict paths was a found repository's own path, so the rewrite dropped all 90,000.
+
+| Run | Peak memory footprint | Walk CPU (log `cpuMs`) | Process CPU (user + sys, whole run) |
+|---|---|---|---|
+| 90,000-verdict cache, 3 runs | 61.92, 62.05, 61.92 MB | 3,323, 3,238, 3,001 ms | 3.33, 3.25, 3.01 s |
+| No cache file, 2 runs | 4.28, 4.29 MB | 2,432, 2,529 ms | 2.44, 2.54 s |
+
+Result: **the memory bar is not met with a cache of that size, and is met without one.** With no cache the loop peaks at 4.3 MB (0.7 MB under the bar, 3.1 MB over the floor), including the walk of 38,582 folders. With a 90,000-verdict cache it peaks at 61.9 MB, because `run::walk_once` calls `read_verdicts`, which holds every verdict at once, before the chunked rewrite (`rewrite_keeping`, 1.0 to 1.4 MB by itself) runs. The 57.6 MB difference is that read. The rewrite is not the cost; the whole-file read in front of it is.
+
+CPU: the first walk costs 2.4 to 3.3 s of CPU (97 percent system time, one `lstat` for each folder), against a bar of about 27 ms for a pass (one hundredth of Node's 2,676 ms repeat pass). The bar is not met by the first walk; the event-fed turns between walks are measured in the OSS-5611 section (8 to 10 ms, met). Extra CPU from the cache: 0.6 to 0.9 s user time.
+
+Not measured here: a cache whose verdicts the loop keeps (the fixture dropped all of them), and the judge with a look of its own, which the loop does not have yet.
+
+Next change (new ticket): in `walk_once`, give the slow pass only the verdicts of the repositories the finder named, read a chunk at a time, instead of `read_verdicts` for the whole file.
