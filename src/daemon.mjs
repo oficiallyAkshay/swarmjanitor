@@ -293,6 +293,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	};
 	const cache = openCache(dir);
 	const keptSizes = loadSizes(dir);
+	let sizing = null;
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
 	// Each hourly job logs its own CPU and time (hourly.mjs), and has its own minute of the hour.
 	const job = jobMeter({ log });
@@ -720,7 +721,12 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// What the walk left alone and never measured is sized a little each pass, at low priority, and not while hot.
 			const todo = status.unsized();
 			const wanted = new Set(status.leftPaths());
-			await timed("size", () => sizePass({ dir, sizes: keptSizes, unsized: todo, keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" }));
+			// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
+			if (!sizing) {
+				sizing = sizePass({ dir, sizes: keptSizes, unsized: todo, keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
+					.catch(() => 0)
+					.finally(() => (sizing = null));
+			}
 		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
