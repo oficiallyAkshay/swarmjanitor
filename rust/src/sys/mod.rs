@@ -264,20 +264,6 @@ extern "C" {
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
     fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
-    fn proc_pidinfo(
-        pid: i32,
-        flavor: i32,
-        arg: u64,
-        buffer: *mut std::ffi::c_void,
-        size: i32,
-    ) -> i32;
-    fn proc_pidfdinfo(
-        pid: i32,
-        fd: i32,
-        flavor: i32,
-        buffer: *mut std::ffi::c_void,
-        size: i32,
-    ) -> i32;
 }
 
 #[cfg(target_os = "macos")]
