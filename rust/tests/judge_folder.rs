@@ -275,8 +275,16 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     use swarmjanitor::cache::Hit;
     use swarmjanitor::cachefile::{write_cache, Cache};
     use swarmjanitor::json::Json;
-    let root = home(tag);
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    let root = fs::canonicalize(home(tag)).unwrap();
+    // The item is a linked worktree of repository g, as the Node engine keys it.
+    let wt = root.join("g/.claude/worktrees/w");
+    fs::create_dir_all(&wt).unwrap();
+    fs::create_dir_all(root.join("g/.git/worktrees/w")).unwrap();
+    fs::write(
+        root.join("g/.git/worktrees/w/gitdir"),
+        format!("{}\n", wt.join(".git").display()),
+    )
+    .unwrap();
     let cache_file = root.join("cache.json");
     let mut cache = Cache::default();
     cache.head.push((
@@ -286,9 +294,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
             ("verdict".into(), Json::Str("keep".into())),
         ])]),
     ));
-    cache
-        .verdicts
-        .put(root.join("g").to_str().unwrap(), Hit::Look(0));
+    cache.verdicts.put(wt.to_str().unwrap(), Hit::Look(0));
     write_cache(&cache_file, &cache).unwrap();
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
@@ -301,6 +307,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         events: None,
         judge: Some(&mut judge),
         transcripts: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
