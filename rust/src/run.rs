@@ -644,6 +644,7 @@ mod tests {
             owns_cache: false,
             judge: None,
             transcripts: None,
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -756,6 +757,8 @@ mod tests {
         let mut judge = NoAsk;
         let job = WalkJob {
             roots: vec![r],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: Some(cache),
             hot: &mut hot,
