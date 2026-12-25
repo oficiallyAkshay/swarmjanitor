@@ -45,6 +45,42 @@ test("cli-unknown-help: an unknown command names the help command", () => {
 	assert.match(r.stderr, /swarmjanitor help/);
 });
 
+// resume, services and services restore print one plain sentence; --json keeps the raw record.
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const withHome = (setup, ...args) => {
+	const home = mkdtempSync(join(tmpdir(), "sj-cli-"));
+	mkdirSync(join(home, ".swarmjanitor"), { recursive: true });
+	setup(join(home, ".swarmjanitor"));
+	return spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", timeout: 30_000, env: { ...process.env, HOME: home, SWARMJANITOR_PLATFORM: "darwin" } });
+};
+
+test("commands-print-plain: resume prints one sentence for each outcome", () => {
+	let r = withHome(() => {}, "resume");
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stdout, "Removals were not stopped, so there was nothing to resume.\n");
+	r = withHome((d) => writeFileSync(join(d, "halt"), "x\n"), "resume");
+	assert.equal(r.stdout, "Removals are no longer stopped.\n");
+});
+
+test("commands-print-plain: services prints one sentence, and --json prints the record", () => {
+	let r = withHome(() => {}, "services");
+	assert.equal(r.stdout, "The services guard has switched nothing off.\n");
+	r = withHome(() => {}, "services", "--json");
+	assert.equal(r.stdout, '{"acted":false}\n');
+	const rec = { at: "2026-01-02T03:04:05.000Z", off: [{ label: "a", ran: true }], paused: [], slowed: [], system: [], helper: null };
+	r = withHome((d) => writeFileSync(join(d, "services-acted.json"), JSON.stringify(rec)), "services");
+	assert.equal(r.stdout, "The services guard has acted since 2026-01-02T03:04:05.000Z: 1 switched off, 0 paused, 0 slowed.\n");
+});
+
+test("commands-print-plain: services restore prints one sentence, and --json prints the count", () => {
+	let r = withHome(() => {}, "services", "restore");
+	assert.equal(r.stdout, "Nothing to restore.\n");
+	r = withHome(() => {}, "services", "restore", "--json");
+	assert.equal(r.stdout, '{"restored":0}\n');
+});
+
 test("cli-help-flags: --help and -h list the commands and --version prints the version, all exit 0", () => {
 	const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	for (const flag of ["--help", "-h"]) {
