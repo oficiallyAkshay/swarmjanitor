@@ -63,10 +63,10 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
 pub const BATCH: usize = 100;
 
 /// The verdicts of the cache file at `file`, `BATCH` (at most) at a time: `each` gets them as the line is read and they
-/// are dropped when it returns, so no more than one line's text and one batch are in memory. Gives `None` for a file that is no format 4
-/// cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of the lines before it
-/// were handed over, and so were the whole verdicts of that line before the fault; the rest are not, and the caller asks
-/// about them again.
+/// are dropped when it returns, so no more than one line's text and one batch are in memory. Gives `None` for a file
+/// that is no format 4 cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of
+/// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
+/// about the rest again.
 pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head = parse(&lines.next()?.ok()?)?;
@@ -238,25 +238,6 @@ fn split(path: &str) -> (&str, &str) {
     }
 }
 
-/// One line of the cache from folders and their members, each member's value as the text it was read as.
-fn line_text(part: &[(String, Vec<(String, String)>)]) -> String {
-    let dirs: Vec<String> = part
-        .iter()
-        .map(|(dir, names)| {
-            let names: Vec<String> = names
-                .iter()
-                .map(|(name, text)| format!("{}:{text}", Json::Str(name.clone()).render()))
-                .collect();
-            format!(
-                "{}:{{{}}}",
-                Json::Str(dir.clone()).render(),
-                names.join(",")
-            )
-        })
-        .collect();
-    format!("{{{}}}", dirs.join(","))
-}
-
 /// Rewrites the cache file `from` into `to` a line at a time, keeping only the verdicts whose path `keep` accepts.
 /// The first line is kept as it was, and each verdict is carried over as it was read, so a field this port does not
 /// know stays. At most one input line and one output chunk are in memory, whatever the file holds. `to` is made
@@ -284,46 +265,40 @@ pub fn rewrite_cache(
         let mut out = std::io::BufWriter::new(File::create(&tmp)?);
         out.write_all(first.as_bytes())?;
         let (mut kept, mut n) = (0, 0);
-        let mut part: Vec<(String, Vec<(String, String)>)> = Vec::new();
-        let mut failed: Option<std::io::Error> = None;
+        let mut part: Vec<(String, Json)> = Vec::new();
         for line in lines {
-            // The members go by one at a time and are carried as the text they were read as, so the line is never
-            // held as a tree beside the chunk being built.
-            let mut mine: Vec<(String, String)> = Vec::new();
-            let mut mine_dir = String::new();
-            let whole = json::each_pair(&line?, &mut |dir, name, text, _| {
-                if failed.is_some() || !keep(&joined(dir, name)) {
-                    return;
-                }
-                if mine_dir != dir {
-                    if !mine.is_empty() {
-                        part.push((std::mem::take(&mut mine_dir), std::mem::take(&mut mine)));
+            let Some(Json::Obj(dirs)) = parse(&line?) else {
+                return Err(std::io::Error::other(
+                    "a line of the cache is not an object",
+                ));
+            };
+            for (dir, names) in dirs {
+                let Json::Obj(names) = names else {
+                    return Err(std::io::Error::other(
+                        "a folder of the cache is not an object",
+                    ));
+                };
+                let mut mine: Vec<(String, Json)> = Vec::new();
+                for (name, v) in names {
+                    if keep(&joined(&dir, &name)) {
+                        mine.push((name, v));
+                        kept += 1;
+                        n += 1;
+                        if n == CHUNK {
+                            part.push((dir.clone(), Json::Obj(std::mem::take(&mut mine))));
+                            let text = Json::Obj(std::mem::take(&mut part)).render();
+                            write!(out, "\n{text}")?;
+                            n = 0;
+                        }
                     }
-                    mine_dir = dir.to_string();
                 }
-                mine.push((name.to_string(), text.to_string()));
-                kept += 1;
-                n += 1;
-                if n == CHUNK {
-                    part.push((std::mem::take(&mut mine_dir), std::mem::take(&mut mine)));
-                    if let Err(e) = write!(out, "\n{}", line_text(&std::mem::take(&mut part))) {
-                        failed = Some(e);
-                    }
-                    n = 0;
+                if !mine.is_empty() {
+                    part.push((dir, Json::Obj(mine)));
                 }
-            });
-            if let Some(e) = failed {
-                return Err(e);
-            }
-            if whole.is_none() {
-                return Err(std::io::Error::other("a line of the cache is not whole"));
-            }
-            if !mine.is_empty() {
-                part.push((mine_dir, mine));
             }
         }
         if !part.is_empty() {
-            write!(out, "\n{}", line_text(&part))?;
+            write!(out, "\n{}", Json::Obj(part).render())?;
         }
         out.flush()?;
         Ok(kept)
@@ -393,19 +368,29 @@ pub struct Rewrite {
 /// temporary file beside it, which then replaces the file. Only one line of the file is in memory at a time. A
 /// missing, cut or other-format file is left as it is and gives `None`.
 pub fn rewrite_keeping(file: &Path, found: &HashSet<String>) -> Option<Rewrite> {
-    rewrite_keeping_where(file, &|p| found.contains(p))
+    rewrite_keeping_by(file, |p| found.contains(p))
 }
 
-/// As `rewrite_keeping`, for a found list that is not a set (the loop keeps its list sorted and asks it by search, so
-/// it holds the paths once).
-pub fn rewrite_keeping_where(file: &Path, found: &dyn Fn(&str) -> bool) -> Option<Rewrite> {
+/// As `rewrite_keeping`, with the keep decided by `keep` for each path, so a caller need not hold the paths themselves
+/// (the loop holds one 64-bit hash for each repository it found).
+pub fn rewrite_keeping_by(file: &Path, keep: impl Fn(&str) -> bool) -> Option<Rewrite> {
+    rewrite_keeping_with(file, keep, &Verdicts::default())
+}
+
+/// `rewrite_keeping_by`, and the verdicts in `added` are written too: one that the file already holds is replaced, and
+/// the others are written after the kept ones, `CHUNK` to a line. The file is still read a line at a time.
+pub fn rewrite_keeping_with(
+    file: &Path,
+    keep: impl Fn(&str) -> bool,
+    added: &Verdicts,
+) -> Option<Rewrite> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let head_line = lines.next()?.ok()?;
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, found);
+    let done = write_kept(&tmp, &head_line, lines, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -419,7 +404,8 @@ fn write_kept(
     tmp: &Path,
     head_line: &str,
     lines: impl Iterator<Item = std::io::Result<String>>,
-    found: &dyn Fn(&str) -> bool,
+    keep: &dyn Fn(&str) -> bool,
+    added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut out = BufWriter::new(
@@ -457,7 +443,12 @@ fn write_kept(
                 return None;
             };
             for (name, v) in names {
-                if !found(&joined(&dir, &name)) {
+                let whole = joined(&dir, &name);
+                if added.contains(&whole) {
+                    // Replaced by the verdict this walk judged.
+                    continue;
+                }
+                if !keep(&whole) {
                     dropped += 1;
                     continue;
                 }
@@ -471,6 +462,19 @@ fn write_kept(
                     flush(&mut part, &mut n)?;
                 }
             }
+        }
+    }
+    for (path, hit) in added.iter() {
+        let (dir, name) = split(path);
+        let entry = (name.to_string(), json_of(hit));
+        match part.last_mut() {
+            Some((d, ns)) if d.as_str() == dir => ns.push(entry),
+            _ => part.push((dir.to_string(), vec![entry])),
+        }
+        kept += 1;
+        n += 1;
+        if n == CHUNK {
+            flush(&mut part, &mut n)?;
         }
     }
     flush(&mut part, &mut n)?;

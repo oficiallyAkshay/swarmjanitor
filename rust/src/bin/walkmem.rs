@@ -78,8 +78,11 @@ fn walk(root: &str, cache: &str, judge: &str) {
         level: &mut level,
         rest: &mut rest,
         events: None,
+        look: None,
+        owns_cache: false,
         judge,
         transcripts: None,
+        look_rules: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));

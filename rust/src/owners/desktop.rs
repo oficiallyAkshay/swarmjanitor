@@ -13,7 +13,7 @@
 
 use super::transcripts::Transcripts;
 use super::{path_keys, under, Answer, Item, OwnerError};
-use crate::json::{parse, parse_members, Json};
+use crate::json::{parse, Json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -107,7 +107,9 @@ fn read_registry(path: &str) -> Result<Vec<String>, (&'static str, bool)> {
     Ok(entries)
 }
 
-const RECORD_KEYS: &[&str] = &[
+/// The keys of a record the reader needs. Every other value (a record holds up to a megabyte of settings and
+/// snapshots) is skipped over without being built.
+const WANTED: [&str; 8] = [
     "cwd",
     "worktreePath",
     "originCwd",
@@ -118,12 +120,108 @@ const RECORD_KEYS: &[&str] = &[
     "btwLoweredFrom",
 ];
 
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+        i += 1;
+    }
+    i
+}
+
+/// The end of the string whose opening quote is at `i`.
+fn string_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut at = i + 1;
+    while let Some(&c) = b.get(at) {
+        match c {
+            b'"' => return Some(at + 1),
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// The end of the value that starts at `i`.
+fn value_end(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => string_end(b, i),
+        b'{' | b'[' => {
+            let (mut depth, mut at) = (0usize, i);
+            while let Some(&c) = b.get(at) {
+                match c {
+                    b'"' => {
+                        at = string_end(b, at)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(at + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+            None
+        }
+        _ => {
+            let n = b[i..]
+                .iter()
+                .take_while(|c| !matches!(c, b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t'))
+                .count();
+            (n > 0).then_some(i + n)
+        }
+    }
+}
+
+/// The wanted top-level values of the object in `b`, as `(key, value)`; `None` when it is not one JSON object.
+fn top_level(b: &[u8]) -> Option<Vec<(String, Json)>> {
+    let mut i = skip_ws(b, 0);
+    if b.get(i) != Some(&b'{') {
+        // Not an object: it names nothing, but it must still be JSON.
+        return parse(std::str::from_utf8(b).ok()?).map(|_| Vec::new());
+    }
+    i = skip_ws(b, i + 1);
+    let mut out: Vec<(String, Json)> = Vec::new();
+    if b.get(i) == Some(&b'}') {
+        return (skip_ws(b, i + 1) == b.len()).then_some(out);
+    }
+    loop {
+        if b.get(i) != Some(&b'"') {
+            return None;
+        }
+        let key_end = string_end(b, i)?;
+        let key = &b[i + 1..key_end - 1];
+        i = skip_ws(b, key_end);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(b, i + 1);
+        let end = value_end(b, i)?;
+        let wanted = std::str::from_utf8(key)
+            .ok()
+            .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k));
+        // A key with an escape in it is no wanted key; the value is still checked to end properly.
+        if let Some(k) = wanted {
+            let v = parse(std::str::from_utf8(&b[i..end]).ok()?)?;
+            out.push((k.to_string(), v));
+        }
+        i = skip_ws(b, end);
+        match b.get(i)? {
+            b',' => i = skip_ws(b, i + 1),
+            b'}' => return (skip_ws(b, i + 1) == b.len()).then_some(out),
+            _ => return None,
+        }
+    }
+}
+
 fn cut_record(file: &str) -> Result<Record, OwnerError> {
-    let text =
-        fs::read_to_string(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
-    // Only the members the reader uses are built: a record holds a whole conversation's settings besides.
-    let r = parse_members(&text, RECORD_KEYS)
+    let bytes = fs::read(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
+    let r = top_level(&bytes)
+        .map(Json::Obj)
         .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
+    drop(bytes);
     let text_of = |k: &str| {
         r.get(k)
             .and_then(Json::as_str)

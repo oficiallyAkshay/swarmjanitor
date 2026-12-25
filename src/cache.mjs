@@ -114,8 +114,10 @@ const newest = (o) => Object.fromEntries(Object.entries(o).slice(-REMEMBERED));
  * The cache file as `JSON.parse` gives it, read a piece at a time: the verdicts, nearly all of the file and written
  * last, are parsed a few hundred at a time, so the file is never one string in memory. Read in one piece, a 12 MB
  * cache left the engine about 60 MB of resident memory it never gave back. A file with no verdicts part is parsed whole.
+ * With `into(piece)`, each parsed piece of verdicts goes to it and the result's `verdicts` is empty: the caller then
+ * never holds the whole flat object beside what it builds from it (readCache's migration of the older format).
  */
-export function readCacheFile(file, piece = PIECE) {
+export function readCacheFile(file, piece = PIECE, into = null) {
 	const fd = openSync(file, "r");
 	try {
 		const buf = Buffer.allocUnsafe(piece);
@@ -131,7 +133,7 @@ export function readCacheFile(file, piece = PIECE) {
 		let escaped = false;
 		const verdicts = {};
 		const parsePart = () => {
-			if (part) Object.assign(verdicts, JSON.parse(`{${part}}`));
+			if (part) (into ?? ((o) => Object.assign(verdicts, o)))(JSON.parse(`{${part}}`));
 			part = "";
 		};
 		for (let n; (n = readSync(fd, buf, 0, piece, null)) > 0; ) {
@@ -225,9 +227,13 @@ export function readCache(file, piece = PIECE) {
 		closeSync(fd);
 	}
 	if (head?.format === FLAT) {
-		const flat = readCacheFile(file);
-		if (flat?.format !== FLAT) return null;
+		// Each piece is moved into the tree as it is parsed: 90,000 verdicts are never held flat and by folder at once.
 		const verdicts = verdictTree();
+		const flat = readCacheFile(file, piece, (o) => {
+			for (const p in o) verdicts[p] = o[p];
+		});
+		if (flat?.format !== FLAT) return null;
+		// A file with no verdicts part of its own shape was parsed whole.
 		for (const p in flat.verdicts ?? {}) verdicts[p] = flat.verdicts[p];
 		return { ...flat, format: FORMAT, verdicts };
 	}
