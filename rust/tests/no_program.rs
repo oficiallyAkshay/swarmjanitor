@@ -5,7 +5,9 @@
 use std::time::Duration;
 use swarmjanitor::heat::{Marks, Reading, Watch};
 use swarmjanitor::log::Log;
-use swarmjanitor::readings::{processes, Kernel, Pressure, Source};
+#[cfg(target_os = "macos")]
+use swarmjanitor::readings::Kernel;
+use swarmjanitor::readings::{processes, Pressure, Source};
 use swarmjanitor::run::{fast_pass, run_jobs, WatchJob};
 use swarmjanitor::types::Process;
 

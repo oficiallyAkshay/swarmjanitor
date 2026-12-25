@@ -8,6 +8,10 @@ use std::process::Command;
 
 /// The one source file that may write, rename and remove: it keeps `spell.json` (docs/rust.md).
 const SPELL_SOURCE: &str = "spellfile.rs";
+/// The one other file that writes: it rewrites the Node engine's `cache.json` through a temporary file and a rename.
+const CACHE_SOURCE: &str = "cachefile.rs";
+/// What that file may name that every other file may not (it removes only its own temporary file).
+const CACHE_ALLOWED: &[&str] = &["File::create", "fs::rename", "fs::remove", "remove_file"];
 /// What that file may name that every other file may not.
 const SPELL_ALLOWED: &[&str] = &["fs::write", "fs::rename", "fs::remove", "remove_file"];
 
@@ -40,16 +44,27 @@ const FORBIDDEN: &[&str] = &[
 ];
 
 /// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
-/// `cache.json` through a temporary file and a rename; every other source file is scanned for all of them.
-const WRITING: &[&str] = &["fs::write", "File::create", "fs::rename"];
+/// `cache.json` through a temporary file and a rename, and to drop that temporary file when a rewrite fails; every
+/// other source file is scanned for all of them.
+const WRITING: &[&str] = &[
+    "fs::write",
+    "File::create",
+    "fs::rename",
+    "fs::remove",
+    "remove_file",
+];
 const CACHE_WRITER: &str = "cachefile.rs";
+/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const LIST_WRITER: &str = "transcripts.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
 }
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
-    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    let writer = file
+        .file_name()
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
     FORBIDDEN
         .iter()
         .filter(|w| !(writer && WRITING.contains(w)))
@@ -81,6 +96,7 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     files.retain(|f| !f.ends_with("owners/command.rs"));
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
+    files.retain(|f| f.file_name().is_some_and(|n| n != CACHE_SOURCE));
     assert!(files.len() >= 10, "the scan found too few files: {files:?}");
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
@@ -145,6 +161,27 @@ fn the_spell_file_module_names_one_path_and_no_other_harm() {
         let other = fs::read_to_string(src.join(name)).unwrap();
         let calls = other.matches("spellfile::").count();
         assert!(name == "run.rs" || calls == 0, "{name} calls spellfile");
+    }
+}
+
+#[test]
+fn the_cache_file_module_names_only_its_rename_and_its_own_temporary_file() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let text = fs::read_to_string(src.join(CACHE_SOURCE)).unwrap();
+    let text = text.split("#[cfg(test)]").next().unwrap().to_string();
+    for w in FORBIDDEN.iter().filter(|w| !CACHE_ALLOWED.contains(w)) {
+        assert!(!text.contains(w), "{CACHE_SOURCE} names {w}");
+    }
+    // It removes only the temporary file it made, never a path it was given.
+    assert_eq!(text.matches("remove_file").count(), 2);
+    assert_eq!(text.matches("remove_file(&tmp)").count(), 2);
+    // No other file calls the rewrite but the loop.
+    for name in ["main.rs", "walk.rs", "slow.rs", "cache.rs", "judge.rs"] {
+        let other = fs::read_to_string(src.join(name)).unwrap();
+        assert!(
+            !other.contains("rewrite_keeping"),
+            "{name} calls the rewrite"
+        );
     }
 }
 
@@ -307,4 +344,7 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     // Every path it opens or renames to is the cache file or its temporary copy.
     assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
+    // The only removal is of that temporary copy.
+    assert_eq!(code.matches("remove_file").count(), 2);
+    assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
 }

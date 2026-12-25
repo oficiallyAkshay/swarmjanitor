@@ -12,8 +12,25 @@ extern "C" {
         newp: *const c_void,
         newlen: usize,
     ) -> c_int;
-    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut u64) -> c_int;
+    fn sysctl(
+        name: *mut c_int,
+        namelen: u32,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *mut c_void,
+        newlen: usize,
+    ) -> c_int;
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, size: u32) -> c_int;
+    fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, size: c_int)
+        -> c_int;
+    fn proc_pidfdinfo(
+        pid: c_int,
+        fd: c_int,
+        flavor: c_int,
+        buffer: *mut c_void,
+        size: c_int,
+    ) -> c_int;
     fn mach_host_self() -> u32;
     fn host_statistics(host: u32, flavor: c_int, info: *mut c_int, count: *mut u32) -> c_int;
     fn mach_timebase_info(info: *mut Timebase) -> c_int;
@@ -26,10 +43,21 @@ struct Timebase {
     denom: u32,
 }
 
+const CTL_KERN: c_int = 1;
+const KERN_PROC: c_int = 14;
+const KERN_PROC_ALL: c_int = 0;
+const KERN_PROCARGS2: c_int = 49;
 const RUSAGE_INFO_V4: c_int = 4;
 const HOST_CPU_LOAD_INFO: c_int = 3;
 const HOST_CPU_LOAD_INFO_COUNT: u32 = 4;
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+const PROC_PIDLISTFDS: c_int = 1;
+const PROC_PIDFDSOCKETINFO: c_int = 3;
+const PROX_FDTYPE_SOCKET: u32 = 2;
+/// `struct proc_fdinfo`: a descriptor number and its type, 8 bytes.
+const PROC_FDINFO_SIZE: usize = 8;
+/// `struct socket_fdinfo` is 792 bytes (`proc_fileinfo` 24, `socket_info` 768).
+const SOCKET_FDINFO_MAX: usize = 1024;
 
 /// The kernel's memory pressure level: 1 normal, 2 warn, 4 critical.
 pub fn pressure_level() -> Option<i32> {
@@ -71,12 +99,53 @@ pub fn cpu_ticks() -> Option<(u64, u64)> {
     Some((t[2], t.iter().sum()))
 }
 
+/// The raw process table: `struct kinfo_proc` of every process of every owner, back to back.
+pub fn proc_table() -> Option<Vec<u8>> {
+    let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL];
+    for _ in 0..4 {
+        let mut len = 0usize;
+        // SAFETY: a size query: no buffer is given and `len` is valid for writing.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || len == 0 {
+            return None;
+        }
+        // Room for processes that start between the two calls.
+        let mut buf = vec![0u8; len + len / 4 + 4096];
+        let mut have = buf.len();
+        // SAFETY: `buf` is valid for `have` bytes and the call writes at most that many.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut have,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(have);
+            return Some(buf);
+        }
+    }
+    None
+}
+
 /// `(cpu_ms, footprint_kb)` of one process: CPU time so far (user plus system) and the physical footprint.
 pub fn pid_cpu_footprint(pid: i32) -> Option<(u64, u64)> {
     // `struct rusage_info_v4` is 464 bytes; the fields read are at 16 (user time), 24 (system time) and 72 (footprint).
     let mut buf = [0u64; 128];
     // SAFETY: `buf` is 1,024 bytes, more than `rusage_info_v4` (464 bytes), and the call writes no more.
-    let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     if rc != 0 {
         return None;
     }
@@ -101,4 +170,92 @@ pub fn pid_path(pid: i32) -> Option<String> {
     std::str::from_utf8(&buf[..n as usize])
         .ok()
         .map(str::to_owned)
+}
+
+/// Calls `each` with the raw `struct socket_fdinfo` of every socket this process holds open. A process of another
+/// owner, or one that has gone, gives none (the kernel refuses it), as `lsof` shows an ordinary user only their own.
+pub fn for_each_socket(pid: i32, each: &mut dyn FnMut(&[u8])) {
+    // SAFETY: a size query: a null buffer of size 0 asks how many bytes the list needs.
+    let need = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return;
+    }
+    // Room for descriptors opened between the two calls.
+    let mut fds = vec![0u8; need as usize + 16 * PROC_FDINFO_SIZE];
+    // SAFETY: `fds` is valid for the size given and the call writes at most that many bytes.
+    let got = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            fds.len() as c_int,
+        )
+    };
+    if got <= 0 {
+        return;
+    }
+    let mut info = [0u64; SOCKET_FDINFO_MAX / 8];
+    for entry in fds[..got as usize].as_chunks::<PROC_FDINFO_SIZE>().0 {
+        let fd = i32::from_ne_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let kind = u32::from_ne_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        if kind != PROX_FDTYPE_SOCKET {
+            continue;
+        }
+        // SAFETY: `info` is 1,024 bytes, more than `socket_fdinfo` (792 bytes), and the call writes no more than the size given.
+        let n = unsafe {
+            proc_pidfdinfo(
+                pid,
+                fd,
+                PROC_PIDFDSOCKETINFO,
+                info.as_mut_ptr().cast(),
+                SOCKET_FDINFO_MAX as c_int,
+            )
+        };
+        if n > 0 {
+            // SAFETY: `info` holds `n` initialised bytes and a `u64` array may be viewed as bytes.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(info.as_ptr().cast::<u8>(), n as usize) };
+            each(bytes);
+        }
+    }
+}
+
+/// The raw `KERN_PROCARGS2` answer of one process: the argument count, the program path, the arguments, then the
+/// environment, each text ended by a zero byte. Only a process of the caller's own owner can be read.
+pub fn pid_args(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [CTL_KERN, KERN_PROCARGS2, pid];
+    let mut len = 0usize;
+    // SAFETY: a size query: no buffer is given and `len` is valid for writing.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len + len / 4 + 1024];
+    let mut have = buf.len();
+    // SAFETY: `buf` is valid for `have` bytes and the call writes at most that many.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut have,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(have);
+    Some(buf)
 }

@@ -111,28 +111,30 @@ pub fn parse_table(buf: &[u8]) -> Vec<Entry> {
         .collect()
 }
 
-/// Every process of every owner. The footprint and CPU time of a process this user may not read are 0, as the probe
-/// gives. Starts no program: the table, the usage and the path each come from one system call.
+/// The process table with no footprint or path read: one system call, the cheap part of a pass.
+pub fn entries() -> Vec<Entry> {
+    sys::proc_table().map_or_else(Vec::new, |t| parse_table(&t))
+}
+
+/// One table entry made into a process: the footprint and CPU time (0 for a process this user may not read, as the
+/// probe gives) and the path each cost one system call, so a pass reads them only for the entries it chose.
+pub fn fill(e: &Entry) -> Process {
+    let (cpu_ms, footprint_kb) = sys::pid_cpu_footprint(e.pid).unwrap_or((0, 0));
+    Process {
+        pid: e.pid,
+        ppid: e.ppid,
+        uid: e.uid,
+        started_ms: e.started_ms,
+        footprint_kb,
+        cpu_ms,
+        stopped: e.stopped,
+        command: sys::pid_path(e.pid).unwrap_or_default(),
+    }
+}
+
+/// Every process of every owner, each one filled. Starts no program.
 pub fn processes() -> Vec<Process> {
-    let Some(table) = sys::kern_proc_all() else {
-        return Vec::new();
-    };
-    parse_table(&table)
-        .into_iter()
-        .map(|e| {
-            let (cpu_ms, footprint_kb) = sys::pid_cpu_footprint(e.pid).unwrap_or((0, 0));
-            Process {
-                pid: e.pid,
-                ppid: e.ppid,
-                uid: e.uid,
-                started_ms: e.started_ms,
-                footprint_kb,
-                cpu_ms,
-                stopped: e.stopped,
-                command: sys::pid_path(e.pid).unwrap_or_default(),
-            }
-        })
-        .collect()
+    entries().iter().map(fill).collect()
 }
 
 /// Where the run loop gets what it reads. The kernel is the real source; a test gives recorded readings.
@@ -141,7 +143,7 @@ pub trait Source {
     fn pressure(&mut self) -> Option<Pressure>;
     fn cpu_pct(&mut self) -> Option<f64>;
     fn processes(&mut self) -> Vec<Process>;
-    /// How many processes there are. A source may count without building the list.
+    /// How many processes there are. A source that can count without building the list overrides it.
     fn process_count(&mut self) -> usize {
         self.processes().len()
     }
@@ -167,7 +169,7 @@ impl Source for Kernel {
         processes()
     }
     fn process_count(&mut self) -> usize {
-        sys::kern_proc_all().map_or(0, |t| parse_table(&t).len())
+        entries().len()
     }
 }
 
@@ -231,7 +233,7 @@ mod tests {
     #[test]
     fn the_kernel_table_holds_this_process_at_the_offsets() {
         let me = std::process::id() as i32;
-        let table = parse_table(&sys::kern_proc_all().unwrap());
+        let table = parse_table(&sys::proc_table().unwrap());
         let mine = table
             .iter()
             .find(|e| e.pid == me)
@@ -319,6 +321,41 @@ pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
+/// The command line in a raw `KERN_PROCARGS2` answer: a 4-byte argument count, the executable path, its padding of
+/// NULs, then the arguments, each ended by a NUL. The environment that follows is never read. `None` when the answer
+/// is too short or holds no argument.
+pub fn parse_procargs(buf: &[u8]) -> Option<String> {
+    let argc = i32::from_le_bytes(buf.get(..4)?.try_into().ok()?);
+    let rest = buf.get(4..)?;
+    let after_path = rest.iter().position(|&c| c == 0)?;
+    let rest = &rest[after_path..];
+    let start = rest.iter().position(|&c| c != 0)?;
+    let mut args = Vec::new();
+    for a in rest[start..].split(|&c| c == 0).take(argc.max(0) as usize) {
+        args.push(String::from_utf8_lossy(a).into_owned());
+    }
+    if args.is_empty() {
+        return None;
+    }
+    Some(args.join(" "))
+}
+
+/// Replaces the short name of each process the rule accepts with its full command line, read from the kernel with no
+/// program started. A process that cannot be read keeps its name. Returns how many were read.
+pub fn command_lines_where(procs: &mut [Process], rule: &dyn Fn(&Process) -> bool) -> usize {
+    let mut read = 0;
+    for p in procs.iter_mut().filter(|p| rule(p)) {
+        if let Some(line) = crate::sys::kern_procargs(p.pid)
+            .as_deref()
+            .and_then(parse_procargs)
+        {
+            p.command = line;
+            read += 1;
+        }
+    }
+    read
+}
+
 /// The candidate rule of the run loop: a process of the caller's own user whose parent is `launchd` (pid 1), which is
 /// what a finished session leaves behind. Never pid 0 or 1 themselves.
 pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
@@ -326,7 +363,7 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
 }
 
 #[cfg(test)]
-mod tests_where {
+mod raw_tests {
     use super::*;
 
     fn record(pid: i32, ppid: i32, uid: u32, comm: &str) -> Vec<u8> {
@@ -365,5 +402,25 @@ mod tests_where {
         } else {
             assert!(got.is_empty());
         }
+    }
+
+    #[test]
+    fn the_command_line_is_the_arguments_after_the_path_and_never_the_environment() {
+        let mut buf = 3i32.to_le_bytes().to_vec();
+        buf.extend(b"node-bin\0\0\0node\0run.js\0--x\0TERM=dumb\0");
+        assert_eq!(parse_procargs(&buf).as_deref(), Some("node run.js --x"));
+        assert_eq!(parse_procargs(&[1, 0]), None);
+        assert_eq!(parse_procargs(&0i32.to_le_bytes()), None);
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_read_keeps_its_name() {
+        let mut list = vec![Process {
+            pid: i32::MAX,
+            command: "node".into(),
+            ..Process::default()
+        }];
+        assert_eq!(command_lines_where(&mut list, &|_| true), 0);
+        assert_eq!(list[0].command, "node");
     }
 }
