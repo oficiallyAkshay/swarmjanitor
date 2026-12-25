@@ -38,6 +38,7 @@ pub mod spell;
 pub mod spellfile;
 #[allow(unsafe_code)]
 pub mod sys;
+pub mod topnames;
 pub mod types;
 pub mod walk;
 
