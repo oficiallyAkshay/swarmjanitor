@@ -1,9 +1,13 @@
 //! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
 //! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder, and the Node engine's `cache.json` is read, never written.
+//! remove a folder. The Node engine's `cache.json` is read, and written only when the job says the Rust engine owns
+//! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with.
 
-use crate::cachefile::read_verdicts;
+use crate::cache::{Hit, OwnKeep};
+use crate::cachefile::{read_cache, write_cache};
+use crate::judge::{judge_with, lifts_at, Look};
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, Verdict};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
@@ -32,6 +36,11 @@ pub struct WalkJob<'a> {
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
     pub events: Option<&'a mut dyn FnMut() -> Dirty>,
+    /// The look the judge answers with. `None` asks with an empty look, which keeps every item and is never written.
+    pub look: Option<Look>,
+    /// The Rust engine owns `cache.json` (it has replaced Node): the keeps the judge gives are written to it in
+    /// format 4, and only with a look that was read. `false` while Node runs: the file is read and never written.
+    pub owns_cache: bool,
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -88,11 +97,12 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     let repos = find_code_repos(&job.roots);
-    let mut verdicts = job
+    let mut cache = job
         .cache_file
         .as_deref()
-        .and_then(read_verdicts)
+        .and_then(read_cache)
         .unwrap_or_default();
+    let mut verdicts = std::mem::take(&mut cache.verdicts);
     let known = verdicts.len();
     let now = now_ms();
     let candidates = repos.found.iter().map(|p| Candidate {
@@ -101,6 +111,14 @@ fn walk_once<W: Write>(
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
     let slow = slow_pass(candidates, &mut verdicts, now, &mut pacer);
+    let judged = judge_asked(&slow.asked, job.look.as_ref(), now, &mut verdicts);
+    let writes = job.owns_cache && job.look.as_ref().is_some_and(|l| l.read);
+    if writes {
+        if let Some(file) = job.cache_file.as_deref() {
+            cache.verdicts = verdicts;
+            let _ = write_cache(file, &cache);
+        }
+    }
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -115,8 +133,67 @@ fn walk_once<W: Write>(
         ("cached", Value::Int(slow.cached as i64)),
         ("checked", Value::Int(slow.checked as i64)),
         ("differs", Value::Int(slow.differs as i64)),
+        ("judged", Value::Int(judged.kept as i64 + judged.removed as i64)),
+        ("wouldRemove", Value::Int(judged.removed as i64)),
+        ("cacheWritten", Value::Bool(writes)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
     ]);
+}
+
+/// What the judge said for the paths the slow pass asked about.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Judged {
+    kept: usize,
+    removed: usize,
+}
+
+/// Asks the judge about each path the slow pass could not answer from the cache. The owner and git answers are
+/// `Unknown` (the loop reads neither yet), so the judge keeps what it cannot place. A keep goes into `verdicts` with
+/// no print, so the next walk asks again; a remove is only counted, never cached and never acted on.
+fn judge_asked(
+    asked: &[String],
+    look: Option<&Look>,
+    now: i64,
+    verdicts: &mut crate::cache::Verdicts,
+) -> Judged {
+    let empty = Look::default();
+    let look = look.unwrap_or(&empty);
+    let mut out = Judged::default();
+    for path in asked {
+        let meta = std::fs::metadata(path).ok();
+        let mtime_ms = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let item = Item::Folder(
+            Folder {
+                path: path.clone(),
+                mtime_ms,
+                size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+            },
+            OwnerAnswer::Unknown,
+            GitAnswer::Unknown,
+        );
+        match judge_with(&item, look) {
+            Verdict::Keep(why) => {
+                out.kept += 1;
+                let until = lifts_at(&item, look).unwrap_or(now);
+                verdicts.put(
+                    path,
+                    Hit::Own(OwnKeep {
+                        keep: why,
+                        print: String::new(),
+                        until,
+                        ..OwnKeep::default()
+                    }),
+                );
+            }
+            Verdict::Remove(_) => out.removed += 1,
+        }
+    }
+    out
 }
 
 /// One turn between two walks, fed by the event stream: `Walker::apply` over the folders named, or one full pass when
@@ -351,6 +428,8 @@ mod tests {
             rest: &mut rest,
             level: &mut level,
             events: Some(&mut events),
+            look: None,
+            owns_cache: false,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
