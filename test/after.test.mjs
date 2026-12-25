@@ -94,9 +94,12 @@ test("after-hours: days the engine was down are not counted as covered", () => {
 
 test("after-unknown: a number the log does not hold prints as unknown, never as zero", () => {
 	const none = formatAfter(afterNumbers([], WINDOW));
-	for (const name of ["Memory-hot spells", "CPU-hot spells", "Lowest free disk", "Space freed", "Processes ended", "Processes paused", "Items removed", "Alerts sent", "Own memory", "Own CPU", "Canaries lost"]) {
-		assert.match(none, new RegExp(`^${name}: unknown$`, "m"));
-	}
+	assert.doesNotMatch(none, /unknown/);
+	assert.match(none, /^No history exists yet: the engine log has no entries\.$/m);
+	const late = formatAfter(afterNumbers([line("29T00:00:00.000", { start: 1 })], WINDOW));
+	assert.match(late, /^No history exists yet: the engine log began 2026-12-29 00:00 UTC\.$/m);
+	const text = formatAfter(afterNumbers(Array.from({ length: 24 }, (_, i) => line(`22T${String(i).padStart(2, "0")}:00:00.000`, { start: 1 })), WINDOW));
+	for (const name of ["Lowest free disk", "Own memory", "Own CPU"]) assert.match(text, new RegExp(`^${name}: unknown$`, "m"));
 	// A log that reaches the window but holds no disk or self line: those numbers alone are unknown.
 	const quiet = afterNumbers([line("20T00:00:00.000", { start: 1 }), line("29T00:00:00.000", { stop: "signal" })], WINDOW);
 	assert.equal(quiet.lowestFreeBytes, null);
@@ -143,6 +146,11 @@ test("after-cli: `swarmjanitor report --since` prints this Mac's numbers, then t
 		assert.equal(out.mac, mac);
 		assert.equal(out.after.freedBytes, 4 * GIB);
 		assert.equal(out.before.to, WINDOW.from);
+		rmSync(dir, { recursive: true, force: true });
+		const clean = spawnSync(process.execPath, [BIN, "report", "--since", at("21T00:00:00.000"), "--to", at("28T00:00:00.000")], { encoding: "utf8", timeout: 30_000 });
+		assert.equal(clean.status, 0, clean.stderr);
+		assert.doesNotMatch(clean.stdout, /unknown\s*$/m);
+		assert.equal(clean.stdout.match(/^No history exists yet/gm).length, 2);
 		const bad = spawnSync(process.execPath, [BIN, "report", "--since", "soon"], { encoding: "utf8", timeout: 30_000 });
 		assert.equal(bad.status, 64);
 		assert.match(bad.stderr, /needs a date/);

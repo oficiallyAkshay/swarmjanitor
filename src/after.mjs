@@ -92,7 +92,7 @@ export function afterNumbers(lines, { from, to }) {
 	}
 	const covers = ts.length > 0 && first < to && last >= from;
 	const partial = covers && first > from + SLACK_MS ? first : null;
-	const none = { from, to, covered: false, coveredDays: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covers) return none;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
 	const hours = new Set(ts.filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
@@ -136,6 +136,7 @@ export function afterNumbers(lines, { from, to }) {
 	return {
 		from,
 		to,
+		firstAt: first,
 		covered: true,
 		coveredDays,
 		memory,
@@ -158,6 +159,7 @@ export function afterNumbers(lines, { from, to }) {
 }
 
 const UNKNOWN = "unknown";
+const noHistory = (what, firstAt) => `No history exists yet: ${what} ${firstAt === null ? "has no entries" : `began ${stamp(firstAt)}`}.`;
 const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
 const known = (n, show = String) => (n === null || n === undefined ? UNKNOWN : show(n));
@@ -168,10 +170,14 @@ export function formatAfter(n, { mac = null } = {}) {
 	const days = Math.round(((n.to - n.from) / DAY_MS) * 10) / 10;
 	const kinds = n.removed ? Object.entries(n.removed.byKind).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, c]) => `${k} ${c}`) : [];
 	const s = n.self;
-	const lines = [
+	const head = [
 		`Swarm Janitor${mac ? ` on ${mac}` : ""}, from its engine log`,
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
 		`Engine log covers: ${n.coveredDays} of ${days} days`,
+	];
+	if (!n.coveredDays) return `${[...head, noHistory("the engine log", n.firstAt)].join("\n")}\n`;
+	const lines = [
+		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
 		`CPU-hot spells: ${spellsLine(n.cpu)}`,
 		`Lowest free disk: ${known(n.lowestFreeBytes, gb)}`,

@@ -41,6 +41,20 @@ fn main(){
    if libc::proc_pid_rusage(p,libc::RUSAGE_INFO_V4,&mut ru as *mut _ as *mut _)==0{tot+=ru.ri_phys_footprint;}
    owner(&mut owners,bi.pbi_uid);cnt+=1;}}
   println!("procs {cnt} owners {} footprint sum {:.0}MB (50 passes)",owners.len(),tot as f64/1048576.0);} report("procs-libproc");}
+ "procs400"=>{unsafe{ // a pass over the first 400 processes: sysctl list and owners, then footprint of each by proc_pid_rusage (a[3]="rusage"); a[2] = passes
+  let passes:usize=a[2].parse().unwrap();let rus=a.get(3).map(|s|s=="rusage").unwrap_or(false);
+  let mut owners=HashMap::new();let mut cnt=0;let mut tot=0u64;
+  for _ in 0..passes{
+  let mut mib=[libc::CTL_KERN,libc::KERN_PROC,libc::KERN_PROC_ALL,0];let mut sz=0usize;
+  libc::sysctl(mib.as_mut_ptr(),3,std::ptr::null_mut(),&mut sz,std::ptr::null_mut(),0);
+  let mut buf=vec![0u8;sz+sz/8];sz=buf.len();
+  libc::sysctl(mib.as_mut_ptr(),3,buf.as_mut_ptr() as _,&mut sz,std::ptr::null_mut(),0);
+  let n=(sz/648).min(400);cnt=n;tot=0;
+  for i in 0..n{let u=*(buf.as_ptr().add(i*648+420) as *const u32);owner(&mut owners,u);
+   if rus{let pid=*(buf.as_ptr().add(i*648+40) as *const i32);
+    let mut ru:libc::rusage_info_v4=mem::zeroed();
+    if libc::proc_pid_rusage(pid,libc::RUSAGE_INFO_V4,&mut ru as *mut _ as *mut _)==0{tot+=ru.ri_phys_footprint;}}}}
+  println!("procs {cnt} owners {} footprint sum {:.0}MB ({passes} passes)",owners.len(),tot as f64/1048576.0);} report("procs400");}
  "procs-sysctl"=>{unsafe{
   let mut owners=HashMap::new();let mut cnt=0;
   for _ in 0..50{
