@@ -163,7 +163,16 @@ mod tests {
     fn the_shipped_list_comes_before_the_users_and_a_bad_one_is_unread() {
         let facts = r#"{"protected":[{"app":"*"},{"app":"Mail"},{"program":"(^|/)node$"},{"command":"sshd"}]}"#;
         let got = with_shipped(Some(vec!["Notes".into()]), facts).unwrap();
-        assert_eq!(got, ["/Applications/", "Mail.app/Contents/", "node", "sshd", "Notes"]);
+        assert_eq!(
+            got,
+            [
+                "/Applications/",
+                "Mail.app/Contents/",
+                "node",
+                "sshd",
+                "Notes"
+            ]
+        );
         assert_eq!(with_shipped(None, facts), None);
         assert_eq!(with_shipped(Some(vec![]), "{nope"), None);
         let shipped = shipped_protected(FACTS).unwrap();

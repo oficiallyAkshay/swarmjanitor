@@ -564,8 +564,20 @@ fn the_rewrite_writes_the_keeps_the_walk_judged_and_replaces_an_old_one() {
     fs::write(&f, "{\"format\":4}\n{\"/w\":{\"old\":3,\"gone\":4}}").unwrap();
     let mut added = Verdicts::default();
     let keep = Verdict::keep("protected branch");
-    assert!(record_judged(&mut added, "/w/old", &keep, Some("p".into()), 5));
-    assert!(record_judged(&mut added, "/w/new", &keep, Some("q".into()), 5));
+    assert!(record_judged(
+        &mut added,
+        "/w/old",
+        &keep,
+        Some("p".into()),
+        5
+    ));
+    assert!(record_judged(
+        &mut added,
+        "/w/new",
+        &keep,
+        Some("q".into()),
+        5
+    ));
     let found: std::collections::HashSet<String> =
         ["/w/old", "/w/new"].iter().map(|s| s.to_string()).collect();
     let r = rewrite_keeping_with(&f, &found, &added).unwrap();
