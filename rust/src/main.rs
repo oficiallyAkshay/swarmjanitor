@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--history <folder>` (the transcript history; its reader is fed by the file event stream) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -13,7 +13,7 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots) = (None, None, Vec::new());
+    let (mut dir, mut turns, mut roots, mut history) = (None, None, Vec::new(), None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -23,6 +23,7 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
+            ("--history", Some(v)) => history = Some(v),
             _ => return usage(&mut log, "unknown option"),
         }
     }
@@ -45,6 +46,7 @@ fn main() {
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
     let roots = swarmjanitor::events::real_roots(roots);
+    let history = history.map(|h| swarmjanitor::events::real_roots(vec![h]).remove(0));
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
@@ -59,7 +61,7 @@ fn main() {
         dir: dir.clone(),
         level: &mut level,
     };
-    if roots.is_empty() {
+    if roots.is_empty() && history.is_none() {
         run::run_jobs(
             &mut log,
             turns,
@@ -77,7 +79,15 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
-    let streaming = swarmjanitor::start_events(&roots);
+    // The stream also covers the history folder, so the transcript reader trusts every folder it did not name.
+    let mut watched = roots.clone();
+    watched.extend(history.clone());
+    let streaming = swarmjanitor::start_events(&watched);
+    let mut transcripts = history.as_deref().map(|h| {
+        let mut t = swarmjanitor::owners::transcripts::Transcripts::new(h, None);
+        t.attach_events();
+        t
+    });
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -86,7 +96,11 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        transcripts: None,
+        transcripts: if streaming {
+            transcripts.as_mut()
+        } else {
+            None
+        },
     };
     run::run_jobs(
         &mut log,

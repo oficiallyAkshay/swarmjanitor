@@ -291,3 +291,27 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
 }
+
+#[test]
+fn a_run_given_a_history_folder_feeds_its_transcript_reader_and_leaves_no_file() {
+    let base = std::env::temp_dir().join(format!("sj-rs-hist-{}", std::process::id()));
+    let (dir, hist) = (base.join("settings"), base.join("history"));
+    fs::create_dir_all(hist.join("proj")).unwrap();
+    fs::write(hist.join("proj/s1.jsonl"), "{}\n").unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
+        .args(["--dir", dir.to_str().unwrap(), "--turns", "2"])
+        .args(["--history", hist.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("\"event\":\"stop\""), "{text}");
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["rust-report.json", "rust.lock"]);
+    let _ = fs::remove_dir_all(&base);
+}
