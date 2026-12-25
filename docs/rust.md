@@ -476,6 +476,8 @@ Reading:
 - **Transcripts**: misses both bars by a wide margin. A look that must read every changed transcript holds 36 to 44 MB and costs 36 to 38 s CPU; the list of folders is 5.6 MB on disk. Keeping the list makes a new engine open 3 folders instead of 22,541 but does not shorten the time to read the changed transcripts. This reader needs a streaming read that keeps no names, and a short window.
 - With desktop and transcripts read in the engine, the sum of the readers is far above the 5 MB bar. Both need a smaller design before the Rust engine can replace Node's owner part.
 
+Repeat transcript look on a real session store (OSS-6063, same Mac, 2026-12-25, `ownersbench transcripts 20 <history> <list> <window>`, list file kept, release build): the store held 7,026 project folders and 22,809 history folders (list file 5.7 MB). The first look took 4.9 s CPU and read all 22,809 folders (29.5 MB peak). Repeat looks, 20 passes in one process: 0.44 to 0.70 s CPU each (about 0.58 s on average) for a 1 minute window and 0.57 to 0.68 s for a 1 hour window (one look at 0.41 s), with 2 folders opened each time; peak 35.9 to 36.1 MB. The repeat look is one `lstat` for each of the 22,809 folders, so it costs about 0.5 s whatever the window. Against the 0.15 ms bar it is about 4,000 times over, and the peak is 7 times the 5 MB bar. A repeat look can meet the bar only when the file event stream names the changed folders and no loop turn checks the rest (event mode, `attach_events`); this bench does not run that path, so it has no real-store number yet.
+
 Not measured: a real board records file. The dev Mac holds none (the board runs on another machine), so the board reader's cost for the board's true row count is still open.
 
 
