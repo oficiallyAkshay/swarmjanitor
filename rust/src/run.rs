@@ -24,6 +24,8 @@ pub struct WalkJob<'a> {
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
     pub cache_file: Option<PathBuf>,
     pub hot: &'a mut dyn FnMut() -> bool,
+    /// The Mac's memory pressure level (1, 2 or 4); a change of it is logged as one `pressure` line.
+    pub level: &'a mut dyn FnMut() -> Option<i32>,
     pub rest: &'a mut dyn FnMut(),
     /// The file event stream: gives the folders it named since the last call. With it, the turns between two walks
     /// feed `Walker::apply`; a lost event runs one full pass. `None` keeps the timed walk alone.
@@ -35,6 +37,27 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The handler of a memory pressure change: logs one `pressure` line with the level name. `last` is the level
+/// logged before; a first normal reading and a repeat of the last level log nothing. Gives the level to keep.
+pub fn pressure_event<W: Write>(log: &mut Log<W>, last: i32, level: Option<i32>) -> i32 {
+    let Some(now) = level else { return last };
+    if now == last {
+        return last;
+    }
+    let name = match now {
+        1 => "normal",
+        2 => "warn",
+        4 => "critical",
+        _ => "unknown",
+    };
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("pressure")),
+        ("level", Value::Str(name)),
+    ]);
+    now
 }
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
@@ -153,9 +176,11 @@ pub fn run_reported<W: Write>(
     ]);
     let mut done = 0;
     let mut walker = Walker::new();
+    let mut last_level = 1;
     let mut report = Report::default();
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
+            last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
                 walk_once(log, &mut walker, j, &mut report);
             } else {
@@ -196,7 +221,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("a")).unwrap();
         let r = root.to_str().unwrap().to_string();
-        let (mut hot, mut rest) = (|| false, || ());
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
         let mut turn = 0;
         let (a, rr) = (root.join("a"), r.clone());
         let mut events = move || {
@@ -223,6 +248,7 @@ mod tests {
             cache_file: None,
             hot: &mut hot,
             rest: &mut rest,
+            level: &mut level,
             events: Some(&mut events),
         };
         let mut log = Log::new(Vec::new());
@@ -234,5 +260,21 @@ mod tests {
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_made_up_pressure_event_logs_one_line_with_time_and_level() {
+        let mut log = Log::new(Vec::new());
+        let mut last = 1;
+        for level in [Some(1), Some(2), Some(2), None, Some(4), Some(1)] {
+            last = pressure_event(&mut log, last, level);
+        }
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("{\"at\":\"20"));
+        assert!(lines[0].contains("\"event\":\"pressure\",\"level\":\"warn\""));
+        assert!(lines[1].contains("\"level\":\"critical\""));
+        assert!(lines[2].contains("\"level\":\"normal\""));
     }
 }

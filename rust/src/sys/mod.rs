@@ -259,89 +259,16 @@ pub fn start_events(roots: &[String]) -> bool {
 
 #[cfg(target_os = "macos")]
 mod stream {
+    use super::fsevents::{Stream, SINCE_NOW};
     use crate::events::{Dirty, Queue};
-    use std::ffi::{c_char, c_void, CStr, CString};
     use std::sync::{Mutex, OnceLock};
 
     static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
     static STARTED: OnceLock<bool> = OnceLock::new();
+    /// The running streams, one for each root; they live for the whole process.
+    static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
 
-    #[repr(C)]
-    struct StreamContext {
-        version: isize,
-        info: *mut c_void,
-        retain: *const c_void,
-        release: *const c_void,
-        copy_description: *const c_void,
-    }
-
-    type Callback =
-        extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        static kCFTypeArrayCallBacks: u8;
-        fn CFStringCreateWithCString(
-            alloc: *const c_void,
-            s: *const c_char,
-            enc: u32,
-        ) -> *const c_void;
-        fn CFArrayCreate(
-            alloc: *const c_void,
-            vals: *const *const c_void,
-            n: isize,
-            cb: *const u8,
-        ) -> *const c_void;
-    }
-
-    #[link(name = "CoreServices", kind = "framework")]
-    extern "C" {
-        fn FSEventStreamCreate(
-            alloc: *const c_void,
-            cb: Callback,
-            ctx: *mut StreamContext,
-            paths: *const c_void,
-            since: u64,
-            latency: f64,
-            flags: u32,
-        ) -> *mut c_void;
-        fn FSEventStreamSetDispatchQueue(stream: *mut c_void, queue: *const c_void);
-        fn FSEventStreamStart(stream: *mut c_void) -> u8;
-    }
-
-    extern "C" {
-        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *const c_void;
-    }
-
-    const UTF8: u32 = 0x0800_0100;
-    const NO_DEFER: u32 = 0x02;
-    const SINCE_NOW: u64 = u64::MAX;
     const LATENCY_SECONDS: f64 = 1.0;
-
-    extern "C" fn on_events(
-        _s: *const c_void,
-        _info: *mut c_void,
-        n: usize,
-        paths: *mut c_void,
-        flags: *const u32,
-        _ids: *const u64,
-    ) {
-        // SAFETY: without the CFTypes flag the stream hands over `n` NUL-ended C strings and `n` flags.
-        let (paths, flags) = unsafe {
-            (
-                std::slice::from_raw_parts(paths as *const *const c_char, n),
-                std::slice::from_raw_parts(flags, n),
-            )
-        };
-        if let Ok(mut q) = QUEUE.lock() {
-            let q = q.get_or_insert_with(Queue::default);
-            for (p, f) in paths.iter().zip(flags) {
-                // SAFETY: each path is a live NUL-ended string for the length of this call.
-                let text = unsafe { CStr::from_ptr(*p) }.to_string_lossy();
-                q.push(&text, *f);
-            }
-        }
-    }
 
     pub fn take() -> Dirty {
         QUEUE
@@ -353,50 +280,29 @@ mod stream {
 
     pub fn start(roots: &[String]) -> bool {
         *STARTED.get_or_init(|| {
-            let cs: Vec<CString> = roots
+            let streams: Vec<Stream> = roots
                 .iter()
-                .filter_map(|r| CString::new(r.as_str()).ok())
+                .filter_map(|r| {
+                    Stream::start(
+                        r,
+                        SINCE_NOW,
+                        LATENCY_SECONDS,
+                        Box::new(|events| {
+                            if let Ok(mut q) = QUEUE.lock() {
+                                let q = q.get_or_insert_with(Queue::default);
+                                for e in events {
+                                    q.push(e.path, e.flags);
+                                }
+                            }
+                        }),
+                    )
+                })
                 .collect();
-            if cs.is_empty() {
-                return false;
+            let any = !streams.is_empty();
+            if let Ok(mut all) = STREAMS.lock() {
+                all.extend(streams);
             }
-            // SAFETY: plain CoreFoundation and FSEvents calls; the strings, the array, the queue and the stream
-            // live for the whole process, and the stream copies the context.
-            unsafe {
-                let strs: Vec<*const c_void> = cs
-                    .iter()
-                    .map(|c| CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8))
-                    .collect();
-                let arr = CFArrayCreate(
-                    std::ptr::null(),
-                    strs.as_ptr(),
-                    strs.len() as isize,
-                    &kCFTypeArrayCallBacks,
-                );
-                let mut ctx = StreamContext {
-                    version: 0,
-                    info: std::ptr::null_mut(),
-                    retain: std::ptr::null(),
-                    release: std::ptr::null(),
-                    copy_description: std::ptr::null(),
-                };
-                let stream = FSEventStreamCreate(
-                    std::ptr::null(),
-                    on_events,
-                    &mut ctx,
-                    arr,
-                    SINCE_NOW,
-                    LATENCY_SECONDS,
-                    NO_DEFER,
-                );
-                if stream.is_null() {
-                    return false;
-                }
-                let queue =
-                    dispatch_queue_create(c"swarmjanitor.events".as_ptr(), std::ptr::null());
-                FSEventStreamSetDispatchQueue(stream, queue);
-                FSEventStreamStart(stream) != 0
-            }
+            any
         })
     }
 }
