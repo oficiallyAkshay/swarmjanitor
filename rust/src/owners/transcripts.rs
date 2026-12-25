@@ -93,6 +93,17 @@ struct ShortHit {
     own: Option<String>,
 }
 
+/// One session's answer, kept in event mode until the stream names a folder it was read from.
+#[derive(Clone)]
+struct Answer {
+    cwds: Vec<String>,
+    /// The folders the answer depends on, no trailing slash; `None` when it came from the whole listing, so any
+    /// named folder drops it.
+    deps: Option<Vec<String>>,
+    own: Option<String>,
+    all: Vec<String>,
+}
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -120,6 +131,9 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// Event mode: each session's last answer to `short_scratches_of`.
+    answers: HashMap<String, Answer>,
+    answers_hit: u64,
 }
 
 impl Transcripts {
@@ -138,7 +152,19 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            answers: HashMap::new(),
+            answers_hit: 0,
         }
+    }
+
+    /// The sessions whose answer is kept (event mode only).
+    pub fn answers_kept(&self) -> usize {
+        self.answers.len()
+    }
+
+    /// The questions answered from a kept answer, with no system call, in all.
+    pub fn answers_hit(&self) -> u64 {
+        self.answers_hit
     }
 
     /// Feeds this reader from the file event stream: after one full look, a look reads only the folders named by
@@ -147,13 +173,26 @@ impl Transcripts {
     pub fn attach_events(&mut self) {
         self.events = true;
         self.synced = false;
+        self.answers.clear();
     }
 
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
-            self.dirty
-                .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
+            for f in folders {
+                let f = f.trim_end_matches('/');
+                self.answers.retain(|_, a| {
+                    a.deps.as_ref().is_some_and(|deps| {
+                        !deps.iter().any(|d| {
+                            d == f
+                                || d.strip_prefix(f).is_some_and(|r| r.starts_with('/'))
+                                || f.strip_prefix(d.as_str())
+                                    .is_some_and(|r| r.starts_with('/'))
+                        })
+                    })
+                });
+                self.dirty.insert(f.to_string());
+            }
         }
     }
 
@@ -161,6 +200,7 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
+        self.answers.clear();
     }
 
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
@@ -445,7 +485,7 @@ impl Transcripts {
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
-    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<String> {
+    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> (Vec<String>, bool) {
         let mut direct: Vec<String> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
@@ -458,7 +498,7 @@ impl Transcripts {
             }
         }
         if !direct.is_empty() {
-            return direct;
+            return (direct, true);
         }
         let l = self.listing();
         if l.by_name.is_none() {
@@ -474,19 +514,55 @@ impl Transcripts {
             .and_then(|m| m.get(&format!("{id}.jsonl")))
             .cloned()
             .unwrap_or_default();
-        found.into_iter().map(|i| l.file(i)).collect()
+        (found.into_iter().map(|i| l.file(i)).collect(), false)
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
     /// the session's own id, `all` every number any line of its transcripts names. Only what a file gained is read.
+    ///
+    /// In event mode the answer is kept: the same question is answered again with no system call until the stream
+    /// names a folder the answer was read from (or loses events).
     pub fn short_scratches_of(
         &mut self,
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        if let Some(a) = self.answers.get(id).filter(|a| a.cwds == cwds) {
+            self.answers_hit += 1;
+            return (a.own.clone(), a.all.clone());
+        }
+        let (files, direct) = self.transcripts_of(id, cwds);
+        let (own, all) = self.read_short(id, files);
+        if self.events {
+            let deps = direct.then(|| {
+                cwds.iter()
+                    .filter(|c| !c.is_empty())
+                    .map(|c| {
+                        format!(
+                            "{}/{}",
+                            self.history_dir.trim_end_matches('/'),
+                            claude_scratch_name(c)
+                        )
+                    })
+                    .collect()
+            });
+            self.answers.insert(
+                id.to_string(),
+                Answer {
+                    cwds: cwds.to_vec(),
+                    deps,
+                    own: own.clone(),
+                    all: all.clone(),
+                },
+            );
+        }
+        (own, all)
+    }
+
+    fn read_short(&mut self, id: &str, files: Vec<String>) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
-        for file in self.transcripts_of(id, cwds) {
+        for file in files {
             let Ok(md) = fs::metadata(&file) else {
                 continue;
             };

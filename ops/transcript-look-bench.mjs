@@ -15,10 +15,12 @@ if (!root) {
 const passes = Number(passesArg ?? 1);
 const n = readdirSync(`${root}/headless`).length;
 const ctx = { historyDir: `${root}/history`, cache: { data: { short: {} } } };
+// The names are built once, so a pass costs the look and not the caller's string building (as in `lookreads`).
+const asks = Array.from({ length: n }, (_, i) => [`cli-${String(i).padStart(6, "0")}`, [`/scratch/work/item-${i}`]]);
 let answered = 0;
 for (let p = 0; p < passes; p++) {
-	for (let i = 0; i < n; i++) {
-		const { own, all } = shortScratchesOf(ctx, `cli-${String(i).padStart(6, "0")}`, [`/scratch/work/item-${i}`]);
+	for (const [id, cwds] of asks) {
+		const { own, all } = shortScratchesOf(ctx, id, cwds);
 		answered += (own ? 1 : 0) + all.length;
 	}
 }

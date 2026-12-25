@@ -318,8 +318,50 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
         "a look after lost events trusts none"
     );
     t.end_look();
-    let _ = t.short_scratches_of("s8", &[]);
+    let _ = t.short_scratches_of("s1", &[]);
     assert!(t.folders_trusted > trusted);
+}
+
+#[test]
+fn a_session_answered_in_event_mode_is_answered_again_with_no_system_call_until_its_folder_is_named(
+) {
+    let dir = temp("kept-answers");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let cwds = ["/code/app".to_string()];
+    fs::create_dir_all(hist.join("-code-app")).unwrap();
+    fs::write(
+        hist.join("-code-app/s5.jsonl"),
+        "{\"sessionId\":\"s5\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/5/scratchpad\"}\n",
+    )
+    .unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.short_scratches_of("s5", &cwds).1, ["5"]);
+    assert_eq!(t.answers_kept(), 2);
+
+    // The transcript grows and the file is renamed away; the stream names nothing, so the kept answer stands.
+    fs::remove_file(hist.join("a/c/s2.jsonl")).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+    assert_eq!(t.answers_hit(), 1);
+
+    // The stream names the folder: that answer is asked again, the other stays.
+    t.note_dirty(&[format!("{h}/a/c/")]);
+    assert_eq!(t.answers_kept(), 1);
+    assert!(t.short_scratches_of("s2", &[]).1.is_empty());
+
+    // Lost events drop every kept answer.
+    t.events_lost();
+    assert_eq!(t.answers_kept(), 0);
+
+    // A reader with no stream keeps none.
+    let mut plain = Transcripts::new(h, None);
+    let _ = plain.short_scratches_of("s3", &[]);
+    assert_eq!(plain.answers_kept(), 0);
 }
 
 #[test]

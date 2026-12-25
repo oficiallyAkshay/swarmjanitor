@@ -282,25 +282,30 @@ fn main() {
             gen_sessions(root, arg(&args, 3));
             println!("gensessions {}", arg(&args, 3));
         }
-        "transcripts" | "desktop" | "headless" => {
+        "transcripts" | "transcripts-events" | "desktop" | "headless" => {
             let Some(root) = args.get(2) else {
                 eprintln!("usage: lookreads {part} <root> <passes>");
                 std::process::exit(2);
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let transcripts = made_transcripts(root);
+            if part == "transcripts-events" {
+                // The stream names nothing in a repeat pass, so every kept answer stands.
+                transcripts.borrow_mut().attach_events();
+            }
+            // The names are built once, so a pass costs the look and not the caller's string building.
+            let asks: Vec<(String, [String; 1])> = (0..n)
+                .map(|i| (format!("cli-{i:06}"), [format!("/scratch/work/item-{i}")]))
+                .collect();
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
             for _ in 0..arg(&args, 3) {
                 transcripts.borrow_mut().end_look();
                 match part {
-                    "transcripts" => {
-                        for i in 0..n {
-                            let cwd = format!("/scratch/work/item-{i}");
-                            let (own, all) = transcripts
-                                .borrow_mut()
-                                .short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
+                    "transcripts" | "transcripts-events" => {
+                        for (id, cwds) in &asks {
+                            let (own, all) = transcripts.borrow_mut().short_scratches_of(id, cwds);
                             answered += usize::from(own.is_some()) + all.len();
                         }
                     }
