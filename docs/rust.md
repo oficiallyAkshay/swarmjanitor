@@ -369,3 +369,15 @@ Node reads the file Rust rewrote: A script that runs `readCache` on both outputs
 On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+Measured on a Mac (2026-12-25, Apple silicon, macOS 26.4, release build, `/usr/bin/time -l`, "peak memory footprint"), the cache rewrite at four shares of repositories found: `cachekeep <cache.json> <found-file>` on a cache of 90,000 verdicts (45,000 own and 45,000 held, 7,019,005 bytes, 90 lines, written by `src/cache.mjs` itself, one path for each verdict, 56 bytes each), with the first 10, 50, 90 and 100 percent of the paths as the found set, three runs each on a fresh copy:
+
+| Found | Paths held | Kept / dropped | Peak footprint (3 runs, bytes) | Over the 5 MB bar | CPU |
+|---|---|---|---|---|---|
+| 1 path (floor) | 1 | 1 / 89,999 | 2,851,224 and 2,834,840 | no (2.8 MB) | 157 to 176 ms |
+| 10 percent | 9,000 | 9,000 / 81,000 | 5,374,360, 5,423,512, 5,407,128 | yes, by 0.4 MB | 220 to 226 ms |
+| 50 percent | 45,000 | 45,000 / 45,000 | 12,124,592, 12,140,976, 12,091,824 | yes, 12.1 MB | 216 to 245 ms |
+| 90 percent | 81,000 | 81,000 / 9,000 | 19,841,456, 19,874,224, 19,857,840 | yes, 19.9 MB | 318 to 351 ms |
+| 100 percent | 90,000 | 90,000 / 0 | 20,431,280, 20,464,048, 20,464,048 | yes, 20.5 MB | 329 to 360 ms |
+
+Result: the footprint grows with the found set, not with the file: about 0.2 MB for each 1,000 paths held (the 2.8 MB floor plus 2.6, 9.3, 17.0 and 17.6 MB). The rewrite itself stays one chunk at a time; the rest is the `HashSet<String>` of found paths. The 5 MB bar holds up to about 10,000 found paths (the 10 percent run is already 0.4 MB over) and fails at every larger share of a 90,000-verdict cache. Whether the bar holds on a real Mac depends on how many repositories the loop finds there: the earlier 300-repository case (600 paths) was 3.2 MB. A found set held as 8-byte hashes instead of strings would cost 0.7 MB for 90,000 paths (an estimate, not measured). Node `readCache` read the 50 percent output and found 45,000 verdicts.
