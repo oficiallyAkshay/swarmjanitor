@@ -95,7 +95,6 @@ fn reading_every_transcript_of_6000_folders_keeps_nothing_for_those_that_named_n
     assert!(!second.mentioned(&roots, &|_| false, &path, 0.0));
     let peak = PEAK.load(Relaxed) - before;
     let kept = LIVE.load(Relaxed) - before;
-    eprintln!("PEAK {peak} KEPT {kept}");
     assert!(
         peak < READ_BUDGET,
         "the load, the listing and the reads held {peak} bytes at their highest"
@@ -109,6 +108,6 @@ fn reading_every_transcript_of_6000_folders_keeps_nothing_for_those_that_named_n
 const BUDGET: usize = 2_000_000;
 
 /// Bytes the load, one listing and the reads of 6,000 folders may hold at their highest.
-const READ_BUDGET: usize = 1_700_000;
+const READ_BUDGET: usize = 900_000;
 /// Bytes still held after the reads.
-const READ_KEPT: usize = 1_500_000;
+const READ_KEPT: usize = 800_000;
