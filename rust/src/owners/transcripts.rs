@@ -730,6 +730,12 @@ impl Transcripts {
         stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
     }
 
+    /// True when the event stream has named nothing since the answers kept were made, so every kept answer still
+    /// holds and a repeat look needs no question. Never true without events, or before one answer is kept.
+    pub fn quiet(&self) -> bool {
+        self.events && self.synced && !self.answers.is_empty()
+    }
+
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {

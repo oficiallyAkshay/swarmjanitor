@@ -779,3 +779,30 @@ fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_i
     t.end_look();
     assert_eq!(t.short_scratches_of("s99", &[]).1, ["99"]);
 }
+
+#[test]
+fn a_repeat_look_is_quiet_until_the_stream_names_something() {
+    let dir = temp("quiet");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+
+    let mut plain = Transcripts::new(h, None);
+    let _ = plain.short_scratches_of("s1", &[]);
+    assert!(!plain.quiet(), "no events: never quiet");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert!(!t.quiet(), "before one answer is kept");
+    let _ = t.short_scratches_of("s1", &[]);
+    t.end_look();
+    assert!(t.quiet(), "nothing named: the kept answers hold");
+    t.note_dirty(&[]);
+    assert!(t.quiet(), "an empty feed names nothing");
+    t.note_dirty_files(&[format!("{h}/a/b/s1.jsonl")]);
+    assert!(!t.quiet(), "a named file drops the kept answers");
+    let _ = t.short_scratches_of("s1", &[]);
+    assert!(t.quiet());
+    t.events_lost();
+    assert!(!t.quiet(), "lost events: look again");
+}

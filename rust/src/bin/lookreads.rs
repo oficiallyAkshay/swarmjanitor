@@ -311,7 +311,8 @@ fn main() {
                 transcripts.borrow_mut().note_dirty_files(&dirty.files);
                 transcripts.borrow_mut().end_look();
                 let before = (cpu_ms(), transcripts.borrow().folders_trusted);
-                for i in 0..n {
+                let quiet = transcripts.borrow().quiet();
+                for i in (0..n).filter(|_| !quiet) {
                     // `bylist` gives no working folder, so the look reads the list of folders, not one named file.
                     let cwds = if by_list {
                         Vec::new()
