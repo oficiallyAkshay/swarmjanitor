@@ -85,18 +85,27 @@ fn mtime_ms(m: &fs::Metadata) -> f64 {
     m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
 }
 
-/// What a past look read of one transcript for short scratch numbers.
+/// What a past look read of one transcript for short scratch numbers. `own` is the place of the session's own number in
+/// `all` (it is always one of them), so no number is kept twice.
 #[derive(Default, Clone)]
 struct ShortHit {
     at: u64,
-    all: Vec<String>,
-    own: Option<String>,
+    own: Option<u32>,
+    all: Box<[String]>,
 }
 
 struct MentionHit {
-    key: String,
+    key: u64,
     at: u64,
     names: HashSet<String>,
+}
+
+/// A 64-bit FNV-1a hash of `s`: the kept maps are keyed by it, so a transcript's path and a look's roots are not kept
+/// as text (about 60 bytes for each of 20,000 transcripts).
+fn hash_of(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The transcripts under one history folder, with what is kept between looks.
@@ -108,8 +117,8 @@ pub struct Transcripts {
     loaded: bool,
     kept_at: Option<i64>,
     listing: Option<Listing>,
-    short: HashMap<String, ShortHit>,
-    mentions: HashMap<String, MentionHit>,
+    short: HashMap<u64, ShortHit>,
+    mentions: HashMap<u64, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
 }
@@ -443,34 +452,39 @@ impl Transcripts {
                 continue;
             };
             let size = md.len();
+            let id_key = hash_of(&file);
             let mut hit = self
                 .short
-                .get(&file)
+                .get(&id_key)
                 .cloned()
                 .filter(|h| h.at <= size)
                 .unwrap_or_default();
             if hit.at < size {
-                let mut found: Vec<String> = hit.all.clone();
-                let mut last = hit.own.clone();
+                let mut found: Vec<String> = hit.all.to_vec();
+                let mut last = hit.own;
                 let marker = format!("\"sessionId\":\"{id}\"");
                 let at = read_lines(&file, hit.at, &mut |line| {
                     for n in scratch_numbers(line) {
-                        if !found.contains(&n) {
-                            found.push(n.clone());
-                        }
+                        let place = match found.iter().position(|f| *f == n) {
+                            Some(p) => p,
+                            None => {
+                                found.push(n);
+                                found.len() - 1
+                            }
+                        };
                         if contains(line, marker.as_bytes()) {
-                            last = Some(n);
+                            last = Some(place as u32);
                         }
                     }
                 });
                 // A file that could not be read says nothing, and is looked at again.
                 hit = ShortHit {
                     at: at.unwrap_or(0),
-                    all: found,
                     own: last,
+                    all: found.into(),
                 };
                 if at.is_some() {
-                    self.short.insert(file.clone(), hit.clone());
+                    self.short.insert(id_key, hit.clone());
                 }
             }
             for n in &hit.all {
@@ -478,8 +492,8 @@ impl Transcripts {
                     all.push(n.clone());
                 }
             }
-            if hit.own.is_some() {
-                last_own = hit.own.clone();
+            if let Some(p) = hit.own {
+                last_own = hit.all.get(p as usize).cloned();
             }
         }
         (last_own, all)
@@ -499,6 +513,7 @@ impl Transcripts {
             .map(|(d, n)| format!("{}:{n}", short_root(d)))
             .collect::<Vec<_>>()
             .join("|");
+        let key = hash_of(&key);
         for (dir, depth) in roots {
             let root = short_root(dir);
             let p = short_root(path);
@@ -521,7 +536,7 @@ impl Transcripts {
                 if mtime < since || skip(&file) {
                     continue;
                 }
-                match self.names_of(&file, size, &key, roots) {
+                match self.names_of(&file, size, key, roots) {
                     None => return true,
                     Some(names) if names.contains(&want) => return true,
                     Some(_) => {}
@@ -538,12 +553,13 @@ impl Transcripts {
         &mut self,
         file: &str,
         size: u64,
-        key: &str,
+        key: u64,
         roots: &[(String, usize)],
     ) -> Option<&HashSet<String>> {
+        let file_key = hash_of(file);
         let mut hit = self
             .mentions
-            .remove(file)
+            .remove(&file_key)
             .filter(|h| h.key == key && h.at <= size);
         if hit.as_ref().is_none_or(|h| h.at < size) {
             let (from, mut found) = hit.map(|h| (h.at, h.names)).unwrap_or((0, HashSet::new()));
@@ -554,14 +570,14 @@ impl Transcripts {
             });
             // Unreadable: unknown, so every name counts as taken.
             hit = at.map(|at| MentionHit {
-                key: key.to_string(),
+                key,
                 at,
                 names: found,
             });
         }
         let hit = hit?;
-        self.mentions.insert(file.to_string(), hit);
-        self.mentions.get(file).map(|h| &h.names)
+        self.mentions.insert(file_key, hit);
+        self.mentions.get(&file_key).map(|h| &h.names)
     }
 }
 
