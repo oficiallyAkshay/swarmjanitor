@@ -1,0 +1,86 @@
+[
+	{
+		"id": "owners process: a process is kept by a running parent, and is over when its parent or its session process is gone, and not mine when unlisted",
+		"reader": "process",
+		"procs": [
+			{ "pid": 10, "ppid": 1 },
+			{ "pid": 20, "ppid": 10 },
+			{ "pid": 30, "ppid": 999 },
+			{ "pid": 40, "ppid": 20 }
+		],
+		"items": [
+			{ "item": { "pid": 20 }, "answer": "no", "why": "its parent process runs" },
+			{ "item": { "pid": 10 }, "answer": "yes", "why": "its parent process is gone" },
+			{ "item": { "pid": 30 }, "answer": "yes", "why": "its parent process is gone" },
+			{ "item": { "pid": 99 }, "answer": "not mine" },
+			{ "item": { "pid": 40, "sessionPid": 77 }, "answer": "yes", "why": "its session process is gone" },
+			{ "item": { "pid": 40, "sessionPid": 10 }, "answer": "no", "why": "its parent process runs" }
+		]
+	},
+	{
+		"id": "owners board: a live or waiting run keeps its worktree, a finished run's is over, and a folder no run names is not mine",
+		"reader": "board",
+		"runs": { "a1": "running", "a2": "done", "a3": "waiting", "a4": "cancelled", "a5": "failed" },
+		"items": [
+			{ "item": { "path": "$ROOT/worktrees/a1" }, "answer": "no", "why": "its board run is live" },
+			{ "item": { "path": "$ROOT/worktrees/a2" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/worktrees/a3/inner" }, "answer": "no", "why": "its board run is live" },
+			{ "item": { "path": "$ROOT/worktrees/a4" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/worktrees/a5" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/worktrees/zzz" }, "answer": "not mine" },
+			{ "item": { "path": "$ROOT/elsewhere/a2" }, "answer": "not mine" }
+		]
+	},
+	{
+		"id": "owners board work folders: a closed ticket's folder is over, an open or unknown one is kept and named",
+		"reader": "board",
+		"tickets": { "ABC-1": "done", "ABC-2": "running" },
+		"items": [
+			{ "item": { "path": "$ROOT/work/abc-1-job" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/work/abc2" }, "answer": "no", "why": "its ticket ABC-2 is open" },
+			{ "item": { "path": "$ROOT/work/notes" }, "answer": "no", "why": "no known ticket for the folder notes" },
+			{ "item": { "path": "$ROOT/other/abc-1" }, "answer": "not mine" }
+		]
+	},
+	{
+		"id": "owners desktop: an unarchived session record keeps its folder and the ones above, an archived one is over, the registry keeps, an archived side chat proves nothing",
+		"reader": "desktop",
+		"files": {
+			"sessions/a/local_1.json": { "sessionId": "s1", "cwd": "$ROOT/p/open", "isArchived": false },
+			"sessions/a/local_2.json": { "sessionId": "s2", "cwd": "$ROOT/p/done", "isArchived": true },
+			"sessions/a/local_3.json": { "sessionId": "s3", "cwd": "$ROOT/p/side", "isArchived": true, "spawnedFrom": { "btw": true } },
+			"registry.json": { "schemaVersion": 2, "worktrees": { "w": { "path": "$ROOT/p/reg" } } }
+		},
+		"items": [
+			{ "item": { "path": "$ROOT/p/open" }, "answer": "no", "why": "an unarchived app session names it" },
+			{ "item": { "path": "$ROOT/p" }, "answer": "no", "why": "an unarchived app session names it" },
+			{ "item": { "path": "$ROOT/p/done" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/q", "id": "s2" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/p/reg" }, "answer": "no", "why": "the app's registry names it" },
+			{ "item": { "path": "$ROOT/p/side" }, "answer": "not mine" },
+			{ "item": { "path": "$ROOT/p/none" }, "answer": "not mine" }
+		]
+	},
+	{
+		"id": "owners headless: a running session keeps its folder, a gone headless one is over unless a transcript names the folder, a person's session is not mine",
+		"reader": "headless",
+		"alive": [100, 300],
+		"dirs": ["w/live/sub", "w/gone", "w/named", "w/person", "z"],
+		"files": {
+			"sessions/100.json": { "pid": 100, "sessionId": "h1", "entrypoint": "sdk-cli", "cwd": "$ROOT/w/live" },
+			"sessions/200.json": { "pid": 200, "sessionId": "h2", "entrypoint": "sdk-cli", "cwd": "$ROOT/w/gone" },
+			"sessions/300.json": { "pid": 300, "sessionId": "h3", "entrypoint": "cli", "cwd": "$ROOT/w/person" },
+			"sessions/400.json": { "pid": 400, "sessionId": "h4", "entrypoint": "sdk-cli", "cwd": "$ROOT/w/named" },
+			"history/other/x.jsonl": "{\"text\":\"edited $ROOT/w/named/file here\"}\n"
+		},
+		"items": [
+			{ "item": { "path": "$ROOT/w/live" }, "answer": "no", "why": "its session's process is running" },
+			{ "item": { "path": "$ROOT/w" }, "answer": "no", "why": "its session's process is running" },
+			{ "item": { "path": "$ROOT/w/live/sub" }, "answer": "not mine" },
+			{ "item": { "path": "$ROOT/w/gone" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/w/named" }, "answer": "not mine" },
+			{ "item": { "path": "$ROOT/z", "id": "h2" }, "answer": "yes" },
+			{ "item": { "path": "$ROOT/w/person" }, "answer": "no", "why": "its session's process is running" }
+		]
+	}
+]
