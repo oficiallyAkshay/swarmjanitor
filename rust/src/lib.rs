@@ -18,9 +18,13 @@ pub mod find;
 pub mod gitq;
 pub mod json;
 pub mod judge;
+pub mod listeners;
 pub mod liveness;
 pub mod lock;
 pub mod log;
+pub mod lookconf;
+pub mod lookprint;
+pub mod lookread;
 pub mod owners;
 pub mod readings;
 pub mod report;
@@ -34,4 +38,6 @@ pub mod sys;
 pub mod types;
 pub mod walk;
 
-pub use sys::{cpu_ms, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty};
+pub use sys::{
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty,
+};

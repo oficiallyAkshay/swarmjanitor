@@ -4,10 +4,13 @@
 
 use std::io::stdout;
 use std::time::Duration;
-use swarmjanitor::consts::{REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS};
+use swarmjanitor::consts::{
+    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+};
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
-use swarmjanitor::{run, settings};
+use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
@@ -44,6 +47,13 @@ fn main() {
     };
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
+    let uid = swarmjanitor::current_uid();
+    let rule = readings::orphan_of(uid);
+    let mut read = || readings::processes_where(&rule);
+    let procs = run::ProcessJob {
+        every_turns: PROCESS_LIST_EVERY_S,
+        read: &mut read,
+    };
     let report = dir.join(REPORT_FILE);
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
@@ -51,7 +61,15 @@ fn main() {
         level: &mut level,
     };
     if roots.is_empty() {
-        run::run_reported(&mut log, turns, wait, None, Some(spell), Some(&report));
+        run::run_jobs(
+            &mut log,
+            turns,
+            wait,
+            None,
+            Some(procs),
+            Some(spell),
+            Some(&report),
+        );
         return;
     }
     // Memory is hot at warn or critical (2 or 4), as the Node engine reads it; unreadable counts as cool.
@@ -60,7 +78,28 @@ fn main() {
     let mut rest = || std::thread::sleep(Duration::from_millis(WALK_REST_MS));
     // The file event stream feeds the turns between two walks; with no stream (another system) the timed walk stands alone.
     let mut events = || swarmjanitor::take_dirty();
-    let streaming = swarmjanitor::start_events(&roots);
+    // The transcript reader is fed by the same stream: its history folder is watched too and the reader trusts every
+    // folder the stream did not name. No history folder (no Claude here) means no reader.
+    let claude = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let history = settings::history_dir(claude.as_deref(), home.as_deref())
+        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| h.to_str().map(str::to_string));
+    let mut watched = roots.clone();
+    watched.extend(history.iter().cloned());
+    let streaming = swarmjanitor::start_events(&watched);
+    let mut transcripts = history.as_deref().filter(|_| streaming).map(|h| {
+        let list = dir.join("transcripts.list");
+        let mut t = Transcripts::new(h, list.to_str());
+        t.attach_events();
+        t
+    });
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
+    let mut judging = swarmjanitor::lookread::Judging::new(
+        swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
+        std::env::var("CLAUDE_CONFIG_DIR").ok(),
+        uid,
+        Some(dir.clone()),
+    );
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
@@ -69,8 +108,18 @@ fn main() {
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
+        judge: Some(&mut judging),
+        transcripts: transcripts.as_mut(),
     };
-    run::run_reported(&mut log, turns, wait, Some(job), Some(spell), Some(&report));
+    run::run_jobs(
+        &mut log,
+        turns,
+        wait,
+        Some(job),
+        Some(procs),
+        Some(spell),
+        Some(&report),
+    );
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
