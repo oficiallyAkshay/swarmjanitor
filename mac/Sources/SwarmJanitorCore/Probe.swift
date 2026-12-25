@@ -30,6 +30,22 @@ public enum Probe {
                 Double(info.ri_child_user_time + info.ri_child_system_time) * tickMs)
     }
 
+    /// Physical footprint of process `pid` in KB (`ri_phys_footprint` of proc_pid_rusage, the number the memory bars
+    /// are stated in); 0 when the kernel does not give it.
+    public static func footprintKb(_ pid: pid_t) -> UInt64 {
+        var info = rusage_info_v2()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        return ok == 0 ? info.ri_phys_footprint / 1024 : 0
+    }
+
+    /// Footprint in KB and count of the programs `parent` has running now, this process left out.
+    public static func programs(of parent: pid_t) -> (kb: UInt64, count: Int) {
+        let mine = processes().filter { $0.ppid == parent && $0.pid != getpid() }
+        return (mine.reduce(0) { $0 + footprintKb($1.pid) }, mine.count)
+    }
+
     /// Resident memory of process `pid` in KB; 0 when the kernel does not give it.
     public static func rssKb(_ pid: pid_t) -> UInt64 {
         var task = proc_taskinfo()
