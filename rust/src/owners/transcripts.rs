@@ -95,12 +95,22 @@ fn mtime_ms(m: &fs::Metadata) -> f64 {
     m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
 }
 
-/// What a past look read of one transcript for short scratch numbers.
+/// What a past look read of one transcript for short scratch numbers. The numbers are digits only, so they sit in one
+/// string, separated by a space; `own` is the place of the session's own number among them.
 #[derive(Default, Clone)]
 struct ShortHit {
     at: u64,
-    all: Vec<String>,
-    own: Option<String>,
+    all: Box<str>,
+    own: Option<u32>,
+}
+
+/// The key of a transcript in the `short` cache: a 64-bit hash of its path, so the cache holds no copy of the path
+/// (a clash among 20,000 paths is about 1 in 10^11, and a wrong hit would only give a number from another transcript).
+fn short_key(file: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut h);
+    h.finish()
 }
 
 struct MentionHit {
@@ -118,7 +128,7 @@ pub struct Transcripts {
     loaded: bool,
     kept_at: Option<i64>,
     listing: Option<Listing>,
-    short: HashMap<String, ShortHit>,
+    short: HashMap<u64, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
@@ -489,15 +499,21 @@ impl Transcripts {
                 continue;
             };
             let size = md.len();
+            let key = short_key(&file);
             let mut hit = self
                 .short
-                .get(&file)
+                .get(&key)
                 .cloned()
                 .filter(|h| h.at <= size)
                 .unwrap_or_default();
             if hit.at < size {
-                let mut found: Vec<String> = hit.all.clone();
-                let mut last = hit.own.clone();
+                let mut found: Vec<String> = hit
+                    .all
+                    .split(' ')
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let mut last = hit.own.map(|i| found[i as usize].clone());
                 let marker = format!("\"sessionId\":\"{id}\"");
                 let at = read_lines(&file, hit.at, &mut |line| {
                     for n in scratch_numbers(line) {
@@ -512,20 +528,22 @@ impl Transcripts {
                 // A file that could not be read says nothing, and is looked at again.
                 hit = ShortHit {
                     at: at.unwrap_or(0),
-                    all: found,
-                    own: last,
+                    own: last
+                        .and_then(|n| found.iter().position(|f| *f == n))
+                        .map(|i| i as u32),
+                    all: found.join(" ").into(),
                 };
                 if at.is_some() {
-                    self.short.insert(file.clone(), hit.clone());
+                    self.short.insert(key, hit.clone());
                 }
             }
-            for n in &hit.all {
-                if !all.contains(n) {
-                    all.push(n.clone());
+            for n in hit.all.split(' ').filter(|n| !n.is_empty()) {
+                if !all.iter().any(|a| a == n) {
+                    all.push(n.to_string());
                 }
             }
-            if hit.own.is_some() {
-                last_own = hit.own.clone();
+            if let Some(i) = hit.own {
+                last_own = hit.all.split(' ').nth(i as usize).map(str::to_string);
             }
         }
         (last_own, all)
