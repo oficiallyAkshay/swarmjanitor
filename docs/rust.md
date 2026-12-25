@@ -32,7 +32,7 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 | Processes | `sysctl KERN_PROC_ALL` for pids and owners (all owners; libproc `proc_pidinfo` saw only the caller's), `proc_pid_rusage` for the footprint of chosen candidates. The existing Swift probe reads `sysctl` `KERN_PROC` and libproc the same way ([Probe.swift](../mac/Sources/SwarmJanitorCore/Probe.swift)). Never start `ps` or `top`. | Node's `top -l 1` takes about a quarter second per reading and starts a program ([memreader.mjs](../src/memreader.mjs)). `ri_phys_footprint` is the physical footprint, the number the bar is stated in ([libc struct](https://github.com/rust-lang/libc/blob/main/src/unix/bsd/apple/mod.rs)). |
 | Memory pressure | Level: `sysctlbyname("kern.memorystatus_vm_pressure_level")`, as the probe does now. Wait without polling: a `kqueue` with `EVFILT_VM` / `NOTE_VM_PRESSURE` ([xnu sys/event.h](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/event.h)), or the dispatch memory-pressure source ([Apple docs](https://developer.apple.com/documentation/dispatch/dispatch_source_type_memorypressure)). | The one-second watch can be one `kevent` call with a one-second timeout: it sleeps in the kernel. Mac: a `kevent` wait with `EVFILT_VM` held 1.20 MB; no event arrived during the test, so delivery is not yet observed (see Still owed). |
 | Folders | One thread, depth first, a stack of folders. `getattrlistbulk` reads names and types for many entries per call ([man page](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getattrlistbulk.2.html)); fall back to `readdir`. Cache one 16-byte entry per folder (a 64-bit hash of its path and its mtime); never keep the paths. | Mac, measured: 40,201 folders, `getattrlistbulk` with an 8 KB buffer and a fixed table of 65,536 eight-byte entries: 1.8 MB peak, about 1.2 s CPU (see the budget table). `std::fs::read_dir` with a `HashMap` held 3.8 MB. Linux proxy: 1.9 MB, 0.23 s. |
-| Changes | FSEvents ([docs](https://developer.apple.com/documentation/coreservices/file_system_events)) only if a budget row proves it cheaper than the timed walk. It is not in the first build. | It needs CoreServices linking and a run loop thread. Unmeasured. |
+| Changes | FSEvents ([docs](https://developer.apple.com/documentation/coreservices/file_system_events)), in `rust/src/sys/fsevents.rs`: a stream on a private dispatch queue (no run loop thread of our own), folder level, one second of coalescing. It feeds `Walker::pass_events`; the folder-times pass stays as the fallback. | Measured on the Mac below: the event-fed repeat pass costs about 0.2 percent of Node's repeat walk. |
 | Errors | `Result<T, E>` with one small enum error; no `unwrap` or `expect` outside tests; `panic = "abort"` so a panic ends the process and launchd restarts it. One JSON log line per error, same fields as [docs/telemetry.md](telemetry.md). | [Rust API guidelines](https://rust-lang.github.io/api-guidelines/): functions return `Result` with meaningful error types. [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html): `panic = "abort"` terminates the process on panic. |
 | Unsafe | Allowed only in `rust/src/sys/`, one small function per system call, each with a `// SAFETY:` comment, returning a safe type. Nothing else in the crate uses `unsafe` (`#![deny(unsafe_code)]` outside `sys`). Each wrapper has a test that runs the real call on the test machine (macOS) and checks the shape, and a test that feeds the parser a captured buffer. | [Rustonomicon, FFI](https://doc.rust-lang.org/nomicon/ffi.html); [The Rust Book, unsafe](https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html). |
 | Build profile | `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. | Defaults are `opt-level 3`, `lto false`, `codegen-units 16`, `panic unwind`, `strip none` ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)). The Perf Book names these settings for size and says to benchmark ([build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). Measured (Linux musl, sleep and walk programs): 370 KB and 388 KB on disk. Binary size does not set memory in use; resident code pages do, so measure both. |
@@ -94,8 +94,8 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 ## Still owed
 
-1. A memory pressure event seen to arrive: still not seen (see the Mac measurement below). No simulation will be run; the side-by-side run records a real event when one happens.
-2. The CPU bar for the engine's walk: memory is now 4.87 MB (met), but the repeat pass is 260 to 337 ms against about 27 ms. The way to meet it is to feed the walk from the file event stream (`events`) instead of a stat of every folder. Cadence stays as today (owner ruling in the trial section).
+1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
+2. Meeting the CPU and memory bars with the folder-times walk: the trial measured 117 to 133 ms and 6.2 MB, so neither bar is met yet. The event-fed pass meets the CPU bar on a Mac (5.7 ms against Node's 2,670 ms) and not the memory bar (6.8 MB after the cache fill); see the OSS-5608 section. Cadence stays as today (owner ruling in the trial section); the cadence call above is settled by that ruling.
 3. Judge and log measured once the engine has them.
 4. Licence read of `ripgrep`, `fd` and `ignore`.
 
@@ -169,6 +169,36 @@ that subtree, which is the folder-times pass kept as the fallback.
 
 The same caveat holds: the stream names the folder whose entries changed, not a file written in place deeper down. Turn on
 the file level flag (`kFSEventStreamCreateFlagFileEvents`) for the rules that need those, at the cost of more events.
+
+### The event-fed repeat pass, built and run on a Mac (OSS-5608)
+
+`sys/fsevents.rs` wraps the stream in one safe type: `Stream::start(root, since, latency, handler)` runs the handler on a
+private serial queue with a batch of `Event { path, flags, id }`; dropping the stream stops it. The stream keeps the handler
+alive with its own retain and release functions, so a callback that is running while the stream is dropped never reads freed
+memory. `Walker::pass_events(dirty)` is the repeat pass it feeds: each folder the stream named that is still a folder is
+opened and named in `changed`; no other folder is read or stat. It does not change the cache, so the folder-times pass that
+runs as the fallback sees the same times. Tests: `sys::fsevents::tests` (a captured batch) and `rust/tests/fsevents_real.rs`
+(the real stream on a temporary tree names the folder that got a file, and the event pass reads only that folder).
+
+Measured on the Mac (Apple silicon, release build, ad-hoc signed, a tree of 40,000 folders made by `walk gen`; `events repeat
+<root> 5 3` while another process ran `events touch <root> 100` every three seconds, so about 80 folders per pass reached it
+after the stream's one second of coalescing). CPU is `getrusage` of the process, user plus system:
+
+| Repeat pass over 40,001 known folders | CPU for each pass | Share of Node |
+|---|---|---|
+| Node `walkDirs` (reads every folder), three passes | 2,645 to 2,850 ms | 100 percent |
+| Rust folder-times pass, nothing changed (`walkcpu`) | 256 to 312 ms | about 10 percent |
+| Rust event-fed pass, two runs of 5 passes, about 80 folders opened for each pass | 5.6 and 5.7 ms | about 0.2 percent (1 in 470) |
+
+The CPU bar (at most one hundredth of Node's CPU for the repeat pass) is met: 5.7 ms against 2,670 ms. Against the Rust
+folder-times pass the event-fed pass is about 50 times cheaper, not 240 times: the earlier table counted only the stream's
+batch, and each named folder still costs an `lstat` and a `read_dir` (about 70 microseconds). A pass with no event costs nothing.
+
+The memory bar is met by this process after the fix. Before it, the physical footprint after the cache fill (the first full
+pass over 40,001 folders) was 6.78 MB: the pass collected the path of every folder it named into `Pass::changed`, 40,000
+strings. `Walker::pass_with` hands each name to the caller as the walk finds it and keeps none; the engine's walk counts them
+and `events repeat` drops them. Measured again on the Mac (same tree, release build, ad-hoc signed, two runs): 3.56 and 3.57 MB
+after the cache fill, 3.60 and 3.62 MB after the rounds (the 40,001 folder cache itself is under 1 MB). Both are under the 5 MB bar.
 
 ### Memory pressure event with no polling
 
