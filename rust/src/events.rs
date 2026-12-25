@@ -10,9 +10,16 @@ pub const MUST_SCAN_SUB_DIRS: u32 = 0x01;
 pub const DROPPED: u32 = 0x02 | 0x04;
 /// The most folders the queue keeps between two turns.
 pub const MAX_DIRTY: usize = 10_000;
-/// Item flags of a file level stream: an entry was made, removed or renamed (its folder's entries changed), and what kind it is.
-const ENTRY_MADE_OR_GONE: u32 = 0x100 | 0x200 | 0x800;
-const IS_FILE: u32 = 0x1_0000;
+/// The most transcript files the queue keeps between two turns.
+pub const MAX_DIRTY_FILES: usize = 100_000;
+/// File level flags (`kFSEventStreamEventFlagItem...`): the item is a file, and what happened to it.
+pub const ITEM_IS_FILE: u32 = 0x1_0000;
+const ITEM_CREATED: u32 = 0x100;
+const ITEM_REMOVED: u32 = 0x200;
+const ITEM_RENAMED: u32 = 0x800;
+/// The only files the queue names: a Claude transcript. A file level stream on a source tree would name every file a
+/// build wrote; the queue keeps no other file, and a file that came, went or was renamed counts for its folder.
+const TRANSCRIPT_SUFFIX: &str = ".jsonl";
 
 /// The roots as the stream names paths: with every symlink resolved (the stream says `/private/tmp`, never `/tmp`).
 /// A root that cannot be resolved stays as given.
@@ -33,46 +40,59 @@ pub fn real_roots(roots: Vec<String>) -> Vec<String> {
 pub struct Dirty {
     /// Folders whose entries changed, sorted, each once.
     pub folders: Vec<String>,
-    /// Transcript files (`.jsonl`) that changed in place, sorted, each once: the file level stream names them and
-    /// their folder is not in `folders` unless an entry was made, removed or renamed.
-    pub files: Vec<String>,
     /// True when events were lost: the turn runs a full pass instead of `apply`.
     pub rescan: bool,
+    /// Transcript files (file level stream only) that were written, made, removed or renamed, sorted, each once.
+    pub files: Vec<String>,
+    /// True when too many files were named to keep: a reader of files must check each of them again.
+    pub files_lost: bool,
 }
 
 /// Folders named by the stream and not yet taken.
 #[derive(Debug, Default)]
 pub struct Queue {
     folders: BTreeSet<String>,
-    files: BTreeSet<String>,
     rescan: bool,
+    files: BTreeSet<String>,
+    files_lost: bool,
 }
 
 impl Queue {
     /// One event of the stream: a folder path and its flags.
     pub fn push(&mut self, path: &str, flags: u32) {
-        if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
-            self.rescan = true;
+        if flags & ITEM_IS_FILE != 0 {
+            self.push_file(path, flags);
+            return;
         }
-        if self.folders.len() >= MAX_DIRTY || self.files.len() >= MAX_DIRTY {
+        if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
             self.rescan = true;
         }
         if self.rescan {
             self.folders.clear();
-            self.files.clear();
+        } else if self.folders.len() >= MAX_DIRTY {
+            self.rescan = true;
+            self.folders.clear();
+        } else {
+            self.folders.insert(path.trim_end_matches('/').to_string());
+        }
+    }
+
+    /// One file event of a file level stream. A transcript is kept by name; a file that was made, removed or renamed
+    /// also names its folder, as a folder level stream would have; a file only written names nothing else.
+    fn push_file(&mut self, path: &str, flags: u32) {
+        if flags & (ITEM_CREATED | ITEM_REMOVED | ITEM_RENAMED) != 0 {
+            if let Some((dir, _)) = path.rsplit_once('/') {
+                self.push(dir, 0);
+            }
+        }
+        if !path.ends_with(TRANSCRIPT_SUFFIX) {
             return;
         }
-        let path = path.trim_end_matches('/');
-        if flags & IS_FILE == 0 {
-            self.folders.insert(path.to_string());
-        } else if path.ends_with(".jsonl") {
+        if self.files_lost || self.files.len() >= MAX_DIRTY_FILES {
+            self.files_lost = true;
+            self.files.clear();
+        } else {
             self.files.insert(path.to_string());
-        }
-        // A file level stream names the entry, not its folder: the folder whose entries changed is named here.
-        if flags & ENTRY_MADE_OR_GONE != 0 {
-            if let Some(i) = path.rfind('/') {
-                self.folders.insert(path[..i].to_string());
-            }
         }
     }
 
@@ -80,8 +100,9 @@ impl Queue {
     pub fn take(&mut self) -> Dirty {
         Dirty {
             folders: std::mem::take(&mut self.folders).into_iter().collect(),
-            files: std::mem::take(&mut self.files).into_iter().collect(),
             rescan: std::mem::take(&mut self.rescan),
+            files: std::mem::take(&mut self.files).into_iter().collect(),
+            files_lost: std::mem::take(&mut self.files_lost),
         }
     }
 }
@@ -136,18 +157,27 @@ mod tests {
     }
 
     #[test]
-    fn a_file_changed_in_place_is_named_alone_and_a_new_file_also_names_its_folder() {
+    fn a_file_level_event_names_the_transcript_and_a_new_file_names_its_folder() {
         let mut q = Queue::default();
-        q.push("/r/a/s1.jsonl", IS_FILE | 0x1000);
-        q.push("/r/a/notes.txt", IS_FILE | 0x1000);
+        q.push("/h/a/s1.jsonl", ITEM_IS_FILE | 0x1000);
+        q.push("/h/a/notes.txt", ITEM_IS_FILE | 0x1000);
+        q.push("/h/b/s2.jsonl", ITEM_IS_FILE | ITEM_CREATED);
+        q.push("/h/c/out.bin", ITEM_IS_FILE | ITEM_CREATED);
         let d = q.take();
-        assert_eq!(d.files, vec!["/r/a/s1.jsonl"]);
-        assert!(d.folders.is_empty(), "{:?}", d.folders);
-        q.push("/r/a/s2.jsonl", IS_FILE | 0x100);
-        q.push("/r/b/n", 0x20000 | 0x100);
+        assert_eq!(d.files, vec!["/h/a/s1.jsonl", "/h/b/s2.jsonl"]);
+        assert_eq!(d.folders, vec!["/h/b", "/h/c"]);
+        assert!(!d.rescan && !d.files_lost);
+    }
+
+    #[test]
+    fn a_flood_of_files_asks_the_file_reader_to_check_each_again_and_not_the_walk() {
+        let mut q = Queue::default();
+        for i in 0..=MAX_DIRTY_FILES {
+            q.push(&format!("/h/a/{i}.jsonl"), ITEM_IS_FILE | 0x1000);
+        }
         let d = q.take();
-        assert_eq!(d.files, vec!["/r/a/s2.jsonl"]);
-        assert_eq!(d.folders, vec!["/r/a", "/r/b", "/r/b/n"]);
+        assert!(d.files_lost && !d.rescan);
+        assert!(d.files.is_empty());
     }
 
     #[test]

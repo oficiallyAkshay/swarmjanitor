@@ -76,6 +76,24 @@ fn main() {
     }
     report("launchd jobs", passes, t, cpu0, footprint(), floor_kb);
     println!("  job pids {jobs}");
+
+    // The same two readers over the chosen processes only: the parents and children of this process.
+    let picked = owners::chosen_processes(&procs, &[me]);
+    let cpu0 = swarmjanitor::cpu_ms();
+    let t = Instant::now();
+    for _ in 0..passes {
+        let _ = owners::session_marks(&picked);
+        let _ = owners::launchd_jobs(&picked);
+    }
+    report(
+        "marks and jobs, chosen only",
+        passes,
+        t,
+        cpu0,
+        footprint(),
+        floor_kb,
+    );
+    println!("  chosen pids {}", picked.len());
     println!(
         "peak rss {:.2} MB",
         swarmjanitor::peak_rss_bytes() as f64 / 1048576.0

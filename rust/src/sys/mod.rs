@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod fsevents;
+pub mod mmap;
 pub mod sqlite;
 
 #[repr(C)]
@@ -108,6 +109,13 @@ pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
 /// 8 KB buffer, no per-entry stat) and with `read_dir` on any other system. A link is no folder. `None` when the
 /// folder cannot be opened.
 pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    let names = list_subfolders_packed(path)?;
+    Some((0..names.len()).map(|i| names.get(i).to_string()).collect())
+}
+
+/// As `list_subfolders`, kept in one packed list (in the order read) so a folder of 30,000 names holds no `String` for
+/// each.
+pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::Packed> {
     #[cfg(target_os = "macos")]
     {
         bulk::list_subfolders(path)
@@ -115,11 +123,11 @@ pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
     #[cfg(not(target_os = "macos"))]
     {
         let rd = std::fs::read_dir(path).ok()?;
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         for e in rd.flatten() {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 if let Some(n) = e.file_name().to_str() {
-                    out.push(n.to_string());
+                    out.push(n);
                 }
             }
         }
@@ -168,7 +176,7 @@ mod bulk {
     /// After the name reference (8 bytes) comes the object type.
     const OBJTYPE_AT: usize = 32;
 
-    pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
         let mut c = path.as_os_str().as_bytes().to_vec();
         c.push(0);
         // SAFETY: `c` is NUL-ended and lives for the call.
@@ -186,7 +194,7 @@ mod bulk {
             forkattr: 0,
         };
         let mut buf = [0u64; 1024]; // 8 KB
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         loop {
             // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
             let n = unsafe {
@@ -225,7 +233,7 @@ mod bulk {
                         .position(|&b| b == 0)
                         .map_or(rec_end, |z| name_at + z);
                     if rd(OBJTYPE_AT) == VDIR {
-                        out.push(String::from_utf8_lossy(&bytes[name_at..end]).into_owned());
+                        out.push(&String::from_utf8_lossy(&bytes[name_at..end]));
                     }
                 }
                 p += len;
@@ -264,6 +272,51 @@ extern "C" {
         buffer: *mut std::ffi::c_void,
         size: i32,
     ) -> i32;
+}
+
+/// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
+/// environment), as the kernel filled it. `None` when the process cannot be read (it ended, or belongs to another
+/// user), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len = 0usize;
+    // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn kern_procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
 }
 
 /// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
@@ -348,11 +401,17 @@ pub fn take_dirty() -> crate::events::Dirty {
     stream::take()
 }
 
-/// Starts the file event stream (FSEvents, file level, one second of coalescing) over `roots`. The system runs the
+/// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
 pub fn start_events(roots: &[String]) -> bool {
-    stream::start(roots)
+    stream::start(roots, &[])
+}
+
+/// As `start_events`, and the streams of `file_roots` (each also one of `roots`) name every transcript file written,
+/// made or removed (`Dirty::files`), so a reader of those files size-checks only the ones named.
+pub fn start_events_with_files(roots: &[String], file_roots: &[String]) -> bool {
+    stream::start(roots, file_roots)
 }
 
 #[cfg(target_os = "macos")]
@@ -376,16 +435,16 @@ mod stream {
             .unwrap_or_default()
     }
 
-    pub fn start(roots: &[String]) -> bool {
+    pub fn start(roots: &[String], file_roots: &[String]) -> bool {
         *STARTED.get_or_init(|| {
             let streams: Vec<Stream> = roots
                 .iter()
                 .filter_map(|r| {
-                    Stream::start_with(
+                    Stream::start(
                         r,
                         SINCE_NOW,
                         LATENCY_SECONDS,
-                        true,
+                        file_roots.contains(r),
                         Box::new(|events| {
                             if let Ok(mut q) = QUEUE.lock() {
                                 let q = q.get_or_insert_with(Queue::default);
@@ -411,7 +470,7 @@ mod stream {
     pub fn take() -> crate::events::Dirty {
         crate::events::Dirty::default()
     }
-    pub fn start(_roots: &[String]) -> bool {
+    pub fn start(_roots: &[String], _file_roots: &[String]) -> bool {
         false
     }
 }

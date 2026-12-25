@@ -147,6 +147,7 @@ fn main() {
                 .unwrap_or_else(|_| arg(3));
             let mut t = Transcripts::new(&history, None);
             t.attach_events();
+            t.attach_file_events();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
@@ -174,10 +175,8 @@ fn main() {
                 asked += 1;
                 yes += found as usize;
                 extra += &format!(
-                    " pass{p}_cpu_ms {spent:.2} folders_read {} trusted {} statted {}",
-                    t.folders_read,
-                    t.folders_trusted,
-                    t.files_statted()
+                    " pass{p}_cpu_ms {spent:.2} folders_read {} trusted {} files_trusted {}",
+                    t.folders_read, t.folders_trusted, t.files_trusted
                 );
                 t.end_look();
             }
