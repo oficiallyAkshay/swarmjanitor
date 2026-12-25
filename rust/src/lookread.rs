@@ -249,10 +249,12 @@ pub struct Processes {
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
-    let table = crate::readings::processes_where(&|_| true);
+    let mut table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
+    // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
+    crate::readings::command_lines_where(&mut table, &|p| p.uid == uid);
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
