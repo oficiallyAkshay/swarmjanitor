@@ -227,3 +227,20 @@ Memory pressure: `pressure` (libdispatch memory pressure source) was started on 
 ### The cache file written, and look keeps read (OSS-5493)
 
 `cachefile.rs` now also writes the Node `cache.json` (format 4: a first line of everything but the verdicts, kept as it was read, then one line for each 1,000 verdicts) and reads the look keeps (`keeps`). It is the one part allowed to write a file, and only `cache.json`, through a temporary file and a rename; `tests/no_harm.rs` pins both. A kept verdict of the item's own keeps every field Node wrote (`at`, `liftsAt`, ...), so Node reuses it as it was. `slow::slow_pass_with` takes the walk's look: a number verdict (or a held one before its time) keeps the item only under its own look and rule, and a keep found with room is asked again while space is low. With no look, nothing changes. Tests: `rust/tests/slow_port.rs`. Built and tested on Linux (musl target, self-linked; `events` bin stubbed because it links Apple frameworks): `slow_port`, `no_harm`, `walk_port` and `parts` pass, and clippy and fmt are clean. No memory or CPU number is claimed: that measurement is still to do on a Mac (see "How to measure"). The Node engine reading a file the Rust build wrote is pinned by the fixture round trip only, not yet by a Node run.
+
+## A 400-process pass on a Mac (OSS-5570)
+
+Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it answers keep, as it has no rules yet) and logs one line. Run it as `pass400 <processes> <passes>`.
+
+Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 read), peak memory read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage` (user plus system):
+
+| Run | Peak memory | CPU |
+|---|---|---|
+| Floor: start, read nothing, end (`pass400 0 0`) | 1.02 to 1.07 MB | 5.7 ms to start |
+| One pass of 400 processes (three runs) | 1.85 to 1.87 MB | 12.8 to 14.1 ms in all; the first pass is about 7 ms over the floor, mostly the first owner lookups (22 owners) |
+| 20 passes | 1.88 MB | 59.6 ms in all |
+| 100 passes | 1.98 MB | 214.2 ms in all, so about 2.0 ms for each later pass |
+
+Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "Process list and owners" and far inside the 5 MB bar. The footprint of 100 passes is 0.1 MB above one pass, so the memory does not grow with the number of passes. The CPU is about 2 ms each pass, which is 0.2 percent of one core when a pass runs every second; that is about 70 times the one-hundredth bar of 0.003 percent. Nearly all of it is the 400 `proc_pid_rusage` calls (the list itself costs about 0.18 ms, as measured above), so a pass each second does not meet the CPU bar; a pass must run on a change or every few minutes, or read the footprint only for processes the judge asks about. The judge here has no rules, so its real cost is still an estimate (0.15 MB).
+
+The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
