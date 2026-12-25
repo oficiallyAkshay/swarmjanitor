@@ -1,8 +1,9 @@
 //! The run loop. Each turn waits one watch (one second). With a `WalkJob` the loop also runs the disk walk at its
 //! first turn and then every `every_turns` turns, and the slow pass over the repositories the finder names, and logs
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
-//! remove a folder. The Node engine's `cache.json` is read, and rewritten a line at a time after each walk to keep only
-//! the verdicts of the repositories the walk found.
+//! remove a folder. The Node engine's `cache.json` is read, and written only when the job says the Rust engine owns
+//! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
+//! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_cache};
