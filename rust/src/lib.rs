@@ -23,6 +23,7 @@ pub mod rulejudge;
 pub mod liveness;
 pub mod lock;
 pub mod log;
+pub mod lookprint;
 pub mod owners;
 pub mod protected;
 pub mod readings;
