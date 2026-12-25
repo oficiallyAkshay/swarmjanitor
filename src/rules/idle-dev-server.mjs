@@ -6,6 +6,7 @@
  */
 
 import { createQuiet, isScriptHost, procKey, programOf, tcpOf } from "../shapes.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 const SERVE = /(?:^|\s)(?:dev|serve|start|preview|runserver|http\.server)(?:\s|$)/;
 const RUNNERS = /^(?:npm|pnpm|yarn|bun|deno|npx|uv|uvx)$/;
@@ -26,14 +27,7 @@ async function serves(it) {
 }
 
 export default {
-	name: "idle-dev-server",
-	about: "a development server that served no request for its idle minutes",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { idleMinutes: 60, activityMs: 200 },
+	...ruleFacts("idle-dev-server"),
 	find({ processes, now = Date.now(), quietServers: q = quiet }, { activityMs }) {
 		const found = processes.filter((p) => devServerShaped(p.command));
 		q.sweep(found.map(procKey));

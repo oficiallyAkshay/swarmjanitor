@@ -9,6 +9,7 @@ import { basename } from "node:path";
 import { splitExe } from "../names.mjs";
 import { childMap, matches, subtree } from "../proc.mjs";
 import { above, isShell, listsOf, memoryHot, neverEndAny, readersOf, sameProcess } from "../virama.mjs";
+import { ruleFacts } from "../facts.mjs";
 
 /** `node`, then only flags up to `--test`: never a script that takes --test, or a shell that names it. */
 function isTestRun(p) {
@@ -59,14 +60,7 @@ export function keepReason({ root, above: up, tree }, { procs, lists, jobs, owne
 }
 
 export default {
-	name: "dead-test-runs",
-	about: "a node --test run left by a Claude Code session that has ended, with its session's marks on every process above it",
-	subject: "process",
-	owner: "none",
-	rebuildable: false,
-	act: "end",
-	on: true,
-	marks: { bulk: "", neverTouch: "" },
+	...ruleFacts("dead-test-runs"),
 	async find(ctx, marks) {
 		if (!memoryHot(ctx)) return [];
 		const runs = testRuns(ctx.processes);

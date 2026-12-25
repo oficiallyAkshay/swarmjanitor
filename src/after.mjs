@@ -12,6 +12,7 @@
 //   canaries  canary lines: canaries planted and lost.
 
 import { join } from "node:path";
+import { label } from "./names.mjs";
 import { WINDOW_DAYS, duration, formatBefore, readLog } from "./before.mjs";
 
 const DAY_MS = 86_400_000;
@@ -20,6 +21,8 @@ const GIB = 1024 ** 3;
 const MB = 1048576;
 // A log whose first line is this much after the window start covers only part of the window.
 const SLACK_MS = 3_600_000;
+// Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
+const BACK_MS = 10 * 60_000;
 
 /** The engine's log lines, oldest first. */
 export const readEngineLog = (dir) => readLog(join(dir, "engine.log"));
@@ -87,7 +90,14 @@ export function afterNumbers(lines, { from, to }) {
 	const free = inside.map((l) => l.disk?.lowestBytes).filter(Number.isFinite);
 	const back = cameBack(lines);
 	const acts = inside.map((l) => l.act).filter((a) => a?.done);
-	const won = inside.filter((l) => l.act?.done && !back.has(l)).map((l) => l.act);
+	// An ended process that came back freed nothing: a respawning line for its command, within BACK_MS after its end.
+	const backs = lines.filter((l) => l.relief === "respawning" && typeof l.name === "string").map((l) => ({ name: label(l.name), t: timeOf(l) }));
+	const respawned = (l) => {
+		const name = String(l.act.target).replace(/^\d+\s*\((.*)\)$/, "$1");
+		const t = timeOf(l);
+		return backs.some((b) => b.name === name && b.t >= t && b.t - t <= BACK_MS);
+	};
+	const won = inside.filter((l) => l.act?.done && !back.has(l) && !(l.act.act === "end" && respawned(l))).map((l) => l.act);
 	const byKind = {};
 	for (const a of acts) if (a.act === "remove") byKind[a.rule] = (byKind[a.rule] ?? 0) + 1;
 	const removes = acts.filter((a) => a.act === "remove");

@@ -24,6 +24,7 @@
 
 import { closeSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { realMb } from "./memreader.mjs";
 import { errorClass } from "./metrics.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
@@ -113,7 +114,7 @@ export async function sizesOf(paths, { childSizes = platform.childSizes, signal 
 const size = (bytes) => (bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`);
 
 /** One process as a holder: `{ pid, name, rssMb, rule, why }`. */
-export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round((p.rssKb ?? 0) / 1024), rule, why });
+export const procHolder = (p, rule, why) => ({ pid: p.pid, name: label(p.command ?? ""), rssMb: Math.round(realMb(p)), rule, why });
 
 /** The `count` biggest processes of one fast pass's holders, kept or matched by no rule, each as "<name> (<pid>) <MB> MB: <why>". */
 export function biggestHeld({ kept = [], unmatched = [] } = {}, count = REPORT_MARKS.holders) {
