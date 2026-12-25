@@ -15,6 +15,8 @@ pub struct OwnKeep {
     /// The judge's question number, 0 when the keep names none.
     pub question: u8,
     pub print: String,
+    /// When the keep was made (`at` in the file); written back as it was read.
+    pub at: i64,
     pub until: i64,
 }
 
@@ -175,6 +177,10 @@ impl Verdicts {
     }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+    /// Every verdict with its path, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Hit)> {
+        self.map.iter().map(|(k, v)| (k.as_str(), v))
     }
     /// After a whole walk: drop every verdict of a path the walk did not see.
     pub fn retain_seen(&mut self, seen: &std::collections::HashSet<String>) {

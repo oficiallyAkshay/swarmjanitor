@@ -299,6 +299,7 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
         keep: "has an owner".into(),
         question: 2 + 3,
         print: "p1".into(),
+        at: 0,
         until: 1_000,
     };
     // Before `until`: held with no look at the item.
@@ -334,6 +335,7 @@ fn aging_is_spread_over_paths_and_a_cached_keep_holds_until_its_time() {
             keep: keep.into(),
             question: q,
             print: "p".into(),
+            at: 0,
             until: i64::MAX,
         };
         assert_eq!(

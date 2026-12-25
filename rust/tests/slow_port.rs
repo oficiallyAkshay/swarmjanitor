@@ -118,6 +118,7 @@ fn a_repeat_slow_pass_over_the_same_items_asks_nothing_new() {
                 keep: "clean".into(),
                 question: 5,
                 print: "p".into(),
+                at: 0,
                 until: NOW + 1,
             }),
         );
