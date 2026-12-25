@@ -10,6 +10,7 @@ use swarmjanitor::consts::{
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::readings::Kernel;
 use swarmjanitor::{readings, run, settings};
 
 fn main() {
@@ -56,6 +57,10 @@ fn main() {
         read: &mut read,
     };
     let report = dir.join(REPORT_FILE);
+    let mut kernel = Kernel::default();
+    let watching = run::WatchJob {
+        source: &mut kernel,
+    };
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
         dir: dir.clone(),
@@ -70,6 +75,7 @@ fn main() {
             Some(procs),
             Some(spell),
             Some(&report),
+            Some(watching),
         );
         return;
     }
@@ -90,9 +96,10 @@ fn main() {
     let streaming = swarmjanitor::start_events(&watched);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
-        let mut t = Transcripts::new(h, list.to_str());
-        t.attach_events();
-        std::rc::Rc::new(std::cell::RefCell::new(t))
+        std::rc::Rc::new(std::cell::RefCell::new(Transcripts::for_loop(
+            h,
+            list.to_str(),
+        )))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
     let mut judging = swarmjanitor::lookread::Judging::new(
@@ -129,6 +136,7 @@ fn main() {
         Some(procs),
         Some(spell),
         Some(&report),
+        Some(watching),
     );
 }
 
