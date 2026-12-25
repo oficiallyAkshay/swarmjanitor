@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod fsevents;
+#[cfg(target_os = "macos")]
+pub mod procfiles;
 pub mod sqlite;
 
 #[repr(C)]
@@ -87,6 +89,30 @@ pub fn pressure_level() -> Option<i32> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn pressure_level() -> Option<i32> {
+    None
+}
+
+/// When the Mac last started, in ms since the epoch (`kern.boottime`, a `timeval` of seconds and microseconds). `None`
+/// when it cannot be read, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn boot_ms() -> Option<i64> {
+    let mut tv = [0i64; 2]; // tv_sec, then tv_usec in the low 32 bits
+    let mut len = std::mem::size_of_val(&tv);
+    // SAFETY: the name is a NUL-ended literal; `tv` is 16 live bytes, the size of a `timeval`, and `len` says so.
+    let rc = unsafe {
+        sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            tv.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == 16 && tv[0] > 0).then(|| tv[0] * 1000 + (tv[1] as i32 as i64) / 1000)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn boot_ms() -> Option<i64> {
     None
 }
 
@@ -383,5 +409,31 @@ mod stream {
     }
     pub fn start(_roots: &[String]) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn the_boot_time_is_in_the_past_and_not_after_the_first_process_started() {
+        let boot = super::boot_ms().expect("kern.boottime");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!(
+            boot > 946_684_800_000 && boot < now,
+            "boot {boot} now {now}"
+        );
+        let table = super::kern_proc_all().expect("process list");
+        let first = table
+            .as_chunks::<648>()
+            .0
+            .iter()
+            .filter(|e| u32::from_ne_bytes([e[40], e[41], e[42], e[43]]) == 1)
+            .map(|e| i64::from_ne_bytes(e[0..8].try_into().unwrap()) * 1000)
+            .next()
+            .expect("pid 1");
+        assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
     }
 }

@@ -363,3 +363,22 @@ Measured on Linux (x86-64, musl build, rust 1.101, release profile; not a Mac nu
 The loop in `run.rs` now calls the rewrite after each walk with the repositories the walk found (a walk that found none leaves the file alone), and the `walk` log line carries `cacheKept` and `cacheDropped`. On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
+
+## The Mac readers of the look: boot time and working folders (OSS-5985)
+
+`sys::boot_ms` reads `kern.boottime` with `sysctlbyname` (the `judge::Look` field `boot_ms`), and `sys/procfiles.rs` reads a process's working folder with `proc_pidinfo` `PROC_PIDVNODEPATHINFO` (the `cwds` field). Trial program: `rust/src/bin/macreaders.rs`, run as `macreaders <passes>`; each pass reads the boot time, the process list (`sysctl KERN_PROC_ALL`), then the working folder of every process in the list. It starts no program.
+
+Measured on the dev Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release profile, ad-hoc signed, 2026-12-25, 757 to 758 processes), peak from `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage`:
+
+| Run | Peak memory | CPU of the pass |
+|---|---|---|
+| Floor: start, read nothing (`macreaders 0`) | 1.59 MB | |
+| One pass, three runs | 2.15, 2.16, 2.16 MB | boot time 0.012 to 0.037 ms; list 0.77 to 1.02 ms; working folders 3.59 to 3.85 ms |
+| 100 passes | 2.34 MB | boot time 0.006 to 0.013 ms; list 0.39 to 0.88 ms; working folders 3.27 to 3.86 ms (pass 1 3.86, pass 100 3.29) |
+
+- The boot time read agrees with `sysctl -n kern.boottime` on the same Mac (1798124339 s and 10,836 us, read as 1798124339010 ms).
+- A pass read 508 working folders and was refused 249 to 250 (another owner's processes), as a user who is not root. The judge keeps those folders as in use (`unreadable_may_be_in`).
+- **Memory bar, 5 MB:** met. The two reads add 0.56 to 0.57 MB over the floor for one pass and 0.75 MB for 100 passes; it does not grow with the passes.
+- **CPU bar, one hundredth of Node's look (3 to 4 ms; Node's `lsof` look costs 0.31 to 0.40 s, measured in the OSS-5920 section on the loop's look):** the boot time is far inside it. The working folders of all processes (3.3 to 3.9 ms) alone are at the bar, so a look that also reads the list (0.4 to 1.0 ms) is just above it when it reads every process each pass. Reading a process's folder only when it is new or its reading is old, as the loop's look does, cuts this.
+
+Tests: `cargo test --locked --lib the_boot_time` (boot time is after 2000, before now and not after pid 1 started) and `cargo test --locked --lib this_process_gives` (a process's own working folder and a file it holds open). Both run on a Mac only.
