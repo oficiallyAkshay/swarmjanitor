@@ -138,6 +138,50 @@ fn main() {
                 t.end_look();
             }
         }
+        "transcripts-events" => {
+            // One full look, then repeat looks as the file event stream would feed them: first none named, then one
+            // transcript named (the newest one found under the history folder).
+            let ago: f64 = arg(4).parse().unwrap_or(86_400_000.0);
+            let history = std::fs::canonicalize(arg(3))
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| arg(3));
+            let mut t = Transcripts::new(&history, None);
+            t.attach_events();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            let roots = vec![(history.clone(), 1usize)];
+            let path = format!("{history}/zz-no-such-folder/x");
+            let named = std::fs::read_dir(&history)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|d| std::fs::read_dir(d.path()).ok())
+                .flatten()
+                .flatten()
+                .map(|f| f.path().to_string_lossy().to_string())
+                .find(|p| p.ends_with(".jsonl"));
+            for p in 0..passes {
+                if p >= 2 {
+                    if let Some(f) = &named {
+                        t.note_dirty_files(std::slice::from_ref(f));
+                    }
+                }
+                let c0 = cpu_ms();
+                let found = t.mentioned(&roots, &|_| false, &path, now - ago);
+                let spent = cpu_ms() - c0;
+                ask_ms += spent;
+                asked += 1;
+                yes += found as usize;
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.2} folders_read {} trusted {} statted {}",
+                    t.folders_read,
+                    t.folders_trusted,
+                    t.files_statted()
+                );
+                t.end_look();
+            }
+        }
         _ => {
             eprintln!(
                 "usage: ownersbench process|command|desktop|headless|transcripts <passes> ..."

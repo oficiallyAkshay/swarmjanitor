@@ -648,12 +648,18 @@ impl Transcripts {
                 .join("/");
             let count = self.listing().names.len() as u32;
             for i in 0..count {
-                let l = self.listing();
+                // The listing is made once, above; a transcript older than `since` is passed over with no path built.
+                let Some(l) = self.listing.as_mut() else {
+                    break;
+                };
                 let Some((mtime, size)) = l.stat(i) else {
                     continue;
                 };
+                if mtime < since {
+                    continue;
+                }
                 let file = l.file(i);
-                if mtime < since || skip(&file) {
+                if skip(&file) {
                     continue;
                 }
                 match self.names_of(&file, size, &key, roots) {
