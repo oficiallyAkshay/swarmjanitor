@@ -497,3 +497,36 @@ Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result 
 ### Candidates of the walk: plain copies and scratch folders
 
 The slow pass in `rust/src/run.rs` now asks about the same three kinds of folder as the Node rules, so the cache keeps the verdicts of all of them and `rewrite_keeping` no longer drops the plain copies and scratch folders the Node engine cached: the repositories found, the plain copies of one (`find::plain_copies`) and the session folders of the scratch root (`find::scratch_candidates`, root from `CLAUDE_CODE_TMPDIR` or `/private/tmp`, plus `/claude-<uid>`, as `src/platform/darwin.mjs`). The plain-copy finder takes the top-level names of a repository's remote default branch from a caller-given reader (`WalkJob::top_names`). The engine now passes `gitobj::TopMemo::names`: `rust/src/gitobj.rs` reads the names from the `.git` folder with no program (the ref `origin/HEAD`, else the newest remote ref by commit date as Node does; loose objects and version-2 pack files with offset and reference deltas; a small inflate written in the crate, no crate added). An object it cannot read gives `None`, which finds no copy. The names are kept while the times of `packed-refs`, `origin/HEAD` and the remote refs are unchanged, as Node keeps them by stamp. Evidence (2026-12-25, Rust stable, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib gitobj` (3 tests) and `--test gitobj` (names equal `git ls-tree` for a clone, a repack with deltas, packed refs, a loose repository and a repository with no remote branch) pass; `cargo clippy --locked --lib --tests -- -D warnings` and `cargo fmt --check` report nothing. Memory and CPU of the read were not measured on a Mac: the objects read are one commit and one tree (at most 8 MB inflated, in practice a few kilobytes) for each repository whose remote ref changed, so the cost is an estimate until the Mac run.
+
+### The repeat transcript look on a Mac, against the 0.15 ms bar
+
+Measured 2026-12-25 on a dev Mac (Apple silicon, macOS 26.4, release build, `cargo build --release --locked --bin lookreads`), with `/usr/bin/time -l target/release/lookreads transcripts <root> <passes>` on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`; 20 lines in each transcript, so a synthetic tree, not a real store). Each pass calls `short_scratches_of` once for each of the 500 sessions, after `end_look`. CPU is `getrusage` inside the process, so it includes the start.
+
+| Passes | CPU in all | Peak memory footprint | `time -l` user + sys |
+|---|---|---|---|
+| 1 | 54.1 ms | 2.06 MB | 0.01 + 0.03 s |
+| 2 | 61.6 ms | 2.03 MB | 0.02 + 0.04 s |
+| 21 | 217.2 ms | 2.11 MB | 0.06 + 0.15 s |
+| 101 | 890.0 ms | 2.20 MB | 0.21 + 0.67 s |
+
+A repeat pass (nothing changed) costs (890.0 - 54.1) / 100 = 8.4 ms for all 500 sessions, which is 0.017 ms for each session (the 21-pass run gives 8.2 ms, 0.016 ms). Reading against the bar:
+
+- Bar read as the cost of one session's repeat lookup (0.15 ms): met, at about one ninth of it.
+- Bar read as the cost of a whole repeat look over every session: not met for 500 sessions (8.4 ms against 0.15 ms). The cost is mostly system time (0.67 s of 0.88 s): each repeat lookup still finds the session's transcript files and reads their size, it does not answer from a kept result alone. Not measured: Node's number on the same tree, so the "one hundredth of Node" ratio is not stated here; and a real session store.
+
+### Node on the same 500-session tree (2026-12-25)
+
+Same Mac, same tree (`lookreads gensessions <root> 500`), each run under `/usr/bin/time -l`. Node is `node ops/transcript-look-bench.mjs <root> <passes>`, which calls `shortScratchesOf` once for each session in each pass. Rust was run again beside it (`lookreads transcripts <root> <passes>`).
+
+| Passes | Rust CPU in all | Rust footprint | Node CPU in all | Node footprint |
+|---|---|---|---|---|
+| 1 | 52.1 ms | 2.06 MB | 393.8 ms | 21.0 MB |
+| 21 | 205.6 ms | 2.13 MB | 550.8 ms | 21.8 MB |
+| 101 | 763.9 ms | 2.20 MB | 1569.8 ms | 23.2 MB |
+
+A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms (0.014 ms each session), Node 11.8 ms (0.024 ms each session). From the 1 and 21 pass runs: Rust 7.7 ms, Node 7.9 ms.
+
+- Ratio Node to Rust for a repeat pass: 1.0 to 1.7. The one hundredth bar (Rust at 1 percent of Node's CPU) is **not met** on this tree: Rust costs about as much as Node for the repeat look.
+- Cause: both spend the repeat pass in system calls, a file existence check and a size read for each session, so the kept answer does not remove the cost. Rust is far smaller in memory (2 MB against 21 MB), but not in repeat CPU.
+- The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
+- Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
