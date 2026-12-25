@@ -16,6 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { countable } from "./makers.mjs";
 import { platform } from "./platform/index.mjs";
 
 const ENDPOINT = "https://us.i.posthog.com/batch/";
@@ -78,6 +79,8 @@ const COUNTS = [
 	"spotlight_add_fails",
 	"errors",
 	"rss_mb_peak",
+	"acts_known",
+	"acts_unknown",
 ];
 
 /** Every event, each field, and the check its value must pass. */
@@ -233,6 +236,8 @@ export function createMetrics({ dir, on = metricsOn(dir), version, now = Date.no
 				add("spotlight_checks");
 				if (Array.isArray(line.added)) add(line.result === "added" ? "spotlight_adds" : "spotlight_add_fails", line.added.length);
 			}
+			// Only whether the app of an act is known is counted: never its app, source, session or path.
+			if (line.act && typeof line.act === "object" && line.act.done === true && line.act.maker) add(countable(line.act.maker).known ? "acts_known" : "acts_unknown");
 			if (line.self) max("rss_mb_peak", line.self.peakMb);
 		},
 		tick() {

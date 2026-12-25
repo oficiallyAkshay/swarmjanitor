@@ -121,6 +121,8 @@ test("allowlist: every event sent holds only listed fields, whatever the log lin
 			slow_ms_max: 2500,
 			slow_ms_total: 2507,
 			slow_paused: 1,
+			acts_known: 0,
+			acts_unknown: 0,
 			candidates: 9,
 			checked: 7,
 			goes: 3,
