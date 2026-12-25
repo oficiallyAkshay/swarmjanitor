@@ -3,7 +3,6 @@
 //! of folders kept in `<list-file>`) twice, and asks the transcripts changed in the last `<days>` days whether they
 //! name a path. Prints the CPU time and the peak footprint after each reader. Trial program: it is not the engine.
 
-use std::collections::HashSet;
 use std::path::Path;
 use swarmjanitor::cachefile::{read_cache_for, read_head};
 use swarmjanitor::owners::transcripts::Transcripts;
@@ -20,7 +19,7 @@ fn main() {
         eprintln!("readtogether: cannot read {list}");
         std::process::exit(1);
     };
-    let wanted: HashSet<String> = text
+    let wanted: Vec<String> = text
         .lines()
         .filter(|l| !l.is_empty())
         .map(String::from)
@@ -33,7 +32,7 @@ fn main() {
         );
     };
     step("start", String::new());
-    let head = read_head(Path::new(file)).map_or(0, |h| h.len());
+    let head = read_head(Path::new(file)).map_or(0, |h| h.head.len());
     let cache = read_cache_for(Path::new(file), &wanted);
     step(
         "cache",
