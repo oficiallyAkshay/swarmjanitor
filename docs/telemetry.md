@@ -131,3 +131,4 @@ maintainer's proof check counts it. A Mac with no `errorTickets` runs no part of
 ## Checking `hot_changes` against the system
 
 `node ops/pressure-compare.mjs sample --out <file> --hours 6` runs on a Mac and writes one line each second of memory pressure and CPU, read by its own `sysctl` and `ps` calls. `node ops/pressure-compare.mjs compare --samples <file> --log <engine log>` counts the hot spells in the samples by the engine's rule and the verdict lines the engine logged over the same hours, and says whether the two counts differ.
+
