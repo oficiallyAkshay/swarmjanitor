@@ -85,6 +85,28 @@ pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
+/// The command line in a `KERN_PROCARGS2` block: the arguments only, joined with one space, the program path and the
+/// environment left out (the environment can hold secrets). `None` for a block that is too short or holds no argument.
+pub fn command_line_of(block: &[u8]) -> Option<String> {
+    let argc = i32::from_le_bytes(block.get(..4)?.try_into().ok()?);
+    let mut rest = block.get(4..)?;
+    // skip the program path, then the NUL padding after it
+    rest = &rest[rest.iter().position(|&c| c == 0)?..];
+    rest = &rest[rest.iter().position(|&c| c != 0).unwrap_or(rest.len())..];
+    let mut args = Vec::new();
+    for part in rest.split(|&c| c == 0).take(usize::try_from(argc).ok()?) {
+        args.push(String::from_utf8_lossy(part).into_owned());
+    }
+    (!args.is_empty()).then(|| args.join(" "))
+}
+
+/// The full command line of one process, read with no program started. `buf` is the caller's reusable buffer of
+/// `sys::arg_max()` bytes. `None` when the kernel refuses (another owner's process).
+pub fn command_line(pid: i32, buf: &mut [u8]) -> Option<String> {
+    let n = crate::sys::proc_args(pid, buf)?;
+    command_line_of(&buf[..n])
+}
+
 /// The candidate rule of the run loop: a process of the caller's own user whose parent is `launchd` (pid 1), which is
 /// what a finished session leaves behind. Never pid 0 or 1 themselves.
 pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
@@ -119,6 +141,26 @@ mod tests {
         assert_eq!(got[0].command, "node");
         assert_eq!(got[0].started_ms, 1_700_000_000_500);
         assert_eq!(parse_where(&table, &|_| true).len(), 4);
+    }
+
+    #[test]
+    fn a_command_line_is_the_arguments_only() {
+        let mut b = 3i32.to_le_bytes().to_vec();
+        b.extend(b"/usr/bin/node\0\0\0node\0--flag\0/tmp/x y\0SECRET=1\0");
+        assert_eq!(command_line_of(&b).as_deref(), Some("node --flag /tmp/x y"));
+        assert_eq!(command_line_of(&b[..3]), None);
+        assert_eq!(command_line_of(&0i32.to_le_bytes()), None);
+    }
+
+    #[test]
+    fn this_process_reads_back_its_own_command_line_on_a_mac() {
+        let mut buf = vec![0u8; crate::sys::arg_max().max(1)];
+        let got = command_line(std::process::id() as i32, &mut buf);
+        if cfg!(target_os = "macos") {
+            assert!(got.is_some_and(|c| !c.is_empty()));
+        } else {
+            assert!(got.is_none());
+        }
     }
 
     #[test]

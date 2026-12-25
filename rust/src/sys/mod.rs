@@ -299,6 +299,60 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
+/// The most bytes the kernel gives for one process's arguments and environment (`kern.argmax`). 0 when unread.
+#[cfg(target_os = "macos")]
+pub fn arg_max() -> usize {
+    let mut v: i32 = 0;
+    let mut len = std::mem::size_of::<i32>();
+    // SAFETY: the name is a NUL-ended literal; `v` and `len` are live and `len` is its size in bytes.
+    let rc = unsafe {
+        sysctlbyname(
+            c"kern.argmax".as_ptr(),
+            (&mut v as *mut i32).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == 0 {
+        usize::try_from(v).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn arg_max() -> usize {
+    0
+}
+
+/// The raw argument block of one process (`sysctl KERN_PROCARGS2`: the argument count, the program path, the
+/// arguments, then the environment) written into `buf`, which the caller sizes once with `arg_max` and reuses.
+/// Returns the bytes written. `None` when the kernel refuses (another owner's process, or one that has ended), and
+/// always on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_args(pid: i32, buf: &mut [u8]) -> Option<usize> {
+    let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len = buf.len();
+    // SAFETY: `mib` has three entries; `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len`.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0).then_some(len)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_args(_pid: i32, _buf: &mut [u8]) -> Option<usize> {
+    None
+}
+
 /// The user id of this process.
 #[cfg(target_os = "macos")]
 pub fn current_uid() -> u32 {

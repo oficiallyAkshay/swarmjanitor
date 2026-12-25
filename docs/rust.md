@@ -470,3 +470,26 @@ Not measured: a real board records file. The dev Mac holds none (the board runs 
 Board runs (`boards` of `settings.json`, read through the system SQLite library, read only) and the user's protected apps (`protected` of `rules.json`) are read into the look at each walk (`rust/src/lookconf.rs`). Owner commands are not run, because the preview starts no program: when `settings.json` names one, the look keeps every folder. A board file that cannot be read keeps every folder too. Not read yet, so left to the Node engine: owner commands, the scratch-folder number of an item, and the boot time (0, so the idle days alone set the backstop, which keeps at least as much). No cost of these reads was measured; this build was written on a machine with no Rust toolchain, so it was not compiled or run there.
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
+
+## The look's command-line reads on a Mac (OSS-6055)
+
+Code: `sys::arg_max` (`kern.argmax`), `sys::proc_args` (`sysctl KERN_PROCARGS2` for one pid, into a buffer the caller sizes once) and `readings::command_line` / `command_line_of`, which keep the arguments only and leave the program path and the environment out (the environment can hold secrets). Bench: `lookreads cmdlines <all|own> <passes>` lists the processes (every owner, or this user's only), then reads the command line of each, each pass; release profile, run alone so `/usr/bin/time -l` ("peak memory footprint") is that read's own peak, CPU read inside by `getrusage` (whole process, start included). Tests: `a_command_line_is_the_arguments_only` and `this_process_reads_back_its_own_command_line_on_a_mac` (`cargo test --locked --lib readings`). Not wired into the loop or `Look` yet.
+
+Measured on an Apple silicon Mac (macOS 26.4, 730 processes, 2026-12-25):
+
+| Run | Peak footprint | CPU |
+|---|---|---|
+| Floor (`lookreads floor`) | 1.61 MB | 5.7 to 7.0 ms to start |
+| One pass, every owner (three runs) | 2.49 to 2.59 MB | 13.3, 26.0, 29.8 ms in all (start included) |
+| One pass, own user only (two runs) | 2.52 MB | 28.9 ms in all |
+| 100 passes, every owner | 2.88 MB | 1,828 ms in all, so about 18 ms for each pass |
+| 100 passes, own user only | 2.82 MB | 1,661 ms in all, so about 16.6 ms for each pass |
+| Process list alone, 100 passes (for the list's share) | 2.36 MB | 70 ms in all, so 0.6 ms for each pass |
+
+A pass read 487 to 492 command lines (about 88,700 bytes in all); the kernel refuses the rest (another owner's processes), so reading only this user's processes reads the same lines for about 1.5 ms less. Each read costs about 33 microseconds, nearly all of the pass.
+
+Reading:
+
+- **Memory bar, 5 MB: met.** One pass is 0.9 to 1.0 MB over the floor, and 100 passes are 1.2 MB over (about 0.3 MB more than one), so it does not grow with the passes. Most of it is the `kern.argmax` buffer, allocated once.
+- **CPU bar, one hundredth of Node's: not met by a pass each second.** The Node look reads the same lines with `ps -axww`: 0.11 to 0.13 s of CPU for each call (three runs, 0.02 s user and 0.08 to 0.10 s system, shell `time -p`). The Rust pass is about one seventh of that, not one hundredth (about 1.2 ms). As with the process list and the open-files read, the loop must read a command line only for the processes the judge asks about, or only when the list changes. At 33 microseconds a read (derived from the runs above, not measured separately), 10 questions of the judge would cost about 0.3 ms.
+- The Node peak memory of `ps` was not read, so no memory ratio is claimed.

@@ -4,7 +4,8 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `command <passes>`, `cmdlines <all|own> <passes>` (the process list, then the full command line of each, read with
+//! `KERN_PROCARGS2`), `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -23,7 +24,8 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{orphan_of, processes_where};
+use swarmjanitor::readings::{command_line, orphan_of, processes_where};
+use swarmjanitor::sys::arg_max;
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -176,6 +178,31 @@ fn main() {
                 };
             }
             done("procs", &format!("{} built {n}", args[2]));
+        }
+        "cmdlines" => {
+            let own = args.get(2).is_some_and(|a| a == "own");
+            let uid = current_uid();
+            let mut buf = vec![0u8; arg_max()];
+            let (mut listed, mut read, mut bytes) = (0, 0, 0);
+            for _ in 0..arg(&args, 3) {
+                let list = if own {
+                    processes_where(&|p| p.uid == uid)
+                } else {
+                    processes_where(&|_| true)
+                };
+                listed = list.len();
+                (read, bytes) = (0, 0);
+                for p in &list {
+                    if let Some(c) = command_line(p.pid, &mut buf) {
+                        read += 1;
+                        bytes += c.len();
+                    }
+                }
+            }
+            done(
+                "cmdlines",
+                &format!("listed {listed} read {read} bytes {bytes}"),
+            );
         }
         "owners" => {
             let list = processes_where(&|_| true);
@@ -365,7 +392,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|cmdlines|owners|print|gen|keeps|head|found|gensessions|transcripts|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
