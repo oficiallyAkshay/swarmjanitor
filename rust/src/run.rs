@@ -6,7 +6,7 @@
 //! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
 
 use crate::cache::{record_judged, Hit, OwnKeep, Verdicts};
-use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_cache};
+use crate::cachefile::{read_cache, read_head, read_verdicts, rewrite_keeping_with, write_cache};
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::{find_code_repos, linked_worktrees};
@@ -52,6 +52,9 @@ pub struct WalkJob<'a> {
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts:
         Option<std::rc::Rc<std::cell::RefCell<crate::owners::transcripts::Transcripts>>>,
+    /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
+    /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
+    pub look_rules: Option<&'a mut dyn FnMut() -> String>,
 }
 
 /// The judge as a job of a walk. `begin` takes one look at the machine when a walk has folders to judge; `ask` gives
@@ -184,13 +187,39 @@ fn walk_once<W: Write>(
     };
     // The rule registry is not ported: no item has a rule here, so only a keep found with no rule answers.
     let no_rule = |_: &str| None;
-    let look = print.as_deref().map(|p| Look {
+    let judge_look = print.as_deref().map(|p| Look {
         look: p,
         keeps: &keeps,
         low: false,
         rule_of: &no_rule,
     });
     let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
+    // The walk's look: the print of what the look could read and of the rules, and the keeps the cache holds. A rule
+    // is not named for an item (the registered rules are not ported), so only keeps found with no rule answer.
+    let rules_look = job.look_rules.as_deref_mut().map(|f| {
+        let print = crate::lookprint::look_print(
+            job.judge.is_some(),
+            job.judge.is_some(),
+            Some(f().as_str()),
+            false,
+        );
+        let keeps = job
+            .cache_file
+            .as_deref()
+            .and_then(read_head)
+            .map(|c| c.keeps())
+            .unwrap_or_default();
+        (print, keeps)
+    });
+    let look = rules_look
+        .as_ref()
+        .map(|(print, keeps)| Look {
+            look: print,
+            keeps,
+            low: false,
+            rule_of: &no_rule,
+        })
+        .or(judge_look);
     let mut slow = slow_pass_with(candidates, &mut verdicts, now, &mut pacer, look.as_ref());
     let own = judge_asked(&slow.asked, job.look.as_ref(), now, &mut verdicts);
     if writes {
@@ -199,9 +228,11 @@ fn walk_once<W: Write>(
             let _ = write_cache(file, &cache);
         }
     }
-    // The cached verdicts are not needed again in this walk: freed before the rewrite reads the file a line at a time.
+    // The cached verdicts and the look's keeps are not needed again in this walk: freed before the rewrite reads the
+    // file a line at a time.
     drop(verdicts);
     drop(cache);
+    drop(rules_look);
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
     report.differs += slow.differs as u64;
@@ -567,6 +598,7 @@ mod tests {
             owns_cache: false,
             judge: None,
             transcripts: None,
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -622,6 +654,7 @@ mod tests {
             owns_cache: false,
             judge: None,
             transcripts: Some(t.clone()),
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -649,5 +682,71 @@ mod tests {
         assert!(lines[0].contains("\"event\":\"pressure\",\"level\":\"warn\""));
         assert!(lines[1].contains("\"level\":\"critical\""));
         assert!(lines[2].contains("\"level\":\"normal\""));
+    }
+
+    struct NoAsk;
+    impl Judge for NoAsk {
+        fn begin(&mut self) {}
+        fn ask(&mut self, _: &str) -> Verdict {
+            Verdict::keep("asked")
+        }
+    }
+
+    /// One walk over a root with one repository whose cache entry is a look keep made under `kept_under`; the rules
+    /// print of the walk is `[[],0]`. Gives the `walk` line.
+    fn walk_with_look_keep(tag: &str, kept_under: &str) -> String {
+        let root = std::env::temp_dir().join(format!("sj-run-lk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("r1/.git")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let cache = root.join("cache.json");
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"r1\":0}}}}",
+                crate::json::Json::Str(r.clone()).render()
+            ),
+        )
+        .unwrap();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut rules = || "[[],0]".to_string();
+        let mut judge = NoAsk;
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: None,
+            owns_cache: false,
+            judge: Some(&mut judge),
+            transcripts: None,
+            look_rules: Some(&mut rules),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        text.lines()
+            .find(|l| l.contains("\"event\":\"walk\""))
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn the_walk_passes_its_rules_look_to_the_slow_pass() {
+        let own = crate::lookprint::look_print(true, true, Some("[[],0]"), false);
+        let same = walk_with_look_keep("same", &own);
+        assert!(
+            same.contains("\"cached\":1") && same.contains("\"checked\":0"),
+            "{same}"
+        );
+        let other = walk_with_look_keep("other", "not-this-look");
+        assert!(
+            other.contains("\"cached\":0") && other.contains("\"checked\":1"),
+            "{other}"
+        );
     }
 }
