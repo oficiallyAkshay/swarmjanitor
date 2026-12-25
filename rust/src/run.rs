@@ -7,12 +7,11 @@ use crate::cachefile::read_verdicts;
 use crate::consts::VERSION;
 use crate::find::find_code_repos;
 use crate::log::{Log, Value};
-use crate::owners::Marks;
+use crate::owners::SessionMarks;
 use crate::report::Report;
 use crate::slow::{slow_pass, Candidate};
 use crate::walk::{Pacer, Walker};
 use crate::types::Process;
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,7 +31,7 @@ pub struct WalkJob<'a> {
 }
 
 /// What the owner reader answers: the session marks by process id, or `None` when `ps` could not be read.
-type OwnerAnswer = Option<HashMap<i32, Marks>>;
+type OwnerAnswer = Option<Vec<(i32, SessionMarks)>>;
 
 /// The owner read as a job of the loop. The caller gives both readers, so a test runs with no program started.
 pub struct OwnersJob<'a> {
@@ -180,9 +179,7 @@ mod tests {
         let mut procs = || vec![Process { pid: 5, command: "x".into(), ..Process::default() }];
         let mut read = |p: &[Process]| {
             assert_eq!(p.len(), 1);
-            let mut m = HashMap::new();
-            m.insert(5, Marks { pid: Some(9), session: None });
-            Some(m)
+            Some(vec![(5, SessionMarks { pid: Some(9), session: None })])
         };
         let job = WalkJob {
             roots: Vec::new(),
