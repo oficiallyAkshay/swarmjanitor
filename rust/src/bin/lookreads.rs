@@ -4,9 +4,7 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
-//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`. The transcript list alone: `lookreads
-//! genhistory <root> <folders> <big>` makes a history of that many folders (one holds `big` files) and its kept list,
-//! and `lookreads list <root>` loads that list in a new engine and looks once.
+//! `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -275,43 +273,6 @@ fn main() {
                 v = cache.verdicts.len();
             }
             done("found", &format!("keeps {k} verdicts {v}"));
-        }
-        "genhistory" => {
-            let Some(root) = args.get(2) else {
-                eprintln!("usage: lookreads genhistory <root> <folders> <big>");
-                std::process::exit(2);
-            };
-            let hist = format!("{root}/history");
-            for i in 0..arg(&args, 3) {
-                let d = format!("{hist}/-scratch-work-folder-{i:05}");
-                std::fs::create_dir_all(&d).expect("mkdir");
-                std::fs::write(format!("{d}/s{i}.jsonl"), "{}\n").expect("file");
-            }
-            let big = format!("{hist}/-scratch-work-big");
-            std::fs::create_dir_all(&big).expect("mkdir");
-            for i in 0..arg(&args, 4) {
-                std::fs::write(
-                    format!("{big}/{i:08}-aaaa-bbbb-cccc-dddddddddddd.jsonl"),
-                    "",
-                )
-                .expect("file");
-            }
-            let store = format!("{root}/kept.list");
-            let mut t = Transcripts::new(&hist, Some(&store));
-            let _ = t.short_scratches_of("none", &[]);
-            println!("genhistory {}", arg(&args, 3));
-        }
-        "list" => {
-            let Some(root) = args.get(2) else {
-                eprintln!("usage: lookreads list <root>");
-                std::process::exit(2);
-            };
-            let mut t = Transcripts::new(
-                &format!("{root}/history"),
-                Some(&format!("{root}/kept.list")),
-            );
-            let _ = t.short_scratches_of("none", &[]);
-            done("list", &format!("folders read {}", t.folders_read));
         }
         "gensessions" => {
             let Some(root) = args.get(2) else {
