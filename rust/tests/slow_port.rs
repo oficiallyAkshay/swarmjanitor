@@ -484,6 +484,27 @@ fn the_rewrite_keeps_only_found_repositories_a_chunk_at_a_time() {
 }
 
 #[test]
+fn a_rewrite_that_keeps_nine_verdicts_in_ten_keeps_each_one_and_no_line_passes_a_chunk() {
+    use swarmjanitor::cachefile::rewrite_keeping;
+    let dir = std::env::temp_dir().join(format!("sj-rs-rw90-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 45_000);
+    // The loop found nine repositories in ten: 81,000 of the 90,000 verdicts are kept.
+    let found: std::collections::HashSet<String> = (0..45_000)
+        .filter(|r| r % 10 != 0)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let r = rewrite_keeping(&f, &found).unwrap();
+    assert_eq!((r.kept, r.dropped), (81_000, 9_000));
+    assert_eq!(read_verdicts(&f).unwrap().len(), 81_000);
+    let text = fs::read_to_string(&f).unwrap();
+    // 1,000 verdicts to a line: 81 lines after the head, none longer than a chunk's worth of text.
+    assert_eq!(text.lines().count(), 82);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
     let dir = std::env::temp_dir().join(format!("sj-rs-fx-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
