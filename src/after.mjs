@@ -13,7 +13,7 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, covers, duration, formatBefore, gb, known, least, most, noHistory, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
+import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, covers, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
 
 const HOUR_MS = 3_600_000;
 const MB = 1048576;
