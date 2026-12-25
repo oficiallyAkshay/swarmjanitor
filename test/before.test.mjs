@@ -7,7 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { beforeNumbers, duration, formatBefore, hotSpells, windowOf } from "../src/before.mjs";
+import { beforeNumbers, duration, formatBefore, hotSpells, span, windowOf } from "../src/before.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const GIB = 1024 ** 3;
@@ -103,9 +103,8 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 
 test("before-unknown: a number no log holds prints as unknown, never as zero", () => {
 	const none = formatBefore(beforeNumbers({ virama: [], runs: [], removals: [], events: [] }, WINDOW));
-	for (const name of ["Memory-hot spells", "CPU-hot spells", "Lowest free disk", "Space freed", "Processes ended", "Processes paused", "Items removed", "Alerts sent"]) {
-		assert.match(none, new RegExp(`^${name}: unknown$`, "m"));
-	}
+	assert.doesNotMatch(none, /unknown/);
+	assert.match(none, /^No history exists yet: the old tools' logs have no entries\.$/m);
 	// A log that ends before the window holds nothing for it.
 	const old = beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: RUNS.slice(0, 1), removals: REMOVALS.slice(0, 1), events: [] }, WINDOW);
 	assert.equal(old.memory, null);
@@ -168,4 +167,18 @@ test("before-cli: `swarmjanitor report --before` reads the logs under the home f
 		rmSync(join(home, ".virama"), { recursive: true, force: true });
 		rmSync(join(home, ".trash-panda"), { recursive: true, force: true });
 	}
+});
+
+test("before-full-log: span reads 200,000 lines, and a 300,000-line log of 150,000 spells has a longest spell", () => {
+	const t0 = Date.parse("2026-12-14T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 300_000; i++) {
+		const at = new Date(t0 + i * 1000).toISOString();
+		lines.push(i % 2 ? { at, action: "verdict", verdict: "cool", cpu: 1, pressure: 1, cause: null, holdSec: 30 } : { at, action: "verdict", verdict: "hot", cpu: 30, pressure: 2, cause: "memory", holdSec: 30 });
+	}
+	const s = span(lines.slice(0, 200_000));
+	assert.deepEqual(s, { first: t0, last: t0 + 199_999 * 1000 });
+	const n = beforeNumbers({ virama: lines, runs: [], removals: [], events: [] }, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.memory.count, 150_000);
+	assert.equal(n.memory.longestSec, 1);
 });

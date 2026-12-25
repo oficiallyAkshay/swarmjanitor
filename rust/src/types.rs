@@ -13,6 +13,9 @@ pub struct Process {
     pub footprint_kb: u64,
     /// CPU time so far, user plus system, in milliseconds.
     pub cpu_ms: u64,
+    /// Stopped by a signal (job control), as `ps` shows `T`.
+    pub stopped: bool,
+    /// The program's path; the arguments are not read.
     pub command: String,
 }
 
@@ -24,11 +27,22 @@ pub struct Folder {
     pub size_bytes: u64,
 }
 
+/// One entry of the process list as the judge reads it: enough to name a path in a command line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProcRef {
+    pub pid: i32,
+    pub ppid: i32,
+    pub uid: u32,
+    pub command: String,
+}
+
 /// What the owner readers answer about one item. `Unknown` means no reader could say; it keeps the item.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum OwnerAnswer {
     /// A live session or agent owns it; `who` is a plain name, never a path.
     Mine { who: String },
+    /// Its session or parent process is over: the owner readers proved it (`yes` in Node).
+    Over { who: String },
     /// No reader claims it.
     NotMine,
     #[default]
