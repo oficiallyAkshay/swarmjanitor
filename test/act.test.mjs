@@ -244,7 +244,7 @@ test("act-real: the engine's act runs each item through one queue, logs each act
 	const records = [];
 	const sent = [];
 	const rows = [{ pid: 77, startKey: "1000", command: "/usr/bin/demo", rssKb: 20_480 }];
-	const act = realAct({ report: { act: (r) => records.push(r) }, processes: async () => (sent.length ? [] : rows), kill: (p, s) => sent.push(`${s} ${p}`), sleep: async () => {}, priority: async () => {}, size: async () => 4096 });
+	const act = realAct({ report: { act: (r) => records.push(r) }, processes: async () => (sent.length ? [] : rows), kill: (p, s) => sent.push(`${s} ${p}`), sleep: async () => {}, priority: async () => {}, size: async () => 4096, footprint: async () => "PID COMMAND MEM\n77 demo 20M\n" });
 	const item = { path: folder, check: async () => ({}) };
 	const results = await Promise.all([
 		act({ path: folder, rule: "old-folders", verdict: { remove: "it is old" }, item, judged: folderPrint(folder), act: "remove" }),
