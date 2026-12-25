@@ -124,7 +124,7 @@ if (no) {
 	process.stdout.write("serving the examples of docs/api/openapi.json\n");
 	for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => standin.close().then(() => process.exit(0)));
 } else if (command === "setup" || command === "retire" || command === "update") {
-	const { refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
+	const { ensureRustJob, refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const { homedir } = await import("node:os");
 	const { fileURLToPath } = await import("node:url");
@@ -139,7 +139,9 @@ if (no) {
 						const auto = args.includes("--auto");
 						const moved = update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto });
 						const job = await refreshEngineJob({ home, dir: platform.settingsDir(), auto });
-						return { changes: [...moved.changes, ...job.changes], problems: [...moved.problems, ...job.problems] };
+						const root = fileURLToPath(new URL("..", import.meta.url));
+						const rust = await ensureRustJob({ home, dir: platform.settingsDir(), root, auto });
+						return { changes: [...moved.changes, ...job.changes, ...rust.changes], problems: [...moved.problems, ...job.problems, ...rust.problems] };
 					})();
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);

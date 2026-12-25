@@ -149,3 +149,11 @@ The crate `swarmjanitor` builds the binary `swarmjanitor-rs` beside the two tria
 Shared by the four ports: `types.rs` (process, folder, owner answer, git answer, verdict) and `consts.rs`. Each port has its module with public functions and no body: `readings.rs`, `owners.rs`, `judge.rs`, `walk.rs`. A part without a body answers keep (the judge) or unknown (the others, which the judge keeps).
 
 Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
+
+## How the Rust preview reaches each Mac
+
+`swarmjanitor setup` and the update job (`update --auto`, every 5 minutes) build the Rust engine beside the Swift probe, in the installed copy: `nice -n 19 cargo build --release --locked` in `rust/`, only when `rust/` changed (its git tree differs from the one in `rust.json`) or no binary exists. The Node engine never waits on it.
+
+- With no Cargo, or when the build fails, the last good binary stays, the Node engine goes on, and `rust.json` in the settings folder holds the state (`built`, `failed` or `no-cargo`) and why. The update run prints the same line as a problem.
+- The preview has its own launchd job `io.github.swarmjanitor.rust` (low priority, `KeepAlive`), its own lock `rust.lock` and its own log `rust.log`. A new binary restarts only that job.
+- Not yet shown on a Mac: the list of macOS folder permissions the Node engine has, and that the ad-hoc signed binary reads the same folders after two updates in a row with no question. Linux cannot show them.
