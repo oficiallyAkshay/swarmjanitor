@@ -49,6 +49,7 @@ Peak physical footprint on the dev Mac (Apple silicon, 2026-12-24), in MB, read 
 | Memory pressure | `sysctlbyname kern.memorystatus_vm_pressure_level` (read gave 1, normal) | 1.20 | 0.00 | 3 ms with start | level read once on each event or tick |
 | | `kqueue` `EVFILT_VM` `NOTE_VM_PRESSURE`, no polling | 1.20 | 0.00 | as above | **yes**. Registration works; no pressure event happened in 85 s, so event delivery is **not observed**. The dispatch source was not built. |
 | Process list, owners | `sysctl KERN_PROC_ALL` (674 processes, 36 owners, offsets from `struct kinfo_proc`, 648 bytes, uid at 420) | 1.97 to 2.19 | 0.8 to 1.0 | 0.18 ms for each pass (50 passes 9 ms) | **yes**: sees every owner |
+| | The 400-process pass: `sysctl KERN_PROC_ALL`, owners by `getpwuid`, the first 400 entries (the Mac held 652 to 674; 13 owners), `procs400` of [mac.rs](rust-experiments/mac.rs), read with `/usr/bin/time -l` ("peak memory footprint"), 3 runs each, 2026-12-25 | List and owners, 1 pass: 1.97, 2.00, 1.97 (0.7 to 0.8 over floor). With `proc_pid_rusage` for each of the 400: 1.95, 1.93, 1.93. 50 passes in one program: 1.97 to 2.93 (the program frees and allocates the buffer again each pass, so the peak is not steady) | 0.7 to 0.8 | List and owners: 0.08 to 0.17 ms for each pass. With `proc_pid_rusage` for each of 400: 0.65 to 0.80 ms for each pass (50 passes, 36 to 43 ms, less 4.5 ms start, over 49) | **measured**: the 400 pass fits the 0.9 MB budget. The kernel list is still the whole table (about 650 entries), so this is an upper bound for a Mac with 400 processes |
 | | `proc_listpids` + `proc_pidinfo` + `proc_pid_rusage` | 1.28 to 1.30 | 0.1 | 1.2 ms for each pass | footprint of chosen candidates only: as a normal user it saw 404 processes of one owner, not the others |
 | | uid to name by `getpwuid` against reading `/etc/passwd` (131 entries) | 1.97 against 2.19 | | same | `getpwuid`, one lookup for each distinct uid, cached |
 | Walk, 40,201 folders, cache | `std::fs::read_dir`, `HashMap<u64,i64>` | 3.78 | 2.6 | 1.40 s | |
@@ -62,7 +63,7 @@ Budget for the engine, footprint in MB:
 | Part | Budget | Basis |
 |---|---|---|
 | Floor | 1.2 | Measured. |
-| Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor (400 processes would hold less). |
+| Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
 | Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
 | Walk, 40,000 folders | 0.6 | Measured. |
 | Log | 0.02 | **Estimate**. |
@@ -249,7 +250,9 @@ First pass: Rust 2,214 ms (cold), Node 367 ms. The Rust first pass is slower on 
 - `json.rs` is a small reader for the Node engine's `cache.json` (no `serde`); `cachefile.rs` reads format 4 (one head line, then one line for each chunk of verdicts) a line at a time and gives each verdict as an own keep, a keep held for a while, or a look keep number. It only reads: the Rust build never writes the Node engine's files. The fixture `rust/tests/fixtures/cache-format4.json` was written by `src/cache.mjs` itself.
 - `slow.rs` ports the loop of `slowPass` for a walk with no look: an own keep holds without a look at the item until its `until`, then its print is read; the others are named in `asked` for the judge (OSS-5003). Keeps held for a while and look keeps are reused in Node only with the walk's look, so here they are asked again. That costs time and removes nothing.
 - `run::run_with` runs the walk at its first turn and then every `WALK_EVERY_S` turns when `--walk-root <folder>` is given, and logs one `walk` line (folders, opened, changed, cache verdicts, candidates, cached, checked, CPU ms). The binary's `hot` reads `kern.memorystatus_vm_pressure_level` (2 or 4 is hot) through `sys::pressure_level`; the walk waits while it is hot and rests `WALK_REST_MS` after each slice. Tests: `rust/tests/slow_port.rs`.
-- Not done: writing `cache.json`, the look and its keeps, the judge's questions (OSS-5003), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
+- Decision (2026-12-25): the Node engine owns `cache.json`. The Rust build reads it and never writes it, as long as the Node engine runs. A Rust loop that writes the file needs verdicts of its own. The judge's rules and folder questions are ported (see the judge section below), but the loop has no look of its own yet (`judge::judge()` runs with an empty look), so its verdicts would not match Node's, and a file of them would hold folders that Node would remove. When the Rust engine replaces the Node engine, it takes the file over in the same format 4, so Node can still read it (the fixture `cache-format4.json` pins the format); until then the two never write one file.
+- `lookprint.rs` ports `lookPrint` (SHA-256, no crate): the print of a walk's look equals Node's for the same inputs (test: `the_look_print_equals_what_node_prints`), so a look keep can be matched by either engine. The rules part of the print arrives as JSON text until the rule registry is ported.
+- Not done: writing `cache.json`, and the rest of the look and its keeps (the judge's questions are in the last section), and the Mac measurement now stands in the next section. A walk blocks the one-second watch while it runs (it is paced, so a first pass of 40,000 folders takes tens of seconds); a thread or a slice per turn is a later call.
 
 ### Mac measurement of the engine's walk, with `getattrlistbulk` (2026-12-25)
 
@@ -269,7 +272,7 @@ CPU is still not at the bar, and the cause is the design, not the code: the repe
 
 Memory pressure: `pressure` (libdispatch memory pressure source) was started on this Mac and waited 6 seconds; the level read 1 (normal) and no event arrived, 7.2 ms CPU at start. A real warn or critical event was not seen, and none was forced: `memory_pressure -S` needs root and filling memory on a shared machine is a risk the owner has not approved. The engine's hot check (`kern.memorystatus_vm_pressure_level` through `sys::pressure_level`) is unit-tested only.
 
-## Kernel readers for the process list, session marks and launchd jobs (preview, OSS-5576)
+### Kernel readers for the process list, session marks and launchd jobs (preview, OSS-5576)
 
 `readings::processes` reads every process of every owner from one `sysctl kern.proc.all` (648 bytes each, offsets in `readings.rs`, checked against this process's own pid, parent and owner). `readings::fill_usage` adds footprint and CPU time (`proc_pid_rusage`, `ri_phys_footprint`) for chosen pids only. `owners::chosen_pids` names the candidates first (each chosen root, the processes above it and below it); `owners::session_marks` (`CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID` from `kern.procargs2`) and `owners::launchd_jobs` (`XPC_SERVICE_NAME`, which launchd sets for a job and for what the job starts) read the environment of those pids only. No program is started. A process of another user cannot be read: it has no mark and the job answer is `Unknown`, which the caller keeps. A pid whose start time changed between the list and the read is dropped, so a reused pid never gets another process's marks.
 
@@ -286,7 +289,16 @@ Measured on the dev Mac (Apple silicon, release build, 688 processes, `cargo tes
 
 Reading every process costs the "about 20 ms each" the ticket named, or more; reading ten chosen ones costs under 1 ms. Peak RSS of the test program: 2.9 MB. A Linux run builds and tests the parsers only; the readers answer nothing off macOS.
 
-## The memory spell file (preview, OSS-5530)
+### The judge's rules and folder questions in Rust (preview, OSS-5538)
+
+`rust/src/judge.rs` ports `questions` and the `no-rule-folder` and `no-rule-process` rules of `src/judge.mjs`, asked in the Node order: never reached, owner readable, owner alive or over, changed lately (one stat of the folder), in use (a process inside, a file open inside, a process naming it, a lock held inside), unsaved work (from the git answer), protected, safe to touch (a plain folder of this user, a user's process that is not the system's), idle (a walk for the first later change), then the system flags. The first keep wins, and a check that cannot run keeps the item. Everything the judge cannot read for itself comes in through `Look` (cwds, open files, process list, protected list, flagged paths, times); an unread part is `None` and keeps. `judge(item)` with no look taken still keeps, and says so. It starts no program and removes nothing: a `Remove` is only the answer.
+
+- Idle days: 7, or 1 while space is low; the backstop is the later of the last restart and now minus the idle days.
+- Tests: `rust/tests/judge_port.rs` (each question, both subjects), `rust/tests/parts.rs`.
+- Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). No Mac measurement of the judge's memory or CPU yet; the 0.15 MB budget above stays an estimate.
+- Not run: this change was written on a machine with no Rust toolchain, so `cargo test`, `clippy` and `fmt` were not run here; CI runs them.
+
+### The memory spell file (preview, OSS-5530)
 
 `spell.rs` ports the spell tracker of `src/spells.mjs` (warn or critical starts a spell, normal ends it; the carry mark is 10 minutes) and logs a `memorySpell` line when one ends. `spellfile.rs` is the one source file that writes, renames or removes: it keeps an open spell as `spell.json` in the settings folder at a stop (a temporary name, then a rename) and reads and removes it at the next start, in the shape the Node engine writes, so either engine goes on with the other's spell. `rust/tests/no_harm.rs` exempts only that file, checks that it names no other forbidden call and no other `.json` path, and that only `run.rs` calls it. Not done: the process list in the spell (`freedMb` is 0 and no hand step is seen), and the nested `tried` counts in the log line. Tests ran on Linux (musl); not run on a Mac.
 
@@ -307,12 +319,12 @@ On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long i
 ### Owner marks and the judge's question list (preview, OSS-5001 remainder)
 
 - `owners::parse_owners` ports `parseOwners` of `src/virama.mjs`: the `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` marks are read from the environment text after the known command, only when the start (within two seconds) and the command match the record; two different answers count as none. The caller gives the local offset from UTC in seconds, since `ps` prints local time and the crate has no time zone code.
-- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); `judge()` still answers keep, because the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are not ported.
+- `judge::QUESTIONS` lists the steps in the order the Node judge asks them. The pure questions are ported (`owner_readable`, `protected`, `process_safe`, `rebuildable_keep`); the rules, the folder questions (in use, unsaved work, changed lately, system flags) and the look are ported in `judge_with` (see the preview section above); `judge(item)` with no look taken keeps on purpose, because an unread look fails closed.
 - Tests: `rust/tests/owners_questions.rs`. Not run on this machine: it had no Rust toolchain, so the code and tests are unbuilt here; CI builds them. No memory or CPU claim is made.
 
 ## A 400-process pass on a Mac (OSS-5570)
 
-Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it answers keep, as it has no rules yet) and logs one line. Run it as `pass400 <processes> <passes>`.
+Program: `rust/src/bin/pass400.rs`, built with the release profile above. One pass reads the process list with `sysctl` (`KERN_PROC_ALL`: pid, parent, owner, start time, short name), then for the first 400 processes reads the footprint and CPU time with `proc_pid_rusage`, looks up each owner name once (`getpwuid`, cached), asks the judge for a verdict (it takes no look here, so it answers keep) and logs one line. Run it as `pass400 <processes> <passes>`.
 
 Measured on the dev Mac (Apple silicon, macOS 26.4, 688 processes running, 400 read), peak memory read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage` (user plus system):
 
