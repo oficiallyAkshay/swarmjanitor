@@ -345,6 +345,20 @@ impl Kept {
         self.name(i).split('/').next().unwrap_or("")
     }
 
+    /// The first chunk of the folder `p` below the history folder, or where one would go (the chunks lie sorted).
+    fn first_of(&self, p: &str) -> usize {
+        let (mut lo, mut hi) = (0, self.chunks.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.project_of(mid) < p {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
     /// True for the chunk that holds only a folder and its own transcripts (no folders below it).
     fn is_head(&self, i: usize) -> bool {
         !self.name(i).contains('/')
@@ -631,6 +645,8 @@ pub struct Transcripts {
     pub folders_trusted: u64,
     /// The looks that went over the chunks of the kept list one by one.
     pub kept_walks: u64,
+    /// The chunks of the kept list a look went to (looked up by folder name, or walked), in all.
+    pub chunks_visited: u64,
     /// The chunks walked to find a session's transcripts by its id, in all.
     pub chunks_walked: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
@@ -665,6 +681,7 @@ impl Transcripts {
             dirty: HashSet::new(),
             folders_trusted: 0,
             kept_walks: 0,
+            chunks_visited: 0,
             chunks_walked: 0,
             chunks_spilled: 0,
             file_level: false,
@@ -1142,18 +1159,29 @@ impl Transcripts {
             self.folders_trusted += kept.chunks.len() as u64;
         } else if kept.root == Some(print) && !(trusted && named.is_none()) {
             self.kept_walks += 1;
-            let mut i = 0;
-            while i < kept.chunks.len() {
-                let p = kept.project_of(i).to_string();
-                match &named {
-                    Some(n) if !n.contains(&p) => {
-                        // The stream did not name this folder: its chunks are trusted with no `lstat`.
-                        while i < kept.chunks.len() && kept.project_of(i) == p {
-                            i += 1;
-                            self.folders_trusted += 1;
-                        }
+            match &named {
+                Some(n) => {
+                    // Look up the chunks of each named folder (the chunks lie sorted by folder); the rest are trusted
+                    // with no `lstat` and are never visited.
+                    let mut names: Vec<&String> = n.iter().collect();
+                    names.sort();
+                    let mut visited = 0usize;
+                    for p in names {
+                        let mut i = kept.first_of(p);
+                        let from = i;
+                        self.project(root, p, &mut kept, &mut i, &mut changed);
+                        visited += i.saturating_sub(from);
                     }
-                    _ => self.project(root, &p, &mut kept, &mut i, &mut changed),
+                    self.chunks_visited += visited as u64;
+                    self.folders_trusted += kept.chunks.len().saturating_sub(visited) as u64;
+                }
+                None => {
+                    let mut i = 0;
+                    while i < kept.chunks.len() {
+                        let p = kept.project_of(i).to_string();
+                        self.project(root, &p, &mut kept, &mut i, &mut changed);
+                    }
+                    self.chunks_visited += kept.chunks.len() as u64;
                 }
             }
         } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
