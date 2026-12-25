@@ -44,6 +44,14 @@ pub struct ProcessJob<'a> {
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
+/// The transcript reader as a job of the loop: every `every_turns` turns `look` takes one look at the transcript
+/// history and gives the folders it opened; the loop logs one `transcripts` line. The reader is fed by the file
+/// event stream, so a look after the first opens only the folders the stream named.
+pub struct TranscriptJob<'a> {
+    pub every_turns: u64,
+    pub look: &'a mut dyn FnMut() -> u64,
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -223,9 +231,24 @@ pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    report_file: Option<&Path>,
+) -> u64 {
+    run_all(log, turns, wait, job, procs, spell, None, report_file)
+}
+
+/// As `run_jobs`, and the transcript look job when `transcripts` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn run_all<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
+    mut transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
@@ -260,6 +283,18 @@ pub fn run_jobs<W: Write>(
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
+            }
+        }
+        if let Some(t) = transcripts.as_mut() {
+            if done % t.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
+                let opened = (t.look)();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("transcripts")),
+                    ("opened", Value::Int(opened as i64)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
@@ -318,6 +353,33 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_transcript_job_takes_a_look_every_its_turns() {
+        let mut log = Log::new(Vec::new());
+        let mut n = 0;
+        let mut look = || {
+            n += 3;
+            n
+        };
+        let job = TranscriptJob {
+            every_turns: 2,
+            look: &mut look,
+        };
+        run_all(
+            &mut log,
+            Some(4),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(job),
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"event\":\"transcripts\"").count(), 2);
+        assert!(text.contains("\"opened\":3") && text.contains("\"opened\":6"));
     }
 
     #[test]

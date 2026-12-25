@@ -9,6 +9,8 @@ pub const LOCK_FILE: &str = "rust.lock";
 pub const WATCH_MS: u64 = 1_000;
 /// The process list is read every 30 seconds.
 pub const PROCESS_LIST_EVERY_S: u64 = 30;
+/// The transcript history is looked at every 30 seconds; the file event stream says which folders to open.
+pub const TRANSCRIPT_LOOK_EVERY_S: u64 = 30;
 /// The disk walk runs every 15 minutes.
 pub const WALK_EVERY_S: u64 = 900;
 /// Memory bar of the whole engine at its highest, in bytes (docs/rust.md, 5 MB).

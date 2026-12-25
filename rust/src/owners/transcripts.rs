@@ -156,6 +156,15 @@ impl Transcripts {
         true
     }
 
+    /// One look for the engine turn: lists the history (only the folders the stream named, after the first look),
+    /// lets go of the listing and gives the folders opened by this look.
+    pub fn look(&mut self) -> u64 {
+        let before = self.folders_read;
+        self.list(now_ms());
+        self.end_look();
+        self.folders_read - before
+    }
+
     /// Lets go of the listing, so the next look lists again (and reads only the folders that changed).
     pub fn end_look(&mut self) {
         self.listing = None;

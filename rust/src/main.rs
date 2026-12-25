@@ -5,7 +5,8 @@
 use std::io::stdout;
 use std::time::Duration;
 use swarmjanitor::consts::{
-    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+    PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_LOOK_EVERY_S, WALK_EVERY_S, WALK_REST_MS,
+    WATCH_MS,
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
@@ -59,14 +60,26 @@ fn main() {
         dir: dir.clone(),
         level: &mut level,
     };
+    // The transcript reader, fed by its own file event stream over the history folder; with no stream it stats every folder. The list stays in memory: the preview writes no list file.
+    let history = format!("{}/.claude/projects", home.as_deref().unwrap_or(""));
+    let mut reader = swarmjanitor::owners::transcripts::Transcripts::new(&history, None);
+    if home.is_some() {
+        reader.watch_history();
+    }
+    let mut look = || reader.look();
+    let transcripts = home.is_some().then_some(run::TranscriptJob {
+        every_turns: TRANSCRIPT_LOOK_EVERY_S,
+        look: &mut look,
+    });
     if roots.is_empty() {
-        run::run_jobs(
+        run::run_all(
             &mut log,
             turns,
             wait,
             None,
             Some(procs),
             Some(spell),
+            transcripts,
             Some(&report),
         );
         return;
@@ -87,13 +100,14 @@ fn main() {
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
     };
-    run::run_jobs(
+    run::run_all(
         &mut log,
         turns,
         wait,
         Some(job),
         Some(procs),
         Some(spell),
+        transcripts,
         Some(&report),
     );
 }
