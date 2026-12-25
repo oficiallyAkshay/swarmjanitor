@@ -66,9 +66,81 @@ impl Queue {
     }
 }
 
+/// One stream, two readers: the walk wants every folder named, the transcript reader only those under the history
+/// folder. A batch taken for one is kept for the other until it asks, so neither steals the other's events.
+#[derive(Debug, Default)]
+pub struct Split {
+    history_root: String,
+    walk: Dirty,
+    history: Dirty,
+}
+
+impl Split {
+    pub fn new(history_root: &str) -> Split {
+        Split {
+            history_root: history_root.trim_end_matches('/').to_string(),
+            ..Split::default()
+        }
+    }
+
+    /// Takes one batch of the stream into both readers' buffers.
+    pub fn add(&mut self, d: Dirty) {
+        for (buf, keep) in [(&mut self.walk, true), (&mut self.history, false)] {
+            buf.rescan |= d.rescan;
+            if buf.rescan {
+                buf.folders.clear();
+                continue;
+            }
+            for f in &d.folders {
+                if keep
+                    || f == &self.history_root
+                    || f.starts_with(&format!("{}/", self.history_root))
+                {
+                    buf.folders.push(f.clone());
+                }
+            }
+            buf.folders.sort();
+            buf.folders.dedup();
+        }
+    }
+
+    /// What the walk has not yet taken.
+    pub fn take_walk(&mut self) -> Dirty {
+        std::mem::take(&mut self.walk)
+    }
+
+    /// What the transcript reader has not yet taken.
+    pub fn take_history(&mut self) -> Dirty {
+        std::mem::take(&mut self.history)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_taken_for_one_reader_is_kept_for_the_other() {
+        let mut s = Split::new("/h/");
+        s.add(Dirty {
+            folders: vec!["/w/a".into(), "/h/x".into(), "/hx/y".into()],
+            rescan: false,
+        });
+        assert_eq!(s.take_history().folders, vec!["/h/x"]);
+        assert_eq!(s.take_history(), Dirty::default());
+        assert_eq!(s.take_walk().folders, vec!["/h/x", "/hx/y", "/w/a"]);
+        s.add(Dirty {
+            folders: vec![],
+            rescan: true,
+        });
+        s.add(Dirty {
+            folders: vec!["/h/z".into()],
+            rescan: false,
+        });
+        assert!(s.take_history().rescan);
+        let w = s.take_walk();
+        assert!(w.rescan && w.folders.is_empty());
+    }
 
     #[test]
     fn roots_are_given_with_symlinks_resolved() {

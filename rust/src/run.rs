@@ -278,11 +278,12 @@ pub fn run_spells<W: Write>(
     job: Option<WalkJob>,
     spell: Option<SpellJob>,
 ) -> u64 {
-    run_jobs(log, turns, wait, job, None, spell, None)
+    run_jobs(log, turns, wait, job, None, spell, None, None)
 }
 
-/// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
+/// As `run_spells`, and the process list job when `procs` is given, the transcript job when `transcripts` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
+#[allow(clippy::too_many_arguments)] // one optional job each, as the loop's parts are separate
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
@@ -290,6 +291,7 @@ pub fn run_jobs<W: Write>(
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
+    mut transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
 ) -> u64 {
     log.write(&[
@@ -307,6 +309,9 @@ pub fn run_jobs<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    if let Some(t) = transcripts.as_mut() {
+        t.history.feed_on();
+    }
     while turns.is_none_or(|n| done < n) {
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
@@ -327,6 +332,9 @@ pub fn run_jobs<W: Write>(
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
+        }
+        if let Some(t) = transcripts.as_mut() {
+            transcript_turn(log, t, done);
         }
         if let Some(s) = spell.as_mut() {
             if let Some(c) = spells.update((s.level)(), now_ms(), &mut carried) {
@@ -378,10 +386,47 @@ mod tests {
             Some(procs),
             None,
             None,
+            None,
         );
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn run_jobs_runs_the_transcript_job_beside_the_process_job() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-jobs-tr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("-code-a")).unwrap();
+        let mut history = Transcripts::new(root.to_str().unwrap(), None);
+        let mut events = Dirty::default;
+        let mut ask = |_: &mut Transcripts| 7;
+        let job = TranscriptJob {
+            every_turns: 2,
+            history: &mut history,
+            events: &mut events,
+            ask: &mut ask,
+        };
+        let mut log = Log::new(Vec::new());
+        run_jobs(
+            &mut log,
+            Some(4),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(job),
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(
+            text.matches("\"event\":\"transcripts\"").count(),
+            2,
+            "{text}"
+        );
+        assert!(text.contains("\"answers\":7"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
