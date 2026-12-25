@@ -7,7 +7,7 @@ use super::desktop::{DesktopCache, DesktopOwner};
 use super::headless::HeadlessOwner;
 use super::process::ProcessOwner;
 use super::transcripts::Transcripts;
-use super::{ask_readers, Answer, Item, Reader};
+use super::{ask_readers, Answer, Item, NamedReader};
 use crate::types::{Folder, OwnerAnswer, Process};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -79,17 +79,17 @@ impl OwnerSet {
     }
 
     /// The owner of an item: the desktop and headless readers first, then `extra` (boards, owner commands).
-    pub fn ask_with(&mut self, item: &Item, extra: &mut [Reader]) -> OwnerAnswer {
+    pub fn ask_with(&mut self, item: &Item, extra: &mut [NamedReader]) -> OwnerAnswer {
         let (has_desktop, has_headless) = (self.desktop.is_some(), self.headless.is_some());
         let mut d = |i: &Item| self.desktop.as_mut().map_or(Answer::NotMine, |o| o.ask(i));
         let mut h = |i: &Item| self.headless.as_mut().map_or(Answer::NotMine, |o| o.ask(i));
-        let mut readers: Vec<Reader> = Vec::new();
+        let mut readers: Vec<NamedReader> = Vec::new();
         if has_desktop {
-            let r: Reader = ("the desktop app", &mut d);
+            let r: NamedReader = ("the desktop app", &mut d);
             readers.push(r);
         }
         if has_headless {
-            let r: Reader = ("a headless session", &mut h);
+            let r: NamedReader = ("a headless session", &mut h);
             readers.push(r);
         }
         for r in extra.iter_mut() {
@@ -116,7 +116,7 @@ impl OwnerSet {
             ..Item::default()
         };
         let mut ask = |i: &Item| reader.ask(i);
-        let mut readers: [Reader; 1] = [("its parent process", &mut ask)];
+        let mut readers: [NamedReader; 1] = [("its parent process", &mut ask)];
         ask_readers(&mut readers, &item)
     }
 }
@@ -181,7 +181,7 @@ mod tests {
             ..Item::default()
         };
         let mut board = |_: &Item| Answer::NotMine;
-        let mut extra: [Reader; 1] = [("a board", &mut board)];
+        let mut extra: [NamedReader; 1] = [("a board", &mut board)];
         assert_eq!(
             set.ask_with(&item, &mut extra),
             OwnerAnswer::Over {
