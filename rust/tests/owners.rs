@@ -607,6 +607,10 @@ fn a_first_listing_goes_to_a_spill_file_and_the_list_is_written_from_it() {
         !Path::new(&format!("{store}.body")).exists(),
         "the spill file stays"
     );
+    assert!(
+        !Path::new(&format!("{store}.body.rows")).exists(),
+        "the row file of the spill stays"
+    );
     assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
 
     let mut fresh = Transcripts::new(h, Some(store));
