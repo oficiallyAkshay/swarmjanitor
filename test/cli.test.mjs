@@ -40,6 +40,15 @@ test("cli-help: the help command prints every command with one line each", () =>
 	for (const c of COMMANDS) assert.match(r.stdout, new RegExp(`^  ${c}\\s+\\S.*$`, "m"), c);
 });
 
+test("cli-help-rows: every command a help row names is dispatched, and the report row names its flags", () => {
+	const r = runWith("help");
+	const rows = r.stdout.split("\n").filter((l) => /^  [a-z]/.test(l)).map((l) => l.trim().split(/\s+/)[0]);
+	assert.ok(rows.length >= 14, rows.join());
+	for (const name of rows) assert.ok(COMMANDS.includes(name), `help row ${name} is not dispatched`);
+	const report = r.stdout.split("\n").find((l) => /^  report\s/.test(l));
+	for (const flag of ["--to", "--from", "--json"]) assert.ok(report.includes(flag), flag);
+});
+
 test("cli-unknown-help: an unknown command names the help command", () => {
 	const r = runWith("bogus");
 	assert.equal(r.status, 64);

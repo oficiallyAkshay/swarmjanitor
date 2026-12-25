@@ -198,3 +198,12 @@ test("after-came-back: a process or folder that comes back within a day takes it
 	assert.equal(n.freedBytes, 6 * GIB);
 	assert.equal(n.ended, 5);
 });
+
+test("after-full-log: afterNumbers reads 200,000 log lines without a stack overflow", () => {
+	const t0 = Date.parse("2026-12-01T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 200_000; i++) lines.push({ at: new Date(t0 + i * 3000).toISOString(), disk: { lowestBytes: 1e9 } });
+	const n = afterNumbers(lines, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.covered, true);
+	assert.ok(n.coveredDays > 0 && n.coveredDays <= 7, String(n.coveredDays));
+});
