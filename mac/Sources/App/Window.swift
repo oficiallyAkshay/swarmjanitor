@@ -29,6 +29,7 @@ struct DashboardView: View {
             Text(model.reading.map(Dashboard.headline) ?? "Reading Swarm Janitor…").font(.headline)
             ForEach(model.reading.map(Dashboard.lines) ?? [], id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
             Divider()
+            Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
         }
         .padding(14)

@@ -20,10 +20,14 @@ MainActor.assumeIsolated {
     app.setActivationPolicy(.accessory)
     let get: ApiTransport
     if madeUp {
-        get = { path in path == Dashboard.statePath ? Dashboard.madeUpState : nil }
+        get = { path in
+            if path == Dashboard.statePath { return Dashboard.madeUpState }
+            return path.hasPrefix(Distribution.clearedPath) ? Distribution.madeUpCleared : nil
+        }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
     }
     let bar = MenuBar(get: get)
+    DashboardWindow.shared.configure(get: get)
     withExtendedLifetime(bar) { app.run() }
 }
