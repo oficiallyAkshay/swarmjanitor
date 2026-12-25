@@ -471,11 +471,18 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
-### Walk footprint on a large tree, changes not yet measured (OSS-6061, 2026-12-25)
+### Walk footprint on a large tree (OSS-6061, 2026-12-25)
 
-Two changes aim at the 21.4 MB footprint of the walk on a tree of about 176,000 folders. Neither is measured: this was written on a Linux machine with no Rust toolchain, so the code was not compiled, tested or run, and no Mac number exists. The 5 MB bar is not shown met.
+Two changes aim at the 21.4 MB footprint of the walk on a tree of about 176,000 folders.
 
-- `Walker::pass_with` first checks the known tree in place (`still_same`: one `lstat` for each folder, nothing built). A repeat pass with nothing changed then keeps one copy of the tree, not the old and the new copy together (the folder tree alone is about 5 MB at this size, so about 5 MB less at the peak of that pass). A changed tree still builds the second copy. The grown vectors are trimmed after a pass (`shrink_to_fit`).
-- `walk_once` reads only the cache lines that name a folder holding a found repository (`read_cache_for`), not every verdict. The rewrite already carried the other lines over one at a time.
+- `Walker::pass_with` first checks the known tree in place (`still_same`: one `lstat` for each folder, nothing built). A repeat pass with nothing changed then keeps one copy of the tree, not the old and the new copy together. A changed tree still builds the second copy. The grown vectors are trimmed after a pass (`shrink_to_fit`).
+- `walk_once` reads only the cache lines that name a folder holding a found repository (`read_cache_for`), not every verdict; `cacheVerdicts` in the walk line now counts only those. The rewrite already carried the other lines over one at a time.
 
-To measure on a Mac: `/usr/bin/time -l target/release/walkcpu <root>` on a tree of about 176,000 folders and read "peak memory footprint"; then `swarmjanitor-rs --walk-root <root>` with a cache of many verdicts.
+**Measured on Linux (a Linux proxy, not a Mac number), 2026-12-25, `x86_64-unknown-linux-musl`, release build, a tree of 176,001 folders made by `walk gen`, `walkcpu <root>`, peak resident size from `getrusage` (the program prints Linux kilobytes under the name `peak_rss_bytes`):**
+
+| Walker | Peak, first pass | Peak, repeat pass | CPU, repeat pass |
+|---|---|---|---|
+| Before (two copies of the tree on a repeat) | 3.8 MB | 7.6 MB | 534 to 892 ms |
+| After (checked in place) | 3.9 MB | 3.9 MB | 277 to 759 ms |
+
+The repeat pass drops by the size of one copy of the tree (3.7 MB of tree after, 5.5 MB held before because of vector growth). The cache read was not measured with a large cache. The tests pass on Linux (`cargo test --locked --lib --test walk_port --test slow_port`), clippy and fmt are clean. **Not done: no Mac number.** The 5 MB bar on a Mac footprint of the whole engine walk with a large cache is not shown met; measure with `/usr/bin/time -l target/release/walkcpu <root>` and `swarmjanitor-rs --walk-root <root>` and read "peak memory footprint".
