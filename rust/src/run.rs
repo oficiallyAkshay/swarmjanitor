@@ -10,7 +10,9 @@ use crate::cachefile::{read_cache, read_verdicts, rewrite_keeping_with, write_ca
 use crate::consts::VERSION;
 use crate::events::Dirty;
 use crate::find::find_code_repos;
-use crate::log::{Log, Value};
+use crate::heat::{CpuSpells, Marks, Reading, Watch};
+use crate::log::{Log, Obj, Value};
+use crate::readings::Source;
 use crate::report::Report;
 use crate::slow::{record_judged as record_checked, slow_pass_with, Candidate, Look as SlowLook};
 use crate::spell::{open_text, parse_open, Closed, Open, Spells};
@@ -89,6 +91,25 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+}
+
+/// The watch as a job of the loop: each turn it reads memory pressure and CPU from `source`, logs the hot or cool
+/// verdict changes and the cpu spell lines, and reads the process list when the watch says a fast pass is due. It
+/// starts no program and never writes the verdict or status file.
+pub struct WatchJob<'a> {
+    pub source: &'a mut dyn Source,
+}
+
+/// One fast pass: reads the process table and counts it (no list is built, to keep memory low); gives the line for the log. Starts no program.
+pub fn fast_pass(source: &mut dyn Source, reason: &str) -> String {
+    let t0 = source.now_ms();
+    let count = source.process_count();
+    Obj::new()
+        .str("loop", "fast")
+        .str("reason", reason)
+        .int("processes", count as i64)
+        .int("ms", source.now_ms() - t0)
+        .build()
 }
 
 /// What changes when a folder is replaced or changed: its inode and times, as `folderPrint` of `src/act.mjs` gives
@@ -423,11 +444,12 @@ pub fn run_spells<W: Write>(
     job: Option<WalkJob>,
     spell: Option<SpellJob>,
 ) -> u64 {
-    run_jobs(log, turns, wait, job, None, spell, None)
+    run_jobs(log, turns, wait, job, None, spell, None, None)
 }
 
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
+#[allow(clippy::too_many_arguments)] // one optional job each: walk, process list, spell, report file, watch
 pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
@@ -436,6 +458,7 @@ pub fn run_jobs<W: Write>(
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
     report_file: Option<&Path>,
+    mut watching: Option<WatchJob>,
 ) -> u64 {
     log.write(&[
         ("engine", Value::Str("rust")),
@@ -452,7 +475,25 @@ pub fn run_jobs<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
     while turns.is_none_or(|n| done < n) {
+        if let Some(w) = watching.as_mut() {
+            let t = w.source.now_ms();
+            let reading = Reading {
+                pressure: w.source.pressure(),
+                cpu_pct: w.source.cpu_pct(),
+            };
+            let tick = watch.tick(t, &reading);
+            for line in &tick.lines {
+                log.write_object(line);
+            }
+            if let Some(reason) = tick.fast {
+                log.write_object(&fast_pass(&mut *w.source, reason));
+            }
+            if let Some(line) = cpu_spells.tick(t, watch.cpu_hot(), watch.cpu_over_since()) {
+                log.write_object(&line);
+            }
+        }
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
@@ -533,6 +574,7 @@ mod tests {
             Duration::ZERO,
             None,
             Some(procs),
+            None,
             None,
             None,
         );
