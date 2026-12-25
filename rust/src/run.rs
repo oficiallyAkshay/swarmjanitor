@@ -49,6 +49,9 @@ pub struct WalkJob<'a> {
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts:
         Option<std::rc::Rc<std::cell::RefCell<crate::owners::transcripts::Transcripts>>>,
+    /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
+    /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
+    pub look_rules: Option<&'a mut dyn FnMut() -> String>,
 }
 
 /// The look of a walk as the cache records it (see `cache::LookNote`).
@@ -200,7 +203,16 @@ fn walk_once<W: Write>(
     let print = match spec {
         Some(l) => Some(l.print.clone()),
         None if keep_list.is_empty() => None,
-        None => job.judge.as_deref_mut().and_then(|j| j.look_print()),
+        None => match job.look_rules.as_deref_mut() {
+            // The walk's look print from the rules print (the registered rules are not ported).
+            Some(f) => Some(crate::lookprint::look_print(
+                job.judge.is_some(),
+                job.judge.is_some(),
+                Some(f().as_str()),
+                false,
+            )),
+            None => job.judge.as_deref_mut().and_then(|j| j.look_print()),
+        },
     };
     let rule_of = |_: &str| spec.and_then(|l| l.rule.clone());
     let look = print.as_deref().map(|p| SlowLook {
@@ -565,6 +577,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: None,
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -619,6 +632,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: Some(t.clone()),
+            look_rules: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -646,5 +660,71 @@ mod tests {
         assert!(lines[0].contains("\"event\":\"pressure\",\"level\":\"warn\""));
         assert!(lines[1].contains("\"level\":\"critical\""));
         assert!(lines[2].contains("\"level\":\"normal\""));
+    }
+
+    struct NoAsk;
+    impl Judge for NoAsk {
+        fn begin(&mut self) {}
+        fn ask(&mut self, _: &str) -> Verdict {
+            Verdict::keep("asked")
+        }
+    }
+
+    /// One walk over a root with one repository whose cache entry is a look keep made under `kept_under`; the rules
+    /// print of the walk is `[[],0]`. Gives the `walk` line.
+    fn walk_with_look_keep(tag: &str, kept_under: &str) -> String {
+        let root = std::env::temp_dir().join(format!("sj-run-lk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("r1/.git")).unwrap();
+        let r = root.to_str().unwrap().to_string();
+        let cache = root.join("cache.json");
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"r1\":0}}}}",
+                crate::json::Json::Str(r.clone()).render()
+            ),
+        )
+        .unwrap();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut rules = || "[[],0]".to_string();
+        let mut judge = NoAsk;
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: None,
+            owns_cache: false,
+            judge: Some(&mut judge),
+            transcripts: None,
+            look_rules: Some(&mut rules),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        text.lines()
+            .find(|l| l.contains("\"event\":\"walk\""))
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn the_walk_passes_its_rules_look_to_the_slow_pass() {
+        let own = crate::lookprint::look_print(true, true, Some("[[],0]"), false);
+        let same = walk_with_look_keep("same", &own);
+        assert!(
+            same.contains("\"cached\":1") && same.contains("\"checked\":0"),
+            "{same}"
+        );
+        let other = walk_with_look_keep("other", "not-this-look");
+        assert!(
+            other.contains("\"cached\":0") && other.contains("\"checked\":1"),
+            "{other}"
+        );
     }
 }
