@@ -93,7 +93,7 @@ Not checked: the licences of `ripgrep`, `fd` and the `ignore` crate were stated 
 
 ## Still owed
 
-1. A memory pressure event seen to arrive: still not seen (see the trial section). No simulation will be run; the side-by-side run records a real event when one happens.
+1. A memory pressure event seen to arrive: still not seen (see the Mac measurement below). No simulation will be run; the side-by-side run records a real event when one happens: the loop logs one `pressure` line (time and level: normal, warn or critical) each time the level it reads changes (test: `a_made_up_pressure_event_logs_one_line_with_time_and_level`).
 2. Meeting the CPU and memory bars with the folder-times walk: the trial measured 117 to 133 ms and 6.2 MB, so neither bar is met yet. The event-fed pass meets the CPU bar on a Mac (5.7 ms against Node's 2,670 ms) and not the memory bar (6.8 MB after the cache fill); see the OSS-5608 section. Cadence stays as today (owner ruling in the trial section); the cadence call above is settled by that ruling.
 3. Judge and log measured once the engine has them.
 4. Licence read of `ripgrep`, `fd` and `ignore`.
@@ -283,6 +283,20 @@ Where the footprint went (2026-12-25, same Mac, a tree of 40,215 folders, releas
 CPU is still not at the bar, and the cause is the design, not the code: the repeat pass is one `lstat` for each of 40,215 folders. It costs 260 to 337 ms in the engine's walk, and the trial program `walk` (path arena, hash set, no engine code) measured 172 to 276 ms on the same Mac and the same tree, so the engine is at that floor (the 117 to 133 ms of the earlier trial was a quieter machine). One hundredth of Node's repeat pass (2,676 ms) is about 27 ms. Only the file event stream design above (0.5 ms for 100 changed folders) is under it; the folder-times pass cannot be.
 
 Memory pressure: `pressure` (libdispatch memory pressure source) was started on this Mac and waited 6 seconds; the level read 1 (normal) and no event arrived, 7.2 ms CPU at start. A real warn or critical event was not seen, and none was forced: `memory_pressure -S` needs root and filling memory on a shared machine is a risk the owner has not approved. The engine's hot check (`kern.memorystatus_vm_pressure_level` through `sys::pressure_level`) is unit-tested only.
+
+## The event stream feeds the engine turn (OSS-5611)
+
+`swarmjanitor-rs` with `--walk-root` starts the file event stream (`sys::start_events`: FSEvents, folder level, one second of coalescing, the system's own dispatch queue, so this process adds no thread). `events.rs` holds what the stream named until the next turn (each folder once, sorted; a lost event or more than 10,000 folders turns into one full pass). On a turn that is not a walk turn, `run.rs` takes the queue and calls `Walker::apply`, which re-reads only the named folders and copies every other known folder with no `lstat`; the loop logs one `events` line with `named`, `folders`, `opened`, `changed` and `cpuMs`. Another system has no stream, so the timed walk stands alone there.
+
+Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --walk-root <folder>`, one `events` log line read for the turn after 100 folders changed (a new file in each):
+
+| Tree | Named | `cpuMs` of the `events` turn | One hundredth of Node's repeat pass (2,676 ms) |
+|---|---|---|---|
+| 601 folders | 97 to 99 (opened 97 to 99) | 5, 8, 9, 10 (four runs) | about 27 ms: met |
+| 601 folders, re-run on the merged code (fresh tree) | 92 (opened 90) | 9 (one run; later runs on the same tree add no new file, so no folder time changes) | about 27 ms: met |
+| 40,401 folders | 100 | 8, 9, 8, 9 (four runs) | about 27 ms: met |
+
+On the 40,401-folder tree the walk before it took 3.1 to 3.6 s of CPU and long in wall time, so most touches landed while it ran and `opened` shows only 6 to 11 of the 100 named folders; the turn's cost is the copy of the known tree plus the named folders, and the 601-folder runs show every named folder opened. Peak memory footprint of the whole run on the 601-folder tree: 2.2 MB. A bug found by this run and fixed: the stream names real paths (`/private/tmp/...`), so a `--walk-root` given through a symlink (`/tmp/...`) matched no known folder and every turn opened 0 folders; `main` now resolves each root (`events::real_roots`) before the stream and the walk start.
 
 ### Owner marks and the judge's question list (preview, OSS-5001 remainder)
 
