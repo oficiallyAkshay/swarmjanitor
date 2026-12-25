@@ -433,7 +433,7 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
 
 #[test]
 fn a_streamed_rewrite_keeps_only_the_verdicts_asked_for_and_each_as_it_was() {
-    let dir = std::env::temp_dir().join(format!("sj-rs-rw-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sj-rs-rwc-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let (all, some) = (dir.join("all.json"), dir.join("some.json"));
     let kept = rewrite_cache(&fixture(), &all, &mut |_| true).unwrap();

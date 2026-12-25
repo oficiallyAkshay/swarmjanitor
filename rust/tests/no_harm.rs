@@ -297,7 +297,7 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     // Every path it opens or renames to is the cache file or its temporary copy.
     assert!(code.contains("cache.json.tmp-") && code.contains("fs::rename(&tmp, file)"));
     assert!(!code.contains("status.json") && !code.contains("hot.json"));
-    // The only removal is of that temporary copy.
-    assert_eq!(code.matches("remove_file").count(), 1);
-    assert!(code.contains("fs::remove_file(&tmp)"));
+    // The only removals are of that temporary copy: one when the write fails, one when the rewrite fails.
+    assert_eq!(code.matches("remove_file").count(), 2);
+    assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
 }
