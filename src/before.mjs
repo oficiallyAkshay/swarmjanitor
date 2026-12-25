@@ -12,10 +12,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const WINDOW_DAYS = 7;
-const DAY_MS = 86_400_000;
-const GIB = 1024 ** 3;
+export const DAY_MS = 86_400_000;
+export const GIB = 1024 ** 3;
 // A log whose first line is this much after the window start covers only part of the window.
 const SLACK_MS = 3_600_000;
+/** Whether a log whose first line is at `first` covers only part of a window that starts at `from`. */
+export const startsLate = (first, from) => first > from + SLACK_MS;
+/** Seconds of the span [start, end] that lie inside the window [from, to], rounded. */
+export const clipSeconds = (start, end, from, to) => Math.round((Math.min(end, to) - Math.max(start, from)) / 1000);
 
 /** The JSON lines of a log and its one rotated copy, oldest first; a line that does not parse is skipped. */
 export function readLog(path) {
@@ -49,20 +53,17 @@ export function readOldLogs(home) {
 	return { virama: log("virama", "log.jsonl"), runs: log("trash-panda", "history.jsonl"), removals: log("trash-panda", "removals.jsonl"), events: log("trash-panda", "events.jsonl") };
 }
 
-const timeOf = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
+const timeOfLine = (l) => Date.parse(l.at ?? l.finishedAt ?? l.startedAt);
 
-/** The first and last time a log holds, or null for an empty log. */
-function span(lines) {
+// Lowest and highest of a list by loop: a spread of a long list overflows the call stack.
+export const least = (xs) => xs.reduce((a, b) => (b < a ? b : a));
+export const most = (xs) => xs.reduce((a, b) => (b > a ? b : a));
+
+/** The first and last time a log holds (`timeOf` reads a line's time), or null for an empty log. */
+export function span(lines, timeOf = timeOfLine) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
 	if (!ts.length) return null;
-	// A loop, never a spread: a full engine log holds more lines than a call can take as arguments.
-	let first = Infinity;
-	let last = -Infinity;
-	for (const t of ts) {
-		if (t < first) first = t;
-		if (t > last) last = t;
-	}
-	return { first, last };
+	return { first: least(ts), last: most(ts) };
 }
 
 /**
@@ -75,7 +76,7 @@ export function hotSpells(lines) {
 	let cur = null;
 	let lastAt = null;
 	for (const l of lines) {
-		const t = timeOf(l);
+		const t = timeOfLine(l);
 		if (!Number.isFinite(t)) continue;
 		if (cur && l.action === "start") {
 			cur.end = lastAt;
@@ -115,7 +116,7 @@ function processCounts(lines) {
  */
 export function beforeNumbers({ virama, runs, removals = [], events }, { from, to }) {
 	const inside = (l) => {
-		const t = timeOf(l);
+		const t = timeOfLine(l);
 		return t >= from && t < to;
 	};
 	const covers = (s) => s !== null && s.first < to && s.last >= from;
@@ -125,7 +126,7 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	const hSpan = span(runs);
 	const rSpan = span(removals);
 	for (const [log, s] of [["Virama's log", vSpan], ["Trash Panda's removal log", rSpan], ["Trash Panda's run history", hSpan]]) {
-		if (covers(s) && s.first > from + SLACK_MS) partial.push({ log, from: s.first });
+		if (covers(s) && startsLate(s.first, from)) partial.push({ log, from: s.first });
 	}
 
 	let memory = null;
@@ -136,10 +137,13 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	if (covers(vSpan)) {
 		const spells = hotSpells(virama)
 			.filter((s) => s.start < to && s.end >= from)
-			.map((s) => ({ cause: s.cause, sec: Math.round((Math.min(s.end, to) - Math.max(s.start, from)) / 1000) }));
+			.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
 		const of = (cause) => {
 			const these = spells.filter((s) => s.cause === cause);
-			return { count: these.length, longestSec: these.length ? Math.max(...these.map((s) => s.sec)) : null };
+			// A loop, never a spread: a long log holds far more spells than a call can take as arguments.
+			let longestSec = null;
+			for (const s of these) if (longestSec === null || s.sec > longestSec) longestSec = s.sec;
+			return { count: these.length, longestSec };
 		};
 		memory = of("memory");
 		cpu = of("cpu");
@@ -149,7 +153,7 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 
 	// Free space is known only from a reading inside the window.
 	const free = [...runs.filter(inside).flatMap((r) => [r.freeBefore, r.freeAfter]), ...events.filter(inside).map((e) => e.freeBytes)].filter(Number.isFinite);
-	const lowestFreeBytes = free.length ? free.reduce((a, b) => (b < a ? b : a)) : null;
+	const lowestFreeBytes = free.length ? least(free) : null;
 	let freedBytes = null;
 	let unsized = null;
 	let removed = null;
@@ -167,9 +171,11 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	return { from, to, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
 }
 
-const UNKNOWN = "unknown";
-const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
+export const UNKNOWN = "unknown";
+export const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+export const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
+/** The line a report prints when its logs hold no history; `what` is the logs, `verb` is "has" or "have". */
+export const noHistory = (what, firstAt, verb = "has") => `No history exists yet: ${what} ${firstAt == null ? `${verb} no entries` : `began ${stamp(firstAt)}`}.`;
 
 /** 45 s, 4 min 10 s, 2 h 5 min. */
 export function duration(sec) {
@@ -178,8 +184,8 @@ export function duration(sec) {
 	return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
 }
 
-const spellsLine = (s) => (s === null ? UNKNOWN : s.count === 0 ? "0" : `${s.count}, longest ${duration(s.longestSec)}`);
-const known = (n, show = String) => (n === null ? UNKNOWN : show(n));
+export const spellsLine = (s) => (s === null ? UNKNOWN : s.count === 0 ? "0" : `${s.count}, longest ${duration(s.longestSec)}`);
+export const known = (n, show = String) => (n === null || n === undefined ? UNKNOWN : show(n));
 
 /** The report as text, one number a line. */
 export function formatBefore(n) {
@@ -192,7 +198,7 @@ export function formatBefore(n) {
 			: `${virama === null || trashPanda === null ? UNKNOWN : virama + trashPanda} (Trash Panda run warnings ${known(trashPanda)}, Virama ${known(virama)}; Trash Panda's low-disk alerts are not logged)`;
 	const head = ["Before Swarm Janitor: Virama and Trash Panda, from their logs", `Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`];
 	const nothing = [n.memory, n.cpu, n.lowestFreeBytes, n.freedBytes, n.ended, n.paused, n.removed, n.alerts.virama, n.alerts.trashPanda].every((v) => v === null);
-	if (nothing) return `${[...head, `No history exists yet: the old tools' logs ${n.firstAt == null ? "have no entries" : `began ${stamp(n.firstAt)}`}.`].join("\n")}\n`;
+	if (nothing) return `${[...head, noHistory("the old tools' logs", n.firstAt, "have")].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,

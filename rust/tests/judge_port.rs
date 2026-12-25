@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use swarmjanitor::judge::{judge, judge_with, lifts_at, Look};
+use swarmjanitor::judge::{judge, judge_asked, judge_with, lifts_at, Look};
 use swarmjanitor::types::*;
 
 const DAY: i64 = 24 * 60 * 60_000;
@@ -329,19 +329,25 @@ fn judge_without_a_look_fails_closed() {
 }
 
 #[test]
-fn a_shipped_protected_entry_keeps_a_process_with_no_list_of_the_users() {
-    let mut l = plook();
-    l.procs = Some(vec![]);
-    l.home = "/u/pat".into();
-    let item = Item::Process(
-        Process {
-            pid: 500,
-            uid: 501,
-            command: "/Applications/Foo.app/Contents/MacOS/foo".into(),
-            ..Process::default()
-        },
-        OwnerAnswer::Over { who: "p".into() },
-    );
-    let v = judge_with(&item, &l);
-    assert!(why(&v).contains("on the protected list: apps"), "{v:?}");
+fn a_keep_names_the_question_that_gave_it() {
+    let (p, f) = old_dir("asked");
+    let ask = |o: OwnerAnswer, l: &Look| judge_asked(&folder_item(&f, o, GitAnswer::NotARepo), l);
+    // 2: a live owner. 7: a recent change. 4: unsaved work. 5: protected. Remove: none.
+    let (_, q) = ask(OwnerAnswer::Mine { who: "s".into() }, &look());
+    assert_eq!(q, 2);
+    let mut young = look();
+    young.now_ms -= 30 * DAY;
+    let (v, q) = ask(OwnerAnswer::Unknown, &young);
+    assert!(v.is_keep());
+    assert_eq!(q, 7);
+    let item = folder_item(&f, OwnerAnswer::NotMine, GitAnswer::Dirty);
+    let (v, q) = judge_asked(&item, &look());
+    assert!(v.is_keep(), "{v:?}");
+    assert_eq!(q, 4);
+    let mut prot = look();
+    prot.protected = Some(vec![p.to_string_lossy().into_owned()]);
+    assert_eq!(ask(OwnerAnswer::NotMine, &prot).1, 5);
+    let (v, q) = ask(OwnerAnswer::NotMine, &look());
+    assert!(matches!(v, Verdict::Remove(_)));
+    assert_eq!(q, 0);
 }

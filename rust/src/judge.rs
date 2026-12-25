@@ -58,12 +58,22 @@ pub struct Look {
 struct Out {
     verdict: Verdict,
     lifts_at: Option<i64>,
+    /// The number of the question that kept the item (0 when none did, or the keep names none).
+    question: u8,
+}
+
+impl Out {
+    fn q(mut self, n: u8) -> Out {
+        self.question = n;
+        self
+    }
 }
 
 fn keep(why: impl Into<String>) -> Out {
     Out {
         verdict: Verdict::Keep(why.into()),
         lifts_at: None,
+        question: 0,
     }
 }
 
@@ -71,6 +81,7 @@ fn keep_until(why: &str, changed_at: i64, look: &Look) -> Out {
     Out {
         verdict: Verdict::keep(why),
         lifts_at: Some(changed_at + idle_ms(look, false)),
+        question: 7,
     }
 }
 
@@ -90,6 +101,13 @@ pub fn judge(item: &Item) -> Verdict {
 /// The verdict for one item, with the look the other parts took.
 pub fn judge_with(item: &Item, look: &Look) -> Verdict {
     run(item, look).verdict
+}
+
+/// The verdict and the number of the question that kept the item (0 when no question names it), which the loop reads to
+/// know what can lift a keep (`verdict.question` in `src/judge.mjs`).
+pub fn judge_asked(item: &Item, look: &Look) -> (Verdict, u8) {
+    let out = run(item, look);
+    (out.verdict, out.question)
 }
 
 /// When a keep given for a recent change can lift at the soonest (`liftsAt`), in ms; `None` for any other answer.
@@ -330,11 +348,13 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
     }
     // 1: its owner can be read.
     if !look.owners_readable {
-        return keep("its owner cannot be read: session records unreadable");
+        return keep("its owner cannot be read: session records unreadable").q(1);
     }
     // 2: the owner is alive, over or unknown.
     let state = match owner {
-        OwnerAnswer::Mine { .. } => return keep("its owner is alive: its session is not over"),
+        OwnerAnswer::Mine { .. } => {
+            return keep("its owner is alive: its session is not over").q(2)
+        }
         OwnerAnswer::Over { .. } => "over",
         OwnerAnswer::NotMine | OwnerAnswer::Unknown => "unknown",
     };
@@ -351,44 +371,44 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
     }
     // 3: in use.
     if let Some(why) = in_use(path, look) {
-        return keep(why);
+        return keep(why).q(3);
     }
     match lock_inside(path) {
-        Ok(Some(why)) => return keep(why),
+        Ok(Some(why)) => return keep(why).q(3),
         Ok(None) => {}
-        Err(()) => return keep(COULD_NOT_FINISH),
+        Err(()) => return keep(COULD_NOT_FINISH).q(3),
     }
     // 4: unsaved work.
     if let Some(why) = unsaved(git) {
-        return keep(why);
+        return keep(why).q(4);
     }
     // 5: protected.
     match protected_hit(look, Some(path), "") {
-        Err(()) => return keep("the protected list cannot be read"),
-        Ok(Some(hit)) => return keep(format!("it is protected ({hit})")),
+        Err(()) => return keep("the protected list cannot be read").q(5),
+        Ok(Some(hit)) => return keep(format!("it is protected ({hit})")).q(5),
         Ok(None) => {}
     }
     // 6: safe to touch.
     let Ok(m) = fs::symlink_metadata(path) else {
-        return keep(COULD_NOT_FINISH);
+        return keep(COULD_NOT_FINISH).q(6);
     };
     if m.file_type().is_symlink() || !m.is_dir() {
-        return keep("not a plain directory");
+        return keep("not a plain directory").q(6);
     }
     if m.uid() != look.user_id {
-        return keep("owned by another user");
+        return keep("owned by another user").q(6);
     }
     // 7: idle.
     if state == "unknown" {
         match change_after(path, backstop) {
             Change::Nothing => {}
             Change::At(at) => return keep_until(BACKSTOP_KEEP, at, look),
-            Change::Unreadable => return keep(BACKSTOP_KEEP),
+            Change::Unreadable => return keep(BACKSTOP_KEEP).q(7),
         }
     }
     // 8: rebuildable: the no-rule folder is not. Then the system flags, last.
     if look.system_flagged.iter().any(|p| within(p, path)) {
-        return keep(SYSTEM_PROTECTS);
+        return keep(SYSTEM_PROTECTS).q(6);
     }
     let why = if state == "over" {
         "its owner is gone"
@@ -400,6 +420,7 @@ fn folder(f: &Folder, owner: &OwnerAnswer, git: GitAnswer, look: &Look) -> Out {
             "rule no-rule-folder: a folder no rule matches; {why}, nothing uses it, nothing in it is saved only here, it is not protected and it is safe to touch"
         )),
         lifts_at: None,
+        question: 0,
     }
 }
 
@@ -410,33 +431,33 @@ fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
         return keep(format!("on the protected list: {name}"));
     }
     if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {
-        return keep(format!("on the protected list: {hit}"));
+        return keep(format!("on the protected list: {hit}")).q(5);
     }
     // 1: its owner can be read.
     if look.procs.is_none() {
-        return keep("its owner cannot be read: the process list is unknown");
+        return keep("its owner cannot be read: the process list is unknown").q(1);
     }
     // 2: the owner is alive, over or unknown.
     let state = match owner {
-        OwnerAnswer::NotMine => return keep("the process is no longer in the list"),
+        OwnerAnswer::NotMine => return keep("the process is no longer in the list").q(2),
         OwnerAnswer::Mine { .. } => "alive",
         OwnerAnswer::Over { .. } => "over",
         OwnerAnswer::Unknown => "unknown",
     };
     // 5: protected (a list that cannot be read keeps).
     if protected_hit(look, None, &p.command).is_err() {
-        return keep("the protected list cannot be read");
+        return keep("the protected list cannot be read").q(5);
     }
     // 6: safe to touch.
     if p.pid <= 1 {
-        return keep("a system process");
+        return keep("a system process").q(6);
     }
     if p.uid != look.user_id {
-        return keep("a process of another user");
+        return keep("a process of another user").q(6);
     }
     // 6: busy. A process with a live owner is never ended; the rule only names it.
     if state == "alive" {
-        return keep("its owner is alive: its parent process runs");
+        return keep("its owner is alive: its parent process runs").q(6);
     }
     let why = if state == "over" {
         "its owner is gone"
@@ -448,6 +469,7 @@ fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
             "rule no-rule-process: a process no rule matches; {why}"
         )),
         lifts_at: None,
+        question: 0,
     }
 }
 
