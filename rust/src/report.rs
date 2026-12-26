@@ -135,6 +135,25 @@ mod tests {
         assert_eq!(text.lines().count(), 1);
     }
 
+    /// `test/compare.test.mjs` reads the same file: the Node reader and this writer share one format.
+    #[test]
+    fn the_line_is_the_one_the_node_reader_is_tested_on() {
+        let report = Report {
+            turns: 3,
+            differs: 2,
+            candidates: 9,
+            asked: 4,
+            ..Report::default()
+        };
+        let text = report.render(0, &reading(1_700_000));
+        let fixture = include_str!("../tests/fixtures/rust-report.json");
+        let made = text.replace(
+            &format!("\"version\":\"{VERSION}\""),
+            "\"version\":\"0.0.0\"",
+        );
+        assert_eq!(made, fixture);
+    }
+
     #[test]
     fn a_peak_over_five_megabytes_is_flagged() {
         let text = Report::default().render(0, &reading(MEMORY_BAR_BYTES + 1));
