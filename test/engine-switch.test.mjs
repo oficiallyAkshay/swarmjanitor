@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { realAct } from "../src/act.mjs";
-import { LEASE_FILE, readEngine, setEngine, withEngineLease } from "../src/engine-switch.mjs";
+import { LEASE_FILE, LEASE_STALE_MS, readEngine, setEngine, withEngineLease } from "../src/engine-switch.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const scratch = () => mkdtempSync(join(tmpdir(), "engine-switch-"));
@@ -140,4 +140,11 @@ test("the engine command shows and sets the setting", () => {
 	const bad = run("both");
 	assert.equal(bad.status, 64);
 	assert.match(bad.stderr, /node, rust or nothing/);
+});
+
+test("the Node and the Rust engine follow one protocol: the same lease file, the same stale age and the same setting", () => {
+	const rust = readFileSync(fileURLToPath(new URL("../rust/src/engineswitch.rs", import.meta.url)), "utf8");
+	assert.ok(rust.includes(`pub const LEASE_FILE: &str = "${LEASE_FILE}";`), "the lease file name");
+	assert.ok(rust.includes(`Duration::from_secs(${LEASE_STALE_MS / 1000})`) || rust.includes(`Duration::from_secs(${LEASE_STALE_MS / 60_000} * 60)`), "the stale age");
+	assert.ok(rust.includes('Some("rust") => Engine::Rust'), "rust only when the setting says rust exactly");
 });

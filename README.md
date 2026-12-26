@@ -323,6 +323,24 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
   signalled. It is asked to stop; one still running as the same process after 10 seconds is force-ended.
 - **Remove a folder:** only while it is the folder that was judged (the same inode and times), and only when the
   judge, asked again just before, still lets it go, its saved work checked by its kind (question 4).
+- **Pause, slow, lower, resume:** a process, by its id and its start time.
+
+### Which engine cleans: the `engine` setting
+
+Every release ships both engines, the Node engine and the Rust engine (`rust/`), and one setting picks the one that
+cleans: `"engine": "node"` (the default) or `"engine": "rust"` in `~/.swarmjanitor/settings.json`, or the command
+`swarmjanitor engine rust` and `swarmjanitor engine node`; `swarmjanitor engine` alone prints the setting. If the Rust
+engine removes something it should not, or stops, set it back to `node`: no build and no download.
+
+- Both engines read the setting again at the moment of each act, under one lease (`~/.swarmjanitor/act.lease`), and
+  do the act only while the setting names them. A switch waits for the act in progress, and once it returns the other
+  engine starts no act, so the two never clean at the same time, also during the switch.
+- The switch writes one key of `settings.json` and keeps every other key, the logs, the day in progress and the alert
+  hour. A `settings.json` that is not a JSON object is never overwritten.
+- The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks. The Rust engine's loop does not call
+  them yet; until it does, the Rust engine only reads and logs.
+- A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
+  `mac` job of CI runs it with neither on the path.
 
 ## Why, and what a run would do
 

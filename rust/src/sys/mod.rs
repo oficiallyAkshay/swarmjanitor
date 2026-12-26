@@ -58,6 +58,65 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
 }
 
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+}
+
+/// What a signal call came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Sent,
+    /// No such process (`ESRCH`): it ended before the call reached it.
+    Gone,
+    /// Any other refusal, with its `errno`.
+    Refused(i32),
+}
+
+/// Sends signal `sig` to `pid`. The act module is the only caller; it checks the process is the one judged first.
+pub fn send_signal(pid: i32, sig: i32) -> Sent {
+    // SAFETY: `kill` takes two integers and reads no memory.
+    if unsafe { kill(pid, sig) } == 0 {
+        return Sent::Sent;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(3) => Sent::Gone,
+        other => Sent::Refused(other.unwrap_or(0)),
+    }
+}
+
+/// True while `pid` is a process this user may signal or one that exists but is another user's (signal 0 sends nothing).
+pub fn signal_alive(pid: i32) -> bool {
+    // SAFETY: as `send_signal`; signal 0 only checks.
+    unsafe { kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) }
+}
+
+/// The priority of a process. `Background` is what `taskpolicy -b` sets, `Lowest` what `renice -n 20` sets, `Normal` what `taskpolicy -B` sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Background,
+    Lowest,
+    Normal,
+}
+
+/// Sets the priority of `pid`. `Sent::Gone` when it ended first.
+pub fn set_priority(pid: i32, how: Priority) -> Sent {
+    // PRIO_PROCESS is 0 and PRIO_DARWIN_PROCESS is 4; PRIO_DARWIN_BG is 0x1000 (sys/resource.h).
+    let (which, prio) = match how {
+        Priority::Background => (4, 0x1000),
+        Priority::Normal => (4, 0),
+        Priority::Lowest => (0, 20),
+    };
+    // SAFETY: `setpriority` takes three integers and reads no memory.
+    if unsafe { setpriority(which, pid as u32, prio) } == 0 {
+        return Sent::Sent;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(3) => Sent::Gone,
+        other => Sent::Refused(other.unwrap_or(0)),
+    }
+}
+
 // ── readings: memory pressure, CPU ticks and processes, read from the kernel with no program started ──
 
 #[cfg(target_os = "macos")]
