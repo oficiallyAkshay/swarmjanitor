@@ -322,6 +322,9 @@ fn main() {
             } else {
                 transcripts.borrow_mut().attach_file_events();
             }
+            if args.iter().any(|a| a == "keep") {
+                transcripts.borrow_mut().keep_answers();
+            }
             let by_list = args.get(4).is_some_and(|a| a == "bylist");
             let mut answered = 0;
             for pass in 0..arg(&args, 3) {
@@ -333,7 +336,22 @@ fn main() {
                 transcripts.borrow_mut().note_dirty_files(&dirty.files);
                 transcripts.borrow_mut().end_look();
                 let before = (cpu_ms(), transcripts.borrow().folders_trusted);
+                let only = if pass > 0 && args.iter().any(|a| a == "named") {
+                    transcripts.borrow().named_sessions()
+                } else {
+                    None
+                };
+                if let Some(ids) = only {
+                    // The look holds the answer of every other session: ask only the sessions the stream named.
+                    for id in ids {
+                        let (own, all) = transcripts.borrow_mut().short_scratches_of(&id, &[]);
+                        answered += usize::from(own.is_some()) + all.len();
+                    }
+                }
                 for i in 0..n {
+                    if pass > 0 && args.iter().any(|a| a == "named") {
+                        break;
+                    }
                     // `bylist` gives no working folder, so the look reads the list of folders, not one named file.
                     let cwds = if by_list {
                         Vec::new()
@@ -346,9 +364,10 @@ fn main() {
                     answered += usize::from(own.is_some()) + all.len();
                 }
                 println!(
-                    "pass {pass} look_cpu_ms {:.2} trusted {}",
+                    "pass {pass} look_cpu_ms {:.2} trusted {} kept {}",
                     cpu_ms() - before.0,
-                    transcripts.borrow().folders_trusted - before.1
+                    transcripts.borrow().folders_trusted - before.1,
+                    transcripts.borrow().answers_kept
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
