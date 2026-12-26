@@ -694,45 +694,6 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
-### The loop's look on a Mac: peak footprint against the 5 MB bar (OSS-5994)
-
-Program: the engine itself, `swarmjanitor-rs --dir <settings> --walk-root <root> --turns 3`, read from outside with `/usr/bin/time -l` ("peak memory footprint"), three runs each, 2026-12-25, Apple silicon Mac, macOS 26.4, release build. The Mac was not quiet: load averages ran 4 to 8 during the runs, so these are busy-Mac numbers (a footprint is memory, not time, so load moves it little: the three runs of each row differ by under 0.2 MB). The tree: 3,000 or 30,000 empty git folders in 50 groups, and a format 4 `cache.json` of 90,000 verdicts (8.9 MB) in which the verdicts of those repositories are held and the rest are for folders that are gone. One walk, one slow pass, one rewrite.
-
-| Build | Repositories found | Peak footprint | `cacheKept` / `cacheDropped` |
-|---|---|---|---|
-| Before: `read_verdicts` held every verdict | 3,000 | 59.83, 59.88, 59.93 MB | 3,000 / 87,000 |
-| Before | 30,000 | 64.91, 65.03, 65.04 MB | 30,000 / 60,000 |
-| After: only found repositories' verdicts are read (`read_verdicts_of`) | 3,000 | 6.39, 6.41, 6.47 MB | 3,000 / 87,000 |
-| After | 30,000 | 42.62, 42.66, 42.68 MB | 30,000 / 60,000 |
-
-Floors on the same Mac: an idle engine with no walk root holds 2.18 MB; the walk of the 3,000-repository tree (6,051 folders) with no cache file holds 3.31 to 3.39 MB. So with a 90,000-verdict cache the last 3.1 MB are the cache: the line being parsed (1,000 verdicts, one JSON tree) and the 3,000 verdicts kept.
-
-Result: the memory bar is not met. The loop read the whole cache before this change, which cost 60 MB; it now keeps only the found repositories' verdicts, which brings a 3,000-repository Mac to 6.4 MB (1.4 MB over the bar) and a 30,000-repository tree to 42.7 MB. The two numbers of 5.6 and 7.5 MB that came from a busy Mac were taken on smaller trees and are not this table. No quiet Mac was available to this run, so the quiet-Mac number is not read. What is left: the cost of a kept verdict (three strings each) and of the parsed line, and the walk's folder table (3.3 MB at 6,051 folders, 1.1 MB over the idle floor). `cacheVerdicts` in the `walk` log line now counts the verdicts held for the found repositories, not the whole file. Test: `reading_for_the_found_repositories_holds_only_their_verdicts` in `rust/tests/slow_port.rs`.
-
-### The loop's look on a quiet Mac (OSS-5994)
-
-Program and method as in the section above: `swarmjanitor-rs --dir <settings> --walk-root <root> --turns 3`, "peak memory footprint" of `/usr/bin/time -l`, three runs each, 2026-12-25, Apple silicon Mac (10 cores), macOS 26.4, release build of the commit above. The load average was 3.7 to 4.7 on 10 cores for the whole run, so the Mac was lightly loaded, not idle; a footprint is memory and the three runs of each row differ by under 0.1 MB. The tree and the 90,000-verdict `cache.json` (7.0 MB, one kept verdict for each repository, the rest for folders that are gone) come from `ops/footprint-tree.mjs`, which this section adds so the run can be repeated; it is not the tree of the section above, whose generator was not kept.
-
-| Repositories found | Peak footprint (three runs) | Against the 5 MB bar |
-|---|---|---|
-| 3,000 | 4.24, 4.29, 4.31 MB | under, by 0.7 MB |
-| 30,000 | 12.70, 12.70, 12.71 MB | over, by 7.7 MB |
-
-Result: on this tree the loop meets the 5 MB bar at 3,000 repositories and not at 30,000. The 6.4 MB of the section above is not a number of the same tree: its kept verdicts and folder layout differ, and the two builds were not run side by side, so the two tables are not compared here. The 30,000-repository figure is dominated by the loop's own list of found paths (see the 4.4 MB for 30,000 paths above), which the reading of the cache needs to know which verdicts to keep; cutting it needs a design change to that list, which this run did not make.
-
-### The loop's look at 30,000 repositories, measured again (OSS-5994)
-
-Same method and tree generator (`ops/footprint-tree.mjs`, 30,000 repositories, 90,000-verdict `cache.json`), `swarmjanitor-rs --turns 3`, release build, "peak memory footprint" of `/usr/bin/time -l`, 2026-12-25, a Mac with load 4 to 9 (not quiet). On the current build the number is not the 12.7 MB of the section above: the loop now takes the judge's look and asks it about each folder the cache did not answer.
-
-| Run | Peak footprint |
-|---|---|
-| Whole loop, before this change | 39.1 MB |
-| Walk, no judge, no cache file, before | 20.3 to 20.7 MB |
-| Walk, no judge, no cache file, after (`found` held once) | 13.9 MB |
-| Walk, no judge, with the cache file (before and after) | 33.2 to 36.6 MB |
-| Whole loop, after | 41.3 MB |
-
-Change: `walk_once` no longer keeps the found list, the plain folders and the refused roots beside the set of found paths (one copy, moved into the set), and `judge_folder` sets the flagged paths on the look in place and no longer copies the look for each folder. Result: the 5 MB bar is not met at 30,000 repositories. The walk without a cache lost about 6.5 MB, but with the cache file the peak does not move, so the 19 MB the cache read adds (30,000 kept verdicts, far above their own size) is the next thing to find, and the judge adds about 8 MB. No test can pin a footprint; the numbers above are the proof.
 ## A loop turn that asks the event-fed transcript reader (OSS-6009, 2026-12-25)
 
 The transcript reader that the file event stream feeds (`attach_events`, `note_dirty`, `events_lost`) is now asked a question by the loop. `WalkJob.ask` (`run::TranscriptAsk`) names a question and `every_turns`; on each such turn the loop calls it on `WalkJob.transcripts`, ends the look, and logs one `transcripts` line (`answers`, `trusted`, `opened`, `cpuMs`). `main.rs` asks every `TRANSCRIPT_EVERY_S` (60) turns one probe lookup (`short_scratches_of("probe", [])`); the Node engine's real questions come with the owner port. Test: `a_loop_turn_asks_the_transcript_reader_and_trusts_the_folders_the_stream_did_not_name` (`cargo test --locked --lib a_loop_turn`).
@@ -878,18 +839,6 @@ Why the print differs (2026-12-25, OSS-6125): the Node walk writes a folder's pr
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
 
-Note on the merge with main (OSS-5994, 2026-12-25): main's loop now holds the found repositories as a sorted list of path hashes and rewrites the cache by them, and it reads the whole cache through `read_verdicts` again; the `read_verdicts_of` read and the single-copy `found` set described in the OSS-5994 sections above were taken out of `run.rs` in the merge, and `read_verdicts_of` stays in `cachefile.rs` as a tested read with no caller in the loop. The footprint tables above were measured before the merge and are not a measurement of the merged build; the quiet-Mac figure of the merged build is not read here (no Rust toolchain on the machine that resolved the merge).
-
-### The loop's look at 3,000 repositories on the current build (OSS-5994, 2026-12-25)
-
-Same method and generator as above (`ops/footprint-tree.mjs`, 3,000 repositories, 90,000-verdict `cache.json`), `swarmjanitor-rs --turns 3`, release build of the merged main, "peak memory footprint" of `/usr/bin/time -l`, Apple silicon Mac. The Mac was not quiet: load averages ran 7 to 11 on 10 cores, so this is a busy-Mac number again, not the quiet-Mac number the ticket asks for. The runs of each row differ by up to 1.2 MB.
-
-| Run | Peak footprint |
-|---|---|
-| With the cache file | 43.5, 43.6, 44.7 MB |
-| Settings folder with no cache file | 8.4, 11.0 MB |
-
-Result: the 5 MB bar is not met on the current build at 3,000 repositories. The 4.3 MB of the quiet-Mac section above was taken before the loop took the judge's look; with it, the walk alone holds 8 to 11 MB, and the cache file adds about 33 MB more. Open: the quiet-Mac reading itself (no Mac was quiet during this run), and the cost of the judge and of the cache read.
 ### Rust tests on a Mac with the event-fed transcript reader (2026-12-25)
 
 On a dev Mac (Apple silicon, macOS 26.4), `cargo test --locked` in `rust/` on the merged main passes in full (62 library tests, 17 in `owners.rs`, 10 in `no_harm.rs`, 20 in `slow_port.rs`, 11 in `walk_port.rs`, and the rest of the suites; none failed), and `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` are clean. The repeat transcript look CPU on that Mac is the table above (a repeat pass over 500 sessions: Rust 7.1 to 8.4 ms, Node 11.8 ms; the one hundredth bar is not met).
@@ -947,17 +896,6 @@ Measured earlier on the dev Mac (Apple silicon, release build) with the same rea
 
 Accepted, on purpose: the first folder question pays one full read of every process, about 40 ms, once per start, because every process is new at that moment. No folder is judged or removed before one full look at what uses it, and that safety is worth more than 40 ms once. The one hundredth CPU bar is for steady work (about 0.03 ms each second), so it applies to the 60 s re-read (about 1 ms, under the 1.8 ms bar), not to this one read: 40 ms once is under that rate after about 22 minutes of running. An engine that starts more often than every 22 minutes has a fault of its own. The loop asks this folder question: `run.rs` calls the judge for each folder the slow pass asks about. Measured on a Mac on the merged code, rebased on main with the command lines kept (`lookreads reread 60`, three runs, 652 to 656 processes, 60 re-reads each): 0.345 to 0.379 ms of CPU for each 60 s re-read, under the 1.8 ms bar; the first read was 8.5 to 9.2 ms here (fewer processes of this user than the earlier 38 to 41 ms figure, so that figure stays the one to plan with); peak footprint 4.9 to 5.0 MB for the whole program. Cargo build, test, clippy and fmt pass. Test: `a_steady_re_read_reads_about_one_process_in_sixty_so_it_stays_under_the_cpu_bar` in `rust/src/procread.rs` (fails with 52 of 520 known processes read again at a rotation of 10).
 
-
-### The loop's look on the merged build, measured again (OSS-5994, 2026-12-25)
-
-Same method and generator as above (`ops/footprint-tree.mjs`, a 90,000-verdict `cache.json`), `swarmjanitor-rs --dir <settings> --walk-root <tree> --turns 3`, release build of main merged into this branch, "peak memory footprint" of `/usr/bin/time -l`, Apple silicon Mac, three runs each. The Mac was not quiet: load averages ran 4 to 5 on 10 cores, and the three runs of a row differ by up to 4.7 MB, so these are busy-Mac numbers and the quiet-Mac reading is still not taken.
-
-| Repositories found | Peak footprint (three runs) |
-|---|---|
-| 3,000 | 13.3, 8.6, 11.3 MB |
-| 30,000 | 15.8, 14.4, 10.0 MB |
-
-Result: the 5 MB bar is not met on the merged build at either size, and the spread of the runs is larger than the gap between the two sizes, so no ranking of them is read. The judge's look adds its share here. Open: a quiet-Mac run, and a reading of what makes one run 4 MB larger than another.
 
 ### How to measure the command-line read on a Mac (OSS-6050)
 
