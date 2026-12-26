@@ -275,6 +275,11 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			});
 			return { data: { windows } };
 		},
+		cleared(q) {
+			// The line-by-line history is OSS-5020's: until it is kept the list is empty, which the dashboard shows as nothing yet.
+			const period = oneOf(q, "period", ["today", "7d", "30d", "all"], "7d");
+			return { page: [], data: { period, disk: [] } };
+		},
 		totals() {
 			const saved = readJson(reportFile(dir));
 			const acts = Object.entries(saved?.acts ?? {})
@@ -284,7 +289,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			return { data: { since: Number.isFinite(saved?.dayFrom) ? new Date(saved.dayFrom).toISOString() : null, acts, total } };
 		},
 	};
-	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/scorecard": "scorecard", "/v1/plan": "plan", "/v1/counts": "counts" };
+	const ROUTES = { "/v1/state": "state", "/v1/space": "space", "/v1/items": "items", "/v1/history": "history", "/v1/totals": "totals", "/v1/cleared": "cleared", "/v1/scorecard": "scorecard", "/v1/plan": "plan", "/v1/counts": "counts" };
 
 	function answer(path, q = new URLSearchParams()) {
 		try {
@@ -294,7 +299,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			const r = reads[name](q);
 			// The cursor follows the whole data, never the page asked for, so a reader's `since` holds across pages.
 			const fingerprint = JSON.stringify([r.data, r.page ?? null]);
-			const cursor = cursorOf(`${name}?${q.get("by") ?? ""}${q.get("group") ?? ""}${q.get("hours") ?? ""}`, fingerprint);
+			const cursor = cursorOf(`${name}?${q.get("by") ?? ""}${q.get("group") ?? ""}${q.get("period") ?? ""}${q.get("hours") ?? ""}`, fingerprint);
 			const head = { apiVersion: API_VERSION, cursor };
 			if (q.get("since") === cursor) return { status: 200, body: { ...head, changed: false } };
 			return { status: 200, body: { ...head, changed: true, at: new Date(now()).toISOString(), ...r.data, ...(r.page ? paged(r.page, page) : {}) } };
