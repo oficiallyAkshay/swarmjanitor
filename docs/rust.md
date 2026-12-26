@@ -151,10 +151,10 @@ When a project folder comes or goes during the gap, the history folder's own pri
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
 - What is kept between looks is keyed by a 64-bit hash of the path, never by the path as text.
 - With the event stream on, a look trusts every part of the list that the stream did not name. Lost events make the next look check everything.
-- The kept time and size of each transcript lie in one flat table (24 bytes a slot, nine tenths full), sized once for the transcripts a full look will visit, so a table never grows by a move of the whole table. A full look keeps no second copy of them.
+- The kept time and size of each transcript lie in one flat table (16 bytes a slot, nine tenths full; a size past 4 GB is not kept and is read again each look), sized once for the transcripts a full look will visit, so a table never grows by a move of the whole table. A full look keeps no second copy of them.
 - What a look read of a transcript (the names it holds) has a share of 256 KB (`MENTIONS_MAX_BYTES`): transcripts written in the last half hour may use all of it, the rest only half. Past it a transcript is read again by the next full look; a keep is never lost, only a read repeated.
 - A look that opened or read 256 folders or transcripts gives the allocator's free pages back to the system (`give_back_memory`).
-- Each look also gives them back when it ends. The read buffer and the line buffer of a transcript read are kept for the next transcript, not made again for each of tens of thousands. A chunk record is 16 bytes (the bytes of a chunk read again live in a side list). The kept time and size of a transcript within one look take 8 bytes, the time rounded up to a second, so a look reads one transcript more at a boundary, never one less.
+- Each look also gives them back when it ends. The read buffer and the line buffer of a transcript read are kept for the next transcript, not made again for each of tens of thousands. The chunk list is cut to its length after each walk. A chunk record is 16 bytes (the bytes of a chunk read again live in a side list). The kept time and size of a transcript within one look take 8 bytes, the time rounded up to a second, so a look reads one transcript more at a boundary, never one less.
 
 ### Process reads
 

@@ -222,6 +222,26 @@ fn main() {
             t.limit_misses(Duration::ZERO);
             let roots = vec![(arg(3), 1usize)];
             let path = format!("{}/zz-no-such-folder/x", arg(3));
+            // `since`: only transcripts changed within this many ms are read (0 or none: every transcript).
+            let ago: f64 = arg(6).parse().unwrap_or(0.0);
+            let since = if ago > 0.0 {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64() * 1000.0 - ago)
+            } else {
+                0.0
+            };
+            let fp0 = swarmjanitor::footprint_bytes().map_or(0, |f| f.1);
+            let c0 = cpu_ms();
+            let first = t.mentioned(&roots, &|_| false, &path, since);
+            let fp1 = swarmjanitor::footprint_bytes().unwrap_or((0, 0));
+            extra += &format!(" prescan_peak {fp0} look_now {} look_peak {}", fp1.0, fp1.1);
+            extra += &format!(
+                " full_miss_cpu_ms {:.1} found {first} full_bytes {} ages_s {}",
+                cpu_ms() - c0,
+                t.name_bytes,
+                "see_below"
+            );
             // The stream names the transcripts being written: take the newest ones.
             let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
             let mut todo = vec![std::path::PathBuf::from(arg(3))];
@@ -249,30 +269,6 @@ fn main() {
             }
             found.sort_by_key(|a| std::cmp::Reverse(a.0));
             let files: Vec<String> = found.into_iter().take(named).map(|f| f.1).collect();
-            // `since`: only transcripts changed within this many ms are read (0 or none: every transcript).
-            let ago: f64 = arg(6).parse().unwrap_or(0.0);
-            let since = if ago > 0.0 {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0.0, |d| d.as_secs_f64() * 1000.0 - ago)
-            } else {
-                0.0
-            };
-            let c0 = cpu_ms();
-            let first = t.mentioned(&roots, &|_| false, &path, since);
-            extra += &format!(
-                " full_miss_cpu_ms {:.1} found {first} full_bytes {} ages_s {:?}",
-                cpu_ms() - c0,
-                t.name_bytes,
-                files
-                    .iter()
-                    .map(|f| std::fs::metadata(f)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|m| m.elapsed().ok())
-                        .map_or(u64::MAX, |d| d.as_secs()))
-                    .collect::<Vec<_>>()
-            );
             t.end_look();
             for p in 0..passes {
                 t.note_dirty_files(&files);

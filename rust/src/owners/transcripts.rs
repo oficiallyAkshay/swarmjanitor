@@ -1460,6 +1460,7 @@ impl Transcripts {
         } else {
             kept = Kept::default();
         }
+        kept.chunks.shrink_to_fit();
         self.kept = kept;
         self.keep(changed, now);
         if self.events {
@@ -1796,7 +1797,8 @@ impl Transcripts {
 /// and grew by doubling, which held the old and the new table at once). Key 0 marks a free slot.
 #[derive(Default)]
 struct StatTable {
-    slots: Vec<(u64, f64, u64)>,
+    /// `(key, time in whole seconds, size)`: 16 bytes a slot, the time and size as `squeeze` makes them.
+    slots: Vec<(u64, u32, u32)>,
     len: usize,
 }
 
@@ -1814,7 +1816,7 @@ impl StatTable {
         loop {
             let s = &self.slots[i];
             if s.0 == key {
-                return Some((s.1, s.2));
+                return Some(unsqueeze((s.1, s.2)));
             }
             if s.0 == 0 {
                 return None;
@@ -1827,15 +1829,23 @@ impl StatTable {
     fn reserve(&mut self, n: usize) {
         let want = n.max(self.len) * 10 / 9 + 2;
         if want > self.slots.len() {
-            let old = std::mem::replace(&mut self.slots, vec![(0, 0.0, 0); want]);
+            let old = std::mem::replace(&mut self.slots, vec![(0, 0, 0); want]);
             self.len = 0;
             for s in old.into_iter().filter(|s| s.0 != 0) {
-                self.insert(s.0, (s.1, s.2));
+                self.put(s.0, (s.1, s.2));
             }
         }
     }
 
+    /// Keeps `v`. A size a `u32` cannot hold is not kept: the file is read with a `stat` again at each look.
     fn insert(&mut self, key: u64, v: (f64, u64)) {
+        if v.0 != f64::NEG_INFINITY && v.1 >= u64::from(u32::MAX) {
+            return;
+        }
+        self.put(key, squeeze(v));
+    }
+
+    fn put(&mut self, key: u64, v: (u32, u32)) {
         let key = key.max(1);
         if (self.len + 1) * 10 > self.slots.len() * 9 {
             self.reserve((self.len + 1) * 3 / 2);
@@ -2489,7 +2499,7 @@ mod tests {
 
 #[cfg(test)]
 mod squeeze_tests {
-    use super::{squeeze, unsqueeze};
+    use super::{squeeze, unsqueeze, StatTable};
 
     #[test]
     fn a_squeezed_stat_is_never_older_and_keeps_a_gone_file() {
@@ -2502,5 +2512,19 @@ mod squeeze_tests {
         );
         // A size past 4 GB is not held (size 0), so the caller reads it again each time.
         assert_eq!(squeeze((5_000.0, 1 << 33)).1, 0);
+    }
+
+    #[test]
+    fn stat_table_slot_is_16_bytes_and_keeps_what_fits() {
+        assert_eq!(std::mem::size_of::<(u64, u32, u32)>(), 16);
+        let mut t = StatTable::default();
+        t.reserve(10);
+        t.insert(7, (5_000.0, 42));
+        t.insert(8, (f64::NEG_INFINITY, 0));
+        t.insert(9, (6_000.0, 1 << 33));
+        assert_eq!(t.get(7), Some((5_000.0, 42)));
+        assert_eq!(t.get(8), Some((f64::NEG_INFINITY, 0)));
+        // A size past 4 GB is not kept, so the file is read again at each look.
+        assert_eq!(t.get(9), None);
     }
 }
