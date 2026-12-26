@@ -997,3 +997,28 @@ test("run-now: a run started through the API is one normal pass: two starts at o
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("heavy-trial-daemon: the running engine logs a heavy trial line on its first tick, with the real rules, and one more only after 10 minutes", async () => {
+	const saved = process.env.SWARMJANITOR_PROBE;
+	const dir = mkdtempSync(join(tmpdir(), "heavy-daemon-"));
+	process.env.SWARMJANITOR_PROBE = join(dir, "none");
+	const guards = { tick() {}, deletesPaused: () => false, fseventsd: () => ({ mb: null }), settled: async () => {} };
+	const lines = [];
+	const running = runDaemon({ dir, log: (o) => lines.push(o), guards, canary: { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} } });
+	try {
+		await waitFor(() => lines.some((o) => o.heavyTrial), 90_000);
+	} catch (e) {
+		throw new Error(`${e.message}; the engine logged: ${JSON.stringify(lines).slice(0, 4000)}`);
+	} finally {
+		process.emit("SIGTERM");
+		await running;
+		if (saved === undefined) delete process.env.SWARMJANITOR_PROBE;
+		else process.env.SWARMJANITOR_PROBE = saved;
+	}
+	const trial = lines.find((o) => o.heavyTrial).heavyTrial;
+	assert.equal(trial.error, undefined, JSON.stringify(trial));
+	assert.equal(trial.ended, true, JSON.stringify(trial));
+	assert.equal(trial.keptAlive, true, JSON.stringify(trial));
+	assert.equal(lines.filter((o) => o.heavyTrial).length, 1);
+	assert.equal(typeof openCache(dir).data.heavyAt, "number");
+});
