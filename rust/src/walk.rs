@@ -53,12 +53,12 @@ impl<'a> Pacer<'a> {
 struct Tree {
     name_off: Vec<u32>,
     end: Vec<u32>,
-    mtime: Vec<i64>,
+    mtime: Vec<u32>,
     names: Vec<u8>,
 }
 
 impl Tree {
-    fn push(&mut self, name: &str, mtime: i64) -> usize {
+    fn push(&mut self, name: &str, mtime: u32) -> usize {
         let i = self.mtime.len();
         let b = name.as_bytes();
         self.name_off.push(self.names.len() as u32);
@@ -92,6 +92,17 @@ impl Tree {
         self.mtime.len()
     }
 
+    /// A tree whose columns are reserved at the size of `old` (a rebuild is about as long as the tree it replaces), so
+    /// they never double while they grow: a doubling holds the old and the new column together for a moment.
+    fn like(old: &Tree) -> Tree {
+        Tree {
+            name_off: Vec::with_capacity(old.name_off.len()),
+            end: Vec::with_capacity(old.end.len()),
+            mtime: Vec::with_capacity(old.mtime.len()),
+            names: Vec::with_capacity(old.names.len()),
+        }
+    }
+
     /// Gives back the growth slack of the columns once a tree is built (a column that doubled holds up to twice its use).
     fn shrink(&mut self) {
         self.name_off.shrink_to_fit();
@@ -105,7 +116,7 @@ impl Tree {
         self.names.capacity()
             + self.name_off.capacity() * 4
             + self.end.capacity() * 4
-            + self.mtime.capacity() * 8
+            + self.mtime.capacity() * 4
     }
 }
 
@@ -128,10 +139,15 @@ pub struct Walker {
     tree: Tree,
 }
 
-fn mtime_ns(m: &fs::Metadata) -> i64 {
-    m.mtime()
+/// A folder's time folded to 32 bits (the high half of its nanoseconds xor the low half): half the bytes of the time
+/// itself for each folder. Two different times that fold alike would hide one change until the next change of that
+/// folder (one in 2^32 for a change); a folder's time never goes unnoticed for any other reason.
+fn mtime_ns(m: &fs::Metadata) -> u32 {
+    let ns = m
+        .mtime()
         .saturating_mul(1_000_000_000)
-        .saturating_add(m.mtime_nsec())
+        .saturating_add(m.mtime_nsec()) as u64;
+    (ns ^ (ns >> 32)) as u32
 }
 
 impl Walker {
@@ -198,8 +214,8 @@ impl Walker {
             out.folders = self.tree.len();
             return out;
         }
-        let mut fresh = Tree::default();
         let old = std::mem::take(&mut self.tree);
+        let mut fresh = Tree::like(&old);
         let mut path = PathBuf::from(root);
         let k = Known {
             old: &old,
@@ -243,7 +259,7 @@ impl Walker {
             }
         }
         let old = std::mem::take(&mut self.tree);
-        let mut fresh = Tree::default();
+        let mut fresh = Tree::like(&old);
         let mut out = Pass::default();
         let mut path = PathBuf::from(root);
         let k = Known {
@@ -400,6 +416,32 @@ mod tests {
             got.changed,
             vec![format!("{r}/a/x"), format!("{r}/a/x/new")]
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tree_costs_twelve_bytes_a_folder_and_a_rebuild_never_grows_its_columns() {
+        let root = std::env::temp_dir().join(format!("sj-bytes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for i in 0..40 {
+            fs::create_dir_all(root.join(format!("d{i:02}/x"))).unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        let n = w.pass(&r, &mut pacer).folders;
+        // Three columns of 4 bytes (name offset, end, folded time) and the names: nothing wider.
+        assert_eq!(w.tree.bytes(), n * 12 + w.tree.names.len());
+        // A rebuild is reserved at the old size, so no column grew past it while it was built.
+        fs::create_dir(root.join("d00/x/new")).unwrap();
+        let again = w.pass(&r, &mut pacer);
+        assert_eq!(again.folders, n + 1);
+        assert!(w.tree.mtime.capacity() <= n + 1);
+        // A change of a folder's time is still seen, through the folded time.
+        fs::create_dir(root.join("d01/x/new")).unwrap();
+        assert_eq!(w.pass(&r, &mut pacer).changed_count, 2);
         let _ = fs::remove_dir_all(&root);
     }
 

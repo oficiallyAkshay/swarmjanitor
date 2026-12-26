@@ -106,8 +106,8 @@ fn fd_list_keeps_the_sockets() {
 #[cfg(target_os = "macos")]
 #[test]
 fn this_process_listener_and_marks_are_read_from_the_kernel() {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
+    let l = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = std::net::TcpListener::local_addr(&l).unwrap().port();
     let pid = std::process::id() as i32;
     assert!(listening_ports(pid).contains(&port));
     assert!(proc_marks(pid).is_some());
