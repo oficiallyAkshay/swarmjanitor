@@ -666,6 +666,16 @@ fn hash_of(s: &str) -> u64 {
     })
 }
 
+/// The hash of a list of strings, each cut off from the next.
+fn hash_of_all(list: &[String]) -> u64 {
+    list.iter().fold(0, |h, s| {
+        (h ^ hash_of(s))
+            .wrapping_mul(0x0100_0000_01b3)
+            .rotate_left(5)
+            ^ s.len() as u64
+    })
+}
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -745,7 +755,8 @@ pub struct Transcripts {
     /// True once `keep_answers` asked for the last answer of each session to be kept.
     keep_answers: bool,
     /// The last answer for each session, by id, with the working folders it was asked with.
-    answers: HashMap<String, (Vec<String>, Rc<Answer>)>,
+    /// Keyed by the hash of the id and holding the hash of the working folders, so neither is kept as text.
+    answers: HashMap<u64, (u64, Rc<Answer>)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
@@ -838,6 +849,9 @@ impl Transcripts {
     /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
     pub fn expect_sessions(&mut self, n: usize) {
         self.short.reserve(n.saturating_sub(self.short.len()));
+        if self.keep_answers {
+            self.answers.reserve(n.saturating_sub(self.answers.len()));
+        }
         if self.file_level {
             // One transcript for each session: the kept time and size of each is keyed by the hash of its path.
             self.fstats.reserve(n.saturating_sub(self.fstats.len()));
@@ -1452,8 +1466,8 @@ impl Transcripts {
     /// `short_scratches_of` with the answer shared: a kept answer is one lookup by the borrowed id and no copy.
     pub fn short_scratches_shared(&mut self, id: &str, cwds: &[String]) -> Rc<Answer> {
         if self.keep_answers && !self.named_ids.contains(id) {
-            if let Some((asked, answer)) = self.answers.get(id) {
-                if asked.as_slice() == cwds {
+            if let Some((asked, answer)) = self.answers.get(&hash_of(id)) {
+                if *asked == hash_of_all(cwds) {
                     self.answers_kept += 1;
                     return answer.clone();
                 }
@@ -1464,7 +1478,7 @@ impl Transcripts {
             self.answer_epoch += 1;
             self.named_ids.remove(id);
             self.answers
-                .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+                .insert(hash_of(id), (hash_of_all(cwds), answer.clone()));
         }
         answer
     }
