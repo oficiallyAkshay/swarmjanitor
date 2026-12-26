@@ -8,7 +8,7 @@
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
-use crate::judge::{judge_with, Look};
+use crate::judge::{judge_asked, Look};
 use crate::lookconf::{read_conf, LookConf};
 use crate::owners::board::{Board, BoardOwner};
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
@@ -243,10 +243,12 @@ pub struct Processes {
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail.
 pub fn read_processes(uid: u32) -> Processes {
-    let table = crate::readings::processes_where(&|_| true);
+    let mut table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
+    // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
+    crate::readings::command_lines_where(&mut table, &|p| p.uid == uid);
     let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
     for p in table.iter().filter(|p| p.uid == uid) {
         let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
@@ -456,17 +458,27 @@ pub fn folder_print(path: &str) -> Option<String> {
 
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
 pub fn judge_folder(taken: &mut Taken, path: &str) -> Verdict {
+    judge_folder_asked(taken, path).0
+}
+
+/// As `judge_folder`, with the number of the question that decided it (what the cache records beside a keep).
+pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     let owner = taken
         .owners
         .as_mut()
         .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
-    let mut look = taken.look.clone();
-    look.system_flagged = flagged_in(path);
+    // The look is lent, not copied for each folder: only the flagged folders of this one are put in and taken out.
+    taken.look.system_flagged = flagged_in(path);
     let folder = Folder {
         path: path.to_string(),
         ..Folder::default()
     };
-    judge_with(&Item::Folder(folder, owner, git_of_folder(path)), &look)
+    let verdict = judge_asked(
+        &Item::Folder(folder, owner, git_of_folder(path)),
+        &taken.look,
+    );
+    taken.look.system_flagged = Vec::new();
+    verdict
 }
 
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
@@ -555,16 +567,23 @@ impl crate::run::Judge for Judging {
     }
 
     fn ask(&mut self, path: &str) -> Verdict {
+        self.ask_asked(path).0
+    }
+
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
         match self.taken.as_mut() {
-            Some(t) => judge_folder(t, path),
-            None => crate::judge::judge(&Item::Folder(
-                Folder {
-                    path: path.to_string(),
-                    ..Folder::default()
-                },
-                OwnerAnswer::Unknown,
-                GitAnswer::Unknown,
-            )),
+            Some(t) => judge_folder_asked(t, path),
+            None => crate::judge::judge_asked(
+                &Item::Folder(
+                    Folder {
+                        path: path.to_string(),
+                        ..Folder::default()
+                    },
+                    OwnerAnswer::Unknown,
+                    GitAnswer::Unknown,
+                ),
+                &crate::judge::Look::default(),
+            ),
         }
     }
 }
