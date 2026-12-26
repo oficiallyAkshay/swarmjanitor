@@ -360,6 +360,47 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
 }
 
 #[test]
+fn a_refresh_the_stream_named_nothing_for_does_not_walk_the_kept_list() {
+    let dir = temp("refresh-skip");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(t.refresh() >= 8);
+    let walks = t.kept_walks;
+    let trusted = t.folders_trusted;
+    assert_eq!(t.refresh(), 0);
+    assert_eq!(t.kept_walks, walks, "an unnamed refresh walked the list");
+    assert!(t.folders_trusted > trusted);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    assert_eq!(t.refresh(), 1);
+    assert_eq!(t.kept_walks, walks + 1);
+}
+
+#[test]
+fn a_refresh_after_a_named_folder_looks_up_its_chunks_and_visits_no_other() {
+    let dir = temp("refresh-lookup");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(t.refresh() >= 8);
+    let visited = t.chunks_visited;
+    let trusted = t.folders_trusted;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    assert_eq!(t.refresh(), 1);
+    let looked = t.chunks_visited - visited;
+    assert!((1..=3).contains(&looked), "visited {looked} chunks");
+    assert!(t.folders_trusted > trusted);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
@@ -481,6 +522,257 @@ fn a_board_is_read_from_its_records_file() {
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn named_commands(commands: &[&[&str]]) -> swarmjanitor::owners::NamedOwners {
+    let settings = swarmjanitor::settings::OwnerSettings {
+        owner_commands: commands
+            .iter()
+            .map(|c| c.iter().map(|s| s.to_string()).collect())
+            .collect(),
+        ..Default::default()
+    };
+    swarmjanitor::owners::NamedOwners::new(&settings)
+}
+
+#[test]
+fn the_named_owner_commands_answer_for_a_folder_and_a_process() {
+    use swarmjanitor::types::OwnerAnswer;
+    let named = named_commands(&[&["/bin/first"], &["/bin/second"]]);
+    let says = |first: &'static str, second: &'static str| {
+        move |argv: &[String], _path: &str, _id: &str| -> Result<String, String> {
+            match argv[0].as_str() {
+                "/bin/first" => Ok(first.to_string()),
+                _ => Ok(second.to_string()),
+            }
+        }
+    };
+    let item = Item {
+        path: "/x/folder".into(),
+        id: Some("s1".into()),
+        ..Item::default()
+    };
+    let who = |w: &str| OwnerAnswer::Mine { who: w.into() };
+    assert_eq!(named.ask(&item, &says("no", "yes")), who("command 1"));
+    assert_eq!(named.ask(&item, &says("yes", "no")), who("command 2"));
+    assert_eq!(
+        named.ask(&item, &says("not mine", "yes")),
+        OwnerAnswer::Over {
+            who: "a board or owner command".into()
+        }
+    );
+    // Nothing claims it: not mine. A command that fails or answers off keeps the item.
+    assert_eq!(
+        named.ask(&item, &says("not mine", "not mine")),
+        OwnerAnswer::NotMine
+    );
+    assert_eq!(
+        named.ask(&item, &says("yes", "maybe")),
+        OwnerAnswer::Unknown
+    );
+    let fails = |_: &[String], _: &str, _: &str| -> Result<String, String> { Err("failed".into()) };
+    assert_eq!(named.ask(&item, &fails), OwnerAnswer::Unknown);
+    // The loop starts the program itself: a program that does not exist keeps the item.
+    let missing = named_commands(&[&["/nonexistent/owner-command"]]);
+    assert_eq!(
+        missing.ask(&item, &swarmjanitor::owners::start),
+        OwnerAnswer::Unknown
+    );
+}
+
+#[test]
+fn a_named_board_that_cannot_be_read_keeps_every_item() {
+    use swarmjanitor::settings::{BoardSetting, OwnerSettings};
+    use swarmjanitor::types::OwnerAnswer;
+    let settings = OwnerSettings {
+        boards: vec![BoardSetting {
+            db: "/nonexistent/board.db".into(),
+            worktrees: "/nonexistent/wt".into(),
+            work: None,
+        }],
+        owner_commands: vec![vec!["/bin/ask".into()]],
+        ..Default::default()
+    };
+    let named = swarmjanitor::owners::NamedOwners::new(&settings);
+    assert_eq!(named.unreadable(), Some("no board records file"));
+    let yes = |_: &[String], _: &str, _: &str| -> Result<String, String> { Ok("yes".into()) };
+    let item = Item {
+        path: "/x".into(),
+        ..Item::default()
+    };
+    assert_eq!(named.ask(&item, &yes), OwnerAnswer::Unknown);
+}
+
+#[test]
+fn a_look_fed_by_file_events_sizes_only_the_files_the_stream_named() {
+    let dir = temp("fileevents");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.files_trusted, 0, "the first look sizes every file");
+
+    // A file that only grew changes no folder: the stream names the file, and only the file is sized again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(more);
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert_eq!(
+        t.short_scratches_of("s1", &[]).1,
+        ["1"],
+        "not named: not seen"
+    );
+    assert_eq!(t.files_trusted, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(t.files_trusted, 1, "a named file is sized again");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 2, "a file is named once");
+
+    // Lost events: every file is sized again.
+    t.events_lost();
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 2);
+
+    // A reader fed by folders only never trusts a file, and ignores file names.
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.note_dirty_files(std::slice::from_ref(&s1));
+    let _ = f.short_scratches_of("s1", &[]);
+    f.end_look();
+    let _ = f.short_scratches_of("s1", &[]);
+    assert_eq!(f.files_trusted, 0);
+}
+
+#[test]
+fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers() {
+    let dir = temp("keptanswers");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.answers_kept, 0, "the first look answers from the files");
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(more);
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"], "not named: kept");
+    assert_eq!(t.answers_kept, 1);
+    assert_eq!(t.files_trusted, 0, "a kept answer touches no file");
+
+    assert_eq!(t.named_sessions(), Some(vec![]));
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert_eq!(t.named_sessions(), Some(vec!["s1".to_string()]));
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(
+        t.named_sessions(),
+        Some(vec![]),
+        "answered: no longer named"
+    );
+    assert_eq!(t.answers_kept, 1, "a named session is answered again");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.answers_kept, 2, "named once");
+
+    // Other working folders are another question; lost events drop every kept answer.
+    let _ = t.short_scratches_of("s1", &["/w".to_string()]);
+    assert_eq!(t.answers_kept, 2);
+    t.events_lost();
+    let _ = t.short_scratches_of("s1", &["/w".to_string()]);
+    assert_eq!(t.answers_kept, 2);
+
+    // A reader with no file level stream keeps nothing.
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.keep_answers();
+    let _ = f.short_scratches_of("s1", &[]);
+    let _ = f.short_scratches_of("s1", &[]);
+    assert_eq!(f.answers_kept, 0);
+    assert_eq!(f.named_sessions(), None);
+}
+
+#[test]
+fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
+    let dir = temp("mentions");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let line = |name: &str| format!("{{\"cwd\":\"/work/proj/{name}/src\"}}\n");
+    fs::write(&s1, line("alpha")).unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(&line("beta"));
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    assert!(t.files_trusted >= 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+}
+
+#[test]
+fn owner_commands_run_in_the_look_and_a_named_command_decides_the_folder() {
+    use swarmjanitor::owners::command::owner_of_programs;
+    use swarmjanitor::types::OwnerAnswer;
+    // No command: nobody claims the folder.
+    assert_eq!(owner_of_programs(&[], "/x", None), OwnerAnswer::NotMine);
+    // A real program started: it gets the path last and the session id in its environment.
+    let echo_id =
+        sh(r#"[ "$1" = /w/f ] && [ "$SWARMJANITOR_SESSION_ID" = s1 ] && echo yes || echo no"#);
+    assert!(matches!(
+        owner_of_programs(&[echo_id], "/w/f", Some("s1")),
+        OwnerAnswer::Over { .. }
+    ));
+    // One `no` keeps (Mine) even when another says yes; a failure or a silent command is Unknown, which keeps.
+    let (yes, no, mine) = (sh("echo yes"), sh("echo no"), sh("echo 'not mine'"));
+    assert!(matches!(
+        owner_of_programs(&[yes.clone(), no], "/x", None),
+        OwnerAnswer::Mine { .. }
+    ));
+    assert_eq!(
+        owner_of_programs(&[mine.clone(), mine], "/x", None),
+        OwnerAnswer::NotMine
+    );
+    assert_eq!(
+        owner_of_programs(&[yes.clone(), sh("exit 3")], "/x", None),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owner_of_programs(&[sh("echo maybe")], "/x", None),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owner_of_programs(&[vec!["/no/such/program".into()]], "/x", None),
+        OwnerAnswer::Unknown
+    );
 }
 
 #[test]
@@ -607,6 +899,10 @@ fn a_first_listing_goes_to_a_spill_file_and_the_list_is_written_from_it() {
         !Path::new(&format!("{store}.body")).exists(),
         "the spill file stays"
     );
+    assert!(
+        !Path::new(&format!("{store}.body.rows")).exists(),
+        "the row file of the spill stays"
+    );
     assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
 
     let mut fresh = Transcripts::new(h, Some(store));
@@ -634,4 +930,82 @@ fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
     let mut fresh = Transcripts::new(h, Some(store));
     assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
     assert_eq!(fresh.folders_read, 0);
+}
+
+#[test]
+fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_it() {
+    let dir = temp("nameindex");
+    let hist = dir.join("history");
+    for n in 0..40 {
+        let d = hist.join(format!("p{n}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(format!("s{n}.jsonl")), format!("{{\"sessionId\":\"s{n}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/{n}/scratchpad\"}}\n")).unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    for n in 0..40 {
+        assert_eq!(
+            t.short_scratches_of(&format!("s{n}"), &[]).1,
+            [n.to_string()]
+        );
+    }
+    assert!(
+        t.chunks_walked <= 40,
+        "each question walked more than its own chunk: {}",
+        t.chunks_walked
+    );
+    assert!(t.short_scratches_of("nope", &[]).1.is_empty());
+
+    // A folder changes: the index is built again and the new name is found.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("p3/s99.jsonl"), "{\"sessionId\":\"s99\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/99/scratchpad\"}\n").unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s99", &[]).1, ["99"]);
+}
+
+#[test]
+fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
+    let dir = temp("missnamed");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let line = |name: &str| format!("{{\"cwd\":\"/work/proj/{name}/src\"}}\n");
+    fs::write(&s1, line("alpha")).unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    // A gap of nothing: every question is a look, so the cost of the look itself shows.
+    t.limit_misses(std::time::Duration::ZERO);
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    t.end_look();
+    let trusted = t.files_trusted;
+
+    // The stream named nothing: no transcript is visited, and the answer stays "not named".
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    t.end_look();
+    assert_eq!(
+        t.files_trusted, trusted,
+        "a look after a miss visited transcripts the stream did not name"
+    );
+
+    // A transcript the stream names and that now holds the name ends the miss.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&s1, format!("{}{}", line("alpha"), line("beta"))).unwrap();
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+
+    // Lost events: nothing is known any more, so the next question looks at every transcript.
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/gamma", 0.0));
+    t.end_look();
+    t.events_lost();
+    let before = t.files_trusted;
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/gamma", 0.0));
+    assert_eq!(
+        t.files_trusted, before,
+        "lost events: files are sized again"
+    );
 }
