@@ -45,8 +45,7 @@ pub fn take_look(r: Reading) -> Look {
                 .collect(),
         ),
         protected: None,
-        protected_entries: None,
-        home: String::new(),
+        home: None,
         never_reached: Vec::new(),
         system_flagged: Vec::new(),
     }

@@ -49,10 +49,8 @@ pub struct Look {
     pub procs: Option<Vec<crate::types::ProcRef>>,
     /// The protected list: absolute paths and command names; `None` when it could not be read.
     pub protected: Option<Vec<String>>,
-    /// The protected list's entries (apps, open sessions, the engine), matched against the whole command line.
-    /// `None`: not read, and the process is kept. The home folder is where an app of the user lives.
-    pub protected_entries: Option<Vec<crate::protected::Entry>>,
-    pub home: String,
+    /// The user's home folder, read when the protected list was; `None` when it is not known.
+    pub home: Option<String>,
     /// Folders no rule reaches, as (name, root).
     pub never_reached: Vec<(String, String)>,
     /// Paths found under a file flag that forbids removal (read just before, by the part that may run `find`).
@@ -432,16 +430,6 @@ fn process(p: &Process, owner: &OwnerAnswer, look: &Look) -> Out {
     // What no rule touches: a process on the protected list.
     if let Ok(Some(hit)) = protected_hit(look, None, &p.command) {
         return keep(format!("on the protected list: {hit}")).q(5);
-    }
-    // The entries of the shipped list: an unread list keeps, like the strings above.
-    let Some(entries) = look.protected_entries.as_ref() else {
-        return keep("the protected list cannot be read");
-    };
-    let procs = look.procs.as_deref().unwrap_or(&[]);
-    if let Some(name) =
-        crate::protected::protected_by(p.pid, p.ppid, &p.command, procs, entries, &look.home)
-    {
-        return keep(format!("on the protected list: {name}"));
     }
     // 1: its owner can be read.
     if look.procs.is_none() {

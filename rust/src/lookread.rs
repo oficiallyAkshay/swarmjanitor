@@ -1,10 +1,10 @@
 //! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
-//! owner. It only reads and starts no program; the verdict is logged, never acted on.
+//! owner. It only reads and starts nothing but the owner commands the user named; the verdict is logged, never acted on.
 //!
 //! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
-//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
-//! folder. Not read here: the scratch-folder number of an item. The git
+//! list. The owner commands of the settings are run for each folder judged (`owners::command`, the one place a program
+//! is started). Not read here: the scratch-folder number of an item. The git
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
@@ -104,6 +104,8 @@ pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
     boards: BoardOwner,
+    /// The owner commands the user named; none starts nothing.
+    commands: Vec<Vec<String>>,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -120,16 +122,13 @@ pub struct Kept {
 
 impl Owners {
     /// `None` when a reader cannot read its records: the judge then keeps every folder. A board that cannot be read,
-    /// or an owner command that cannot be run, is such a reader.
+    /// is such a reader. An owner command that fails keeps only the folder it failed on.
     pub fn load(
         paths: &SessionPaths,
         kept: &mut Kept,
         alive: &dyn Fn(i32) -> bool,
         conf: &LookConf,
     ) -> Option<Owners> {
-        if conf.commands > 0 {
-            return None;
-        }
         let mut boards = Vec::new();
         for b in &conf.boards {
             boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
@@ -157,6 +156,7 @@ impl Owners {
             desktop,
             headless,
             boards: BoardOwner::new(&boards),
+            commands: conf.commands.clone(),
         })
     }
 
@@ -178,6 +178,12 @@ impl Owners {
                 Answer::Yes(_) => over = true,
                 Answer::NotMine => {}
             }
+        }
+        // The user's commands come after the readers: a `no` or a failure keeps the folder, a `yes` makes it over.
+        match crate::owners::command::owner_of_programs(&self.commands, path, None) {
+            OwnerAnswer::Over { .. } => over = true,
+            OwnerAnswer::NotMine => {}
+            keep => return keep,
         }
         if over {
             OwnerAnswer::Over {
@@ -431,6 +437,21 @@ pub fn take_look_with(
     let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
+    let protected = match (&conf.protected, &p.procs) {
+        (Some(own), Some(procs)) => {
+            let mut all = own.clone();
+            for c in crate::protect::protected_commands(procs, &paths.home) {
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+            Some(all)
+        }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
+        _ => None,
+    };
     Taken {
         look: Look {
             read: true,
@@ -444,9 +465,8 @@ pub fn take_look_with(
             open_paths: p.open_paths,
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
-            protected: conf.protected.clone(),
-            protected_entries: Some(crate::protected::default_entries()),
-            home: paths.home.clone(),
+            protected,
+            home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
@@ -677,6 +697,15 @@ mod tests {
         let p = SessionPaths::under("/h");
         assert_eq!(p.history_dir, "/h/.claude/projects");
         assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
+    }
+
+    #[test]
+    fn the_look_holds_the_home_and_a_protected_list_read_from_the_process_list() {
+        let paths = SessionPaths::under("/nonexistent-home");
+        let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
+        assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
+        // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
+        assert!(l.protected.is_some());
     }
 }
 

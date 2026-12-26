@@ -94,9 +94,18 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// The look of the loop: with it, the candidates are put to the judge and one `look` line is logged.
+    pub look: Option<LookJob<'a>>,
     /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
     /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
     pub owners: Option<crate::owners::set::OwnerPaths>,
+}
+
+/// The loop's look as a job of the process turn. `all` gives the whole process list, read only when the turn has
+/// candidates; the judge's process question needs nothing more (no file is read, see `look`).
+pub struct LookJob<'a> {
+    pub source: crate::lookloop::LookSource,
+    pub all: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
 /// One owner reader as a job of the loop: every `every_turns` turns it runs `pass` (one look of the reader over its
@@ -749,6 +758,21 @@ fn run_inner<W: Write>(
                     ("unknown", c(|c| c.3)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
+                if let (Some(l), false) = (p.look.as_mut(), list.is_empty()) {
+                    let cpu0 = crate::cpu_ms();
+                    let all = (l.all)();
+                    let total = all.len();
+                    let judged = l.source.judge_processes(&list, all);
+                    log.write(&[
+                        ("engine", Value::Str("rust")),
+                        ("event", Value::Str("look")),
+                        ("asked", Value::Int(judged.asked as i64)),
+                        ("kept", Value::Int(judged.kept as i64)),
+                        ("processes", Value::Int(total as i64)),
+                        ("filesRead", Value::Int(l.source.files_read as i64)),
+                        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                    ]);
+                }
             }
         }
         for o in owners.iter_mut() {
@@ -805,6 +829,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            look: None,
             owners: None,
         };
         run_jobs(
@@ -820,6 +845,37 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_look_job_puts_the_candidates_to_the_judge_and_reads_no_file() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let mut all = || vec![crate::types::Process::default(); 5];
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            look: Some(LookJob {
+                source: crate::lookloop::LookSource::new(None, 501),
+                all: &mut all,
+            }),
+            owners: None,
+        };
+        run_jobs(
+            &mut log,
+            Some(2),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let looks: Vec<&str> = text.lines().filter(|l| l.contains("\"look\"")).collect();
+        assert_eq!(looks.len(), 2, "{text}");
+        assert!(looks[0].contains("\"asked\":2") && looks[0].contains("\"kept\":2"));
+        assert!(looks[0].contains("\"processes\":5") && looks[0].contains("\"filesRead\":0"));
     }
 
     #[test]
@@ -915,6 +971,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 1,
             read: &mut read,
+            look: None,
             owners: Some(crate::owners::set::OwnerPaths {
                 headless_sessions: sessions.to_str().map(str::to_string),
                 history: history.to_str().map(str::to_string),
