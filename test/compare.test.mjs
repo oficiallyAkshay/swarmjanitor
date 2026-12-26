@@ -61,17 +61,25 @@ test("compare-starts: every program the process starts is counted until stopped"
 
 test("compare-rust-feed: the preview's report file feeds the samples, and its acts and differs count per hour", async () => {
 	const { readRustReport, rustSample } = await import("../src/compare.mjs");
-	const { mkdtempSync, writeFileSync } = await import("node:fs");
+	const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
 	const { join } = await import("node:path");
 	const { tmpdir } = await import("node:os");
 	const dir = mkdtempSync(join(tmpdir(), "sj-rust-"));
 	assert.equal(readRustReport(dir), null, "no report: no sample");
 	writeFileSync(join(dir, "rust-report.json"), "not json");
 	assert.equal(readRustReport(dir), null, "a broken report is no sample");
-	const report = { own: { mb: 1.25, cpuMs: 6 }, programs: { mb: 0, cpuMs: 0, started: 0 }, acts: 7, differs: 2 };
-	writeFileSync(join(dir, "rust-report.json"), JSON.stringify(report));
-	assert.deepEqual(readRustReport(dir), report);
-	assert.deepEqual(rustSample(report), s([1.25, 6], [0, 0, 0]));
+	// The line the Rust writer makes (rust/tests/fixtures/rust-report.json, pinned by report.rs), in its own format.
+	const text = readFileSync(new URL("../rust/tests/fixtures/rust-report.json", import.meta.url), "utf8");
+	writeFileSync(join(dir, "rust-report.json"), text);
+	const report = readRustReport(dir);
+	assert.deepEqual(report, JSON.parse(text));
+	assert.deepEqual(rustSample(report), s([1700000 / 1048576, 12.3], [0, 0, 0]));
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify({ own: { mb: 1, cpuMs: 1 }, programs: { mb: 0, cpuMs: 0, started: 0 } }));
+	assert.equal(readRustReport(dir), null, "the old nested shape is not the format");
+	const hour = computeHour({ at, node: [s([5, 20], [1, 2, 3])], rust: [rustSample(report)] });
+	assert.equal(typeof hour.compare.compare.rust.memMb, "number");
+	assert.equal(typeof hour.compare.compare.rust.cpuMs, "number");
+	assert.ok(hour.parts.compareParts.rust);
 	// Counts in the report run from the engine's start; the hour takes the change since the last line.
 	const m = compareMeter({ now: () => at });
 	m.sample("rust", rustSample(report), { acts: 10, differs: 3 });

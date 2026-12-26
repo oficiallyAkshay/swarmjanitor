@@ -91,22 +91,23 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 const REPORT = "rust-report.json";
 
 /**
- * The Rust preview's last report, `rust-report.json` in the settings folder: `{ own, programs, acts, differs }` with
- * memory as physical footprint in MB, CPU in ms, and `acts` (what the preview would have done) and `differs` (its
- * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
+ * The Rust preview's last report, `rust-report.json` in the settings folder: the flat object `rust/src/report.rs`
+ * writes (`docs/rust.md`, "The report file"), the one format. Fields read: `peakFootprintBytes` (physical footprint,
+ * highest value so far), `cpuMs`, `programsStarted`, and `acts` and `differs` (counted from the preview's start).
+ * Null when it is absent, unreadable or not that object.
  */
 export function readRustReport(dir) {
 	try {
 		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-		return r && typeof r === "object" && r.own && r.programs ? r : null;
+		return r && typeof r === "object" && Number.isFinite(r.peakFootprintBytes) && Number.isFinite(r.cpuMs) ? r : null;
 	} catch {
 		return null;
 	}
 }
 
-/** The report as a sample in the form `engineHour` takes. */
+/** The report as a sample in the form `engineHour` takes: the preview's process is `own`; it starts no program. */
 export function rustSample(r) {
-	return { own: { mb: num(r.own?.mb), cpuMs: num(r.own?.cpuMs) }, programs: { mb: num(r.programs?.mb), cpuMs: num(r.programs?.cpuMs), started: num(r.programs?.started) } };
+	return { own: { mb: num(r.peakFootprintBytes) / 1048576, cpuMs: num(r.cpuMs) }, programs: { mb: 0, cpuMs: 0, started: num(r.programsStarted) } };
 }
 
 /**
