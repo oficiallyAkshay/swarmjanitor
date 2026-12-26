@@ -25,6 +25,9 @@ struct Session {
     cwd: Option<String>,
 }
 
+/// The key the short numbers of the running sessions are kept under between looks.
+const KEY: &str = "headless-short";
+
 pub struct HeadlessOwner {
     paths: Vec<String>,
     ids: HashSet<String>,
@@ -32,7 +35,7 @@ pub struct HeadlessOwner {
     over_ids: HashSet<String>,
     over_cwds: HashSet<String>,
     over_raw: Vec<String>,
-    short: Option<HashSet<String>>,
+    short: Option<Rc<HashSet<String>>>,
     own: HashMap<String, bool>,
     transcripts: Rc<RefCell<Transcripts>>,
 }
@@ -141,17 +144,33 @@ impl HeadlessOwner {
             return false;
         };
         if self.short.is_none() {
-            let mut set = HashSet::new();
-            for s in &self.running {
-                if let Some(cwd) = &s.cwd {
-                    set.extend(
-                        self.transcripts
-                            .borrow_mut()
-                            .short_scratches_of(&s.id, std::slice::from_ref(cwd))
-                            .1,
-                    );
+            let sig = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for s in &self.running {
+                    (&s.id, &s.cwd).hash(&mut h);
                 }
-            }
+                h.finish()
+            };
+            let kept = self.transcripts.borrow_mut().derived(KEY, sig);
+            let set = kept.unwrap_or_else(|| {
+                let mut set = HashSet::new();
+                for s in &self.running {
+                    if let Some(cwd) = &s.cwd {
+                        set.extend(
+                            self.transcripts
+                                .borrow_mut()
+                                .short_scratches_of(&s.id, std::slice::from_ref(cwd))
+                                .1,
+                        );
+                    }
+                }
+                let set = Rc::new(set);
+                self.transcripts
+                    .borrow_mut()
+                    .keep_derived(KEY, sig, Rc::clone(&set));
+                set
+            });
             self.short = Some(set);
         }
         self.short.as_ref().is_some_and(|s| s.contains(n))

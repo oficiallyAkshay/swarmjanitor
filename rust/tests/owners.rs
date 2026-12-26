@@ -710,6 +710,43 @@ fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers
 }
 
 #[test]
+fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
+    let dir = temp("derivedkept");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "nothing kept yet");
+    let _ = t.short_scratches_of("s1", &[]);
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    assert_eq!(t.derived::<Vec<u8>>("k", 1).as_deref(), Some(&vec![1u8]));
+    assert_eq!(t.derived_kept, 1);
+    assert!(
+        t.derived::<Vec<u8>>("k", 2).is_none(),
+        "another session list"
+    );
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert!(
+        t.derived::<Vec<u8>>("k", 1).is_none(),
+        "a session was named"
+    );
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![2u8]));
+    t.events_lost();
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "events were lost");
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.keep_answers();
+    f.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    assert!(
+        f.derived::<Vec<u8>>("k", 1).is_none(),
+        "no file level stream: nothing kept"
+    );
+}
+
+#[test]
 fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
     let dir = temp("mentions");
     let hist = dir.join("history");

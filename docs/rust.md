@@ -315,6 +315,8 @@ Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` 
 
 ### Owner readers cadence (decision 2026-12-25)
 
+- **Readers keep what they derive from the kept answers (2026-12-25).** `HeadlessOwner` and `DesktopOwner` no longer ask every session on each look: `Transcripts::derived` / `keep_derived` hold the set of short numbers each reader built, with the epoch of the kept answers (it grows when the stream names a session, a read runs or events are lost) and a signature of the session list. A repeat look over an idle history is one lookup for all sessions, no per-session ask. Test: `a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named` in `tests/owners.rs` (28 tests in the file pass, clippy and fmt clean, debug build). Not measured on a Mac with `/usr/bin/time -l` yet: the 0.15 ms figure is unconfirmed.
+
 At 500 sessions on a 2 minute pass, the desktop, headless, transcript and board-in-memory readers miss the CPU bar of 0.03 ms each second by 6x, 36x, 3x and 3x (figures from the ticket that measured them; no run of ours repeats them yet). Decision: a slower pass, not kept answers. Each reader's pass grows by its miss, so its CPU each second falls to the bar. The values are in `consts.rs` and `rust/tests/parts.rs` pins them.
 
 | Reader | Pass |
