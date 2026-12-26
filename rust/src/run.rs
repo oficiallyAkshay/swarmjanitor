@@ -9,7 +9,7 @@ use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdi
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::{find_code_repos, find_found, plain_copies_of, scratch_candidates, TopNames};
+use crate::find::{find_found, find_plain, plain_copies_in, scratch_candidates, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
 use crate::readings::Source;
@@ -21,6 +21,7 @@ use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -341,17 +342,22 @@ struct Tally {
     judged: i64,
     would_remove: i64,
     kept: i64,
+    /// The folders the judge kept, with the time, so a keep less than `KEEP_REUSE_MS` old is answered with no look.
+    kept_at: HashMap<String, i64>,
+    reused: i64,
 }
 
 impl Tally {
     /// Adds the counts of one slice of the slow pass to `total` and judges the folders it asked, one at a time, so the
     /// asked paths are never held together.
+    #[allow(clippy::too_many_arguments)] // the judge parts, the slice, the three records of the walk, the clock and the rule reader
     fn take(
         &mut self,
         (judge, hot, rest): Parts,
         part: SlowPass,
         total: &mut SlowPass,
         recorded: &mut Verdicts,
+        report: &mut Report,
         now: i64,
         rule_of: &dyn Fn(&str) -> Option<String>,
     ) {
@@ -364,6 +370,12 @@ impl Tally {
             return;
         };
         for path in &part.asked {
+            if self.kept_at.contains_key(path) {
+                self.judged += 1;
+                self.reused += 1;
+                self.kept += 1;
+                continue;
+            }
             if !self.begun {
                 j.begin();
                 self.begun = true;
@@ -372,16 +384,26 @@ impl Tally {
             pacer.before_folder();
             self.judged += 1;
             let answer = j.ask_rule(path, rule_of(path).as_deref()).0;
+            if let Some(node) = part.node_keeps.get(path) {
+                report.compare(path, node, &answer, folder_print(path).as_deref());
+            }
             if self.record {
                 record_judged(recorded, path, &answer, j.print(path), now);
             }
             match answer {
                 Verdict::Remove(_) => self.would_remove += 1,
-                Verdict::Keep(_) | Verdict::Pause(_) => self.kept += 1,
+                Verdict::Keep(_) | Verdict::Pause(_) => {
+                    self.kept += 1;
+                    self.kept_at.insert(path.clone(), now);
+                }
             }
         }
     }
 }
+
+/// How long a keep of the judge is reused, in milliseconds (one hour, four walks). A keep is the safe answer, so
+/// reuse can only keep longer, never remove sooner; a `Remove` is always judged again against a fresh look.
+const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
@@ -390,6 +412,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
+    kept_at: &mut HashMap<String, i64>,
 ) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -417,8 +440,8 @@ fn walk_once<W: Write>(
     // names reader looks, and it lists the folders once more, because the packed set above keeps no plain copy.
     let mut plain_of: Vec<(String, String)> = Vec::new();
     if let Some(top) = job.top_names.as_deref_mut() {
-        let repos = find_code_repos(&job.roots);
-        plain_of = plain_copies_of(&repos.plain, &repos.found, top);
+        let plain = find_plain(&job.roots);
+        plain_of = plain_copies_in(&plain, &found, top);
         tagged.extend(plain_of.iter().map(|(p, _)| (p.clone(), 0)));
     }
     // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
@@ -503,16 +526,18 @@ fn walk_once<W: Write>(
         rule_of: &rule_of,
     });
     let mut slow = SlowPass::default();
-    let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own) =
-        (0i64, 0i64, 0i64, 0i64);
+    let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own, mut reused) =
+        (0i64, 0i64, 0i64, 0i64, 0i64);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
     let mut recorded = Verdicts::default();
     if !owns {
         // The cache is read a line at a time. Each line answers the candidates it names and is dropped, and a folder
         // is judged as soon as it is asked, so memory grows with neither the kept verdicts nor the asked paths.
         let mut answered = vec![false; cands.len()];
+        kept_at.retain(|_, at| now - *at < KEEP_REUSE_MS);
         let mut tally = Tally {
             record: job.cache_file.is_some(),
+            kept_at: std::mem::take(kept_at),
             ..Tally::default()
         };
         let file = job.cache_file.clone();
@@ -536,6 +561,7 @@ fn walk_once<W: Write>(
                     part,
                     &mut slow,
                     &mut recorded,
+                    report,
                     now,
                     &rule_of,
                 );
@@ -558,6 +584,7 @@ fn walk_once<W: Write>(
                 part,
                 &mut slow,
                 &mut recorded,
+                report,
                 now,
                 &rule_of,
             );
@@ -565,6 +592,8 @@ fn walk_once<W: Write>(
         judged = tally.judged;
         would_remove = tally.would_remove;
         kept_by_judge = tally.kept;
+        reused = tally.reused;
+        *kept_at = std::mem::take(&mut tally.kept_at);
     } else {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
         slow = slow_pass_with(
@@ -584,6 +613,9 @@ fn walk_once<W: Write>(
                 judged += 1;
                 let before = owns.then(|| folder_print(path)).flatten();
                 let answer = j.ask_rule(path, rule_of(path).as_deref());
+                if let Some(node) = slow.node_keeps.get(path) {
+                    report.compare(path, node, &answer.0, folder_print(path).as_deref());
+                }
                 if !owns {
                     let print = j.print(path);
                     record_judged(&mut recorded, path, &answer.0, print, now);
@@ -621,7 +653,6 @@ fn walk_once<W: Write>(
     }
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
-    report.differs += slow.differs as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
     drop(std::mem::take(&mut slow.asked));
@@ -665,6 +696,7 @@ fn walk_once<W: Write>(
         ("judged", Value::Int(judged)),
         ("wouldRemove", Value::Int(would_remove)),
         ("keptByJudge", Value::Int(kept_by_judge)),
+        ("reused", Value::Int(reused)),
         ("recorded", Value::Int(recorded_own)),
         ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
@@ -853,6 +885,7 @@ fn run_inner<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    let mut kept_at: HashMap<String, i64> = HashMap::new();
     let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
     while turns.is_none_or(|n| done < n) {
         if let Some(w) = watching.as_mut() {
@@ -880,7 +913,7 @@ fn run_inner<W: Write>(
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j, &mut report);
+                walk_once(log, &mut walker, j, &mut report, &mut kept_at);
             } else {
                 events_once(log, &mut walker, j);
             }
@@ -1203,7 +1236,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
         let mut log = Log::new(Vec::new());
         let turns = 300;
-        let before = crate::cpu_ms();
+        let before = crate::thread_cpu_ms();
         run_jobs(
             &mut log,
             Some(turns),
@@ -1214,7 +1247,7 @@ mod tests {
             Some(&file),
             None,
         );
-        let spent = crate::cpu_ms() - before;
+        let spent = crate::thread_cpu_ms() - before;
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
         assert!(text.contains("\"programsStarted\":0"), "{text}");

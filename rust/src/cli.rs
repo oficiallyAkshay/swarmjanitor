@@ -46,6 +46,7 @@ pub const COMMANDS: &[Command] = &[
     c("setup", "setup", "move the old tools' settings in and install the jobs"),
     c("retire", "retire", "remove the old tools, keeping their logs"),
     c("update", "update [--auto]", "update the installed copy"),
+    c("engine", "engine [node|rust]", "show or set which engine cleans (the `engine` setting)"),
     c("resume", "resume", "lift the stop a lost canary put on removals"),
     c("help", "help", "print this list"),
 ];
@@ -111,6 +112,7 @@ pub fn dispatch(args: &[String], ctx: &Ctx, out: &mut String, err: &mut String) 
         Some("metrics") => metrics(rest, ctx, out, err),
         Some("stats") => stats(rest, ctx, out, err),
         Some("services") => services(rest, ctx, out, err),
+        Some("engine") => engine(rest, ctx, out, err),
         Some("resume") => {
             let was = clifiles::resume(ctx.dir);
             out.push_str(if was {
@@ -416,5 +418,26 @@ fn report_before(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String)
     } else {
         crate::before::format_before(&numbers)
     });
+    0
+}
+
+/// `engine [node|rust]`: shows the `engine` setting, or sets it under the act lease (`engineswitch.rs`).
+fn engine(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32 {
+    use crate::engineswitch::{read_engine, set_engine, Engine, LEASE_WAIT};
+    match rest.first().map(String::as_str) {
+        None => {}
+        Some(name) => {
+            let Some(to) = Engine::parse(name) else {
+                err.push_str("swarmjanitor: engine takes node, rust or nothing\n");
+                return 64;
+            };
+            let _ = std::fs::create_dir_all(ctx.dir);
+            if let Err(why) = set_engine(ctx.dir, to, LEASE_WAIT) {
+                err.push_str(&format!("swarmjanitor: {why}\n"));
+                return 1;
+            }
+        }
+    }
+    out.push_str(&format!("{}\n", read_engine(ctx.dir).name()));
     0
 }
