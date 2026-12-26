@@ -23,7 +23,7 @@
  * "backstop", "never", "kept" }] }`
  */
 
-import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
@@ -59,22 +59,49 @@ export const foldersFile = (dir) => join(dir, "status-folders.json");
  */
 export function loadStore(dir) {
 	const store = new Map();
+	let fd;
 	try {
-		const file = JSON.parse(readFileSync(foldersFile(dir), "utf8"));
-		for (const [path, e] of Object.entries(file?.folders ?? {})) {
-			if (Array.isArray(e) && STATES.includes(e[3])) store.set(path, { rule: e[0], agent: e[1], session: e[2], state: e[3], bytes: Number.isFinite(e[4]) ? e[4] : null, alive: Boolean(e[5]) });
+		fd = openSync(foldersFile(dir), "r");
+		const buf = Buffer.alloc(65536);
+		let rest = "";
+		const take = (line) => {
+			if (!line) return;
+			try {
+				const e = JSON.parse(line);
+				if (Array.isArray(e) && typeof e[0] === "string" && STATES.includes(e[4])) store.set(e[0], { rule: e[1], agent: e[2], session: e[3], state: e[4], bytes: Number.isFinite(e[5]) ? e[5] : null, alive: Boolean(e[6]) });
+			} catch {}
+		};
+		// Read in small blocks, never the whole file as one string: a big file would cost memory the engine never gives back.
+		for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0; ) {
+			rest += buf.toString("utf8", 0, n);
+			const lines = rest.split("\n");
+			rest = lines.pop();
+			for (const line of lines) take(line);
 		}
+		take(rest);
 	} catch {}
+	if (fd !== undefined) closeSync(fd);
 	return store;
 }
 
-/** Writes the store whole, like the status. */
+/** Writes the store whole, like the status: one line per folder, in small batches, so no big string or object is held. */
 export function saveStore(dir, store) {
 	const file = foldersFile(dir);
 	const tmp = `${file}.${process.pid}.tmp`;
-	const folders = {};
-	for (const [path, e] of store) folders[path] = [e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0];
-	writeFileSync(tmp, JSON.stringify({ folders }));
+	const fd = openSync(tmp, "w");
+	try {
+		let batch = "";
+		for (const [path, e] of store) {
+			batch += `${JSON.stringify([path, e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0])}\n`;
+			if (batch.length > 65536) {
+				writeSync(fd, batch);
+				batch = "";
+			}
+		}
+		if (batch) writeSync(fd, batch);
+	} finally {
+		closeSync(fd);
+	}
 	renameSync(tmp, file);
 }
 
@@ -105,12 +132,17 @@ const gone = (path) => {
  */
 export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 	const visited = new Set();
-	const left = () => [...store].filter(([, e]) => e.state !== "clearable");
+	const isLeft = (path) => store.get(path)?.state !== undefined && store.get(path).state !== "clearable";
+	const left = () => {
+		const out = [];
+		for (const [path, e] of store) if (e.state !== "clearable") out.push([path, e]);
+		return out;
+	};
 	const sizeOf = (path, e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(path));
 	/** The left-alone folders that are not inside another one: each is tested by its parents, so no sort of every path is needed. */
 	const outer = () => {
 		const inside = (path) => {
-			for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (store.get(path.slice(0, i)) && store.get(path.slice(0, i)).state !== "clearable") return true;
+			for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (isLeft(path.slice(0, i))) return true;
 			return false;
 		};
 		return left().filter(([path]) => !inside(path));
@@ -134,10 +166,12 @@ export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 			for (const [path] of store) if (!visited.has(path) && (full || gone(path))) store.delete(path);
 			const byKey = new Map();
 			// With no size known for any left-alone folder there is nothing to add, so no nesting is worked out.
-			const tops = new Set(sizes.size || [...store.values()].some((e) => Number.isFinite(e.bytes)) ? outer().map(([path]) => path) : []);
+			let anyBytes = sizes.size > 0;
+			for (const e of store.values()) if (Number.isFinite(e.bytes)) anyBytes = true;
+			const tops = new Set(anyBytes ? outer().map(([path]) => path) : []);
 			const anySize = tops.size > 0;
 			for (const [path, e] of store) {
-				const key = JSON.stringify([e.agent, e.session, e.rule]);
+				const key = `${e.agent}\0${e.session}\0${e.rule}`;
 				let row = byKey.get(key);
 				if (!row) byKey.set(key, (row = { agent: e.agent, session: e.session, kind: e.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
 				if (e.alive) row.alive++;
