@@ -16,6 +16,14 @@ fn scratch(name: &str) -> PathBuf {
     p
 }
 
+/// A folder made by this process, only ever created: tests run in parallel and a scratch folder that is
+/// removed and made again under another test's feet fails it.
+fn uid_dir() -> PathBuf {
+    let p = std::env::temp_dir().join(format!("sj-judge-{}-uid-fixed", std::process::id()));
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
 fn old_dir(name: &str) -> (PathBuf, Folder) {
     let p = scratch(name);
     let f = Folder {
@@ -36,7 +44,7 @@ fn look() -> Look {
         now_ms: now + 30 * DAY,
         boot_ms: 0,
         idle_days: 7,
-        user_id: fs::metadata(std::env::temp_dir()).unwrap().uid(),
+        user_id: fs::metadata(uid_dir()).unwrap().uid(),
         owners_readable: true,
         cwds: Some(vec![]),
         open_paths: Some(vec![]),
