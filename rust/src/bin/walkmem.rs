@@ -72,6 +72,7 @@ fn walk(root: &str, cache: &str, judge: &str) {
     };
     let job = WalkJob {
         roots: vec![root.to_string()],
+        top_names: None,
         every_turns: 1,
         cache_file: (cache != "-").then(|| PathBuf::from(cache)),
         hot: &mut hot,
