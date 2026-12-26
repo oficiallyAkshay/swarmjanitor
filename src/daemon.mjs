@@ -415,7 +415,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// The bulk-work rules act only while the Mac is hot, or only once it is cool again: their finds read the heat.
 			memSpells.sawProcesses(processes);
 			// memSpell: a memory spell is open (the kernel's pressure, not CPU heat); memLong: it passed its pause mark.
-			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), launchdJobs: () => readJobPids(platform.launchctlList) };
+			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), criticalSince: memSpells.criticalSince(), launchdJobs: () => readJobPids(platform.launchctlList) };
 			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
 			report.sawFast(seen);
 			// Only the rules that found something are in the line: the rest are counts of zero.
@@ -762,8 +762,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
-	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
+	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
 	helperTimer.unref();
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();

@@ -10,7 +10,6 @@
 //! also hand in the `runs` and `tickets` rows itself.
 
 use super::{is_inside, path_key, path_keys, Answer, Item};
-use std::collections::HashMap;
 
 /// One board as the setting names it, with the rows of its records file.
 #[derive(Debug, Clone, Default)]
@@ -92,14 +91,42 @@ pub fn ticket_of_folder(name: &str) -> Option<String> {
     Some(format!("{}-{}", &name[..letters], &name[at..end]).to_uppercase())
 }
 
-struct Work {
-    roots: Vec<String>,
-    tickets: HashMap<String, String>,
+/// A set of names kept as 64-bit hashes, sorted: 8 bytes for each name and no text. A name that collides with another
+/// is as unlikely as 1 in 10^11 for 20,000 names; the live set is checked first, so a collision keeps (fails closed).
+#[derive(Default)]
+struct Hashes(Vec<u64>);
+
+fn hash(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
+impl Hashes {
+    fn has(&self, s: &str) -> bool {
+        self.0.binary_search(&hash(s)).is_ok()
+    }
+    fn done(&mut self) {
+        self.0.sort_unstable();
+        self.0.dedup();
+        self.0.shrink_to_fit();
+    }
+}
+
+#[derive(Default)]
+struct Work {
+    roots: Vec<String>,
+    closed: Hashes,
+    open: Hashes,
+}
+
+#[derive(Default)]
 struct Runs {
     roots: Vec<String>,
-    over: HashMap<String, bool>,
+    live: Hashes,
+    over: Hashes,
 }
 
 pub struct BoardOwner {
@@ -109,38 +136,125 @@ pub struct BoardOwner {
 
 impl BoardOwner {
     pub fn new(boards: &[Board]) -> BoardOwner {
-        let works = boards
-            .iter()
-            .filter_map(|b| {
-                b.work.as_ref().map(|w| Work {
-                    roots: path_keys(w),
-                    tickets: b
-                        .tickets
-                        .iter()
-                        .map(|(id, s)| (id.to_uppercase(), s.clone()))
-                        .collect(),
-                })
-            })
-            .collect();
-        let runs = boards
-            .iter()
-            .map(|b| Runs {
-                roots: path_keys(&b.worktrees),
-                over: b
-                    .runs
-                    .iter()
-                    .map(|(id, state)| {
-                        (
-                            path_key(&run_folder(id)),
-                            matches!(state.as_str(), "done" | "failed" | "cancelled"),
-                        )
-                    })
-                    .collect(),
-            })
-            .collect();
-        BoardOwner { works, runs }
+        let mut owner = BoardOwner {
+            works: Vec::new(),
+            runs: Vec::new(),
+        };
+        for b in boards {
+            let mut part = owner.start(&b.worktrees, b.work.as_deref());
+            for (id, state) in &b.runs {
+                part.run(id, state);
+            }
+            for (id, stage) in &b.tickets {
+                part.ticket(id, stage);
+            }
+            owner.finish(part);
+        }
+        owner
     }
 
+    /// Reads each board's records file straight into the owner, one row at a time: only the runs' folder names and the
+    /// tickets' ids are kept, as hashes, and no row is held. A file that cannot be read is an error; a missing
+    /// `tickets` table means no ticket is closed.
+    pub fn from_files(
+        boards: &[(&str, &str, Option<&str>)],
+    ) -> Result<BoardOwner, super::OwnerError> {
+        let mut owner = BoardOwner {
+            works: Vec::new(),
+            runs: Vec::new(),
+        };
+        for (db, worktrees, work) in boards {
+            if !std::path::Path::new(db).exists() {
+                return Err(super::OwnerError::new("no board records file"));
+            }
+            let mut part = owner.start(worktrees, *work);
+            crate::sys::sqlite::for_each_pair(
+                db,
+                "SELECT id, state FROM runs",
+                &mut |id, state| part.run(id, state),
+            )
+            .map_err(super::OwnerError)?;
+            let mut tickets = owner.start(worktrees, *work);
+            let read = crate::sys::sqlite::for_each_pair(
+                db,
+                "SELECT id, stage FROM tickets",
+                &mut |id, stage| tickets.ticket(id, stage),
+            );
+            if read.is_ok() {
+                part.work = tickets.work;
+            }
+            owner.finish(part);
+        }
+        Ok(owner)
+    }
+
+    /// Bytes the kept names take, for the budget.
+    pub fn kept_bytes(&self) -> usize {
+        8 * (self
+            .works
+            .iter()
+            .map(|w| w.closed.0.len() + w.open.0.len())
+            .sum::<usize>()
+            + self
+                .runs
+                .iter()
+                .map(|r| r.live.0.len() + r.over.0.len())
+                .sum::<usize>())
+    }
+
+    fn start(&self, worktrees: &str, work: Option<&str>) -> Part {
+        Part {
+            work: work.map(|_| Work::default()),
+            work_root: work.map(path_keys),
+            runs: Runs {
+                roots: path_keys(worktrees),
+                ..Runs::default()
+            },
+        }
+    }
+
+    fn finish(&mut self, mut part: Part) {
+        part.runs.live.done();
+        part.runs.over.done();
+        self.runs.push(part.runs);
+        if let Some(mut w) = part.work {
+            w.roots = part.work_root.unwrap_or_default();
+            w.closed.done();
+            w.open.done();
+            self.works.push(w);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Part {
+    work: Option<Work>,
+    work_root: Option<Vec<String>>,
+    runs: Runs,
+}
+
+impl Part {
+    fn run(&mut self, id: &str, state: &str) {
+        let h = hash(&path_key(&run_folder(id)));
+        if matches!(state, "done" | "failed" | "cancelled") {
+            self.runs.over.0.push(h);
+        } else {
+            self.runs.live.0.push(h);
+        }
+    }
+
+    fn ticket(&mut self, id: &str, stage: &str) {
+        if let Some(w) = &mut self.work {
+            if stage == "done" {
+                w.closed.0.push(hash(&id.to_uppercase()));
+            } else if !stage.is_empty() {
+                w.open.0.push(hash(&id.to_uppercase()));
+            }
+        }
+    }
+}
+
+impl BoardOwner {
     pub fn ask(&self, item: &Item) -> Answer {
         for key in path_keys(&item.path) {
             for work in &self.works {
@@ -149,13 +263,12 @@ impl BoardOwner {
                 };
                 let name = key[root.len() + 1..].split('/').next().unwrap_or("");
                 let id = ticket_of_folder(name);
-                let stage = id
-                    .as_ref()
-                    .and_then(|id| work.tickets.get(id))
-                    .filter(|s| !s.is_empty());
-                return match (stage, id) {
-                    (Some(s), _) if s == "done" => Answer::yes(),
-                    (Some(_), Some(id)) => Answer::No(format!("its ticket {id} is open")),
+                return match id {
+                    // An id in both sets keeps (open is checked first).
+                    Some(id) if work.open.has(&id) => {
+                        Answer::No(format!("its ticket {id} is open"))
+                    }
+                    Some(id) if work.closed.has(&id) => Answer::yes(),
                     _ => Answer::No(format!("no known ticket for the folder {name}")),
                 };
             }
@@ -167,10 +280,13 @@ impl BoardOwner {
                 let mut names = key[root.len() + 1..].split('/');
                 let first = names.next().unwrap_or("");
                 let second = names.next().unwrap_or("");
-                match runs.over.get(first).or_else(|| runs.over.get(second)) {
-                    Some(false) => return Answer::no("its board run is live"),
-                    Some(true) => return Answer::yes(),
-                    None => {}
+                for name in [first, second] {
+                    if runs.live.has(name) {
+                        return Answer::no("its board run is live");
+                    }
+                    if runs.over.has(name) {
+                        return Answer::yes();
+                    }
                 }
             }
         }
