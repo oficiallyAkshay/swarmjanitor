@@ -707,6 +707,13 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
+## A loop turn that asks the event-fed transcript reader (OSS-6009, 2026-12-25)
+
+The transcript reader that the file event stream feeds (`attach_events`, `note_dirty`, `events_lost`) is now asked a question by the loop. `WalkJob.ask` (`run::TranscriptAsk`) names a question and `every_turns`; on each such turn the loop calls it on `WalkJob.transcripts`, ends the look, and logs one `transcripts` line (`answers`, `trusted`, `opened`, `cpuMs`). `main.rs` asks every `TRANSCRIPT_EVERY_S` (60) turns one probe lookup (`short_scratches_of("probe", [])`); the Node engine's real questions come with the owner port. Test: `a_loop_turn_asks_the_transcript_reader_and_trusts_the_folders_the_stream_did_not_name` (`cargo test --locked --lib a_loop_turn`).
+
+For the Mac CPU number, `lookreads gensessions <root> <n>` then `/usr/bin/time -l target/release/lookreads transcriptloop <root> <turns>` starts the real FSEvents stream on `<root>/history` and prints each turn's `cpuMs`.
+
+Measured (2026-12-25, Mac, release build, 200 made-up sessions, `/usr/bin/time -l target/release/lookreads transcriptloop <root> 30`, FSEvents stream live): each turn asks 400 answers at 4 ms of CPU (the first turn 17 ms, which builds the list); the 30 turns, 34.6 s of wall time, used 0.04 s user and 0.11 s system, 6.6 MB peak resident. The run logged `trusted 0, opened 0` on every turn, because the made-up folders were never named by the stream after the first look. `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` pass on the Mac.
 
 ## The transcript reader's memory on a Mac (OSS-6049)
 
