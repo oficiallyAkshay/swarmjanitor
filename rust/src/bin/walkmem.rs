@@ -82,6 +82,7 @@ fn walk(root: &str, cache: &str, judge: &str) {
         owns_cache: false,
         judge,
         transcripts: None,
+        ask: None,
         look_rules: None,
         scratch_root: None,
     };

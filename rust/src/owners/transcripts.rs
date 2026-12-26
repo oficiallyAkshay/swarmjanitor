@@ -12,11 +12,13 @@
 use super::under;
 use crate::sys::mmap::Mapped;
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::rc::Rc;
 
 /// How many levels of folders below the history folder are listed.
 const DEPTH: usize = 3;
@@ -630,10 +632,21 @@ enum Fresh {
     Gone,
 }
 
+/// What a past look read of one transcript for short scratch numbers. `all` is the numbers joined by commas (one
+/// allocation, digits only), and `own` is the place of the session's own number in it (it is always one of them), so no
+/// number is kept twice.
 struct ShortHit {
     at: u64,
-    all: Vec<String>,
-    own: Option<String>,
+    own: Option<u32>,
+    all: Box<str>,
+}
+
+/// A 64-bit FNV-1a hash of `s`: the kept answers are keyed by the hash of a transcript's path, so the path is not kept
+/// as text (about 60 bytes for each of 20,000 transcripts).
+fn hash_of(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 struct MentionHit {
@@ -668,7 +681,7 @@ pub struct Transcripts {
     listed: bool,
     /// `(mtime in ms, size)` of each transcript of this look by its ordinal: NaN until read, minus infinity when gone.
     stats: Vec<(f64, u64)>,
-    short: HashMap<String, ShortHit>,
+    short: HashMap<u64, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
@@ -715,6 +728,12 @@ pub struct Transcripts {
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
     pub answers_kept: u64,
+    /// Grows each time a kept answer may have changed: a session named, a read, lost events.
+    answer_epoch: u64,
+    /// What a reader worked out from the kept answers, by its key: the epoch and the list signature it holds for.
+    derived: HashMap<&'static str, (u64, u64, Rc<dyn Any>)>,
+    /// The looks a reader answered from its derived result, one lookup for all its sessions, in all.
+    pub derived_kept: u64,
 }
 
 impl Transcripts {
@@ -752,6 +771,9 @@ impl Transcripts {
             answers: HashMap::new(),
             files_trusted: 0,
             answers_kept: 0,
+            answer_epoch: 0,
+            derived: HashMap::new(),
+            derived_kept: 0,
         }
     }
 
@@ -788,11 +810,39 @@ impl Transcripts {
         self.file_level = true;
     }
 
+    /// Sizes the kept per-transcript answers once for `n` sessions. A table that grows by doubling holds the old and the
+    /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
+    pub fn expect_sessions(&mut self, n: usize) {
+        self.short.reserve(n.saturating_sub(self.short.len()));
+    }
+
     /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
     /// the kept answer for the rest, with no read. Needs a file level stream (`attach_file_events`), the only one that
     /// names a transcript that only grew; a reader with no such stream keeps nothing.
     pub fn keep_answers(&mut self) {
         self.keep_answers = self.file_level;
+    }
+
+    /// What a reader derived from the kept answers (under `key`, for the session list `sig`), when no session was named
+    /// and no read ran since: a repeat look is then one lookup for all sessions. `None` when it must be worked out.
+    pub fn derived<T: 'static>(&mut self, key: &'static str, sig: u64) -> Option<Rc<T>> {
+        if !self.keep_answers {
+            return None;
+        }
+        let (epoch, held, value) = self.derived.get(key)?;
+        if *epoch != self.answer_epoch || *held != sig {
+            return None;
+        }
+        let value = Rc::clone(value).downcast::<T>().ok()?;
+        self.derived_kept += 1;
+        Some(value)
+    }
+
+    /// Keeps what a reader derived under `key` for the session list `sig`, as of the answers now kept.
+    pub fn keep_derived<T: 'static>(&mut self, key: &'static str, sig: u64, value: Rc<T>) {
+        if self.keep_answers {
+            self.derived.insert(key, (self.answer_epoch, sig, value));
+        }
     }
 
     /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
@@ -815,6 +865,7 @@ impl Transcripts {
                 self.missed.clear();
             }
             self.dirty_files.extend(files.iter().cloned());
+            self.answer_epoch += 1;
             for f in files {
                 let name = f.rsplit('/').next().unwrap_or(f);
                 if let Some(id) = name.strip_suffix(".jsonl") {
@@ -855,6 +906,8 @@ impl Transcripts {
         self.missed.clear();
         self.named_ids.clear();
         self.answers.clear();
+        self.answer_epoch += 1;
+        self.derived.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1311,16 +1364,19 @@ impl Transcripts {
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
-    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<String> {
-        let mut direct: Vec<String> = Vec::new();
+    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<Found> {
+        let mut direct: Vec<Found> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
                 "{}/{}/{id}.jsonl",
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if self.stat_path(&f).is_some() && !direct.contains(&f) {
-                direct.push(f);
+            // The stat of a direct hit is kept for the caller: one call for each session, not two.
+            if let Some(st) = self.stat_path(&f) {
+                if !direct.iter().any(|(d, _)| *d == f) {
+                    direct.push((f, Some(st)));
+                }
             }
         }
         if !direct.is_empty() {
@@ -1331,6 +1387,9 @@ impl Transcripts {
         let base = under(&self.history_dir);
         self.kept
             .find_named(&base, &target, &mut self.chunks_walked)
+            .into_iter()
+            .map(|f| (f, None))
+            .collect()
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -1354,6 +1413,7 @@ impl Transcripts {
         }
         let answer = self.short_scratches_read(id, cwds);
         if self.keep_answers {
+            self.answer_epoch += 1;
             self.named_ids.remove(id);
             self.answers
                 .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
@@ -1364,50 +1424,73 @@ impl Transcripts {
     fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
-        for file in self.transcripts_of(id, cwds) {
-            let Some((_, size)) = self.stat_path(&file) else {
+        for (file, known) in self.transcripts_of(id, cwds) {
+            let Some((_, size)) = known.or_else(|| self.stat_path(&file)) else {
                 continue;
             };
-            let mut hit = self
-                .short
-                .remove(&file)
-                .filter(|h| h.at <= size)
-                .unwrap_or(ShortHit {
+            let key = hash_of(&file);
+            // Read the kept answer, never take it out: a take-out and put-back for each ask leaves a dead slot in the
+            // table, and enough dead slots make it grow to twice the size.
+            let mut hit = self.short.get(&key).filter(|h| h.at <= size).map_or(
+                ShortHit {
                     at: 0,
-                    all: Vec::new(),
+                    all: "".into(),
                     own: None,
-                });
-            if hit.at < size {
-                let mut found: Vec<String> = hit.all.clone();
-                let mut last = hit.own.clone();
+                },
+                |h| ShortHit {
+                    at: h.at,
+                    all: h.all.clone(),
+                    own: h.own,
+                },
+            );
+            let changed = hit.at < size;
+            if changed {
+                let mut found: Vec<String> = hit
+                    .all
+                    .split(',')
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let mut last = hit.own;
                 let marker = format!("\"sessionId\":\"{id}\"");
                 let at = read_lines(&file, hit.at, &mut |line| {
                     for n in scratch_numbers(line) {
-                        if !found.contains(&n) {
-                            found.push(n.clone());
-                        }
+                        let place = match found.iter().position(|f| *f == n) {
+                            Some(p) => p,
+                            None => {
+                                found.push(n);
+                                found.len() - 1
+                            }
+                        };
                         if contains(line, marker.as_bytes()) {
-                            last = Some(n);
+                            last = Some(place as u32);
                         }
                     }
                 });
                 // A file that could not be read says nothing, and is looked at again.
                 hit = ShortHit {
                     at: at.unwrap_or(0),
-                    all: found,
+                    all: found.join(",").into(),
                     own: last,
                 };
             }
-            for n in &hit.all {
-                if !all.contains(n) {
-                    all.push(n.clone());
+            let numbers: Vec<&str> = hit.all.split(',').filter(|n| !n.is_empty()).collect();
+            for n in &numbers {
+                if !all.iter().any(|a| a == n) {
+                    all.push((*n).to_string());
                 }
             }
-            if hit.own.is_some() {
-                last_own = hit.own.clone();
+            if let Some(p) = hit.own {
+                last_own = numbers.get(p as usize).map(|n| (*n).to_string());
             }
-            if hit.at > 0 {
-                self.short.insert(file, hit);
+            let keep = hit.at > 0;
+            drop(numbers);
+            if changed {
+                if keep {
+                    self.short.insert(key, hit);
+                } else {
+                    self.short.remove(&key);
+                }
             }
         }
         (last_own, all)
@@ -1552,6 +1635,9 @@ impl Transcripts {
         true
     }
 }
+
+/// A transcript path and the `(mtime in ms, size)` already read for it, when one was.
+type Found = (String, Option<(f64, u64)>);
 
 /// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
 fn stat_kept(

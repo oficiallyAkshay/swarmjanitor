@@ -96,6 +96,10 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 			"Processes paused: 5",
 			"Items removed: 7 (scratch 5, chrome 2)",
 			"Alerts sent: 2 (Trash Panda run warnings 1, Virama 1; Trash Panda's low-disk alerts are not logged)",
+			"Virama's log covers: 0.2 of 7 days",
+			"Trash Panda's removal log covers: 0.1 of 7 days",
+			"Trash Panda's run history covers: 0.1 of 7 days",
+			"Trash Panda's event log covers: 0.1 of 7 days",
 			"Note: Trash Panda's event log starts 2026-12-17 03:00 UTC, so its numbers cover only that part of the window.",
 			"",
 		].join("\n"),
@@ -255,4 +259,22 @@ test("an event log that starts inside the window is named as a late start", () =
 	const to = Date.parse("2026-12-08T00:00:00Z");
 	const n = beforeNumbers({ virama: [], runs: [], removals: [], events: [{ at: "2026-12-05T00:00:00Z", freeBytes: 1e9 }] }, { from, to });
 	assert.deepEqual(n.partial.map((p) => p.log), ["Trash Panda's event log"]);
+});
+
+test("before-coverage-stated: each old log's covered days are printed, also when a log ends early", () => {
+	const hourly = (from, hours, make) => Array.from({ length: hours }, (_, i) => make(new Date(Date.parse(from) + i * 3_600_000).toISOString()));
+	const window = { from: Date.parse("2026-12-01T00:00:00Z"), to: Date.parse("2026-12-08T00:00:00Z") };
+	const virama = hourly("2026-12-01T00:00:00Z", 24, (at) => ({ at, action: "verdict", verdict: "cool" }));
+	const removals = hourly("2026-12-01T00:00:00Z", 5, (at) => ({ at, kind: "cache", bytes: 1 }));
+	const n = beforeNumbers({ virama, runs: [], removals, events: [] }, window);
+	assert.deepEqual(n.logs, [
+		{ log: "Virama's log", coveredDays: 1, coveredHours: 24 },
+		{ log: "Trash Panda's removal log", coveredDays: 0.2, coveredHours: 5 },
+	]);
+	const text = formatBefore(n);
+	assert.match(text, /^Virama's log covers: 1 of 7 days$/m);
+	assert.match(text, /^Trash Panda's removal log covers: 0\.2 of 7 days$/m);
+	assert.doesNotMatch(text, /run history covers/);
+	const few = beforeNumbers({ virama: virama.slice(0, 1), runs: [], removals: [], events: [] }, window);
+	assert.match(formatBefore(few), /^Virama's log covers: 1 hour of 7 days$/m);
 });

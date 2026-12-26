@@ -439,6 +439,21 @@ pub fn take_look_with(
     let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
+    let protected = match (&conf.protected, &p.procs) {
+        (Some(own), Some(procs)) => {
+            let mut all = own.clone();
+            for c in crate::protect::protected_commands(procs, &paths.home) {
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+            Some(all)
+        }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
+        _ => None,
+    };
     Taken {
         look: Look {
             read: true,
@@ -452,7 +467,8 @@ pub fn take_look_with(
             open_paths: p.open_paths,
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
-            protected: conf.protected.clone(),
+            protected,
+            home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
@@ -683,6 +699,15 @@ mod tests {
         let p = SessionPaths::under("/h");
         assert_eq!(p.history_dir, "/h/.claude/projects");
         assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
+    }
+
+    #[test]
+    fn the_look_holds_the_home_and_a_protected_list_read_from_the_process_list() {
+        let paths = SessionPaths::under("/nonexistent-home");
+        let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
+        assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
+        // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
+        assert!(l.protected.is_some());
     }
 }
 
