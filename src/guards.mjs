@@ -31,7 +31,8 @@ export const GUARD_MARKS = {
 	// mark it is read this often; from the calm mark up, every readEveryMs.
 	calmEveryMs: 5 * 60_000,
 	fseventsdCalmMb: 50,
-	spotlightEveryMs: 60 * 60_000,
+	// The search for code folders cost about 9.8 s of CPU in one hour reading; folders to exclude change rarely, so it runs every 6 hours.
+	spotlightEveryMs: 6 * 60 * 60_000,
 	// The first Spotlight check waits this long after a start: finding the code folders costs about a second of CPU, and
 	// a start keeps its first minute light.
 	spotlightFirstMs: 60_000,
