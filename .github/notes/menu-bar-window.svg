@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" width="480" height="320" font-family="-apple-system, Helvetica, Arial, sans-serif">
+  <title>The menu bar window: what Run now would do on top, then counts and space saved</title>
+  <defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#d9d9d9"/></pattern></defs>
+  <rect width="480" height="320" fill="#f7f7f7"/>
+  <rect width="480" height="320" fill="url(#dots)"/>
+  <rect x="140" y="20" width="200" height="280" rx="12" fill="#ffffff" stroke="#9a9a9a" stroke-width="1.5"/>
+  <rect x="152" y="32" width="176" height="10" rx="3" fill="#555"/>
+  <rect x="152" y="54" width="176" height="46" rx="6" fill="#f0f0f0"/>
+  <rect x="160" y="62" width="120" height="8" rx="3" fill="#777"/>
+  <rect x="160" y="78" width="90" height="8" rx="3" fill="#aaa"/>
+  <rect x="152" y="108" width="70" height="22" rx="11" fill="#f5a623"/>
+  <text x="187" y="123" font-size="11" text-anchor="middle" fill="#222">Run now</text>
+  <g fill="#aaa"><rect x="152" y="142" width="176" height="7" rx="3"/><rect x="152" y="156" width="176" height="7" rx="3"/><rect x="152" y="170" width="176" height="7" rx="3"/></g>
+  <g fill="#bbb"><rect x="152" y="190" width="176" height="14" rx="4"/></g>
+  <g fill="#999"><rect x="162" y="252" width="22" height="20"/><rect x="194" y="240" width="22" height="32"/><rect x="226" y="228" width="22" height="44"/><rect x="258" y="216" width="22" height="56"/></g>
+  <g fill="#777"><rect x="152" y="280" width="176" height="6" rx="3"/></g>
+  <text x="360" y="68" font-size="12" fill="#333">1 Right now</text>
+  <text x="360" y="156" font-size="12" fill="#333">2 Counts</text>
+  <text x="360" y="246" font-size="12" fill="#333">3 Space saved</text>
+</svg>
