@@ -4,7 +4,7 @@
 //! gives an `OwnerError`, and the judge then keeps the item.
 //!
 //! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who
-//! hands the answer in (`command`, `board`); the preview never starts a program (`tests/no_harm.rs`).
+//! hands the answer in (`board`); the only program the crate starts is an owner command (`command::owner_of_programs`, `tests/no_harm.rs`).
 
 use crate::settings::OwnerSettings;
 use crate::sys;
