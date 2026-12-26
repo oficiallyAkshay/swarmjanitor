@@ -295,7 +295,7 @@ export const isCool = (ctx) => ctx.memHot === false && ctx.cpuHot === false;
 
 // ── tool servers ────────────────────────────────────────────────────────────
 
-const isAgent = (p) => AGENT.test(label(p.command));
+export const isAgent = (p) => AGENT.test(label(p.command));
 const isNpx = (p) => /^(npx|node npx|node npx-cli\.js)$/.test(label(p.command)) || /^npm exec( |$)/.test(p.command);
 
 /**
