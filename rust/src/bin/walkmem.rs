@@ -72,6 +72,7 @@ fn walk(root: &str, cache: &str, judge: &str) {
     };
     let job = WalkJob {
         roots: vec![root.to_string()],
+        top_names: None,
         every_turns: 1,
         cache_file: (cache != "-").then(|| PathBuf::from(cache)),
         hot: &mut hot,
@@ -82,7 +83,9 @@ fn walk(root: &str, cache: &str, judge: &str) {
         owns_cache: false,
         judge,
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));

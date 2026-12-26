@@ -133,3 +133,14 @@ test("status-store: a partial walk merges into the last status, keeps sizes and 
 	bare.seen({ path: join(root, "wt-1"), rule: "worktree" }, {});
 	assert.equal(bare.rows()[0].session, "wt-1");
 });
+
+test("status-why: each listed folder records the judge's own reason, and a bare flag records none", () => {
+	const s = statusRows();
+	s.seen({ path: "/a", rule: "worktrees" }, { remove: "its session is over" });
+	s.seen({ path: "/b", rule: "worktrees" }, { remove: true });
+	s.seen({ path: "/c", rule: "worktrees" }, { keep: "it holds unsaved work", question: 4 });
+	const [row] = s.rows();
+	assert.deepEqual(row.reasons, ["its session is over", "it holds unsaved work"]);
+	assert.deepEqual(row.why.clearable, [0, null]);
+	assert.deepEqual(row.why.kept, [1]);
+});

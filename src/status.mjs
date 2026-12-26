@@ -19,8 +19,10 @@
  * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
  * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
+ * `why` gives, for each state, the index in `reasons` of each listed path, in the order of that state's list (null for a path with no reason), the judge's distinct reasons for the row's verdicts, so a reason several folders share is written once (added fields; a row without them is still read).
+ *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "alive", "bytes", "sized", "clearable": [paths],
- * "backstop", "never", "kept" }] }`
+ * "backstop", "never", "kept", "reasons": [text], "why": { state: [index or null] } }] }`
  */
 
 import { closeSync, lstatSync, openSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs";
@@ -35,6 +37,15 @@ export const STATUS_LIST_MAX = 20;
 
 /** The file the Mac app reads. */
 export const statusFile = (dir) => join(dir, "status.json");
+
+/** The most characters of one recorded reason. */
+export const WHY_MAX = 240;
+
+/** The judge's own reason for a verdict: a keep or a remove that says why; none when it gives only a flag. */
+export function reasonOf(verdict) {
+	const r = typeof verdict.keep === "string" ? verdict.keep : typeof verdict.remove === "string" ? verdict.remove : null;
+	return r && r.length > WHY_MAX ? `${r.slice(0, WHY_MAX - 1)}…` : r;
+}
 
 /** The state of one judge verdict. Questions 5 (protected) and 6 (safe to touch) are never cleared. */
 export function stateOf(verdict) {
@@ -68,7 +79,7 @@ export function loadStore(dir) {
 			if (!line) return;
 			try {
 				const e = JSON.parse(line);
-				if (Array.isArray(e) && typeof e[0] === "string" && STATES.includes(e[4])) store.set(e[0], { rule: e[1], agent: e[2], session: e[3], state: e[4], bytes: Number.isFinite(e[5]) ? e[5] : null, alive: Boolean(e[6]) });
+				if (Array.isArray(e) && typeof e[0] === "string" && STATES.includes(e[4])) store.set(e[0], { rule: e[1], agent: e[2], session: e[3], state: e[4], bytes: Number.isFinite(e[5]) ? e[5] : null, alive: Boolean(e[6]), why: typeof e[7] === "string" ? e[7] : null });
 			} catch {}
 		};
 		// Read in small blocks, never the whole file as one string: a big file would cost memory the engine never gives back.
@@ -92,7 +103,7 @@ export function saveStore(dir, store) {
 	try {
 		let batch = "";
 		for (const [path, e] of store) {
-			batch += `${JSON.stringify([path, e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0])}\n`;
+			batch += `${JSON.stringify([path, e.rule, e.agent, e.session, e.state, e.bytes, e.alive ? 1 : 0, e.why ?? null])}\n`;
 			if (batch.length > 65536) {
 				writeSync(fd, batch);
 				batch = "";
@@ -160,7 +171,7 @@ export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 			// The size the engine already measured (a scratch walk lists it); none is guessed and none starts a walk.
 			const bytes = Number.isFinite(verdict.bytes) ? verdict.bytes : (was?.bytes ?? null);
 			visited.add(item.path);
-			store.set(item.path, { rule: item.rule, agent, session, state, bytes, alive: state === "kept" && verdict.question === 2 });
+			store.set(item.path, { rule: item.rule, agent, session, state, bytes, alive: state === "kept" && verdict.question === 2, why: reasonOf(verdict) });
 		},
 		rows({ full = false } = {}) {
 			for (const [path] of store) if (!visited.has(path) && (full || gone(path))) store.delete(path);
@@ -173,7 +184,7 @@ export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 			for (const [path, e] of store) {
 				const key = `${e.agent}\0${e.session}\0${e.rule}`;
 				let row = byKey.get(key);
-				if (!row) byKey.set(key, (row = { agent: e.agent, session: e.session, kind: e.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+				if (!row) byKey.set(key, (row = { agent: e.agent, session: e.session, kind: e.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])), reasons: [], why: Object.fromEntries(STATES.map((s) => [s, []])) }));
 				if (e.alive) row.alive++;
 				// A clearable folder counts only a size already measured; a folder left alone takes the store's, else the sizing job's,
 				// and one inside another left-alone folder is sized with no bytes of its own (its outer folder holds them).
@@ -182,7 +193,12 @@ export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 					row.bytes[e.state] += n;
 					row.sized[e.state]++;
 				}
-				if (row.counts[e.state]++ < STATUS_LIST_MAX) row[e.state].push(path);
+				if (row.counts[e.state]++ < STATUS_LIST_MAX) {
+					row[e.state].push(path);
+					let at = e.why ? row.reasons.indexOf(e.why) : -1;
+					if (e.why && at < 0) at = row.reasons.push(e.why) - 1;
+					row.why[e.state].push(e.why ? at : null);
+				}
 			}
 			return [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
 		},
