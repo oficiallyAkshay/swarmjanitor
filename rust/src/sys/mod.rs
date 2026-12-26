@@ -68,15 +68,15 @@ pub use mac::{
     proc_table,
 };
 
-/// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
+/// When the machine started, in ms since the epoch, or `None`.
 #[cfg(not(target_os = "macos"))]
-pub fn pressure_level() -> Option<i32> {
+pub fn boot_ms() -> Option<i64> {
     None
 }
 
-/// When the Mac last started, in ms since the epoch; `None` when it cannot be read, and always on another system.
+/// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
-pub fn boot_ms() -> Option<i64> {
+pub fn pressure_level() -> Option<i32> {
     None
 }
 
