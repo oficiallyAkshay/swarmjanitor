@@ -414,17 +414,18 @@ impl DesktopOwner {
                     if r.archived && r.side {
                         continue;
                     }
-                    let (own, every) = self
+                    let answer = self
                         .transcripts
                         .borrow_mut()
-                        .short_scratches_of(cli, &r.cwds);
+                        .short_scratches_shared(cli, &r.cwds);
+                    let (own, every) = (&answer.0, &answer.1);
                     // Every number a session names keeps; only its own, last one can say it is over.
                     if !r.archived {
                         for number in every {
-                            note(&mut short, number, true);
+                            note(&mut short, number.clone(), true);
                         }
                     } else if let Some(own) = own {
-                        note(&mut short, own, false);
+                        note(&mut short, own.clone(), false);
                     }
                 }
                 let short = Rc::new(short);

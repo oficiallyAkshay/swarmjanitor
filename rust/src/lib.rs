@@ -15,6 +15,7 @@ pub mod cachefile;
 pub mod consts;
 pub mod events;
 pub mod find;
+pub mod gitobj;
 pub mod gitq;
 pub mod heat;
 pub mod json;
@@ -38,6 +39,7 @@ pub mod proc;
 pub mod procread;
 pub mod protect;
 pub mod readings;
+pub mod registry;
 pub mod report;
 pub mod rules;
 pub mod run;
@@ -48,6 +50,7 @@ pub mod spellfile;
 pub mod spells;
 #[allow(unsafe_code)]
 pub mod sys;
+pub mod topnames;
 pub mod types;
 pub mod walk;
 
