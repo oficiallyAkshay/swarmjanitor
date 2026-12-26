@@ -545,15 +545,14 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
 }
 
 #[test]
-fn a_removal_under_a_rule_not_ported_is_a_keep_that_names_the_rule() {
-    use swarmjanitor::rulejudge::gate_folder;
-    let gone = gate_folder("worktrees", Verdict::Remove("x".into()));
-    assert!(
-        matches!(&gone, Verdict::Keep(w) if w.contains("worktrees") && w.contains("not ported")),
-        "{gone:?}"
-    );
+fn every_folder_rule_is_ported_so_a_removal_stands_and_an_unknown_rule_keeps() {
+    use swarmjanitor::rulejudge::{gate_folder, not_ported, rules};
+    assert!(not_ported().is_empty(), "{:?}", not_ported());
+    for r in rules().iter().filter(|r| r.folder) {
+        let v = gate_folder(&r.name, Verdict::Remove("x".into()));
+        assert_eq!(v, Verdict::Remove("x".into()), "{}", r.name);
+    }
     let keep = Verdict::Keep("owner alive".into());
     assert_eq!(gate_folder("worktrees", keep.clone()), keep);
-    assert!(gate_folder("dev-caches", Verdict::Remove("x".into())) == Verdict::Remove("x".into()));
     assert!(gate_folder("no-such-rule", Verdict::Remove("x".into())).is_keep());
 }
