@@ -672,6 +672,38 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// What past looks read of transcripts, with the bytes it holds counted so a look over a large history stays inside its
+/// share of memory: the answers of files written lately come first, and the rest only fill half of the share.
+#[derive(Default)]
+struct Mentions {
+    map: HashMap<String, MentionHit>,
+    bytes: usize,
+}
+
+/// The most bytes `Mentions` holds (names, keys and paths, with a rough cost of each entry).
+const MENTIONS_MAX_BYTES: usize = 256 * 1024;
+
+impl Mentions {
+    fn cost(file: &str, h: &MentionHit) -> usize {
+        file.len() + h.key.len() + 96 + h.names.iter().map(|n| n.len() + 48).sum::<usize>()
+    }
+    fn take(&mut self, file: &str) -> Option<MentionHit> {
+        let h = self.map.remove(file)?;
+        self.bytes -= Self::cost(file, &h);
+        Some(h)
+    }
+    /// Keeps `hit` when it fits; `recent` ones may use the whole share, the others half of it.
+    fn put(&mut self, file: &str, hit: MentionHit, recent: bool) {
+        let cost = Self::cost(file, &hit);
+        let room = if recent { MENTIONS_MAX_BYTES } else { MENTIONS_MAX_BYTES / 2 };
+        if self.bytes + cost > room || (hit.names.is_empty() && self.map.len() >= KEPT_EMPTY_MAX) {
+            return;
+        }
+        self.bytes += cost;
+        self.map.insert(file.to_string(), hit);
+    }
+}
+
 /// The most files the stream's names are kept for; past it every path gets a full look again.
 const MAX_NAMED: usize = 100_000;
 
@@ -699,7 +731,7 @@ pub struct Transcripts {
     /// `(mtime in ms, size)` of each transcript of this look by its ordinal: NaN until read, minus infinity when gone.
     stats: Vec<(f64, u64)>,
     short: HashMap<u64, ShortHit>,
-    mentions: HashMap<String, MentionHit>,
+    mentions: Mentions,
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
     /// When each path last had a full look that found no transcript naming it.
@@ -738,7 +770,7 @@ pub struct Transcripts {
     /// every other file with no `stat`.
     file_level: bool,
     /// The `(mtime in ms, size)` last read for each transcript, keyed by the hash of its path (see `hash_of`).
-    fstats: HashMap<u64, (f64, u64)>,
+    fstats: StatTable,
     dirty_files: HashSet<String>,
     /// The session ids whose transcript the file stream named since the session was last answered.
     named_ids: HashSet<String>,
@@ -769,7 +801,7 @@ impl Transcripts {
             listed: false,
             stats: Vec::new(),
             short: HashMap::new(),
-            mentions: HashMap::new(),
+            mentions: Mentions::default(),
             miss_gap: None,
             missed: HashMap::new(),
             epoch: 0,
@@ -788,7 +820,7 @@ impl Transcripts {
             chunks_walked: 0,
             chunks_spilled: 0,
             file_level: false,
-            fstats: HashMap::new(),
+            fstats: StatTable::default(),
             dirty_files: HashSet::new(),
             named_ids: HashSet::new(),
             keep_answers: false,
@@ -840,7 +872,7 @@ impl Transcripts {
         self.short.reserve(n.saturating_sub(self.short.len()));
         if self.file_level {
             // One transcript for each session: the kept time and size of each is keyed by the hash of its path.
-            self.fstats.reserve(n.saturating_sub(self.fstats.len()));
+            self.fstats.reserve(n);
         }
     }
 
@@ -928,7 +960,7 @@ impl Transcripts {
     pub fn events_lost(&mut self) {
         self.synced = false;
         self.dirty.clear();
-        self.fstats.clear();
+        self.fstats = StatTable::default();
         self.dirty_files.clear();
         self.named_at.clear();
         self.missed.clear();
@@ -1662,17 +1694,26 @@ impl Transcripts {
                 name_bytes,
                 ..
             } = &mut *self;
-            if stats.is_empty() {
+            if *file_level {
+                // The kept times and sizes are the table of the file stream: no second copy for this look, and one
+                // sizing so it never grows by a move of the whole table.
+                fstats.reserve(kept.total());
+            } else if stats.is_empty() {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
             let recent = now_ms() as f64 - RECENT_EMPTY_MS;
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
-                if stats[i].0.is_nan() {
-                    stats[i] = stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
-                        .unwrap_or((f64::NEG_INFINITY, 0));
-                }
-                let (mtime, size) = stats[i];
+                let (mtime, size) = if *file_level {
+                    stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
+                        .unwrap_or((f64::NEG_INFINITY, 0))
+                } else {
+                    if stats[i].0.is_nan() {
+                        stats[i] = stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
+                            .unwrap_or((f64::NEG_INFINITY, 0));
+                    }
+                    stats[i]
+                };
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
@@ -1707,13 +1748,73 @@ impl Transcripts {
     }
 }
 
+/// The `(mtime in ms, size)` last read of each transcript, keyed by the hash of its path: open addressing in one flat
+/// table of 24 bytes a slot, filled to nine tenths, so 64,000 transcripts hold 1.8 MB (a `HashMap` held 3.3 MB for them,
+/// and grew by doubling, which held the old and the new table at once). Key 0 marks a free slot.
+#[derive(Default)]
+struct StatTable {
+    slots: Vec<(u64, f64, u64)>,
+    len: usize,
+}
+
+impl StatTable {
+    fn at(&self, key: u64) -> usize {
+        ((u128::from(key) * self.slots.len() as u128) >> 64) as usize
+    }
+
+    fn get(&self, key: u64) -> Option<(f64, u64)> {
+        let key = key.max(1);
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mut i = self.at(key);
+        loop {
+            let s = &self.slots[i];
+            if s.0 == key {
+                return Some((s.1, s.2));
+            }
+            if s.0 == 0 {
+                return None;
+            }
+            i = (i + 1) % self.slots.len();
+        }
+    }
+
+    /// Makes room for `n` entries in all, once, so no insert after it moves the table.
+    fn reserve(&mut self, n: usize) {
+        let want = n.max(self.len) * 10 / 9 + 2;
+        if want > self.slots.len() {
+            let old = std::mem::replace(&mut self.slots, vec![(0, 0.0, 0); want]);
+            self.len = 0;
+            for s in old.into_iter().filter(|s| s.0 != 0) {
+                self.insert(s.0, (s.1, s.2));
+            }
+        }
+    }
+
+    fn insert(&mut self, key: u64, v: (f64, u64)) {
+        let key = key.max(1);
+        if (self.len + 1) * 10 > self.slots.len() * 9 {
+            self.reserve((self.len + 1) * 3 / 2);
+        }
+        let mut i = self.at(key);
+        while self.slots[i].0 != 0 && self.slots[i].0 != key {
+            i = (i + 1) % self.slots.len();
+        }
+        if self.slots[i].0 == 0 {
+            self.len += 1;
+        }
+        self.slots[i] = (key, v.0, v.1);
+    }
+}
+
 /// A transcript path and the `(mtime in ms, size)` already read for it, when one was.
 type Found = (String, Option<(f64, u64)>);
 
 /// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
 fn stat_kept(
     file_level: bool,
-    fstats: &mut HashMap<u64, (f64, u64)>,
+    fstats: &mut StatTable,
     dirty_files: &mut HashSet<String>,
     trusted: &mut u64,
     file: &str,
@@ -1722,10 +1823,10 @@ fn stat_kept(
         return fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
     }
     if !dirty_files.contains(file) {
-        if let Some(st) = fstats.get(&hash_of(file)) {
+        if let Some(st) = fstats.get(hash_of(file)) {
             *trusted += 1;
             // A file that was gone is kept as minus infinity, so the table holds 16 bytes a value, not 24.
-            return (st.0 != f64::NEG_INFINITY).then_some(*st);
+            return (st.0 != f64::NEG_INFINITY).then_some(st);
         }
     }
     dirty_files.remove(file);
@@ -1863,7 +1964,7 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
 /// name counts as taken). Only a transcript that named something is kept in `mentions`: one that named nothing is
 /// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
 fn names_of(
-    mentions: &mut HashMap<String, MentionHit>,
+    mentions: &mut Mentions,
     (reads, bytes): (&mut u64, &mut u64),
     keep_empty: bool,
     (file, size): (&str, u64),
@@ -1872,7 +1973,7 @@ fn names_of(
     want: &str,
 ) -> bool {
     let mut hit = mentions
-        .remove(file)
+        .take(file)
         .filter(|h| h.key == key && h.at <= size);
     if hit.as_ref().is_none_or(|h| h.at < size) {
         let (from, mut found) = hit.map(|h| (h.at, h.names)).unwrap_or((0, HashSet::new()));
@@ -1892,8 +1993,8 @@ fn names_of(
     }
     let Some(hit) = hit else { return true };
     let named = hit.names.contains(want);
-    if !hit.names.is_empty() || (keep_empty && mentions.len() < KEPT_EMPTY_MAX) {
-        mentions.insert(file.to_string(), hit);
+    if !hit.names.is_empty() || keep_empty {
+        mentions.put(file, hit, keep_empty);
     }
     named
 }
@@ -2015,6 +2116,7 @@ fn short_root(root: &str) -> String {
 fn names_in(bytes: &[u8], root: &str, depth: usize, into: &mut HashSet<String>) {
     let prefix = format!("{root}/");
     let mut from = 0;
+    let mut name = String::new();
     while let Some(i) = find(bytes, prefix.as_bytes(), from) {
         from = i + prefix.len();
         let mut stop = from;
@@ -2023,26 +2125,53 @@ fn names_in(bytes: &[u8], root: &str, depth: usize, into: &mut HashSet<String>) 
         {
             stop += 1;
         }
-        let text = String::from_utf8_lossy(&bytes[from..stop]).into_owned();
-        let chars: Vec<char> = text.chars().collect();
-        let mut at = 0;
-        let mut parts: Vec<String> = Vec::new();
-        for _ in 0..depth {
-            let mut end = at;
-            while end < chars.len() && !is_name_end(chars[end]) {
-                end += 1;
+        name.clear();
+        if bytes[from..stop].is_ascii() {
+            // The common case: every name is plain text, so no copy of the text or of its characters is made, and a
+            // name already held is looked up, never allocated.
+            let text = &bytes[from..stop];
+            let mut at = 0;
+            for level in 0..depth {
+                let mut end = at;
+                while end < text.len() && !is_name_end(text[end] as char) {
+                    end += 1;
+                }
+                if end == at {
+                    break;
+                }
+                if level > 0 {
+                    name.push('/');
+                }
+                name.extend(text[at..end].iter().map(|b| *b as char));
+                if text.get(end) != Some(&b'/') {
+                    break;
+                }
+                at = end + 1;
             }
-            if end == at {
-                break;
+        } else {
+            let text = String::from_utf8_lossy(&bytes[from..stop]);
+            let chars: Vec<char> = text.chars().collect();
+            let mut at = 0;
+            for level in 0..depth {
+                let mut end = at;
+                while end < chars.len() && !is_name_end(chars[end]) {
+                    end += 1;
+                }
+                if end == at {
+                    break;
+                }
+                if level > 0 {
+                    name.push('/');
+                }
+                name.extend(chars[at..end].iter());
+                if chars.get(end) != Some(&'/') {
+                    break;
+                }
+                at = end + 1;
             }
-            parts.push(chars[at..end].iter().collect());
-            if chars.get(end) != Some(&'/') {
-                break;
-            }
-            at = end + 1;
         }
-        if !parts.is_empty() {
-            into.insert(parts.join("/"));
+        if !name.is_empty() && !into.contains(name.as_str()) {
+            into.insert(name.clone());
         }
     }
 }

@@ -238,14 +238,28 @@ fn main() {
                             .metadata()
                             .and_then(|m| m.modified())
                             .unwrap_or(std::time::UNIX_EPOCH);
-                        found.push((at, p.to_string_lossy().to_string()));
+                        // Only the newest `named` are kept, so the program holds no list of every transcript.
+                        if found.len() < named || found.iter().any(|f| f.0 < at) {
+                            found.push((at, p.to_string_lossy().to_string()));
+                            found.sort_by_key(|a| std::cmp::Reverse(a.0));
+                            found.truncate(named);
+                        }
                     }
                 }
             }
             found.sort_by_key(|a| std::cmp::Reverse(a.0));
             let files: Vec<String> = found.into_iter().take(named).map(|f| f.1).collect();
+            // `since`: only transcripts changed within this many ms are read (0 or none: every transcript).
+            let ago: f64 = arg(6).parse().unwrap_or(0.0);
+            let since = if ago > 0.0 {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64() * 1000.0 - ago)
+            } else {
+                0.0
+            };
             let c0 = cpu_ms();
-            let first = t.mentioned(&roots, &|_| false, &path, 0.0);
+            let first = t.mentioned(&roots, &|_| false, &path, since);
             extra += &format!(
                 " full_miss_cpu_ms {:.1} found {first} full_bytes {} ages_s {:?}",
                 cpu_ms() - c0,
@@ -263,7 +277,7 @@ fn main() {
             for p in 0..passes {
                 t.note_dirty_files(&files);
                 let c1 = cpu_ms();
-                let found = t.mentioned(&roots, &|_| false, &path, 0.0);
+                let found = t.mentioned(&roots, &|_| false, &path, since);
                 let spent = cpu_ms() - c1;
                 ask_ms += spent;
                 asked += 1;
