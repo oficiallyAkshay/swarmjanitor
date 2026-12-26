@@ -102,12 +102,6 @@ fn main() {
             source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
             all: &mut all,
         }),
-        owners: home
-            .as_deref()
-            .map(|h| swarmjanitor::owners::set::OwnerPaths {
-                named: named_settings.clone(),
-                ..swarmjanitor::owners::set::OwnerPaths::for_home(h)
-            }),
     };
     let report = dir.join(REPORT_FILE);
     let mut kernel = Kernel::default();
