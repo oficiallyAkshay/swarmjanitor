@@ -58,6 +58,7 @@ pub mod protected;
 pub mod readings;
 pub mod registry;
 pub mod relief;
+pub mod repofolders;
 pub mod report;
 pub mod rulejudge;
 pub mod rules;
@@ -72,6 +73,7 @@ pub mod spells;
 pub mod spotlight;
 #[allow(unsafe_code)]
 pub mod sys;
+pub mod temprules;
 pub mod topnames;
 pub mod types;
 pub mod walk;
