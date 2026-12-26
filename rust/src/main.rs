@@ -220,9 +220,9 @@ fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     std::process::exit(2);
 }
 
-/// The look of the loop's own judge as the cache records it: no owner list (the loop reads none as Node does), a
-/// process list, the rules as `rules.json` left them at start, and a boot time of 0 (the loop's look takes none). The
-/// print differs from Node's for the same machine, so each engine reuses only the look keeps it wrote itself.
+/// The look of the loop's own judge as the cache records it: an owner list and a process list, the rules as
+/// `rules.json` left them at start, and the boot minute of the machine, so the print equals the one the Node loop
+/// makes on the same machine and each engine reuses the look keeps of the other.
 fn look_spec(dir: &std::path::Path) -> run::LookSpec {
     let user = std::fs::read_to_string(dir.join("rules.json"))
         .ok()
