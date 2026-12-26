@@ -1070,7 +1070,3 @@ The loop runs one owner reader named `process`: every `DESKTOP_PASS_EVERY_S` tur
 ### The quiet look over many folders, measured (OSS-6103)
 
 Main's reader looks up the chunks of each named folder and trusts the rest with no `lstat` and no copy of a name, so the walk over the kept list is gone from a quiet event-mode look. The test `a_quiet_event_look_over_many_folders_trusts_each_and_reads_only_the_named_one` (2,000 folders) pins both looks: a quiet look reads no folder and trusts all 2,000; a look where one folder was written and named reads exactly that folder and trusts 1,999. Run on Linux (musl, test build): it passes. Not measured: the CPU of the two looks on a Mac with `/usr/bin/time -l` and on a real 20,000-folder history; the 0.03 ms-per-second bar stays open until that run.
-
-## `keycheck` keys plain copies (2026-12-26)
-
-`keycheck` now adds the plain copies the loop keys (`find::plain_copies` with the `gitobj` names reader, no program starts) to its candidates, and its `found` line reads `found N (plain P) verdicts ...`. Checked on Linux only: `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` clean, `cargo test --locked --test gitobj` 1 of 1 passed; not a Mac number. Still owed on a Mac: run `keycheck <copy of a real Node cache.json> <root>...` and read `plain P` and the own/held counts.
