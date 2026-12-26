@@ -538,6 +538,8 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 
 Apple M5, macOS 26.4, Rust 1.101.0, current main. From `rust/`: `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` report nothing; `cargo test` passes (every test binary ok, 51 unit tests, none failed).
 
+Re-run on the merged tree of current main (2026-12-26): `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` report nothing; `cargo test --locked` passes 293 tests (132 unit tests), none failed. The memory and CPU rows below were measured before that merge and are not repeated.
+
 Memory and CPU of the engine binary: `cargo build --release --locked`, then `/usr/bin/time -l target/release/swarmjanitor-rs --dir <empty settings folder> --walk-root <tree> --turns <n>` on a made-up tree of 1,500 repositories (7,501 folders: a `.git` folder, `src/a` and `src/b` in each). The first walk judges all 1,500 (all kept, `wouldRemove` 0). CPU is the walk line's `cpuMs`.
 
 | Run | Peak memory footprint | First walk CPU | Process list CPU |
