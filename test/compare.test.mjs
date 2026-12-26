@@ -117,3 +117,24 @@ test("compare-report: the Rust preview's own report is read as the rust sample, 
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("compare-old-report: a report of a binary that predates own and programs still counts, and an hour with no report says differs null", async () => {
+	const { mkdtempSync, writeFileSync } = await import("node:fs");
+	const { join } = await import("node:path");
+	const { tmpdir } = await import("node:os");
+	const dir = mkdtempSync(join(tmpdir(), "sj-rust-old-"));
+	const old = { engine: "rust", turns: 4, footprintBytes: 1_048_576, peakFootprintBytes: 2_097_152, cpuMs: 8.5, programsStarted: 0, acts: 0, differs: 0 };
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify(old));
+	const r = readRustReport(dir);
+	assert.deepEqual(rustSample(r), s([2, 8.5], [0, 0, 0]));
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify({ engine: "rust", turns: 1 }));
+	assert.equal(readRustReport(dir), null, "no footprint, no sample");
+	const m = compareMeter({ now: () => at });
+	m.sample("node", node[0]);
+	const none = m.line({ floorMb: 1.2 }).compare.compare;
+	assert.equal(none.differs, null, "nothing was compared, so it is not 0");
+	assert.equal(none.rustActs, null);
+	assert.equal(none.rust.memMb, null);
+	m.sample("rust", rustSample(r), { acts: 0, differs: 0 });
+	assert.equal(m.line({ floorMb: 1.2 }).compare.compare.differs, 0, "a report read and agreeing is 0");
+});
