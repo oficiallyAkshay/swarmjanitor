@@ -1155,6 +1155,29 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
 }
 
 #[test]
+fn the_order_of_the_roots_does_not_turn_a_named_look_into_a_full_look() {
+    let dir = temp("rootorder");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let a = ("/work/one".to_string(), 1usize);
+    let b = ("/work/two".to_string(), 1usize);
+    let skip = |_: &str| false;
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.limit_misses(std::time::Duration::ZERO);
+    let path = "/work/one/zeta";
+    assert!(!t.mentioned(&[a.clone(), b.clone()], &skip, path, 0.0));
+    t.end_look();
+    // The loop builds its roots from a hash map, so the same roots can come in another order.
+    assert!(!t.mentioned(&[b, a], &skip, path, 0.0));
+    assert_eq!(
+        t.named_looks, 1,
+        "the same roots in another order made a full look"
+    );
+}
+
+#[test]
 fn a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows() {
     let runs: Vec<(String, String)> = (0..20_000)
         .map(|i| {
@@ -1433,4 +1456,29 @@ fn desktop_records_outside_the_watched_folders_are_walked_on_every_look() {
         asked(&mut d, "/work/a"),
         Answer::no("an unarchived app session names it")
     );
+}
+
+#[test]
+fn the_board_reader_opens_the_file_with_a_small_page_cache_and_no_memory_map() {
+    let dir = temp("sqlite-small");
+    let db = dir.join("board.db");
+    make_db(
+        &db,
+        "create table runs(id text, state text); insert into runs values('a','done');",
+    );
+    let ask = |sql: &str| {
+        let mut got = Vec::new();
+        let read =
+            swarmjanitor::sys::sqlite::for_each_pair(db.to_str().unwrap(), sql, &mut |v, _| {
+                got.push(v.to_string())
+            });
+        read.map(|()| got)
+    };
+    let (cache, map) = match ask("PRAGMA cache_size") {
+        Err(e) if e == "no sqlite library" => return,
+        other => (other.unwrap(), ask("PRAGMA mmap_size").unwrap()),
+    };
+    // The default cache is -2000 (2000 KiB); the default map size is not 0 on every build.
+    assert_eq!(cache, ["-64"]);
+    assert_eq!(map, ["0"]);
 }

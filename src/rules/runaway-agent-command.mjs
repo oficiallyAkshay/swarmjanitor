@@ -65,19 +65,26 @@ const runaway = (it) => {
 	return { mb: treeMb(pidMap(procs).get(it.pid) ?? it, procs), total };
 };
 
+/**
+ * The commands an agent's shell started that, with everything they started, hold over `sharePercent` of the Mac's memory
+ * (`totalMb` MB). The same finding the rule's `find` gives once memory has been critical long enough; the memory-spell line
+ * (src/spells.mjs, `heavy`) asks it of every pass of a spell.
+ */
+export function heavyCommands(procs, sharePercent, totalMb) {
+	const byPid = pidMap(procs);
+	const servers = new Set(toolServers(procs).map((s) => s.proc.pid));
+	return procs
+		.filter((p) => !servers.has(p.pid) && shellOf(p, byPid))
+		.map((p) => ({ p, mb: treeMb(p, procs) }))
+		.filter(({ mb }) => mb > (totalMb * sharePercent) / 100)
+		.map(({ p, mb }) => ({ ...p, memMb: mb }));
+}
+
 export default {
 	...ruleFacts("runaway-agent-command"),
 	find(ctx, marks) {
 		if (!(ctx.criticalSince != null)) return [];
-		const procs = ctx.processes;
-		const byPid = pidMap(procs);
-		const servers = new Set(toolServers(procs).map((s) => s.proc.pid));
-		const total = totalOf(ctx);
-		return procs
-			.filter((p) => !servers.has(p.pid) && shellOf(p, byPid))
-			.map((p) => ({ p, mb: treeMb(p, procs) }))
-			.filter(({ mb }) => mb > (total * marks.sharePercent) / 100)
-			.map(({ p, mb }) => ({ ...p, memMb: mb }));
+		return heavyCommands(ctx.processes, marks.sharePercent, totalOf(ctx));
 	},
 	checks: [
 		({ pid, startKey, look }) => (sameProcess(look.procs, { pid, startKey }) ? null : "the process is gone"),

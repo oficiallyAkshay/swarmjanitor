@@ -40,14 +40,14 @@ const outPart = (p) => ({ memMb: round(p.memMb, MB_DECIMALS), cpuMs: round(p.cpu
 
 /**
  * The two log lines of an hour. `compare` has the form the proofs read:
- * `{ at, compare: { differs, rustActs, node: { memMb, cpuMs }, rust: { memMb, cpuMs } } }`; `compareParts` counts each
+ * `{ at, compare: { differs, rustActs, node: { memMb, cpuMs }, rust: { memMb, cpuMs }, diffs } }`, `diffs` being each verdict that differs ({ item, node: { verdict, reason }, rust: { verdict, reason } }); `compareParts` counts each
  * engine's own process and the programs it started apart, with the empty program's footprint (`floorMb`).
  */
-export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb = null }) {
+export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb = null, diffs = [] }) {
 	const n = engineHour(node);
 	const r = engineHour(rust);
 	return {
-		compare: { at, compare: { differs, rustActs, node: out(n), rust: out(r) } },
+		compare: { at, compare: { differs, rustActs, node: out(n), rust: out(r), diffs } },
 		parts: {
 			at,
 			compareParts: {
@@ -66,6 +66,9 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 	// The preview's counts run from its start: the hour takes the change since the last line.
 	let counts = null;
 	let base = null;
+	// The differing verdicts the preview lists, from its start, and how many the last line already gave.
+	let list = [];
+	let listed = 0;
 	return {
 		sample(engine, s, c) {
 			(engine === "rust" ? rust : node).push(s);
@@ -73,13 +76,20 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 				counts = { acts: num(c.acts), differs: num(c.differs) };
 				// The first reading ever seen is the start of the count; a preview restarted counts from zero again.
 				base ??= counts;
-				if (counts.acts < base.acts || counts.differs < base.differs) base = { acts: 0, differs: 0 };
+				if (counts.acts < base.acts || counts.differs < base.differs) {
+					base = { acts: 0, differs: 0 };
+					listed = 0;
+				}
+				list = Array.isArray(c.diffs) ? c.diffs : [];
 			}
 		},
 		line({ differs, rustActs, floorMb = null } = {}) {
 			const d = differs ?? Math.max(0, (counts?.differs ?? 0) - (base?.differs ?? 0));
 			const a = rustActs ?? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0));
-			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb });
+			// Each difference: the item, and each engine's verdict and reason; only the strings are kept.
+			const diffs = list.slice(listed).map((x) => ({ item: String(x?.item), node: { verdict: String(x?.node?.verdict), reason: String(x?.node?.reason) }, rust: { verdict: String(x?.rust?.verdict), reason: String(x?.rust?.reason) } }));
+			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb, diffs });
+			listed = list.length;
 			if (counts) base = counts;
 			node = [];
 			rust = [];

@@ -232,3 +232,26 @@ fn the_prints_equal_nodes_on_the_same_settings_folder() {
     assert_eq!(compared, 12);
     assert!(help().starts_with("swarmjanitor "));
 }
+
+#[test]
+fn the_engine_command_shows_and_sets_the_setting_and_keeps_the_other_settings() {
+    let d = temp("engine");
+    let c = ctx(&d, 0);
+    assert_eq!(
+        go(&["engine"], &c),
+        (0, "node\n".to_string(), String::new())
+    );
+    fs::write(d.join("settings.json"), r#"{"autoUpdate":true}"#).unwrap();
+    assert_eq!(go(&["engine", "rust"], &c).1, "rust\n");
+    assert_eq!(go(&["engine"], &c).1, "rust\n");
+    let text = fs::read_to_string(d.join("settings.json")).unwrap();
+    assert!(
+        text.contains("\"autoUpdate\":true") && text.contains("\"engine\":\"rust\""),
+        "{text}"
+    );
+    assert_eq!(go(&["engine", "node"], &c).1, "node\n");
+    let (code, _, err) = go(&["engine", "both"], &c);
+    assert_eq!(code, 64);
+    assert!(err.contains("node, rust or nothing"));
+    assert!(!d.join("act.lease").exists());
+}
