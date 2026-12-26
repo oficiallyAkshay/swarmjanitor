@@ -222,3 +222,12 @@ Measured on an Apple silicon Mac, release build of main merged with this branch,
 | Rust, file stream, answers kept (`transcripts-kept <root> 20`) | 0.007 ms (look only) | 2.2 MB | yes, about 1/290 of Node's |
 
 Only the file stream with the answers kept (no copy of an answer, no `stat` of an unnamed file) is under the bar; the stream alone, with answers copied each look, is not.
+
+## Sum of the owner readers' peaks in one process, and the transcripts reader on a real history
+
+Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: the process, board, desktop, headless and transcripts readers in one process, one pass after another, 400 asks each). The history folder is this Mac's own session history (about 49.6 GB, 8,251 folders), the sessions folder holds 9 records, the board file is a one-line empty board, and the registry is left out. Read only; nothing was ended or removed.
+
+- Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
+- CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
+- Answers: 1,200 asks, 375 answered differently from "not mine".
+- The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
