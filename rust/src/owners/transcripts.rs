@@ -599,6 +599,9 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// A session's answer: the owner, if known, and the files that back it.
+type Answer = (Option<String>, Vec<String>);
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
@@ -640,8 +643,16 @@ pub struct Transcripts {
     file_level: bool,
     fstats: HashMap<String, Option<(f64, u64)>>,
     dirty_files: HashSet<String>,
+    /// The session ids whose transcript the file stream named since the session was last answered.
+    named_ids: HashSet<String>,
+    /// True once `keep_answers` asked for the last answer of each session to be kept.
+    keep_answers: bool,
+    /// The last answer for each session, by id, with the working folders it was asked with.
+    answers: HashMap<String, (Vec<String>, Answer)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
+    /// The questions answered from the kept answer, with no read of any file, in all.
+    pub answers_kept: u64,
 }
 
 impl Transcripts {
@@ -670,7 +681,11 @@ impl Transcripts {
             file_level: false,
             fstats: HashMap::new(),
             dirty_files: HashSet::new(),
+            named_ids: HashSet::new(),
+            keep_answers: false,
+            answers: HashMap::new(),
             files_trusted: 0,
+            answers_kept: 0,
         }
     }
 
@@ -707,10 +722,30 @@ impl Transcripts {
         self.file_level = true;
     }
 
+    /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
+    /// the kept answer for the rest, with no read. Needs a file level stream (`attach_file_events`), the only one that
+    /// names a transcript that only grew; a reader with no such stream keeps nothing.
+    pub fn keep_answers(&mut self) {
+        self.keep_answers = self.file_level;
+    }
+
+    /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
+    /// look that holds the answers of the other sessions asks only these; `None` when answers are not kept.
+    pub fn named_sessions(&self) -> Option<Vec<String>> {
+        self.keep_answers
+            .then(|| self.named_ids.iter().cloned().collect())
+    }
+
     /// The file level stream named these files as written, made, removed or renamed since the last call.
     pub fn note_dirty_files(&mut self, files: &[String]) {
         if self.file_level {
             self.dirty_files.extend(files.iter().cloned());
+            for f in files {
+                let name = f.rsplit('/').next().unwrap_or(f);
+                if let Some(id) = name.strip_suffix(".jsonl") {
+                    self.named_ids.insert(id.to_string());
+                }
+            }
         }
     }
 
@@ -741,6 +776,8 @@ impl Transcripts {
         self.dirty.clear();
         self.fstats.clear();
         self.dirty_files.clear();
+        self.named_ids.clear();
+        self.answers.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1200,11 +1237,33 @@ impl Transcripts {
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
     /// the session's own id, `all` every number any line of its transcripts names. Only what a file gained is read.
+    ///
+    /// In file event mode, a session whose transcript the stream did not name
+    /// since its last answer gets that answer back with no read (`answers_kept`): the look answers only the sessions
+    /// the stream named.
     pub fn short_scratches_of(
         &mut self,
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        if self.keep_answers && !self.named_ids.contains(id) {
+            if let Some((asked, answer)) = self.answers.get(id) {
+                if asked.as_slice() == cwds {
+                    self.answers_kept += 1;
+                    return answer.clone();
+                }
+            }
+        }
+        let answer = self.short_scratches_read(id, cwds);
+        if self.keep_answers {
+            self.named_ids.remove(id);
+            self.answers
+                .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+        }
+        answer
+    }
+
+    fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
