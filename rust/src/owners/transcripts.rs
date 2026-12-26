@@ -1226,16 +1226,23 @@ impl Transcripts {
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
     /// The second value is true when they were found in the folders of the working directories.
-    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> (Vec<String>, bool) {
-        let mut direct: Vec<String> = Vec::new();
+    fn transcripts_of(
+        &mut self,
+        id: &str,
+        cwds: &[String],
+    ) -> (Vec<(String, Option<(f64, u64)>)>, bool) {
+        let mut direct: Vec<(String, Option<(f64, u64)>)> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
                 "{}/{}/{id}.jsonl",
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if self.stat_path(&f).is_some() && !direct.contains(&f) {
-                direct.push(f);
+            // The stat of a direct hit is kept for the caller: one call for each session, not two.
+            if let Some(st) = self.stat_path(&f) {
+                if !direct.iter().any(|(d, _)| *d == f) {
+                    direct.push((f, Some(st)));
+                }
             }
         }
         if !direct.is_empty() {
@@ -1246,7 +1253,7 @@ impl Transcripts {
             self.relist();
             found = self.named(id);
         }
-        (found, false)
+        (found.into_iter().map(|f| (f, None)).collect(), false)
     }
 
     /// The transcripts of the listing that carry session `id`'s name.
@@ -1278,8 +1285,8 @@ impl Transcripts {
         // A write the stream has not named yet (it coalesces for a second) must not be taken as the last word.
         let mut settled = trusted && direct;
         let now = now_ms() as f64;
-        for file in files {
-            let Some((mtime, size)) = self.stat_path(&file) else {
+        for (file, known) in files {
+            let Some((mtime, size)) = known.or_else(|| self.stat_path(&file)) else {
                 continue;
             };
             if now - mtime < ANSWER_SETTLE_MS {
