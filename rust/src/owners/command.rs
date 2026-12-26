@@ -4,6 +4,7 @@
 //! This is the one place the crate starts a program (`tests/no_harm.rs` allows it here only); it never ends any other.
 
 use super::{Answer, OwnerError};
+use crate::types::OwnerAnswer;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -77,51 +78,46 @@ pub fn ask_command(
     command_answer(&out)
 }
 
-/// Runs one guarded git question in `repo` (`git -C <repo> <safe flags> <args>`, with the variables that point git at
-/// another repository left out) and gives what it printed, trimmed of its last newline. A git that does not start,
-/// fails or takes longer than `timeout` gives "" (as Node's `.catch(() => "")`: nothing is a copy of that repository).
-pub fn run_git(repo: &str, args: &[&str], timeout: Duration) -> String {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(crate::gitq::guarded_args(args))
-        .env_clear()
-        .envs(std::env::vars().filter(|(k, _)| !crate::gitq::is_git_pointer(k)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return String::new();
-    };
-    let Some(mut pipe) = child.stdout.take() else {
-        return String::new();
-    };
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = pipe.read_to_string(&mut out);
-        out
-    });
-    let start = Instant::now();
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.success(),
-            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(2)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    let out = reader.join().unwrap_or_default();
-    if ok {
-        out.trim_end_matches('\n').to_string()
-    } else {
-        String::new()
-    }
-}
-
 /// Asks the command `argv` itself, with the 10 second limit.
 pub fn ask_program(argv: &[String], path: &str, id: Option<&str>) -> Result<Answer, OwnerError> {
     ask_command(&|p, i| run_command(argv, p, i, TIMEOUT), path, id)
+}
+
+/// Starts one command: its argv, the item's path and the session id; gives what it printed.
+pub type RunFn = dyn Fn(&[String], &str, &str) -> Result<String, String>;
+
+/// The owner of one item as every command in `commands` says it, in the Node order (`askOwners` in `src/judge.mjs`):
+/// the first `no` keeps it (`Mine`), a failure or an unreadable answer is `Unknown` (keeps it), a `yes` from any
+/// command and no `no` is `Over`, and none of them claiming it is `NotMine`. With no command named it is `NotMine`.
+/// `run` starts one command (`run_command` with its limit, or a fake in a test).
+pub fn owner_of_commands(
+    commands: &[Vec<String>],
+    path: &str,
+    id: Option<&str>,
+    run: &RunFn,
+) -> OwnerAnswer {
+    let mut over = false;
+    for (i, argv) in commands.iter().enumerate() {
+        let who = format!("command {}", i + 1);
+        match ask_command(&|p, s| run(argv, p, s), path, id) {
+            Err(_) => return OwnerAnswer::Unknown,
+            Ok(Answer::No(_)) => return OwnerAnswer::Mine { who },
+            Ok(Answer::Yes(_)) => over = true,
+            Ok(Answer::NotMine) => {}
+        }
+    }
+    if over {
+        OwnerAnswer::Over {
+            who: "command".into(),
+        }
+    } else {
+        OwnerAnswer::NotMine
+    }
+}
+
+/// As `owner_of_commands`, starting each command itself with the 10 second limit.
+pub fn owner_of_programs(commands: &[Vec<String>], path: &str, id: Option<&str>) -> OwnerAnswer {
+    owner_of_commands(commands, path, id, &|argv, p, i| {
+        run_command(argv, p, i, TIMEOUT)
+    })
 }

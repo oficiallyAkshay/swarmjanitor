@@ -392,144 +392,26 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
 }
 
 #[test]
-fn a_plain_copy_is_keyed_by_the_top_level_names_of_a_known_repository() {
-    let root = temp("copyof");
-    let dir = root.join("copy");
-    fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(dir.join("README.md"), "x").unwrap();
-    fs::write(dir.join("extra.txt"), "x").unwrap();
-    let names = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    // No remote branch; an empty branch; a missing `lib`; the first whose names are all there; a later match.
-    let tops = vec![
-        None,
-        Some(vec![]),
-        names(&["README.md", "lib"]),
-        names(&["src", "README.md"]),
-        names(&["src"]),
-    ];
-    assert_eq!(copy_of(&dir, &tops), Some(3));
-    assert_eq!(copy_of(&dir, &tops[..3]), None);
-    assert_eq!(copy_of(&root.join("missing"), &tops), None);
-    assert_eq!(
-        parse_top_names("src\nREADME.md\n"),
-        vec!["src", "README.md"]
-    );
-    let dev = "refs/remotes/o/dev";
-    assert_eq!(remote_ref("", "refs/remotes/o/dev\n").as_deref(), Some(dev));
-    assert_eq!(remote_ref(&format!("{dev}\n"), "x").as_deref(), Some(dev));
-    assert_eq!(remote_ref("\n", ""), None);
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn the_top_names_of_a_repository_are_kept_while_its_remote_branch_is_unchanged() {
-    let root = temp("topstamp");
-    let repo = root.join("r");
-    let remotes = repo.join(".git/refs/remotes/origin");
-    fs::create_dir_all(&remotes).unwrap();
-    let mut memo = TopMemo::default();
-    let asked = std::cell::Cell::new(0);
-    let ask = |v: &[&str]| {
-        asked.set(asked.get() + 1);
-        Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+fn linked_worktrees_come_from_each_repositorys_worktree_folder_and_never_the_main_checkout() {
+    let root = temp("linked");
+    let repo = root.join("repo");
+    let wt = root.join("repo-wt");
+    let gone = root.join("gone-wt");
+    fs::create_dir_all(repo.join(".git/worktrees/a")).unwrap();
+    fs::create_dir_all(repo.join(".git/worktrees/b")).unwrap();
+    fs::create_dir_all(repo.join(".git/worktrees/main")).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    let put = |name: &str, target: &Path| {
+        fs::write(
+            repo.join(".git/worktrees").join(name).join("gitdir"),
+            format!("{}/.git\n", target.display()),
+        )
+        .unwrap()
     };
-    // No remote HEAD: no stamp, so git is asked every time.
-    assert_eq!(top_stamp(&repo), None);
-    assert!(memo.names(&repo, &mut || ask(&["a"])).is_some());
-    assert!(memo.names(&repo, &mut || ask(&["a"])).is_some());
-    assert_eq!(asked.get(), 2);
-    // A remote HEAD that names a ref: stamped, and kept.
-    fs::write(remotes.join("HEAD"), "ref: refs/remotes/origin/main\n").unwrap();
-    fs::write(remotes.join("main"), "x").unwrap();
-    let stamp = top_stamp(&repo).unwrap();
-    assert!(stamp.starts_with("refs/remotes/origin/main|"));
-    assert_eq!(
-        memo.names(&repo, &mut || ask(&["src"])),
-        Some(vec!["src".to_string()])
-    );
-    assert_eq!(
-        memo.names(&repo, &mut || ask(&["other"])),
-        Some(vec!["src".to_string()])
-    );
-    assert_eq!(asked.get(), 3);
-    // The ref moves: asked again.
-    fs::remove_file(remotes.join("main")).unwrap();
-    assert_ne!(top_stamp(&repo).unwrap(), stamp);
-    assert_eq!(
-        memo.names(&repo, &mut || ask(&["new"])),
-        Some(vec!["new".to_string()])
-    );
-    assert_eq!(asked.get(), 4);
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn the_three_git_questions_are_asked_in_order_and_once_while_the_stamp_holds() {
-    let root = temp("topgit");
-    let repo = root.join("r");
-    let remotes = repo.join(".git/refs/remotes/origin");
-    fs::create_dir_all(&remotes).unwrap();
-    fs::write(remotes.join("HEAD"), "ref: refs/remotes/origin/main\n").unwrap();
-    fs::write(remotes.join("main"), "x").unwrap();
-    let mut memo = TopMemo::default();
-    let mut seen: Vec<String> = Vec::new();
-    // No symbolic ref: the newest remote ref is used, then its tree is listed.
-    let mut git = |a: &[&str]| {
-        seen.push(a[0].to_string());
-        match a[0] {
-            "symbolic-ref" => String::new(),
-            "for-each-ref" => "refs/remotes/o/dev".to_string(),
-            _ => {
-                assert_eq!(a[2], "refs/remotes/o/dev");
-                "src\nREADME.md".to_string()
-            }
-        }
-    };
-    let names = remote_top_names(&repo, &mut memo, &mut git);
-    assert_eq!(
-        names,
-        Some(vec!["src".to_string(), "README.md".to_string()])
-    );
-    // Kept: git is not asked again.
-    assert_eq!(remote_top_names(&repo, &mut memo, &mut git), names);
-    assert_eq!(seen, ["symbolic-ref", "for-each-ref", "ls-tree"]);
-    // A git with no answer at all: no remote branch.
-    let other = root.join("o");
-    fs::create_dir_all(&other).unwrap();
-    assert_eq!(
-        remote_top_names(&other, &mut TopMemo::default(), &mut |_| String::new()),
-        None
-    );
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn plain_copies_are_found_by_real_path_and_a_known_repository_is_no_copy() {
-    let root = temp("plaincopies");
-    let repo = root.join("known");
-    fs::create_dir_all(repo.join(".git/refs/remotes/origin")).unwrap();
-    fs::write(
-        repo.join(".git/refs/remotes/origin/HEAD"),
-        "ref: refs/remotes/origin/main\n",
-    )
-    .unwrap();
-    let copy = root.join("copy");
-    fs::create_dir_all(copy.join("src")).unwrap();
-    fs::write(copy.join("README.md"), "x").unwrap();
-    let other = root.join("other");
-    fs::create_dir_all(&other).unwrap();
-    let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let plain = vec![s(&copy), s(&other), s(&repo), s(&root.join("gone"))];
-    let mut asked = 0;
-    let mut git = |_: &str, a: &[&str]| {
-        asked += 1;
-        match a[0] {
-            "symbolic-ref" => "refs/remotes/origin/main".to_string(),
-            _ => "src\nREADME.md".to_string(),
-        }
-    };
-    let found = plain_copies(&plain, &[s(&repo)], &mut TopMemo::default(), &mut git);
-    assert_eq!(found, vec![s(&fs::canonicalize(&copy).unwrap())]);
-    assert_eq!(asked, 2);
-    let _ = fs::remove_dir_all(&root);
+    put("a", &wt);
+    put("b", &gone);
+    put("main", &repo);
+    let repo_s = repo.to_string_lossy().into_owned();
+    let out = linked_worktrees(&[repo_s.clone(), repo_s]);
+    assert_eq!(out, vec![wt.to_string_lossy().into_owned()]);
 }

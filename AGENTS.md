@@ -23,9 +23,11 @@ Rust (run from `rust/`; run only the tests of the code you changed, by name):
 
 A change under `rust/` runs the Lint and Format commands before its commit, not only the named tests: CI fails a push at either one.
 
+CI takes a GitHub Mac only for a change that needs one: words and pictures take none, a change in `rust/` alone takes the Rust checks, anything else takes every check (`ops/ci-scope.mjs`).
+
 The engine runs on macOS only. Linux can build and unit-test the pure parts; a number measured on Linux is labelled Linux and never stands for a Mac number.
 
 ## Rules
 
 - Public repository: no personal name, email, path or machine detail in code, commits or notes.
-- Every memory or CPU claim carries a measurement or a source link, as in docs/rust.md.
+- Every memory or CPU claim carries a measurement or a source link. The result goes on the ticket as proof, and the pull request text can quote it; it never goes in a file of this repository. docs/rust.md holds limits, rules and design choices only.
