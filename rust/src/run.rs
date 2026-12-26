@@ -3,7 +3,7 @@
 //! what each found. The walk rests while memory is hot (the job's `hot`). None of the parts may end a process or
 //! remove a folder. The Node engine's `cache.json` is read, and written only when the job says the Rust engine owns
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
-//! file is rewritten a line at a time to keep only the verdicts of the repositories the walk found.
+//! file is rewritten a line at a time to keep the verdicts of the repositories the walk found and of any folder that still exists.
 
 use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
@@ -92,6 +92,9 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
+    /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
+    pub owners: Option<crate::owners::set::OwnerPaths>,
 }
 
 /// The watch as a job of the loop: each turn it reads memory pressure and CPU from `source`, logs the hot or cool
@@ -128,6 +131,31 @@ pub fn folder_print(path: &str) -> Option<String> {
         ms(m.mtime(), m.mtime_nsec()),
         ms(m.ctime(), m.ctime_nsec())
     ))
+}
+
+/// The transcript reader as an owner pass of the loop: each turn it takes the history stream (`events`, as the walk
+/// does). A turn the stream named nothing reads no folder and logs nothing; a turn it named something calls `refresh`
+/// (which gives the folders opened) and logs one `transcripts` line. The first turn refreshes once, to fill the list.
+pub struct TranscriptJob<'a> {
+    pub events: &'a mut dyn FnMut() -> Dirty,
+    pub refresh: &'a mut dyn FnMut() -> u64,
+}
+
+fn transcripts_once<W: Write>(log: &mut Log<W>, job: &mut TranscriptJob, first: bool) {
+    let dirty = (job.events)();
+    if !first && dirty.folders.is_empty() && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let opened = (job.refresh)();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("transcripts")),
+        ("named", Value::Int(dirty.folders.len() as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("opened", Value::Int(opened as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
 }
 
 fn now_ms() -> i64 {
@@ -425,9 +453,11 @@ fn walk_once<W: Write>(
             written = write_cache(file, &cache).is_ok();
             None
         }
-        Some(file) if any_found => {
-            rewrite_keeping_with(file, |p| found.find(p).is_some(), &recorded)
-        }
+        Some(file) if any_found => rewrite_keeping_with(
+            file,
+            |p| found.find(p).is_some() || std::fs::symlink_metadata(p).is_ok(),
+            &recorded,
+        ),
         _ => None,
     };
     let (kept, dropped) = rewrite.map_or((0, 0), |r| (r.kept, r.dropped));
@@ -547,6 +577,32 @@ pub fn run_spells<W: Write>(
     run_jobs(log, turns, wait, job, None, spell, None, None)
 }
 
+/// As `run_jobs`, and the transcript reader when `transcripts` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn run_all<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    transcripts: Option<TranscriptJob>,
+    report_file: Option<&Path>,
+    watching: Option<WatchJob>,
+) -> u64 {
+    run_inner(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        transcripts,
+        report_file,
+        watching,
+    )
+}
+
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
 #[allow(clippy::too_many_arguments)] // one optional job each: walk, process list, spell, report file, watch
@@ -554,9 +610,34 @@ pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    report_file: Option<&Path>,
+    watching: Option<WatchJob>,
+) -> u64 {
+    run_inner(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        None,
+        report_file,
+        watching,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
+    mut transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
     mut watching: Option<WatchJob>,
 ) -> u64 {
@@ -602,6 +683,9 @@ pub fn run_jobs<W: Write>(
                 events_once(log, &mut walker, j);
             }
         }
+        if let Some(t) = transcripts.as_mut() {
+            transcripts_once(log, t, done == 0);
+        }
         if let Some(t) = job.as_ref().and_then(|j| j.transcripts.clone()) {
             if done % crate::consts::TRANSCRIPT_LOOK_EVERY_S == 0 {
                 let cpu0 = crate::cpu_ms();
@@ -618,10 +702,24 @@ pub fn run_jobs<W: Write>(
             if done % p.every_turns.max(1) == 0 {
                 let cpu0 = crate::cpu_ms();
                 let list = (p.read)();
+                let mut set = p
+                    .owners
+                    .as_ref()
+                    .map(|paths| crate::owners::set::OwnerSet::load(paths, &list));
+                let readers = set.as_ref().map(|s| s.loaded());
+                let counts = set.as_mut().map(|s| s.count_processes(&list));
+                let c = |f: fn((usize, usize, usize, usize)) -> usize| {
+                    Value::Int(counts.map_or(-1, |c| f(c) as i64))
+                };
                 log.write(&[
                     ("engine", Value::Str("rust")),
                     ("event", Value::Str("processes")),
                     ("candidates", Value::Int(list.len() as i64)),
+                    ("readers", Value::Int(readers.map_or(-1, |n| n as i64))),
+                    ("mine", c(|c| c.0)),
+                    ("over", c(|c| c.1)),
+                    ("notMine", c(|c| c.2)),
+                    ("unknown", c(|c| c.3)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
@@ -667,6 +765,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            owners: None,
         };
         run_jobs(
             &mut log,
@@ -684,12 +783,117 @@ mod tests {
     }
 
     #[test]
+    fn the_transcript_job_reads_on_the_first_turn_and_when_the_stream_names_something() {
+        let mut turn = 0;
+        let mut events = move || {
+            turn += 1;
+            if turn == 3 {
+                Dirty {
+                    folders: vec!["/h/a".into()],
+                    rescan: false,
+                    ..Dirty::default()
+                }
+            } else {
+                Dirty::default()
+            }
+        };
+        let mut calls = 0;
+        let mut refresh = || {
+            calls += 1;
+            7
+        };
+        let job = TranscriptJob {
+            events: &mut events,
+            refresh: &mut refresh,
+        };
+        let mut log = Log::new(Vec::new());
+        run_all(
+            &mut log,
+            Some(5),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(job),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"transcripts\""))
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"named\":0") && lines[1].contains("\"named\":1"));
+        assert!(lines[1].contains("\"opened\":7"));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn the_process_turn_loads_the_session_readers_and_says_how_many() {
+        let dir = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sessions, history) = (dir.join("sessions"), dir.join("history"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&history).unwrap();
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default()];
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            owners: Some(crate::owners::set::OwnerPaths {
+                headless_sessions: sessions.to_str().map(str::to_string),
+                history: history.to_str().map(str::to_string),
+                ..Default::default()
+            }),
+        };
+        run_jobs(
+            &mut log,
+            Some(1),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        // The headless reader and the process reader load.
+        assert!(text.contains("\"readers\":2"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_empty_loop_logs_start_and_stop_and_counts_its_turns() {
         let mut log = Log::new(Vec::new());
         assert_eq!(run(&mut log, Some(3), Duration::ZERO), 3);
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("\"turns\":3"));
+    }
+
+    #[test]
+    fn a_turn_with_the_report_costs_under_one_ms_of_cpu_and_starts_no_program() {
+        // One turn a second at 1 ms of CPU is 0.1 percent of a core, a tenth of the 1 percent bar.
+        // The source scan allows no folder removal, so the file sits in the temp folder under a fixed name.
+        let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
+        let mut log = Log::new(Vec::new());
+        let turns = 300;
+        let before = crate::cpu_ms();
+        run_jobs(
+            &mut log,
+            Some(turns),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(&file),
+            None,
+        );
+        let spent = crate::cpu_ms() - before;
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
+        assert!(text.contains("\"programsStarted\":0"), "{text}");
     }
 
     #[test]
