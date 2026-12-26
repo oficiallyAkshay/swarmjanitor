@@ -23,6 +23,7 @@ const OWN_TEST = {
 	"idle-node-modules": "rules-idle-node-modules.test.mjs",
 	"idle-simulator": "process-rules.test.mjs",
 	"idle-tool-servers": "rules-idle-tool-servers.test.mjs",
+	"runaway-agent-command": "rules-runaway-agent-command.test.mjs",
 	"listed-run-folders": "rules-listed-run-folders.test.mjs",
 	"lower-bulk-work": "rules-bulk-work.test.mjs",
 	"module-caches": "rules-module-caches.test.mjs",
