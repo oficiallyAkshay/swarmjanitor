@@ -116,6 +116,11 @@ pub trait Judge {
     fn look_print(&mut self) -> Option<String> {
         None
     }
+    /// The verdict for a folder the rule `rule` found. The default asks as `ask_asked` does; a judge that knows the
+    /// rules lets the rule have its word.
+    fn ask_rule(&mut self, path: &str, _rule: Option<&str>) -> (Verdict, u8) {
+        self.ask_asked(path)
+    }
     /// What changes when the folder changes, read for a keep worth caching; `None` when it cannot be read.
     fn print(&mut self, path: &str) -> Option<String> {
         crate::find::folder_print(path)
@@ -277,6 +282,7 @@ impl Tally {
         total: &mut SlowPass,
         recorded: &mut Verdicts,
         now: i64,
+        rule_of: &dyn Fn(&str) -> Option<String>,
     ) {
         total.candidates += part.candidates;
         total.cached += part.cached;
@@ -294,7 +300,7 @@ impl Tally {
             let mut pacer = Pacer::new(&mut *hot, &mut *rest);
             pacer.before_folder();
             self.judged += 1;
-            let answer = j.ask(path);
+            let answer = j.ask_rule(path, rule_of(path).as_deref()).0;
             if self.record {
                 record_judged(recorded, path, &answer, j.print(path), now);
             }
@@ -458,6 +464,7 @@ fn walk_once<W: Write>(
                     &mut slow,
                     &mut recorded,
                     now,
+                    &rule_of,
                 );
             });
         }
@@ -479,6 +486,7 @@ fn walk_once<W: Write>(
                 &mut slow,
                 &mut recorded,
                 now,
+                &rule_of,
             );
         }
         judged = tally.judged;
@@ -502,11 +510,7 @@ fn walk_once<W: Write>(
                 pacer.before_folder();
                 judged += 1;
                 let before = owns.then(|| folder_print(path)).flatten();
-                let answer = if owns {
-                    j.ask_asked(path)
-                } else {
-                    (j.ask(path), 0)
-                };
+                let answer = j.ask_rule(path, rule_of(path).as_deref());
                 if !owns {
                     let print = j.print(path);
                     record_judged(&mut recorded, path, &answer.0, print, now);

@@ -625,6 +625,14 @@ impl crate::run::Judge for Judging {
         self.ask_asked(path).0
     }
 
+    fn ask_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        let (verdict, question) = self.ask_asked(path);
+        match rule {
+            Some(r) => (crate::rulejudge::gate_folder(r, verdict), question),
+            None => (verdict, question),
+        }
+    }
+
     fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
         match self.taken.as_mut() {
             Some(t) => judge_folder_asked(t, path),
