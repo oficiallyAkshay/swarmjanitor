@@ -5,7 +5,7 @@
 use std::io::stdout;
 use std::time::Duration;
 use swarmjanitor::consts::{
-    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+    PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
@@ -145,6 +145,8 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
+    // The preview's question to the transcript reader: how many transcripts name a probe session.
+    let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
     // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
     let mut look_rules = || "[[],0]".to_string();
@@ -164,6 +166,10 @@ fn main() {
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
         transcripts,
+        ask: Some(run::TranscriptAsk {
+            every_turns: TRANSCRIPT_EVERY_S,
+            ask: &mut ask,
+        }),
         look_rules: Some(&mut look_rules),
         scratch_root: Some(run::scratch_root()),
     };
