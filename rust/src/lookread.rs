@@ -251,12 +251,26 @@ pub struct Processes {
 
 /// The working folder of one process: `None` when the kernel refuses, an empty text when it names none.
 fn read_cwd(pid: i32) -> Option<String> {
+    ended_is_empty(read_cwd_raw(pid), pid, &crate::sys::process_gone)
+}
+
+/// A read that failed because the process ended after the list was taken (error 3, `ESRCH`) shows nothing: the
+/// process is in no folder. Any other failure stays `None`, and the judge keeps every folder.
+fn ended_is_empty<T: Default>(got: Option<T>, pid: i32, gone: &dyn Fn(i32) -> bool) -> Option<T> {
+    got.or_else(|| gone(pid).then(T::default))
+}
+
+fn read_cwd_raw(pid: i32) -> Option<String> {
     let info = crate::sys::proc_info(pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)?;
     Some(parse_cwd(&info).unwrap_or_default())
 }
 
 /// The paths of the open files of one process: `None` when the kernel refuses.
 fn read_open_files(pid: i32) -> Option<Vec<String>> {
+    ended_is_empty(read_open_files_raw(pid), pid, &crate::sys::process_gone)
+}
+
+fn read_open_files_raw(pid: i32) -> Option<Vec<String>> {
     let fds = crate::sys::proc_info(pid, PIDLISTFDS, 0, 0)?;
     Some(
         parse_vnode_fds(&fds)
@@ -626,6 +640,25 @@ impl crate::run::Judge for Judging {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_process_that_ended_before_the_read_does_not_count_as_unreadable() {
+        let ended = |_: i32| true;
+        let alive = |_: i32| false;
+        assert_eq!(
+            super::ended_is_empty::<String>(None, 7, &ended),
+            Some(String::new())
+        );
+        assert_eq!(
+            super::ended_is_empty::<Vec<String>>(None, 7, &ended),
+            Some(vec![])
+        );
+        assert_eq!(super::ended_is_empty::<String>(None, 7, &alive), None);
+        assert_eq!(
+            super::ended_is_empty(Some("/a".to_string()), 7, &ended),
+            Some("/a".to_string())
+        );
+    }
+
     use super::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
