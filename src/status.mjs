@@ -15,8 +15,9 @@
  * `alive` counts the folders kept because their owner (a session) is alive, so a reader can tell the agents that run from
  * the ones that stopped and are not cleared yet.
  *
- * `bytes` sums the sizes the walk measured for the folders of each state, and `sized` counts the folders that had one
- * (a size is only what the walk already listed; the rest are counted, never sized).
+ * `bytes` sums the sizes of the folders of each state, and `sized` counts the folders that had one. A folder left alone
+ * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
+ * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
  * `why` maps each listed path to the judge's reason for its verdict (added field; a row without it is still read).
  *
@@ -55,9 +56,25 @@ export function stateOf(verdict) {
 
 const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
 
-/** Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file. */
-export function statusRows() {
+/**
+ * Collects each slow-loop candidate's verdict (slowPass `onSeen`); `rows()` gives them grouped, sorted for a stable file.
+ * A folder left alone (any state but clearable) takes its size from the walk when it listed one, else from `sizes` (a
+ * Map of path to bytes the sizing job measured over earlier passes, src/sizer.mjs). A folder inside another left-alone
+ * folder is counted once, in the outer one. `unsized()` lists the outer left-alone folders with no size yet.
+ */
+export function statusRows({ sizes = new Map() } = {}) {
 	const byKey = new Map();
+	const left = new Map();
+	let anyBytes = false;
+	const sizeOf = (e) => (Number.isFinite(e.bytes) ? e.bytes : sizes.get(e.path));
+	/** The left-alone folders that are not inside another one: each is tested by its parents, so no sort of every path is needed. */
+	const outer = () => {
+		const inside = (path) => {
+			for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (left.has(path.slice(0, i))) return true;
+			return false;
+		};
+		return [...left.values()].filter((e) => !inside(e.path));
+	};
 	return {
 		seen(item, verdict) {
 			if (!item.rule) return; // the canary's planted folders are no one's
@@ -68,18 +85,37 @@ export function statusRows() {
 			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])), why: {} }));
 			const state = stateOf(verdict);
 			if (state === "kept" && verdict.question === 2) row.alive++;
+			if (state === "clearable") {
 				// The size the walk already measured (a scratch walk lists it); none is guessed and none starts a walk.
 				if (Number.isFinite(verdict.bytes)) {
 					row.bytes[state] += verdict.bytes;
 					row.sized[state]++;
 				}
+			} else {
+				left.set(item.path, { path: item.path, row, state, bytes: verdict.bytes });
+				if (Number.isFinite(verdict.bytes)) anyBytes = true;
+			}
 			if (row.counts[state]++ < STATUS_LIST_MAX) {
 				row[state].push(item.path);
 				const why = reasonOf(verdict);
 				if (why) row.why[item.path] = why;
 			}
 		},
-		rows: () => [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row),
+		leftPaths: () => [...left.keys()],
+		unsized: () => outer().filter((e) => sizeOf(e) === undefined).map((e) => e.path),
+		rows() {
+			const add = new Map([...byKey.values()].map((row) => [row, { bytes: { ...row.bytes }, sized: { ...row.sized } }]));
+			// With no size known for any left-alone folder there is nothing to add, so no nesting is worked out.
+			const tops = new Set(anyBytes || sizes.size ? outer() : []);
+			for (const e of anyBytes || sizes.size ? left.values() : []) {
+				const n = tops.has(e) ? sizeOf(e) : 0; // a nested folder is inside its outer one's size: sized, with no bytes of its own
+				if (n === undefined) continue;
+				const a = add.get(e.row);
+				a.bytes[e.state] += n;
+				a.sized[e.state]++;
+			}
+			return [...byKey.entries()].sort(([x], [y]) => (x < y ? -1 : 1)).map(([, row]) => ({ ...row, ...add.get(row) }));
+		},
 	};
 }
 
