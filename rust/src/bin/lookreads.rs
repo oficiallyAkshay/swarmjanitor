@@ -29,7 +29,9 @@ use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache
 use swarmjanitor::json::Json;
 use swarmjanitor::judge::judge_with;
 use swarmjanitor::lookprint::look_print;
-use swarmjanitor::lookread::{judge_folder, take_look, Kept, SessionPaths};
+use swarmjanitor::lookread::{
+    flagged_in, git_of_folder, judge_folder, take_look, Kept, SessionPaths,
+};
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
@@ -40,7 +42,7 @@ use swarmjanitor::owners::Item;
 use swarmjanitor::readings::{
     command_lines_for, orphan_of, processes_where, read_command_line, CommandLines,
 };
-use swarmjanitor::types::{Item as JudgeItem, OwnerAnswer};
+use swarmjanitor::types::{GitAnswer, Item as JudgeItem, OwnerAnswer};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -776,6 +778,48 @@ fn main() {
             }
             done("command", &format!("answered {yes}"));
         }
+        "gitflags" => {
+            // git and file flags for each folder directly under <root>, as the judge asks them
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads gitflags <root> <passes>");
+                std::process::exit(2);
+            };
+            let folders: Vec<String> = std::fs::read_dir(root)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| e.path().is_dir())
+                        .map(|e| e.path().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (mut unknown, mut flagged) = (0, 0);
+            for _ in 0..arg(&args, 3) {
+                unknown = folders
+                    .iter()
+                    .filter(|f| matches!(git_of_folder(f), GitAnswer::Unknown))
+                    .count();
+                flagged = folders.iter().map(|f| flagged_in(f).len()).sum();
+            }
+            done(
+                "gitflags",
+                &format!(
+                    "folders {} gitUnknown {unknown} flagged {flagged}",
+                    folders.len()
+                ),
+            );
+        }
+        "registry" => {
+            // the rule registry read from the manifest the program carries, with and without a user rules.json
+            let manifest = include_str!("../rules-registry.json");
+            let user = args.get(3).and_then(|f| std::fs::read_to_string(f).ok());
+            let mut rules = 0;
+            for _ in 0..arg(&args, 2) {
+                let reg = swarmjanitor::registry::Registry::read(manifest, user.as_deref());
+                rules = reg.rules.len();
+                std::hint::black_box(reg.rules_print());
+            }
+            done("registry", &format!("rules {rules}"));
+        }
         "board" => {
             let runs = arg(&args, 2);
             let board = board_rows(runs);
@@ -843,7 +887,7 @@ fn main() {
             );
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|events|gensessions|transcripts|transcriptsfed|transcripts-events|transcripts-kept|transcriptloop|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|gitflags|print|gen|keeps|head|found|events|gensessions|transcripts|transcriptsfed|transcripts-events|transcripts-kept|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }

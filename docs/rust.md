@@ -235,3 +235,22 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 ### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
 
 Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
+
+## The loop's look reads: memory and CPU on a Mac (2026-12-26)
+
+Release build of main, ad-hoc signed, on an Apple silicon Mac with about 600 processes. Each row is `lookreads <mode>` run three times; the program prints its own `cpu_ms` (whole run, about 2 ms of which is the floor) and `peak_footprint`. The floor alone peaks at 1.56 MB. The sessions folder for `gitflags` was made up (`gensessions`, 3 folders).
+
+| Look read | Mode | Passes | Peak footprint | CPU a pass |
+|---|---|---|---|---|
+| Process list, own orphans (304) | `procs orphan` | 20 | 2.16 MB | about 0.14 ms |
+| Process list, all (608) | `procs all` | 20 | 2.2 MB | about 0.14 ms |
+| Command lines, own orphans | `cmdlines orphan` | 20 | 2.9 MB | about 1.2 ms |
+| Command lines, kept between looks | `cmdlines kept` | 20 | 2.9 MB | about 0.25 ms |
+| Steady re-read of every process | `reread` | 20 | 4.4 to 4.6 MB | 0.29 to 0.30 ms (first read 6.1 ms) |
+| Working folders and open files | `files` | 20 | 4.3 to 4.4 MB | about 0.65 ms |
+| Owner list over 608 processes | `owners` | 20 | 2.1 MB | about 0.09 ms |
+| Rule registry (31 rules) | `registry` | 200 | 1.9 MB | about 0.03 ms |
+| Owner command (`sh`) | `command` | 20 | 2.1 MB | 0.5 to 1.7 ms (CPU of the whole run: 13, 34 and 35 ms) |
+| Git and file flags, 3 folders | `gitflags` | 5 | 1.8 MB | 2 to 5 ms |
+
+Reading against the bars: every look read peaks under 5 MB alone. The two reads that open every process (`reread`, `files`) peak at 4.3 to 4.6 MB, so they leave under 1 MB beside the other parts and must run one after another, as the owner reader gap above says. The steady re-read of 0.29 ms is under the 1.8 ms bar for a re-read every 60 s. The command lines read of the orphans (about 1.2 ms a pass) is 4 times the kept form (0.25 ms); the loop uses the kept form. `command` and `gitflags` start a program, so their CPU varies with the load of the Mac; they run only for a candidate that passed the cheaper questions.
