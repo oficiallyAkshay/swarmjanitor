@@ -481,6 +481,10 @@ Reading: a pass holds about 0.8 MB over the floor, inside the 0.9 MB budget of "
 
 The field offsets of `kinfo_proc` are declared by hand and checked against the live list by `the_live_list_gives_this_process_its_own_parent_owner_and_footprint` (`cargo test --locked --bin pass400`).
 
+`settings.rs` also reads `settings.json` of the settings folder as the owners of the loop, as `src/settings.mjs` does: `boards` (each `db` and `worktrees` an absolute path, `work` optional) and `ownerCommands` (a list of strings with an absolute program path first). A part that does not fit is left out and logged as one `settings` line with the reason; the file is read again when its time or size changes, and a file that is not JSON keeps the last good settings. The unit tests ran on Linux with `cargo test --locked`; clippy and fmt are clean.
+
+`owners::NamedOwners` turns those settings into one reader that `owners::set::OwnerSet` asks after the desktop and headless readers (`OwnerPaths.named`): it reads each named board's records file once per load, then asks each owner command with the item's path (a process with its command as the path). One `no` gives `Mine`; a `yes` with no `no` gives `Over`; all `not mine` gives `NotMine`; a board that cannot be read, or a command that fails or answers off with no `no` before it, gives `Unknown`. The tests ran on Linux.
+
 The peak footprint of /bin/ps itself is not measured, because it is setuid root and needs a run as root; no run here uses a password, and an ordinary copy of it is ended by macOS at once with no output, so that is no measurement either.
 
 ## The loop's look reads on a Mac (OSS-5947)
