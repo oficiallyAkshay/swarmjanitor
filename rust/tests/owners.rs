@@ -270,6 +270,43 @@ fn a_second_look_over_an_unchanged_history_reads_no_transcript_folder_again() {
 }
 
 #[test]
+fn a_full_miss_question_is_not_asked_again_inside_its_gap() {
+    let dir = temp("missgap");
+    let hist = dir.join("history");
+    history(&hist);
+    fs::write(
+        hist.join("d/s3.jsonl"),
+        "{\"cwd\":\"/work/root/alpha/src\"}\n",
+    )
+    .unwrap();
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+
+    // No limit: every question over a path nobody names looks at every transcript.
+    let mut open = Transcripts::new(h, None);
+    assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    open.end_look();
+    assert!(!open.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(open.full_looks, 2);
+
+    // A gap: the second question inside it reads nothing and keeps the item.
+    let mut t = Transcripts::new(h, None);
+    t.limit_misses(std::time::Duration::from_secs(3600));
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    assert_eq!(
+        t.full_looks, 1,
+        "a question inside the gap made a full look"
+    );
+    // A named path is answered as before, and another path gets its own look.
+    assert!(t.mentioned(&roots, &skip, "/work/root/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &skip, "/work/root/omega", 0.0));
+    assert_eq!(t.full_looks, 3);
+}
+
+#[test]
 fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() {
     let dir = temp("events");
     let hist = dir.join("history");
@@ -320,6 +357,27 @@ fn a_look_fed_by_the_event_stream_trusts_every_folder_the_stream_did_not_name() 
     t.end_look();
     let _ = t.short_scratches_of("s8", &[]);
     assert!(t.folders_trusted > trusted);
+}
+
+#[test]
+fn a_refresh_the_stream_named_nothing_for_does_not_walk_the_kept_list() {
+    let dir = temp("refresh-skip");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(t.refresh() >= 8);
+    let walks = t.kept_walks;
+    let trusted = t.folders_trusted;
+    assert_eq!(t.refresh(), 0);
+    assert_eq!(t.kept_walks, walks, "an unnamed refresh walked the list");
+    assert!(t.folders_trusted > trusted);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    assert_eq!(t.refresh(), 1);
+    assert_eq!(t.kept_walks, walks + 1);
 }
 
 #[test]
@@ -447,6 +505,149 @@ fn a_board_is_read_from_its_records_file() {
 }
 
 #[test]
+fn a_look_fed_by_file_events_sizes_only_the_files_the_stream_named() {
+    let dir = temp("fileevents");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.files_trusted, 0, "the first look sizes every file");
+
+    // A file that only grew changes no folder: the stream names the file, and only the file is sized again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(more);
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert_eq!(
+        t.short_scratches_of("s1", &[]).1,
+        ["1"],
+        "not named: not seen"
+    );
+    assert_eq!(t.files_trusted, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(t.files_trusted, 1, "a named file is sized again");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 2, "a file is named once");
+
+    // Lost events: every file is sized again.
+    t.events_lost();
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 2);
+
+    // A reader fed by folders only never trusts a file, and ignores file names.
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.note_dirty_files(std::slice::from_ref(&s1));
+    let _ = f.short_scratches_of("s1", &[]);
+    f.end_look();
+    let _ = f.short_scratches_of("s1", &[]);
+    assert_eq!(f.files_trusted, 0);
+}
+
+#[test]
+fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers() {
+    let dir = temp("keptanswers");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.answers_kept, 0, "the first look answers from the files");
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(more);
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"], "not named: kept");
+    assert_eq!(t.answers_kept, 1);
+    assert_eq!(t.files_trusted, 0, "a kept answer touches no file");
+
+    assert_eq!(t.named_sessions(), Some(vec![]));
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert_eq!(t.named_sessions(), Some(vec!["s1".to_string()]));
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(
+        t.named_sessions(),
+        Some(vec![]),
+        "answered: no longer named"
+    );
+    assert_eq!(t.answers_kept, 1, "a named session is answered again");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.answers_kept, 2, "named once");
+
+    // Other working folders are another question; lost events drop every kept answer.
+    let _ = t.short_scratches_of("s1", &["/w".to_string()]);
+    assert_eq!(t.answers_kept, 2);
+    t.events_lost();
+    let _ = t.short_scratches_of("s1", &["/w".to_string()]);
+    assert_eq!(t.answers_kept, 2);
+
+    // A reader with no file level stream keeps nothing.
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.keep_answers();
+    let _ = f.short_scratches_of("s1", &[]);
+    let _ = f.short_scratches_of("s1", &[]);
+    assert_eq!(f.answers_kept, 0);
+    assert_eq!(f.named_sessions(), None);
+}
+
+#[test]
+fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
+    let dir = temp("mentions");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let line = |name: &str| format!("{{\"cwd\":\"/work/proj/{name}/src\"}}\n");
+    fs::write(&s1, line("alpha")).unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/alpha", 0.0));
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(&line("beta"));
+    fs::write(&s1, text).unwrap();
+    t.end_look();
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    assert!(t.files_trusted >= 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+}
+
+#[test]
+fn the_full_miss_gap_is_one_walk_pass() {
+    assert_eq!(
+        swarmjanitor::consts::FULL_MISS_GAP_S,
+        swarmjanitor::consts::WALK_EVERY_S
+    );
+}
+
+#[test]
 fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edge() {
     let dir = temp("longline");
     let hist = dir.join("history/a");
@@ -468,6 +669,24 @@ fn a_line_longer_than_the_read_window_still_gives_the_number_across_a_window_edg
         Some("8"),
         "the last line is the session's own, and the long one is read whole"
     );
+}
+
+#[test]
+fn the_loop_reader_limits_full_misses_to_one_walk_pass() {
+    let dir = temp("loopgap");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let roots = vec![("/work/root".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let mut t = Transcripts::for_loop(h, None);
+    assert!(!t.mentioned(&roots, &skip, "/work/root/zeta", 0.0));
+    t.end_look();
+    assert!(
+        t.mentioned(&roots, &skip, "/work/root/zeta", 0.0),
+        "inside the gap the item is kept"
+    );
+    assert_eq!(t.full_looks, 1);
 }
 
 #[test]
@@ -571,4 +790,82 @@ fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
     let mut fresh = Transcripts::new(h, Some(store));
     assert_eq!(fresh.short_scratches_of("s3", &[]).1, ["3"]);
     assert_eq!(fresh.folders_read, 0);
+}
+
+#[test]
+fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_it() {
+    let dir = temp("nameindex");
+    let hist = dir.join("history");
+    for n in 0..40 {
+        let d = hist.join(format!("p{n}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(format!("s{n}.jsonl")), format!("{{\"sessionId\":\"s{n}\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/{n}/scratchpad\"}}\n")).unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    for n in 0..40 {
+        assert_eq!(
+            t.short_scratches_of(&format!("s{n}"), &[]).1,
+            [n.to_string()]
+        );
+    }
+    assert!(
+        t.chunks_walked <= 40,
+        "each question walked more than its own chunk: {}",
+        t.chunks_walked
+    );
+    assert!(t.short_scratches_of("nope", &[]).1.is_empty());
+
+    // A folder changes: the index is built again and the new name is found.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("p3/s99.jsonl"), "{\"sessionId\":\"s99\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/99/scratchpad\"}\n").unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s99", &[]).1, ["99"]);
+}
+
+#[test]
+fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
+    let dir = temp("missnamed");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let line = |name: &str| format!("{{\"cwd\":\"/work/proj/{name}/src\"}}\n");
+    fs::write(&s1, line("alpha")).unwrap();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    // A gap of nothing: every question is a look, so the cost of the look itself shows.
+    t.limit_misses(std::time::Duration::ZERO);
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    t.end_look();
+    let trusted = t.files_trusted;
+
+    // The stream named nothing: no transcript is visited, and the answer stays "not named".
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+    t.end_look();
+    assert_eq!(
+        t.files_trusted, trusted,
+        "a look after a miss visited transcripts the stream did not name"
+    );
+
+    // A transcript the stream names and that now holds the name ends the miss.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&s1, format!("{}{}", line("alpha"), line("beta"))).unwrap();
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    assert!(t.mentioned(&roots, &skip, "/work/proj/beta", 0.0));
+
+    // Lost events: nothing is known any more, so the next question looks at every transcript.
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/gamma", 0.0));
+    t.end_look();
+    t.events_lost();
+    let before = t.files_trusted;
+    assert!(!t.mentioned(&roots, &skip, "/work/proj/gamma", 0.0));
+    assert_eq!(
+        t.files_trusted, before,
+        "lost events: files are sized again"
+    );
 }
