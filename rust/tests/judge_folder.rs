@@ -379,7 +379,6 @@ impl Judge for Saying {
 fn spec() -> Option<swarmjanitor::run::LookSpec> {
     Some(swarmjanitor::run::LookSpec {
         print: "lookprint123".into(),
-        rule: Some("a-rule".into()),
         low: false,
     })
 }
@@ -403,7 +402,7 @@ fn a_look_keep_is_written_as_a_number_with_its_entry_and_answers_the_next_walk()
     let (first, text, again) = keeps_walk("lk", "the process list is unknown", 0);
     assert!(first.contains("\"recorded\":1"), "{first}");
     assert!(
-        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"a-rule\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
+        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"worktrees\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
         "{text}"
     );
     assert!(text.lines().nth(1).unwrap().contains(":0}"), "{text}");
@@ -450,6 +449,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         "keeps".into(),
         Json::Arr(vec![Json::Obj(vec![
             ("look".into(), Json::Str(under.into())),
+            ("rule".into(), Json::Str("worktrees".into())),
             ("verdict".into(), Json::Str("keep".into())),
         ])]),
     ));

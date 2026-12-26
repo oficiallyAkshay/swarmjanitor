@@ -236,7 +236,6 @@ fn look_spec(dir: &std::path::Path) -> run::LookSpec {
                 .map_or(0, |d| d.as_millis() as i64),
             swarmjanitor::sys::boot_ms().map(|b| b / 1000),
         ),
-        rule: None,
         low: false,
     }
 }
