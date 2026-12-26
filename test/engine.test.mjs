@@ -3,6 +3,7 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, selfMeter, selfSampler, selfWatch, systemCpu } from "../src/engine.mjs";
@@ -459,7 +460,7 @@ test("self-sampler: the engine's own resident memory, heap and CPU since the las
 	const read = selfSampler({ memoryUsage: () => ({ rss: 80 * 1048576, heapUsed: 12.34 * 1048576, external: 3.21 * 1048576, arrayBuffers: 0.52 * 1048576 }), cpuUsage: () => cpu, now: () => t });
 	cpu = { user: 300_000, system: 300_000 };
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, cpuMs: 600, cpuSec: 60, avgPct: 1, hourPct: 1 });
+	assert.deepEqual(read(), { rssMb: 80, heapMb: 12.3, externalMb: 3.2, arrayBuffersMb: 0.5, cpuPct: 1, cpuMs: 600, cpuSec: 60, minutePct: 1, avgPct: 1, hourPct: 1 });
 	const live = selfSampler()();
 	assert.ok(live.rssMb > 10 && live.rssMb < 1000, String(live.rssMb));
 });
@@ -474,6 +475,7 @@ test("self-sampler-short-window: a reading under one second after the start give
 	assert.equal(first.cpuPct, null);
 	assert.equal(first.cpuMs, null);
 	assert.equal(first.cpuSec, null);
+	assert.equal(first.minutePct, null);
 	assert.equal(first.avgPct, null);
 	assert.equal(first.hourPct, null);
 	assert.equal(first.rssMb, 80, "the memory stays");
@@ -495,7 +497,7 @@ test("self-average: the self line gives the CPU average since the start and over
 	// A walk: 30 s of CPU in the first minute, then 0.3 s a minute for 89 minutes.
 	us = 30e6;
 	t = 60_000;
-	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, cpuMs: 30000, cpuSec: 60, avgPct: 50, hourPct: 50 });
+	assert.deepEqual(read(), { rssMb: 0, heapMb: 0, externalMb: 0, arrayBuffersMb: 0, cpuPct: 50, cpuMs: 30000, cpuSec: 60, minutePct: 50, avgPct: 50, hourPct: 50 });
 	let line;
 	for (let m = 2; m <= 90; m++) {
 		us += 0.3e6;
@@ -832,4 +834,22 @@ test("walk-gap-six-hours: with sessions ending every minute, the walk every 15 m
 	assert.ok(gaps.every((g) => g >= 30 && g <= 31), `gaps ${gaps}`);
 	// The walk over every folder keeps its own 15 minutes.
 	assert.ok(at["slow:every-15min"].length >= 23, `whole walks at minutes ${at["slow:every-15min"]}`);
+});
+
+test("self-minute-share: each self line logs minutePct, equal to cpuMs over cpuSec, so a restart or one burst does not skew a mean of lines", () => {
+	let us = 0;
+	let t = 0;
+	const read = selfSampler({ memoryUsage: () => ({ rss: 0, heapUsed: 0 }), cpuUsage: () => ({ user: us, system: 0 }), now: () => t });
+	for (const [ms, sec] of [[30_000, 60], [450, 60], [730, 61.3]]) {
+		us += ms * 1000;
+		t += sec * 1000;
+		const line = read();
+		assert.equal(line.minutePct, Math.round((line.cpuMs / (line.cpuSec * 10)) * 1000) / 1000);
+	}
+});
+
+test("probe-ask-rate: the compare reading asks the probe, which walks the process table, at most once a minute", () => {
+	assert.ok(MARKS.probeAskEveryMs >= 60_000, String(MARKS.probeAskEveryMs));
+	const daemon = readFileSync(new URL("../src/daemon.mjs", import.meta.url), "utf8");
+	assert.match(daemon, /sampleNode\(\)\.catch\(\(\) => \{\}\), marks\.probeAskEveryMs \?\? MARKS\.probeAskEveryMs\)/);
 });
