@@ -1809,8 +1809,9 @@ fn names_of(
     named
 }
 
-/// A full look keeps the empty answer of a transcript written within this many ms (a day).
-const RECENT_EMPTY_MS: f64 = 86_400_000.0;
+/// A full look keeps the empty answer of a transcript written within this many ms (half an hour): the ones being
+/// written are the ones the stream names next, and few enough to fit `KEPT_EMPTY_MAX`.
+const RECENT_EMPTY_MS: f64 = 1_800_000.0;
 
 /// Most entries `mentions` holds when a look of the files the stream named keeps one that names nothing.
 const KEPT_EMPTY_MAX: usize = 1024;

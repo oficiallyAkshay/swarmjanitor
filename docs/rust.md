@@ -137,6 +137,8 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
 
+The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
+
 ### Transcript reader
 
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
