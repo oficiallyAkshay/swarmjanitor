@@ -83,7 +83,15 @@ fn transcript_turn<W: Write>(log: &mut Log<W>, job: &mut WalkJob, done: u64) {
     let mut t = rc.borrow_mut();
     let start = std::time::Instant::now();
     let (trusted0, read0) = (t.folders_trusted, t.folders_read);
-    let answers = (a.ask)(&mut t);
+    // The question is the same every turn: a reader that kept its answers and saw nothing change gives the same count.
+    let answers = match t.repeat_answers() {
+        Some(n) => n,
+        None => {
+            let n = (a.ask)(&mut t);
+            t.remember_answers(n);
+            n
+        }
+    };
     t.end_look();
     let said = (
         answers,
@@ -1433,6 +1441,48 @@ mod tests {
         // Turn 0 says 6 answers; the four repeats say the same and write nothing.
         assert_eq!(lines.len(), 1, "{text}");
         assert!(lines[0].contains("\"answers\":6"), "{}", lines[0]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_repeat_turn_with_no_change_does_not_ask_the_reader_again() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-noask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut t = Transcripts::for_loop(root.to_str().unwrap(), None);
+        t.attach_file_events();
+        t.keep_answers();
+        let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut asked = 0;
+        let mut ask = |t: &mut Transcripts| {
+            asked += 1;
+            t.short_scratches_shared("s1", &[]).1.len()
+        };
+        let job = WalkJob {
+            roots: vec![],
+            top_names: None,
+            every_turns: u64::MAX,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            level: &mut level,
+            rest: &mut rest,
+            events: None,
+            judge: None,
+            transcripts: Some(t),
+            ask: Some(TranscriptAsk {
+                every_turns: 1,
+                ask: &mut ask,
+            }),
+            look_rules: None,
+            scratch_root: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(6), Duration::ZERO, Some(job));
+        assert_eq!(asked, 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

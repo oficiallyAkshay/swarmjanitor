@@ -619,7 +619,14 @@ fn main() {
             t.attach_file_events();
             t.keep_answers();
             let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+            // CPU at the start of the second turn and at the start of the last: the whole turn between (events, look,
+            // log line, sleep call), with the start and the first full look left out. Read in the events step, which
+            // every turn runs, because a quiet turn no longer asks the reader at all.
+            let marks = std::cell::Cell::new((0.0f64, 0.0f64, 0u64));
             let mut events = || {
+                let (first, _, calls) = marks.get();
+                let now = cpu_ms();
+                marks.set((if calls == 1 { now } else { first }, now, calls + 1));
                 if streaming {
                     swarmjanitor::take_dirty()
                 } else {
@@ -635,13 +642,7 @@ fn main() {
                     )
                 })
                 .collect();
-            // CPU at the start of the second ask and at the start of the last: the whole turn between (events, look,
-            // log line, sleep call), with the start and the first full look left out.
-            let marks = std::cell::Cell::new((0.0f64, 0.0f64, 0u64));
             let mut ask = |t: &mut Transcripts| {
-                let (first, _, calls) = marks.get();
-                let now = cpu_ms();
-                marks.set((if calls == 1 { now } else { first }, now, calls + 1));
                 asks.iter()
                     .map(|(id, cwds)| {
                         let a = t.short_scratches_shared(id, cwds);
