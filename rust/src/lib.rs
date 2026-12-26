@@ -76,6 +76,7 @@ pub mod types;
 pub mod walk;
 
 pub use sys::{
-    cpu_ms, current_uid, footprint_bytes, parent_pid, peak_rss_bytes, pressure_level, start_events,
-    start_events_with_files, start_history_events, take_dirty, take_history_dirty,
+    cpu_ms, current_uid, footprint_bytes, give_back_memory, parent_pid, peak_rss_bytes,
+    pressure_level, start_events, start_events_with_files, start_history_events, take_dirty,
+    take_history_dirty, thread_cpu_ms,
 };
