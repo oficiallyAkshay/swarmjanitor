@@ -140,6 +140,8 @@ A question about a path that no transcript names reads every transcript, the cos
 
 The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
 
+When a project folder comes or goes during the gap, the history folder's own print changes. The repeat look then reads that folder once and opens only the new folders and the ones the stream named; every other folder the list holds is trusted with no `stat`.
+
 ### Transcript reader
 
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
