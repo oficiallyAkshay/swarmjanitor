@@ -7,7 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { beforeNumbers, duration, formatBefore, hotSpells, windowOf } from "../src/before.mjs";
+import { beforeNumbers, duration, formatBefore, hotSpells, span, windowOf } from "../src/before.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const GIB = 1024 ** 3;
@@ -105,6 +105,10 @@ test("before-unknown: a number no log holds prints as unknown, never as zero", (
 	const none = formatBefore(beforeNumbers({ virama: [], runs: [], removals: [], events: [] }, WINDOW));
 	assert.doesNotMatch(none, /unknown/);
 	assert.match(none, /^No history exists yet: the old tools' logs have no entries\.$/m);
+	// Logs that end before the window hold entries, so they are not "no history".
+	const ended = formatBefore(beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(ended, /^The old tools' logs have no entries in this window; they began \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/m);
+	assert.doesNotMatch(ended, /No history exists yet/);
 	// A log that ends before the window holds nothing for it.
 	const old = beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: RUNS.slice(0, 1), removals: REMOVALS.slice(0, 1), events: [] }, WINDOW);
 	assert.equal(old.memory, null);
@@ -112,8 +116,9 @@ test("before-unknown: a number no log holds prints as unknown, never as zero", (
 	// Trash Panda's log reaches the window but holds no free-space reading in it: that one number is unknown.
 	const quiet = beforeNumbers({ virama: [], runs: [run(at("13T00:00:00.000")), run(at("22T00:00:00.000"))], removals: [item("13T00:00:00.000", "uv", 1), item("22T00:00:00.000", "uv", 1)], events: [] }, WINDOW);
 	assert.equal(quiet.lowestFreeBytes, null);
-	assert.equal(quiet.freedBytes, 0);
-	assert.deepEqual(quiet.alerts.trashPanda, 0);
+	// Those logs hold no line inside the window, so the numbers they would give are unknown, not zero.
+	assert.equal(quiet.freedBytes, null);
+	assert.equal(quiet.alerts.trashPanda, null);
 	// The mark events reach back further than the run history: the run numbers stay unknown, the reading counts.
 	const eventsOnly = beforeNumbers({ virama: [], runs: [run(at("22T00:00:00.000"))], removals: [], events: EVENTS }, WINDOW);
 	assert.equal(eventsOnly.lowestFreeBytes, 74 * GIB);
@@ -166,5 +171,68 @@ test("before-cli: `swarmjanitor report --before` reads the logs under the home f
 	} finally {
 		rmSync(join(home, ".virama"), { recursive: true, force: true });
 		rmSync(join(home, ".trash-panda"), { recursive: true, force: true });
+	}
+});
+
+test("before-full-log: span reads 200,000 lines, and a 300,000-line log of 150,000 spells has a longest spell", () => {
+	const t0 = Date.parse("2026-12-14T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 300_000; i++) {
+		const at = new Date(t0 + i * 1000).toISOString();
+		lines.push(i % 2 ? { at, action: "verdict", verdict: "cool", cpu: 1, pressure: 1, cause: null, holdSec: 30 } : { at, action: "verdict", verdict: "hot", cpu: 30, pressure: 2, cause: "memory", holdSec: 30 });
+	}
+	const s = span(lines.slice(0, 200_000));
+	assert.deepEqual(s, { first: t0, last: t0 + 199_999 * 1000 });
+	const n = beforeNumbers({ virama: lines, runs: [], removals: [], events: [] }, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.memory.count, 150_000);
+	assert.equal(n.memory.longestSec, 1);
+});
+
+test("before-gap: a log with lines before and after the window but none inside it does not cover it", () => {
+	const v = (t) => ({ at: at(t), action: "verdict", verdict: "cool", cause: null });
+	const gap = beforeNumbers(
+		{ virama: [v("01T00:00:00.000"), v("30T00:00:00.000")], runs: [run(at("01T00:00:00.000")), run(at("30T00:00:00.000"))], removals: [item("01T00:00:00.000", "uv", 1), item("30T00:00:00.000", "uv", 1)], events: [] },
+		WINDOW,
+	);
+	assert.equal(gap.memory, null);
+	assert.equal(gap.cpu, null);
+	assert.equal(gap.ended, null);
+	assert.equal(gap.freedBytes, null);
+	assert.equal(gap.removed, null);
+	assert.deepEqual(gap.alerts, { virama: null, trashPanda: null });
+	assert.deepEqual(gap.partial, []);
+});
+
+test("before-spanning-spell: a hot spell that spans the window is counted, the line counts stay unknown, and the sentence is true", () => {
+	const virama = [
+		{ at: at("01T00:00:00.000"), action: "verdict", verdict: "hot", cause: "memory" },
+		{ at: at("30T00:00:00.000"), action: "verdict", verdict: "cool", cause: null },
+	];
+	const n = beforeNumbers({ virama, runs: [], removals: [], events: [] }, WINDOW);
+	assert.deepEqual(n.memory, { count: 1, longestSec: 7 * 86400 });
+	assert.deepEqual(n.cpu, { count: 0, longestSec: null });
+	assert.equal(n.ended, null);
+	assert.equal(n.paused, null);
+	assert.equal(n.alerts.virama, null);
+	assert.match(formatBefore(n), /^Memory-hot spells: 1, longest 168 h 0 min$/m);
+	// No spell and no line in the window: the logs began before it, and the report says so.
+	const none = formatBefore(beforeNumbers({ virama: [{ ...virama[1], at: at("01T00:00:00.000") }, virama[1]], runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(none, /^The old tools' logs have no entries in this window; they began 2026-12-01 00:00 UTC\.$/m);
+	const after = formatBefore(beforeNumbers({ virama: [{ ...virama[1], at: at("25T00:00:00.000") }], runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(after, /^No history exists yet: the old tools' logs began 2026-12-25 00:00 UTC\.$/m);
+});
+
+test("before-cli-json: `report --before --json` prints the numbers as JSON", () => {
+	const home = process.env.HOME;
+	mkdirSync(join(home, ".virama"), { recursive: true });
+	writeFileSync(join(home, ".virama", "log.jsonl"), `${JSON.stringify(VIRAMA[2])}\n${JSON.stringify(VIRAMA[8])}\n`);
+	try {
+		const r = spawnSync(process.execPath, [BIN, "report", "--before", "--json", "--to", at("21T00:00:00.000")], { encoding: "utf8", timeout: 30_000 });
+		assert.equal(r.status, 0, r.stderr);
+		const out = JSON.parse(r.stdout);
+		assert.equal(out.from, WINDOW.from);
+		assert.deepEqual(out.memory, { count: 1, longestSec: 250 });
+	} finally {
+		rmSync(join(home, ".virama"), { recursive: true, force: true });
 	}
 });

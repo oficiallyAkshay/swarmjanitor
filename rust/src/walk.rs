@@ -52,7 +52,6 @@ impl<'a> Pacer<'a> {
 #[derive(Debug, Default)]
 struct Tree {
     name_off: Vec<u32>,
-    name_len: Vec<u16>,
     end: Vec<u32>,
     mtime: Vec<i64>,
     names: Vec<u8>,
@@ -62,19 +61,21 @@ impl Tree {
     fn push(&mut self, name: &str, mtime: i64) -> usize {
         let i = self.mtime.len();
         let b = name.as_bytes();
-        // A name longer than a u16 cannot occur in a path component; the root is cut and is never compared.
-        let len = b.len().min(u16::MAX as usize);
         self.name_off.push(self.names.len() as u32);
-        self.name_len.push(len as u16);
-        self.names.extend_from_slice(&b[..len]);
+        self.names.extend_from_slice(b);
         self.end.push(0);
         self.mtime.push(mtime);
         i
     }
 
     fn name(&self, i: usize) -> &[u8] {
+        // Names lie end to end in folder order, so a name ends where the next begins.
         let o = self.name_off[i] as usize;
-        &self.names[o..o + self.name_len[i] as usize]
+        let to = self
+            .name_off
+            .get(i + 1)
+            .map_or(self.names.len(), |n| *n as usize);
+        &self.names[o..to]
     }
 
     fn children(&self, i: usize) -> Vec<usize> {
@@ -91,11 +92,18 @@ impl Tree {
         self.mtime.len()
     }
 
+    /// Gives back the growth slack of the columns once a tree is built (a column that doubled holds up to twice its use).
+    fn shrink(&mut self) {
+        self.name_off.shrink_to_fit();
+        self.end.shrink_to_fit();
+        self.mtime.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+
     /// Bytes this tree holds, for the memory note.
     fn bytes(&self) -> usize {
         self.names.capacity()
             + self.name_off.capacity() * 4
-            + self.name_len.capacity() * 2
             + self.end.capacity() * 4
             + self.mtime.capacity() * 8
     }
@@ -178,14 +186,20 @@ impl Walker {
         pacer: &mut Pacer,
         on_changed: &mut dyn FnMut(&std::path::Path),
     ) -> Pass {
-        let mut fresh = Tree::default();
         let mut out = Pass::default();
-        let old = std::mem::take(&mut self.tree);
-        let old_root = if old.len() > 0 && old.name(0) == root.as_bytes() {
+        let old_root = if self.tree.len() > 0 && self.tree.name(0) == root.as_bytes() {
             Some(0)
         } else {
             None
         };
+        // A repeat pass that finds every folder as it was keeps the one tree it has: no second copy is built, so the
+        // old and the new tree are never alive together (the common case; a change falls through to the rebuild).
+        if old_root.is_some() && unchanged(&self.tree, 0, &mut PathBuf::from(root), pacer) {
+            out.folders = self.tree.len();
+            return out;
+        }
+        let mut fresh = Tree::default();
+        let old = std::mem::take(&mut self.tree);
         let mut path = PathBuf::from(root);
         let k = Known {
             old: &old,
@@ -196,6 +210,7 @@ impl Walker {
             on_changed,
         };
         visit(&k, &mut fresh, &mut path, root, old_root, pacer, &mut sink);
+        fresh.shrink();
         out.folders = fresh.len();
         self.tree = fresh;
         out
@@ -248,6 +263,28 @@ impl Walker {
         self.tree = fresh;
         out
     }
+}
+
+/// True when folder `i` and every known folder under it still has the time the tree holds. Reads, never writes.
+fn unchanged(t: &Tree, i: usize, path: &mut PathBuf, pacer: &mut Pacer) -> bool {
+    pacer.before_folder();
+    let Ok(meta) = fs::symlink_metadata(&*path) else {
+        return false;
+    };
+    if !meta.is_dir() || mtime_ns(&meta) != t.mtime[i] {
+        return false;
+    }
+    let mut j = i + 1;
+    while j < t.end[i] as usize {
+        path.push(String::from_utf8_lossy(t.name(j)).as_ref());
+        let ok = unchanged(t, j, path, pacer);
+        path.pop();
+        if !ok {
+            return false;
+        }
+        j = t.end[j] as usize;
+    }
+    true
 }
 
 /// Copies the known subtree at `o` into `fresh` as it stands, with no system call.
@@ -311,16 +348,16 @@ fn visit(
         (sink.on_changed)(path);
         sink.out.changed_count += 1;
         sink.out.opened += 1;
-        let mut names = crate::sys::list_subfolders(path).unwrap_or_default();
+        let mut names = crate::sys::list_subfolders_packed(path).unwrap_or_default();
         names.sort();
         let kids: Vec<usize> = old_idx.map(|o| old.children(o)).unwrap_or_default();
-        for n in names {
+        for n in names.sorted() {
             let known = kids
                 .binary_search_by(|&k| old.name(k).cmp(n.as_bytes()))
                 .ok()
                 .map(|p| kids[p]);
-            path.push(&n);
-            visit(k, fresh, path, &n, known, pacer, sink);
+            path.push(n);
+            visit(k, fresh, path, n, known, pacer, sink);
             path.pop();
         }
     }
@@ -333,6 +370,37 @@ mod tests {
 
     fn no_rest(p: &mut Pacer) {
         p.slice_ms = u64::MAX;
+    }
+
+    #[test]
+    fn a_repeat_pass_with_no_change_builds_no_second_tree() {
+        let root = std::env::temp_dir().join(format!("sj-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["a/x", "b"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut w = Walker::new();
+        let mut pacer = Pacer::new(&mut hot, &mut rest);
+        no_rest(&mut pacer);
+        assert_eq!(w.pass(&r, &mut pacer).folders, 4);
+        let before = w.tree.mtime.as_ptr();
+        let again = w.pass(&r, &mut pacer);
+        assert_eq!(
+            (again.folders, again.changed_count, again.opened),
+            (4, 0, 0)
+        );
+        assert_eq!(w.tree.mtime.as_ptr(), before);
+        // A change is still found, by the rebuild.
+        fs::create_dir(root.join("a/x/new")).unwrap();
+        let got = w.pass(&r, &mut pacer);
+        assert_eq!(got.folders, 5);
+        assert_eq!(
+            got.changed,
+            vec![format!("{r}/a/x"), format!("{r}/a/x/new")]
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

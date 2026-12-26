@@ -100,6 +100,7 @@ import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mj
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
+import { SIZER_MARKS, loadSizes, sizePass } from "./sizer.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
@@ -293,6 +294,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		list.forEach((o) => metrics.see(o));
 	};
 	const cache = openCache(dir);
+	const keptSizes = loadSizes(dir);
+	let sizing = null;
+	let sizedAt = Date.now();
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
 	// Each hourly job logs its own CPU and time (hourly.mjs), and has its own minute of the hour.
 	const job = jobMeter({ log });
@@ -621,7 +625,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const realFinders = async () =>
 			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
-		const status = statusRows();
+		const status = statusRows({ sizes: keptSizes });
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
 		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
@@ -720,6 +724,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (!walked.left && !walked.rest && !scope) {
 			report.sawSlow(held);
 			await timed("status", () => writeStatus(dir, status.rows()));
+			// What the walk left alone and never measured is sized a little each pass, at low priority, and not while hot.
+			// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
+			if (!sizing && Date.now() - sizedAt >= SIZER_MARKS.gapMs) {
+				const wanted = new Set(status.leftPaths());
+				sizing = sizePass({ dir, sizes: keptSizes, unsized: status.unsized(), keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
+					.catch(() => 0)
+					.finally(() => {
+						sizing = null;
+						sizedAt = Date.now();
+					});
+			}
 		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
@@ -788,23 +803,34 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 				job("canary", () => engine.runSlow("canary")).catch(() => {});
 			}
 		}, marks.tickMs);
-	if (!stopped)
-		hourTimer = setInterval(async () => {
-			await job("hour", async () => {
-				const line = await hour();
-				if (line && !stopped) log({ selfHour: line });
-				self.hour();
-				await sampleNode().catch(() => {});
-				const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
-				if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
-				const free = disk.line();
-				if (free && !stopped) log({ diskHour: free });
-				const claimed = claims.line();
-				if (claimed && !stopped) log({ claimHour: claimed });
-				rotateLog(join(dir, "engine.log"));
-				if (!stopped) await checkTickets();
-			});
-		}, marks.selfHourMs);
+	// When the last hour line was due is kept in the cache (`hourAt`), so an engine that restarts more often than hourly
+	// still writes it: a restart waits only for what is left of the hour, and never starts a new one.
+	const hourMs = marks.selfHourMs;
+	if (!(Number.isFinite(cache.data.hourAt) && cache.data.hourAt <= Date.now())) cache.data.hourAt = Date.now();
+	const hourJob = () =>
+		job("hour", async () => {
+			cache.data.hourAt = Date.now();
+			const line = await hour();
+			if (line && !stopped) log({ selfHour: line });
+			self.hour();
+			await sampleNode().catch(() => {});
+			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
+			const free = disk.line();
+			if (free && !stopped) log({ diskHour: free });
+			const claimed = claims.line();
+			if (claimed && !stopped) log({ claimHour: claimed });
+			rotateLog(join(dir, "engine.log"));
+			if (!stopped) await checkTickets();
+		});
+	const hourNext = () => {
+		if (stopped) return;
+		hourTimer = setTimeout(async () => {
+			await hourJob();
+			hourNext();
+		}, Math.max(0, cache.data.hourAt + hourMs - Date.now()));
+	};
+	if (!stopped) hourNext();
 
 	function stop(c, why) {
 		if (stopped) return;
