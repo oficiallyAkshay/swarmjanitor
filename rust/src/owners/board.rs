@@ -46,6 +46,28 @@ impl Board {
     }
 }
 
+/// What a records file looks like from outside: its size and change time, the change counter in its first 100 bytes,
+/// and the size and change time of its write-ahead log (a file in that mode takes writes into the log and leaves the
+/// counter alone until a checkpoint). Two equal stamps mean the file was not written between them. `None` when the
+/// file cannot be read; the caller then reads the rows.
+pub fn file_stamp(db: &str) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let stat = |p: &str| {
+        std::fs::metadata(p)
+            .map(|m| format!("{}:{}:{}", m.len(), m.mtime(), m.mtime_nsec()))
+            .unwrap_or_default()
+    };
+    let mut head = [0u8; 100];
+    std::fs::File::open(db).ok()?.read_exact(&mut head).ok()?;
+    Some(format!(
+        "{}|{:?}|{}",
+        stat(db),
+        &head[24..28],
+        stat(&format!("{db}-wal"))
+    ))
+}
+
 /// The folder name a board gives the worktree of run `id`.
 pub fn run_folder(id: &str) -> String {
     let mut out = String::new();
