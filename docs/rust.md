@@ -11,7 +11,7 @@ Read this before you edit `rust/`. It says what the Rust engine may use, what ea
 - **Source** means a link to the primary text.
 - **Estimate** means arithmetic, not a measurement; each is marked.
 
-## The bars (owner, 2026-12-24)
+## The bars (set 2026-12-24)
 
 - CPU: at most one hundredth of the Node engine's.
 - Memory: at most 5 MB physical footprint at its highest.
