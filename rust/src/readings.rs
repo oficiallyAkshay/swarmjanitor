@@ -295,38 +295,47 @@ fn i32_at(b: &[u8], at: usize) -> i32 {
 pub fn parse_where(table: &[u8], rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
     let mut out = Vec::new();
     for rec in table.as_chunks::<KINFO_SIZE>().0 {
-        let comm = &rec[OFF_COMM..OFF_COMM + COMM_LEN];
-        let comm = &comm[..comm.iter().position(|&c| c == 0).unwrap_or(COMM_LEN)];
-        let raw = Raw {
-            pid: i32_at(rec, OFF_PID),
-            ppid: i32_at(rec, OFF_PPID),
-            uid: i32_at(rec, OFF_UID) as u32,
-            comm,
-        };
-        if !rule(&raw) {
-            continue;
-        }
-        let sec = i64::from_le_bytes(
-            rec[OFF_STARTED_SEC..OFF_STARTED_SEC + 8]
-                .try_into()
-                .unwrap_or([0; 8]),
-        );
-        let usec = i32_at(rec, OFF_STARTED_USEC) as i64;
-        out.push(Process {
-            pid: raw.pid,
-            ppid: raw.ppid,
-            uid: raw.uid,
-            started_ms: sec * 1000 + usec / 1000,
-            command: String::from_utf8_lossy(comm).into_owned(),
-            ..Process::default()
-        });
+        push_where(rec, rule, &mut out);
     }
     out
+}
+
+/// One `kinfo_proc` record, made into a process in `out` when the rule accepts it.
+fn push_where(rec: &[u8; KINFO_SIZE], rule: &dyn Fn(&Raw) -> bool, out: &mut Vec<Process>) {
+    let comm = &rec[OFF_COMM..OFF_COMM + COMM_LEN];
+    let comm = &comm[..comm.iter().position(|&c| c == 0).unwrap_or(COMM_LEN)];
+    let raw = Raw {
+        pid: i32_at(rec, OFF_PID),
+        ppid: i32_at(rec, OFF_PPID),
+        uid: i32_at(rec, OFF_UID) as u32,
+        comm,
+    };
+    if !rule(&raw) {
+        return;
+    }
+    let sec = i64::from_le_bytes(
+        rec[OFF_STARTED_SEC..OFF_STARTED_SEC + 8]
+            .try_into()
+            .unwrap_or([0; 8]),
+    );
+    let usec = i32_at(rec, OFF_STARTED_USEC) as i64;
+    out.push(Process {
+        pid: raw.pid,
+        ppid: raw.ppid,
+        uid: raw.uid,
+        started_ms: sec * 1000 + usec / 1000,
+        command: String::from_utf8_lossy(comm).into_owned(),
+        ..Process::default()
+    });
 }
 
 /// The processes the rule accepts, read from the kernel with no program started. Empty when the kernel cannot be read.
 /// Footprint and CPU stay zero here: they are read later, for the chosen candidates only.
 pub fn processes_where(rule: &dyn Fn(&Raw) -> bool) -> Vec<Process> {
+    let mut out = Vec::new();
+    if crate::sys::each_kern_proc(&mut |rec| push_where(rec, rule, &mut out)) {
+        return out;
+    }
     crate::sys::kern_proc_all().map_or_else(Vec::new, |t| parse_where(&t, rule))
 }
 
@@ -339,27 +348,29 @@ pub fn parse_procargs(buf: &[u8]) -> Option<String> {
     let after_path = rest.iter().position(|&c| c == 0)?;
     let rest = &rest[after_path..];
     let start = rest.iter().position(|&c| c != 0)?;
-    let mut args = Vec::new();
+    let mut line = String::new();
     for a in rest[start..].split(|&c| c == 0).take(argc.max(0) as usize) {
-        args.push(String::from_utf8_lossy(a).into_owned());
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&String::from_utf8_lossy(a));
     }
-    if args.is_empty() {
-        return None;
-    }
-    Some(args.join(" "))
+    // One argument or more were read; an empty first one still counts, as it did.
+    (argc > 0).then_some(line)
 }
 
 /// Replaces the short name of each process the rule accepts with its full command line, read from the kernel with no
 /// program started. A process that cannot be read keeps its name. Returns how many were read.
 pub fn command_lines_where(procs: &mut [Process], rule: &dyn Fn(&Process) -> bool) -> usize {
     let mut read = 0;
+    // One buffer for every process: a block of its own for each would stay in the heap after it was freed.
+    let mut buf = Vec::new();
     for p in procs.iter_mut().filter(|p| rule(p)) {
-        if let Some(line) = crate::sys::kern_procargs(p.pid)
-            .as_deref()
-            .and_then(parse_procargs)
-        {
-            p.command = line;
-            read += 1;
+        if crate::sys::kern_procargs_into(p.pid, &mut buf) {
+            if let Some(line) = parse_procargs(&buf) {
+                p.command = line;
+                read += 1;
+            }
         }
     }
     read
