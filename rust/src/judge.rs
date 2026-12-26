@@ -49,6 +49,8 @@ pub struct Look {
     pub procs: Option<Vec<crate::types::ProcRef>>,
     /// The protected list: absolute paths and command names; `None` when it could not be read.
     pub protected: Option<Vec<String>>,
+    /// The user's home folder, read when the protected list was; `None` when it is not known.
+    pub home: Option<String>,
     /// Folders no rule reaches, as (name, root).
     pub never_reached: Vec<(String, String)>,
     /// Paths found under a file flag that forbids removal (read just before, by the part that may run `find`).
