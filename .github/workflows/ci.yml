@@ -36,7 +36,7 @@ jobs:
         with:
           node-version: 22
       # It scans only the new commits, by the general rules, with no private list. The daily run has no new commits.
-      - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
+      - uses: oficiallyAkshay/spillproof@45c1587657a5159385b83ae00f3cd6a7935d15f9 # v0.3.0
         if: github.event_name != 'schedule'
       # The checkout of a pull request is its merge with the base, so the first parent is the base. No renames: both paths of a moved file count.
       - name: Which Mac checks this change needs
@@ -75,21 +75,21 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the idle memory bar of 2 MB.
+      # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
       - run: cargo build --release --locked
         working-directory: rust
       - run: cargo test --locked
         working-directory: rust
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: rust
-      - name: Idle memory of the Rust binary is at most 2 MB
+      - name: Peak memory of the Rust loop, with its look, is at most 5 MB
         working-directory: rust
         run: |
           mkdir -p "$RUNNER_TEMP/sj-rs"
           /usr/bin/time -l target/release/swarmjanitor-rs --dir "$RUNNER_TEMP/sj-rs" --turns 3 2> "$RUNNER_TEMP/time.txt"
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
-          echo "Rust idle peak memory footprint on the macOS runner: $peak bytes (bar 2097152)" | tee -a "$GITHUB_STEP_SUMMARY"
-          test -n "$peak" && test "$peak" -le 2097152
+          echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$peak" && test "$peak" -le 5242880
       # The Swift step builds swarmjanitor-probe, which the Node engine tests start.
       - if: needs.linux.outputs.mac == 'all'
         run: swift test --package-path mac

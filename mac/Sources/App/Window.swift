@@ -2,25 +2,74 @@ import AppKit
 import SwiftUI
 import SwarmJanitorCore
 
-// The menu bar window: a small popover with the state Swarm Janitor's API gives, read again every few seconds while it
-// is open. A front end only: the one read is GET /v1/state on api.sock.
+// The menu bar window, look B ("right now first"): what Run now would do on top, then the counts, then the space saved
+// over the period picked. A front end only: it reads GET /v1/state, /v1/counts, /v1/plan and /v1/scorecard on api.sock,
+// and Run now sends POST /v1/run. Read again every few seconds while the window is open.
 
 @MainActor
 final class Model: ObservableObject {
-    @Published var reading: Dashboard.Reading?
+    @Published var snapshot: Dashboard.Snapshot?
+    @Published var runMessage: String?
+    @Published var period: Dashboard.Period = .day
     @Published var card: ScorecardView.Reading?
     @Published var window = "1d"
     private let get: ApiTransport
+    private let post: ApiPoster
 
-    init(get: @escaping ApiTransport) { self.get = get }
+    init(get: @escaping ApiTransport, post: @escaping ApiPoster) { self.get = get; self.post = post }
 
     func refresh() {
         let get = self.get
         Task.detached {
-            let reading = Dashboard.read(get)
+            let snapshot = Dashboard.readAll(get)
             let card = ScorecardView.read(get)
-            await MainActor.run { self.reading = reading; self.card = card }
+            await MainActor.run { self.snapshot = snapshot; self.card = card }
         }
+    }
+
+    func runNow() {
+        let post = self.post
+        Task.detached {
+            let message = Dashboard.run(post)
+            await MainActor.run { self.runMessage = message }
+            await self.refresh()
+        }
+    }
+}
+
+struct RowView: View {
+    let row: Dashboard.Row
+    var body: some View {
+        HStack {
+            Text(row.label)
+            Spacer()
+            Text(row.value).foregroundStyle(row.value == Dashboard.notMeasured ? .secondary : .primary).monospacedDigit()
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct SpaceGraph: View {
+    let bars: [Dashboard.Bar]
+    let chosen: Dashboard.Period
+
+    var body: some View {
+        let top = bars.compactMap { $0.bytes }.max() ?? 0
+        HStack(alignment: .bottom, spacing: 10) {
+            ForEach(bars, id: \.period) { bar in
+                VStack(spacing: 3) {
+                    Capsule()
+                        .fill(bar.period == chosen ? Color.accentColor : Color.secondary.opacity(0.4))
+                        .frame(width: 22, height: top > 0 ? max(3, 44 * CGFloat((bar.bytes ?? 0) / top)) : 3)
+                        .opacity(bar.bytes == nil ? 0.25 : 1)
+                    Text(bar.period.title).font(.caption2).foregroundStyle(.secondary)
+                    Text(bar.bytes == nil ? Dashboard.notMeasured : Dashboard.bytes(bar.bytes)).font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 80, alignment: .bottom)
     }
 }
 
@@ -30,9 +79,30 @@ struct DashboardView: View {
     @ObservedObject var space: SpaceModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(model.reading.map(Dashboard.headline) ?? "Reading Swarm Janitor…").font(.headline)
-            ForEach(model.reading.map(Dashboard.lines) ?? [], id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(model.snapshot.map { Dashboard.headline($0.reading) } ?? "Reading Swarm Janitor…").font(.headline)
+            if let snapshot = model.snapshot, snapshot.reading == .engineOff || snapshot.reading == .unreadable {
+                Text("The numbers appear when Swarm Janitor answers.").font(.callout).foregroundStyle(.secondary)
+            } else if let snapshot = model.snapshot {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Right now").font(.caption).foregroundStyle(.secondary)
+                    ForEach(Dashboard.rightNow(snapshot.plan), id: \.self) { Text($0).font(.callout) }
+                }
+                HStack {
+                    Button("Run now") { model.runNow() }.buttonStyle(.borderedProminent)
+                    if let message = model.runMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
+                }
+                Divider()
+                ForEach(Dashboard.counts(snapshot), id: \.label) { RowView(row: $0) }
+                Divider()
+                Picker("Period", selection: $model.period) {
+                    ForEach(Dashboard.Period.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                SpaceGraph(bars: Dashboard.graph(snapshot), chosen: model.period)
+                ForEach(Dashboard.saved(snapshot, model.period), id: \.label) { RowView(row: $0) }
+            }
             Divider()
             ItemGroupsView(model: groups)
             Divider()
@@ -120,8 +190,8 @@ final class MenuBar: NSObject, NSPopoverDelegate {
     private let space: SpaceModel
     private var timer: Timer?
 
-    init(get: @escaping ApiTransport) {
-        model = Model(get: get)
+    init(get: @escaping ApiTransport, post: @escaping ApiPoster) {
+        model = Model(get: get, post: post)
         groups = GroupsModel(get: get)
         space = SpaceModel(get: get)
         super.init()

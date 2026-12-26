@@ -57,7 +57,7 @@ test("the app source opens no file, walks no folder, lists no process and starts
 
 test("the app's own Swift tests run on the stand-in of the contract, with no engine", () => {
 	const dir = new URL("../mac/Tests/SwarmJanitorCoreTests/", import.meta.url);
-	const dash = readFileSync(new URL("AppFlagsTests.swift", dir), "utf8");
+	const dash = readFileSync(new URL("DashboardTests.swift", dir), "utf8");
 	assert.ok(dash.includes("Dashboard.madeUpState"), "the dashboard tests read the made-up state");
 	assert.ok(!/Dashboard\.get\(/.test(dash), "no dashboard test reads a real socket");
 	for (const f of readdirSync(dir)) {
@@ -77,6 +77,16 @@ test("a flag run shows no window and no prompt", () => {
 	const main = read("Sources/App/main.swift");
 	assert.match(main, /AppFlags\.parse/);
 	assert.ok(main.indexOf("exit(") < main.indexOf("NSApplication"), "a request exits before the window code starts");
+});
+
+test("the window reads and starts only routes the API contract holds", () => {
+	const api = JSON.parse(readFileSync(new URL("../docs/api/openapi.json", import.meta.url), "utf8"));
+	const dash = read("Sources/SwarmJanitorCore/Dashboard.swift");
+	for (const [path, method] of [["/v1/state", "get"], ["/v1/counts", "get"], ["/v1/plan", "get"], ["/v1/scorecard", "get"], ["/v1/run", "post"]]) {
+		assert.ok(api.paths[path]?.[method], `${method} ${path} is in the contract`);
+		assert.ok(dash.includes(`"${path}"`), `the window uses ${path}`);
+	}
+	assert.match(dash, /not measured/);
 });
 
 test("the window shows the API's clearable, backstop and never groups, each item with its reason, in files of their own", async () => {

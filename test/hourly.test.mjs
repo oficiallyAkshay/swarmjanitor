@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { openCache } from "../src/cache.mjs";
 import { CANARY_EVERY_MS, createCanary } from "../src/canary.mjs";
 import { heldRoots } from "../src/daemon.mjs";
-import { createGuards } from "../src/guards.mjs";
+import { GUARD_MARKS, createGuards } from "../src/guards.mjs";
 import { HOUR_MS, HOUR_PHASES, inPhase, jobMeter } from "../src/hourly.mjs";
 
 const MIN = 60_000;
@@ -63,12 +63,15 @@ test("hourly-spotlight: the first check is not held, the next waits an hour and 
 	};
 	await step(TOP + 3 * MIN);
 	assert.equal(checks, 1, "the first check comes a minute after the start");
-	await step(TOP + HOUR_MS + 5 * MIN);
-	assert.equal(checks, 1, "an hour later but before its phase");
+	const every = GUARD_MARKS.spotlightEveryMs;
 	await step(TOP + HOUR_MS + 35 * MIN);
+	assert.equal(checks, 1, "an hour later is too soon: the search repeats on its own longer period");
+	await step(TOP + every + 5 * MIN);
+	assert.equal(checks, 1, "a period later but before its phase");
+	await step(TOP + every + 35 * MIN);
 	assert.equal(checks, 2);
-	await step(TOP + HOUR_MS + 36 * MIN);
-	assert.equal(checks, 2, "not again within the hour");
+	await step(TOP + every + 36 * MIN);
+	assert.equal(checks, 2, "not again within the period");
 });
 
 test("hourly-roots: roots an hour old are found again only from their phase", async () => {
