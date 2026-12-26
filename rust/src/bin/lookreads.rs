@@ -9,6 +9,8 @@
 //! folders named and appended each pass; only the look is timed),
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
+//! `transcripts-kept <root> <passes> [changed]` (file stream, answers kept; `changed` files are appended and named before
+//! each pass, and only the look is timed),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
 //! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
@@ -518,6 +520,12 @@ fn main() {
             }
             let mut seen = HashMap::new();
             let mut answered = 0;
+            // The asks are made once, outside the timing: the loop's own asks come from its candidates, not from this bench.
+            let items: Vec<Item> = if part == "desktop" {
+                (0..n).map(item_of).collect()
+            } else {
+                Vec::new()
+            };
             // `keep`: file level answers are kept, so a repeat look over an idle history is one lookup for all sessions.
             let keep = args.iter().any(|a| a == "keep");
             if keep {
@@ -556,12 +564,15 @@ fn main() {
                         )
                         .expect("desktop");
                         let built_ms = cpu_ms() - built_from;
-                        answered += (0..n)
-                            .filter(|&i| owner.ask(&item_of(i)).why().is_some())
+                        let asks_from = cpu_ms();
+                        answered += items
+                            .iter()
+                            .filter(|item| owner.ask(item).why().is_some())
                             .count();
                         if record_events {
                             println!(
-                                "pass {pass} build_cpu_ms {built_ms:.3} look_cpu_ms {:.3} trusted {}",
+                                "pass {pass} build_cpu_ms {built_ms:.3} asks_cpu_ms {:.3} look_cpu_ms {:.3} trusted {}",
+                                cpu_ms() - asks_from,
                                 cpu_ms() - pass_start,
                                 desktop_cache.looks_trusted
                             );
@@ -721,17 +732,40 @@ fn main() {
                 answered += usize::from(a.0.is_some()) + a.1.len();
             }
             let passes = arg(&args, 3);
-            let again = cpu_ms();
-            for _ in 0..passes {
+            // `changed` files are appended to and named by the stream before each pass; only the look is timed.
+            let changed: usize = args.get(4).and_then(|a| a.parse().ok()).unwrap_or(0);
+            let mut look_ms = 0.0;
+            for pass in 0..passes {
+                let named: Vec<String> = (0..changed.min(n))
+                    .map(|k| {
+                        let i = (pass * changed + k) % n;
+                        let dir = std::path::Path::new(&history)
+                            .join(claude_scratch_name(&format!("/scratch/work/item-{i}")));
+                        let file = dir.join(format!("cli-{i:06}.jsonl"));
+                        let line = format!(
+                            "{{\"sessionId\":\"cli-{i:06}\",\"scratchpadDirectory\":\"/tmp/s/{}/scratchpad\"}}\n",
+                            1000 + i
+                        );
+                        let mut f = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&file)
+                            .expect("transcript");
+                        std::io::Write::write_all(&mut f, line.as_bytes()).expect("append");
+                        file.to_string_lossy().into_owned()
+                    })
+                    .collect();
+                let before = cpu_ms();
+                t.note_dirty_files(&named);
+                t.end_look();
                 for (id, cwds) in &asks {
                     let a = t.short_scratches_shared(id, cwds);
                     answered += usize::from(a.0.is_some()) + a.1.len();
                 }
+                look_ms += cpu_ms() - before;
             }
-            let repeat = cpu_ms() - again;
             done(
                 part,
-                &format!("sessions {n} answered {answered} repeat_looks {passes} repeat_cpu_ms {repeat:.2} kept {}", t.answers_kept),
+                &format!("sessions {n} answered {answered} repeat_looks {passes} changed_each_pass {changed} look_cpu_ms_each_pass {:.3} kept {}", look_ms / passes.max(1) as f64, t.answers_kept),
             );
         }
         "command" => {

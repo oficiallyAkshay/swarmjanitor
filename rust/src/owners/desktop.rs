@@ -40,6 +40,8 @@ struct Built {
     by_id: HashMap<String, bool>,
     by_path: HashMap<String, bool>,
     above: HashSet<String>,
+    /// Keys the derived short-number table to these records. Made once with the tables, so a repeat look hashes no record.
+    sig: u64,
 }
 
 /// File event mode: the stream names each record written, made or removed in the folders it watches, so a look in step
@@ -507,11 +509,20 @@ fn build(cache: &DesktopCache) -> Built {
             }
         }
     }
+    let sig = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for r in &all {
+            (&r.cli, &r.cwds, r.archived, r.side).hash(&mut h);
+        }
+        h.finish()
+    };
     Built {
         all,
         by_id,
         by_path,
         above,
+        sig,
     }
 }
 
@@ -550,14 +561,7 @@ impl DesktopOwner {
 
     fn by_short(&mut self, n: &str) -> Option<bool> {
         if self.short.is_none() {
-            let sig = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                for r in &self.built.all {
-                    (&r.cli, &r.cwds, r.archived, r.side).hash(&mut h);
-                }
-                h.finish()
-            };
+            let sig = self.built.sig;
             let kept = self.transcripts.borrow_mut().derived(KEY, sig);
             let short = kept.unwrap_or_else(|| {
                 let mut short = HashMap::new();
