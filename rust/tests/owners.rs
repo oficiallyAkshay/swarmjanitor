@@ -726,6 +726,28 @@ fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers
 }
 
 #[test]
+fn a_kept_answer_is_given_back_only_for_the_same_session_and_the_same_folders() {
+    let dir = temp("keptkey");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    t.expect_sessions(4);
+    let ab = ["/a".to_string(), "/b".to_string()];
+    let ba = ["/b".to_string(), "/a".to_string()];
+    let joined = ["/a/b".to_string()];
+    let _ = t.short_scratches_of("s1", &ab);
+    let _ = t.short_scratches_of("s1", &ab);
+    assert_eq!(t.answers_kept, 1, "same session, same folders: kept");
+    let _ = t.short_scratches_of("s1", &ba);
+    let _ = t.short_scratches_of("s1", &joined);
+    let _ = t.short_scratches_of("s2", &joined);
+    assert_eq!(t.answers_kept, 1, "another order, split or session: asked");
+}
+
+#[test]
 fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
     let dir = temp("derivedkept");
     let hist = dir.join("history");
@@ -760,6 +782,39 @@ fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
         f.derived::<Vec<u8>>("k", 1).is_none(),
         "no file level stream: nothing kept"
     );
+}
+
+#[test]
+fn a_kept_result_is_grown_by_asking_only_the_sessions_named_since() {
+    let dir = temp("derivedgrown");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "nothing kept");
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    let (value, named) = t.take_derived::<Vec<u8>>("k", 1).expect("kept");
+    assert_eq!(*value, vec![1u8]);
+    assert!(named.is_empty(), "no session named");
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "taken out");
+    t.keep_derived("k", 1, value);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "named: not whole");
+    assert!(
+        t.take_derived::<Vec<u8>>("k", 2).is_none(),
+        "another session list"
+    );
+    let (value, named) = t.take_derived::<Vec<u8>>("k", 1).expect("grown");
+    assert_eq!(named, ["s1".to_string()].into_iter().collect());
+    t.keep_derived("k", 1, value);
+    let (_, named) = t.take_derived::<Vec<u8>>("k", 1).expect("kept again");
+    assert!(named.is_empty(), "named sessions are asked once");
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![2u8]));
+    t.events_lost();
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "events lost");
 }
 
 #[test]
