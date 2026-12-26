@@ -44,6 +44,8 @@ export const MARKS = {
 	slowEveryMs: 15 * 60_000,
 	sessionWalkGapMs: 30 * 60_000,
 	selfEveryMs: 60_000,
+	// How often the probe is asked for the compare reading. Each ask walks the whole process table once, so six a minute cost more than the rest of the engine.
+	probeAskEveryMs: 60_000,
 	codeEveryMs: 60_000,
 	selfMaxMb: 150,
 	selfGcGrowMb: 20,
@@ -155,7 +157,7 @@ export function diskMeter({ now = Date.now, marks = MARKS } = {}) {
  * its CPU in percent of one core (`process.memoryUsage()`, `process.cpuUsage()`), no program. Resident memory over the
  * heap and `externalMb` is the allocator's and the program's own: pages freed but not given back, and code read in. `avgPct` is its CPU over all the time since the sampler
  * began (the engine's start), and `hourPct` over the last hour (since the start, in the first hour): `cpuMs` and `cpuSec` are
- * the CPU time and the seconds one minute's `cpuPct` covers (null with it), so an average over lines is their two sums. One minute's `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
+ * the CPU time and the seconds one minute's `cpuPct` covers (null with it), so an average over lines is their two sums; `minutePct` is `cpuMs` over `cpuSec`. One minute's `cpuPct` cannot tell a walk from the average, and the 1 percent mark is an average.
  */
 export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = process.cpuUsage, now = Date.now, hourMs = MARKS.selfHourMs } = {}) {
 	const usOf = ({ user, system }) => user + system;
@@ -182,10 +184,12 @@ export function selfSampler({ memoryUsage = process.memoryUsage, cpuUsage = proc
 		}
 		hour.push({ at: t, us });
 		while (hour.length > 2 && t - hour[1].at >= hourMs) hour.shift();
+		// The share of that window, the one the 1 percent mark reads: `cpuMs` over `cpuSec`, so a restart or one burst never skews a mean of lines.
+		const minutePct = whole ? Math.round((cpuMs / (cpuSec * 10)) * 1000) / 1000 : null;
 		const avgPct = pct(us - start.us, t - start.at, 100);
 		const hourPct = pct(us - hour[0].us, t - hour[0].at, 100);
 		const mb = (bytes) => Math.round((bytes / MB) * 10) / 10;
-		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, cpuMs, cpuSec, avgPct, hourPct };
+		return { rssMb: Math.round(rss / MB), heapMb: mb(heapUsed), externalMb: mb(external), arrayBuffersMb: mb(arrayBuffers), cpuPct, cpuMs, cpuSec, minutePct, avgPct, hourPct };
 	};
 }
 
