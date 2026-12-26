@@ -701,36 +701,6 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
-## The Mac readers of the look: boot time and working folders (OSS-5985)
-
-`sys::boot_ms` reads `kern.boottime` with `sysctlbyname` (the `judge::Look` field `boot_ms`), and `sys/procfiles.rs` reads a process's working folder with `proc_pidinfo` `PROC_PIDVNODEPATHINFO` (the `cwds` field). Trial program: `rust/src/bin/macreaders.rs`, run as `macreaders <passes>`; each pass reads the boot time, the process list (`sysctl KERN_PROC_ALL`), then the working folder of every process in the list. It starts no program.
-
-Measured on the dev Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release profile, ad-hoc signed, 2026-12-25, 757 to 758 processes), peak from `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage`:
-
-| Run | Peak memory | CPU of the pass |
-|---|---|---|
-| Floor: start, read nothing (`macreaders 0`) | 1.59 MB | |
-| One pass, three runs | 2.15, 2.16, 2.16 MB | boot time 0.012 to 0.037 ms; list 0.77 to 1.02 ms; working folders 3.59 to 3.85 ms |
-| 100 passes | 2.34 MB | boot time 0.006 to 0.013 ms; list 0.39 to 0.88 ms; working folders 3.27 to 3.86 ms (pass 1 3.86, pass 100 3.29) |
-
-- The boot time read agrees with `sysctl -n kern.boottime` on the same Mac (1798124339 s and 10,836 us, read as 1798124339010 ms).
-- A pass read 508 working folders and was refused 249 to 250 (another owner's processes), as a user who is not root. The judge keeps those folders as in use (`unreadable_may_be_in`).
-- **Memory bar, 5 MB:** met. The two reads add 0.56 to 0.57 MB over the floor for one pass and 0.75 MB for 100 passes; it does not grow with the passes.
-- **CPU bar, one hundredth of Node's look (3 to 4 ms; Node's `lsof` look costs 0.31 to 0.40 s, measured in the OSS-5920 section on the loop's look):** the boot time is far inside it. The working folders of all processes (3.3 to 3.9 ms) alone are at the bar, so a look that also reads the list (0.4 to 1.0 ms) is just above it when it reads every process each pass. The loop's look cuts this by reading a known process only in its turn (see the paragraph after the tables).
-
-Re-measured 2026-12-25 on a second Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release, 787 to 801 processes; same program, `/usr/bin/time -l` peaks). The boot time read agrees with `sysctl -n kern.boottime` (1798124339 s). The tests `the_boot_time`, `this_process_gives` and `a_working_folder_is_read_only` pass on this Mac.
-
-| Run | Peak memory (floor 1.56 MB) | CPU of a pass |
-|---|---|---|
-| One pass | 2.41 MB | boot 0.003 ms; list 0.28 to 0.44 ms; folders 0.67 to 0.79 ms (787 calls) |
-| 100 passes | 3.13 MB | boot 0.001 to 0.002 ms; list 0.09 ms; folders 0.54 ms (787 calls) |
-
-The memory bar (5 MB) is met. The folder reads cost less on this Mac than in the table above (0.54 ms against 3.1 ms for every process), so the CPU bar is met here by a wide margin; the first measurement stays the slower, dev-Mac number.
-
-Tests: `cargo test --locked --lib the_boot_time` (boot time is after 2000, before now and not after pid 1 started) and `cargo test --locked --lib this_process_gives` (a process's own working folder and a file it holds open). Both run on a Mac only.
-
-The loop's look now keeps what each process showed (`procread::LookReader`, from the main line), so the working folders of known processes are not all read at each look; `macreaders` measures the plain read of every process, the worst case.
-
 ## A loop turn that asks the event-fed transcript reader (OSS-6009, 2026-12-25)
 
 The transcript reader that the file event stream feeds (`attach_events`, `note_dirty`, `events_lost`) is now asked a question by the loop. `WalkJob.ask` (`run::TranscriptAsk`) names a question and `every_turns`; on each such turn the loop calls it on `WalkJob.transcripts`, ends the look, and logs one `transcripts` line (`answers`, `trusted`, `opened`, `cpuMs`). `main.rs` asks every `TRANSCRIPT_EVERY_S` (60) turns one probe lookup (`short_scratches_of("probe", [])`); the Node engine's real questions come with the owner port. Test: `a_loop_turn_asks_the_transcript_reader_and_trusts_the_folders_the_stream_did_not_name` (`cargo test --locked --lib a_loop_turn`).
