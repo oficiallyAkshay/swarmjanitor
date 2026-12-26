@@ -202,6 +202,8 @@ impl MemorySpells {
             .str("peak", c.peak.name())
             .int("freedMb", freed as i64)
             .strs("handSteps", &c.hand_steps)
+            // The Rust engine does not yet look for a heavy command, so a spell line says false (a known gap).
+            .raw("heavy", "false")
             .raw("tried", &did);
         if freed == 0.0 {
             spell = spell.str("why", &why_none(t));

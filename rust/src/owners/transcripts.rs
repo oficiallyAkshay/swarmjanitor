@@ -1686,11 +1686,13 @@ impl Transcripts {
                 return true;
             }
         }
-        let key = roots
+        // Sorted: the caller may build its roots in any order, and another order is the same question.
+        let mut parts = roots
             .iter()
             .map(|(d, n)| format!("{}:{n}", short_root(d)))
-            .collect::<Vec<_>>()
-            .join("|");
+            .collect::<Vec<_>>();
+        parts.sort();
+        let key = parts.join("|");
         for (dir, depth) in roots {
             let root = short_root(dir);
             let p = short_root(path);
