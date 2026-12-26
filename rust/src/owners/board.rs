@@ -94,7 +94,19 @@ pub fn ticket_of_folder(name: &str) -> Option<String> {
 
 struct Work {
     roots: Vec<String>,
-    tickets: HashMap<String, String>,
+    /// Ticket id (upper case) to whether its stage is `done`; a ticket with no stage is left out.
+    tickets: HashMap<String, bool>,
+}
+
+/// A board as the setting names it: its records file, its worktrees folder and its work folder.
+pub struct BoardSpec<'a> {
+    pub db: &'a str,
+    pub worktrees: &'a str,
+    pub work: Option<&'a str>,
+}
+
+fn run_is_over(state: &str) -> bool {
+    matches!(state, "done" | "failed" | "cancelled")
 }
 
 struct Runs {
@@ -117,7 +129,8 @@ impl BoardOwner {
                     tickets: b
                         .tickets
                         .iter()
-                        .map(|(id, s)| (id.to_uppercase(), s.clone()))
+                        .filter(|(_, s)| !s.is_empty())
+                        .map(|(id, s)| (id.to_uppercase(), s == "done"))
                         .collect(),
                 })
             })
@@ -129,16 +142,55 @@ impl BoardOwner {
                 over: b
                     .runs
                     .iter()
-                    .map(|(id, state)| {
-                        (
-                            path_key(&run_folder(id)),
-                            matches!(state.as_str(), "done" | "failed" | "cancelled"),
-                        )
-                    })
+                    .map(|(id, state)| (path_key(&run_folder(id)), run_is_over(state)))
                     .collect(),
             })
             .collect();
         BoardOwner { works, runs }
+    }
+
+    /// Reads each board's records file and keeps only what `ask` needs: a run's folder with whether it is over, and a
+    /// ticket with whether it is done. No row of text is kept, so the memory follows the answers, not the file. A file
+    /// that cannot be read is an error, as in `Board::from_file`.
+    pub fn from_files(specs: &[BoardSpec]) -> Result<BoardOwner, super::OwnerError> {
+        let mut works = Vec::new();
+        let mut runs = Vec::new();
+        for b in specs {
+            if !std::path::Path::new(b.db).exists() {
+                return Err(super::OwnerError::new("no board records file"));
+            }
+            let mut over = HashMap::new();
+            let mut tickets = HashMap::new();
+            // The runs first; the tickets query may fail (no table): then no ticket is closed.
+            crate::sys::sqlite::for_each_pair(
+                b.db,
+                &["SELECT id, state FROM runs"],
+                |id, state| {
+                    over.insert(path_key(&run_folder(id)), run_is_over(state));
+                },
+            )
+            .map_err(super::OwnerError)?;
+            let _ = crate::sys::sqlite::for_each_pair(
+                b.db,
+                &["SELECT id, stage FROM tickets"],
+                |id, stage| {
+                    if !stage.is_empty() {
+                        tickets.insert(id.to_uppercase(), stage == "done");
+                    }
+                },
+            );
+            if let Some(w) = b.work {
+                works.push(Work {
+                    roots: path_keys(w),
+                    tickets,
+                });
+            }
+            runs.push(Runs {
+                roots: path_keys(b.worktrees),
+                over,
+            });
+        }
+        Ok(BoardOwner { works, runs })
     }
 
     pub fn ask(&self, item: &Item) -> Answer {
@@ -149,12 +201,9 @@ impl BoardOwner {
                 };
                 let name = key[root.len() + 1..].split('/').next().unwrap_or("");
                 let id = ticket_of_folder(name);
-                let stage = id
-                    .as_ref()
-                    .and_then(|id| work.tickets.get(id))
-                    .filter(|s| !s.is_empty());
+                let stage = id.as_ref().and_then(|id| work.tickets.get(id)).copied();
                 return match (stage, id) {
-                    (Some(s), _) if s == "done" => Answer::yes(),
+                    (Some(true), _) => Answer::yes(),
                     (Some(_), Some(id)) => Answer::No(format!("its ticket {id} is open")),
                     _ => Answer::No(format!("no known ticket for the folder {name}")),
                 };

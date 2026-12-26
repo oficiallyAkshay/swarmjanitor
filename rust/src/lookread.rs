@@ -10,7 +10,7 @@
 
 use crate::judge::{judge_asked, Look};
 use crate::lookconf::{read_conf, LookConf};
-use crate::owners::board::{Board, BoardOwner};
+use crate::owners::board::{BoardOwner, BoardSpec};
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
@@ -130,10 +130,16 @@ impl Owners {
         if conf.commands > 0 {
             return None;
         }
-        let mut boards = Vec::new();
-        for b in &conf.boards {
-            boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
-        }
+        let specs: Vec<BoardSpec> = conf
+            .boards
+            .iter()
+            .map(|b| BoardSpec {
+                db: &b.db,
+                worktrees: &b.worktrees,
+                work: b.work.as_deref(),
+            })
+            .collect();
+        let boards = BoardOwner::from_files(&specs).ok()?;
         let transcripts = match &kept.transcripts {
             Some(shared) => {
                 shared.borrow_mut().end_look();
@@ -156,7 +162,7 @@ impl Owners {
         Some(Owners {
             desktop,
             headless,
-            boards: BoardOwner::new(&boards),
+            boards,
         })
     }
 

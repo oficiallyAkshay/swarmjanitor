@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use swarmjanitor::json::{parse, Json};
-use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
+use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner, BoardSpec};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -971,4 +971,61 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
         t.files_trusted, before,
         "lost events: files are sized again"
     );
+}
+
+#[test]
+fn a_board_read_without_keeping_rows_answers_as_the_row_reader_does() {
+    let dir = temp("sqlite-stream");
+    let db = dir.join("board.db");
+    make_db(
+        &db,
+        "create table runs(id text, state text, extra text); insert into runs values('OSS-1#9-2','running',null),('OSS-2#1','done','x'),('OSS-3#1','waiting','x');
+         create table tickets(id text, stage text); insert into tickets values('oss-7','done'),('oss-8','todo'),('oss-9','');",
+    );
+    let root = dir.to_str().unwrap();
+    let (wt, work) = (format!("{root}/wt"), format!("{root}/work"));
+    let spec = BoardSpec {
+        db: db.to_str().unwrap(),
+        worktrees: &wt,
+        work: Some(&work),
+    };
+    let o = match BoardOwner::from_files(&[spec]) {
+        Ok(o) => o,
+        Err(e) if e.0 == "no sqlite library" => {
+            eprintln!("SKIPPED: {}", e.0);
+            return;
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    let rows = Board::from_file(db.to_str().unwrap(), &wt, Some(&work)).unwrap();
+    let by_rows = BoardOwner::new(&[rows]);
+    for p in [
+        format!("{wt}/OSS-1-9-2"),
+        format!("{wt}/OSS-2-1/x"),
+        format!("{wt}/OSS-3-1"),
+        format!("{work}/oss7-job"),
+        format!("{work}/oss8"),
+        format!("{work}/oss9"),
+        format!("{root}/elsewhere"),
+    ] {
+        let item = Item {
+            path: p.clone(),
+            ..Item::default()
+        };
+        assert_eq!(o.ask(&item), by_rows.ask(&item), "{p}");
+    }
+    assert_eq!(
+        o.ask(&Item {
+            path: format!("{wt}/OSS-1-9-2"),
+            ..Item::default()
+        }),
+        Answer::no("its board run is live")
+    );
+    let missing = BoardSpec {
+        db: "/nonexistent/none.db",
+        worktrees: "/w",
+        work: None,
+    };
+    assert!(BoardOwner::from_files(&[missing]).is_err());
+    let _ = fs::remove_dir_all(&dir);
 }
