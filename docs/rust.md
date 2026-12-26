@@ -174,7 +174,7 @@ need file contents or sizes (build outputs that grow in place) still need a read
 
 ### Walk design that meets the bar: the file event stream
 
-`events` does not walk. It asks the system's file event stream (FSEvents, file level, one second of coalescing) which
+`events` does not walk. It asks the system's file event stream (FSEvents, folder level, one second of coalescing) which
 folders changed, so the cost follows the changes and not the 40,000 folders. It keeps no list of folders: the engine marks
 the folders the stream names as dirty and reads only those. Same tree as above (40,000 folders), a second process adds a
 file to some folders, release build, Apple silicon Mac: `rust/target/release/events watch <root> <seconds> [since]` and
@@ -373,7 +373,7 @@ Measured (2026-12-25, Apple silicon Mac, release build, `/usr/bin/time -l`), a c
 
 ## The event stream feeds the engine turn (OSS-5611)
 
-`swarmjanitor-rs` with `--walk-root` starts the file event stream (`sys::start_events`: FSEvents, file level, one second of coalescing, the system's own dispatch queue, so this process adds no thread). `events.rs` holds what the stream named until the next turn (each folder and each file once, sorted: a file event puts the file and its folder in the lists; a lost event or more than 10,000 folders turns into one full pass). On a turn that is not a walk turn, `run.rs` takes the queue and calls `Walker::apply`, which re-reads only the named folders and copies every other known folder with no `lstat`; the loop logs one `events` line with `named`, `folders`, `opened`, `changed` and `cpuMs`. Another system has no stream, so the timed walk stands alone there.
+`swarmjanitor-rs` with `--walk-root` starts the file event stream (`sys::start_events`: FSEvents, folder level, one second of coalescing, the system's own dispatch queue, so this process adds no thread). `events.rs` holds what the stream named until the next turn (each folder once, sorted; a lost event or more than 10,000 folders turns into one full pass). On a turn that is not a walk turn, `run.rs` takes the queue and calls `Walker::apply`, which re-reads only the named folders and copies every other known folder with no `lstat`; the loop logs one `events` line with `named`, `folders`, `opened`, `changed` and `cpuMs`. Another system has no stream, so the timed walk stands alone there.
 
 Status: built, and the Rust tests of `events` and `run` pass on a Mac. Measured on an Apple silicon Mac, release build, `swarmjanitor-rs --walk-root <folder>`, one `events` log line read for the turn after 100 folders changed (a new file in each):
 
@@ -455,37 +455,6 @@ Node reads the file Rust rewrote: A script that runs `readCache` on both outputs
 On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` and `no_harm` (which now names `cachefile.rs` as the second file that may rename and remove its own temporary file) were compiled and pass, with `cargo fmt --check` and `cargo clippy --lib --test slow_port --test no_harm -- -D warnings` (musl target; the macOS-only `events` bin was set aside).
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
-
-## The repeat transcript look against one hundredth of Node's CPU (Mac)
-
-Programs: `lookreads repeat <root> <passes> <plain|stream> <cwd|listing>` (`rust/src/bin/lookreads.rs`) and `node ops/transcripts-repeat.mjs <root> <passes> <cwd|listing>`. Both read a made-up history of 500 sessions (`lookreads gensessions <root> 500`: one folder and one 20-line transcript for each), ask for the short scratch numbers of every session once for each look, run one first look and then 20 repeat looks with nothing changed, and print the CPU of the first look and of the 20 repeat looks (user plus system: `getrusage` in Rust, `process.cpuUsage` in Node). `cwd` asks with the session's working folder (the transcript is found by its folder name); `listing` asks with none (the transcript is found by name in the listing of the history folder, the path where the stream matters). `stream` attaches the transcript reader to the real FSEvents stream over the history folder (folder level, one second of coalescing), takes what it named before each look, and waits 2.5 s after the first look; `plain` has no stream, so every look checks every folder. The Node reader has no stream.
-
-Measured on an Apple silicon Mac (macOS 26.4, 2026-12-25, release build, `/usr/bin/time -l` "peak memory footprint"), three runs each, CPU for one repeat look:
-
-| Reader | Ask | CPU for one repeat look | Share of Node | Peak footprint |
-|---|---|---|---|---|
-| Node | `cwd` | 12.5, 13.8, 14.4 ms | 100 percent | 21.5 to 22.2 MB |
-| Rust, no stream | `cwd` | 5.5, 5.7, 5.8 ms | about 42 percent | 2.06 MB |
-| Rust, with the stream | `cwd` | 5.8, 5.9, 5.9 ms | about 43 percent | 2.10 to 2.13 MB |
-| Node | `listing` | 13.2, 16.0, 16.0 ms | 100 percent | 31.5 to 32.0 MB |
-| Rust, no stream | `listing` | 6.2, 7.1, 7.3 ms | about 45 percent | 2.87 to 2.88 MB |
-| Rust, with the stream | `listing` | 4.0, 4.7, 5.3 ms | about 31 percent | 2.87 to 2.92 MB |
-
-Result: the bar is not met. One hundredth of Node's repeat look is about 0.14 ms, and the best Rust look costs 4.0 ms, about 30 times the bar and about one third of Node. The stream does what it was built for and nothing more: with `listing` it trusts 10,020 folders in 20 looks and opens none (`folders_read` stays 501, the first look), which takes the repeat look from 6.9 ms to 4.7 ms on average. With `cwd` the stream changes nothing (5.7 against 5.9 ms, inside the noise), because that path never lists folders. What is left in every case is one `exists` and one `stat` for each of the 500 sessions' transcripts (about 11 µs for each session), asked at every look: the stream is folder level, so the reader cannot tell which transcripts grew and checks each one. Only a file level stream (`kFSEventStreamCreateFlagFileEvents`) that names the grown transcripts could skip those checks; it is not built. The memory bar of 5 MB is met in every Rust row (2.1 to 2.9 MB against 21.5 to 32.0 MB for Node).
-
-### With the file level stream (Mac, 2026-12-25)
-
-The stream now carries `kFSEventStreamCreateFlagFileEvents` (`0x10`). `events.rs` puts each file an event names in `Dirty.files` and its folder (and, for a folder event, the folder above) in `Dirty.folders`, so `Walker::apply` and the folder trust work as before. `Transcripts::note_files` marks a kept transcript hit as not trusted when the stream names its file; a look takes a trusted hit with no `exists`, no `stat` and no copy. A hit is trusted after a read made while the stream runs; `events_lost` removes the trust of every hit (the next look checks every transcript, then trusts again). A file the stream names is checked at the next look, so a write is seen one look after its event arrives (the one second of coalescing applies, as for folders).
-
-Same programs, tree and release build as above, three runs each, CPU for one repeat look, with the stream and the first look unchanged at 25 to 90 ms:
-
-| Reader | Ask | CPU for one repeat look | Share of Node (15.4 to 16.6 ms, `cwd`) | Peak footprint |
-|---|---|---|---|---|
-| Rust, no stream | `cwd` | 5.1, 5.2, 6.0 ms | about 33 percent | 2.06 MB |
-| Rust, file level stream | `cwd` | 0.68, 1.41, 1.41 ms | 4 to 9 percent | 2.10 MB |
-| Rust, file level stream | `listing` | 1.17, 1.38, 2.17 ms | 7 to 14 percent (Node `listing` 17.5 to 19.4 ms) | 2.87 to 2.97 MB |
-
-Result: the bar is still not met. One hundredth of Node is about 0.15 ms and the best look costs 0.68 ms (4.5 times the bar); the usual look costs 1.2 to 1.4 ms (8 to 10 times). The file level stream took the repeat look from 4.0 to 5.9 ms (folder level) to 0.7 to 2.2 ms: every `exists` and `stat` of the 500 transcripts is gone. What is left is per-session work in the loop: building each transcript's path, one hash lookup and the merge of its 20-line answer list (`all.contains` is a linear scan), 500 times. Getting from about 1 ms to 0.15 ms needs the answer for a session kept ready (no path building, no merge) and returned by one lookup; it is not built. The memory bar of 5 MB is met in every row. The machine ran other work during these runs: the spread inside a row is the noise, and the 0.68 ms run is the best of six.
 
 Measured with most verdicts kept (2026-12-25, **Linux**, x86-64, musl release build, `cachekeep` of `rust/src/bin/cachekeep.rs`; the peak is `getrusage` maximum resident size, not a Mac "peak memory footprint", so it stands for no Mac number). A cache of 90,000 verdicts (45,000 repositories, 6,446,910 bytes, format 4) rewritten with the loop's found set holding 10, 50, 90 and 100 percent of the repositories, three runs each:
 
