@@ -103,3 +103,53 @@ pub fn look_print(
     );
     base64url(&sha256(what.as_bytes()))[..12].to_string()
 }
+
+/// One folder rule as `rulesPrint` of `src/daemon.mjs` lists it: `[name, on, owner ?? null, judge ?? null, marks ?? null]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleEntry {
+    pub name: String,
+    pub on: bool,
+    pub owner: Option<String>,
+    pub judge: Option<String>,
+    pub marks: Option<crate::json::Json>,
+}
+
+/// The boot time in ten-minute units: `Math.round((now - uptime * 1000) / 600000)` (a half rounds up).
+pub fn boot_minute(now_ms: i64, uptime_secs: f64) -> i64 {
+    ((now_ms as f64 - uptime_secs * 1000.0) / 600_000.0 + 0.5).floor() as i64
+}
+
+/// The JSON text of `[rulesPrint, bootMinute]`, the rules part of a look print, as `JSON.stringify` writes it.
+pub fn rules_json(rules: &[RuleEntry], boot_minute: i64) -> String {
+    use crate::json::Json;
+    let s = |v: &Option<String>| v.clone().map_or(Json::Null, Json::Str);
+    let list = rules
+        .iter()
+        .map(|r| {
+            Json::Arr(vec![
+                Json::Str(r.name.clone()),
+                Json::Bool(r.on),
+                s(&r.owner),
+                s(&r.judge),
+                r.marks.clone().unwrap_or(Json::Null),
+            ])
+        })
+        .collect();
+    Json::Arr(vec![Json::Arr(list), Json::Num(boot_minute as f64)]).render()
+}
+
+/// `lookPrint(look, [rulesPrint, bootMinute], low)` from the rule entries the loop holds.
+pub fn look_print_rules(
+    owners_read: bool,
+    procs_read: bool,
+    rules: &[RuleEntry],
+    boot_minute: i64,
+    low: bool,
+) -> String {
+    look_print(
+        owners_read,
+        procs_read,
+        Some(&rules_json(rules, boot_minute)),
+        low,
+    )
+}

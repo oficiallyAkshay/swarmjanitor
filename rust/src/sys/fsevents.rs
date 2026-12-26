@@ -137,16 +137,12 @@ impl Stream {
     /// Listens to `root` and everything under it. `since` is `SINCE_NOW` or an event id kept from an earlier run
     /// (the stream replays what happened meanwhile). `latency` is the seconds the stream waits to batch events.
     /// `handler` runs on a private queue, one batch at a time. `None` when the stream cannot start.
-    pub fn start(root: &str, since: u64, latency: f64, handler: Handler) -> Option<Stream> {
-        Stream::start_with(root, since, latency, false, handler)
-    }
-
-    /// As `start`; with `file_level` the stream names each file that changed (more events), flagged `IS_FILE`.
-    pub fn start_with(
+    /// With `files`, the stream also names each file that changed (flags with the file bit), at the cost of more events.
+    pub fn start(
         root: &str,
         since: u64,
         latency: f64,
-        file_level: bool,
+        files: bool,
         handler: Handler,
     ) -> Option<Stream> {
         let c = CString::new(root).ok()?;
@@ -171,7 +167,7 @@ impl Stream {
                 arr,
                 since,
                 latency,
-                NO_DEFER | if file_level { FILE_EVENTS } else { 0 },
+                NO_DEFER | if files { FILE_EVENTS } else { 0 },
             );
             CFRelease(arr);
             CFRelease(s);
