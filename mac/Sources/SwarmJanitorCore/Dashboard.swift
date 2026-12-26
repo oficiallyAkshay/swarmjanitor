@@ -53,6 +53,7 @@ public struct Plan: Decodable, Equatable, Sendable {
         public var label: String
         public var things: Int?
         public var bytes: Double?
+        public var sized: Int?
     }
     public var things: Int?
     public var bytes: Double?
@@ -158,8 +159,16 @@ public enum Dashboard {
     public static func rightNow(_ plan: Plan?) -> [String] {
         guard let plan else { return ["Run now would do: " + notMeasured] }
         var lines = ["Run now would delete \(count(plan.things)) things, freeing \(bytes(plan.bytes))"]
-        for k in plan.kinds { lines.append("\(k.label): \(count(k.things)), \(bytes(k.bytes))") }
+        for k in plan.kinds { lines.append("\(k.label): \(count(k.things)), \(size(k))") }
         return lines
+    }
+
+    /// A kind's size: not measured when none of its folders was sized, "x of y sized" when only some were, never "0 bytes" for an unsized kind.
+    static func size(_ k: Plan.Kind) -> String {
+        guard let sized = k.sized, let things = k.things else { return bytes(k.bytes) }
+        if sized == 0 && things > 0 { return notMeasured }
+        if sized < things { return "\(bytes(k.bytes)) (\(sized) of \(things) sized)" }
+        return bytes(k.bytes)
     }
 
     public struct Row: Equatable, Sendable {

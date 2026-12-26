@@ -202,7 +202,10 @@ function plantedAgents() {
 	]);
 	const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 	const line = (minutesAgo, goes) => JSON.stringify({ at: at(minutesAgo), loop: "slow", rules: { worktrees: { candidates: 9, goes } } });
+	// The history lines hold per-pass candidates: they must never be counted. The engine log holds the real acts.
 	writeFileSync(join(dir, "history.jsonl"), [line(10, 3), line(30, 0), line(50, 2), line(60 * 5, 4), line(60 * 24 * 3, 1), line(60 * 24 * 30, 9)].join("\n") + "\n");
+	const act = (minutesAgo, kind, target, done = true) => JSON.stringify({ at: at(minutesAgo), act: { act: kind, target, rule: "r", done } });
+	writeFileSync(join(dir, "engine.log"), [act(10, "remove", "/a"), act(20, "end", "1 (x)"), act(25, "end", "1 (x)"), act(40, "pause", "2 (y)"), act(45, "remove", "/b", false), act(60 * 5, "remove", "/c"), act(60 * 24 * 3, "remove", "/d"), act(60 * 24 * 30, "remove", "/e")].join("\n") + "\n");
 	return dir;
 }
 
@@ -229,9 +232,9 @@ test("api-counts: agents that run, agents that stopped and are not cleared yet, 
 	// "runs" has a folder kept for its live owner; "stopped" and "stopped-waiting" have something left to go; "done" has nothing waiting.
 	assert.deepEqual([a.agents.running, a.agents.stopped], [1, 2]);
 	assert.deepEqual(a.periods, [
-		{ period: "hour", cleared: 5, steppedIn: 2 },
-		{ period: "day", cleared: 9, steppedIn: 3 },
-		{ period: "week", cleared: 10, steppedIn: 4 },
+		{ period: "hour", cleared: 2, steppedIn: 3 },
+		{ period: "day", cleared: 3, steppedIn: 4 },
+		{ period: "week", cleared: 4, steppedIn: 5 },
 	]);
 	const none = createApi({ dir: folder(), state: live }).answer("/v1/counts").body;
 	assert.deepEqual([none.agents.running, none.agents.stopped, none.periods.map((p) => p.cleared)], [0, 0, [0, 0, 0]]);

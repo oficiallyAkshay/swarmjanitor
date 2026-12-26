@@ -1273,3 +1273,109 @@ fn a_kept_answer_is_shared_not_copied_until_the_stream_names_the_session() {
     assert!(!std::rc::Rc::ptr_eq(&first, &named), "named: read again");
     assert_eq!(t.short_scratches_of("s1", &[]), *named);
 }
+
+fn record_text(cwd: &str, id: &str, archived: bool) -> String {
+    format!("{{\"cwd\":\"{cwd}\",\"sessionId\":\"{id}\",\"isArchived\":{archived}}}\n")
+}
+
+fn desk(sessions: &Path, cache: &mut DesktopCache, t: &Rc<RefCell<Transcripts>>) -> DesktopOwner {
+    DesktopOwner::new(sessions.to_str().unwrap(), None, cache, t.clone()).unwrap()
+}
+
+fn asked(d: &mut DesktopOwner, path: &str) -> Answer {
+    d.ask(&Item {
+        path: path.into(),
+        ..Item::default()
+    })
+}
+
+#[test]
+fn desktop_records_in_step_with_the_stream_cost_no_walk_and_follow_the_named_files() {
+    let dir = fs::canonicalize(temp("deskevents")).unwrap();
+    let sessions = dir.join("sessions");
+    let acct = sessions.join("acct");
+    fs::create_dir_all(&acct).unwrap();
+    let rec = |n: &str| acct.join(format!("{n}.json"));
+    fs::write(rec("local_1"), record_text("/work/a", "local_1", false)).unwrap();
+    fs::write(rec("local_2"), record_text("/work/b", "local_2", true)).unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    cache.attach_events(vec![sessions.to_str().unwrap().to_string()]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 0, "the first look is a full one");
+    assert_eq!(
+        asked(&mut d, "/work/a"),
+        Answer::no("an unarchived app session names it")
+    );
+    assert_eq!(asked(&mut d, "/work/b"), Answer::yes());
+
+    // A quiet look touches no folder: a record changed with no event is not seen, and nothing is read.
+    fs::write(rec("local_2"), record_text("/work/b", "local_2", false)).unwrap();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 1);
+    assert_eq!(asked(&mut d, "/work/b"), Answer::yes());
+
+    // The stream names it: the record is read again, and only it.
+    cache.note_dirty_files(&[rec("local_2").to_str().unwrap().to_string()]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 1);
+    assert_eq!(
+        asked(&mut d, "/work/b"),
+        Answer::no("an unarchived app session names it")
+    );
+
+    // A new record is found by its name, and a removed one is gone (one is not several, so the reader still answers).
+    fs::write(rec("local_3"), record_text("/work/c", "local_3", true)).unwrap();
+    fs::remove_file(rec("local_1")).unwrap();
+    cache.note_dirty_files(&[
+        rec("local_3").to_str().unwrap().to_string(),
+        rec("local_1").to_str().unwrap().to_string(),
+    ]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(asked(&mut d, "/work/c"), Answer::yes());
+    assert_eq!(asked(&mut d, "/work/a"), Answer::NotMine);
+
+    // Lost events: the next look walks again and finds a change that was never named.
+    fs::write(rec("local_3"), record_text("/work/c", "local_3", false)).unwrap();
+    cache.events_lost();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(
+        asked(&mut d, "/work/c"),
+        Answer::no("an unarchived app session names it")
+    );
+    let _ = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 2, "back in step after the full look");
+}
+
+#[test]
+fn desktop_records_outside_the_watched_folders_are_walked_on_every_look() {
+    let dir = fs::canonicalize(temp("deskunwatched")).unwrap();
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(sessions.join("acct")).unwrap();
+    fs::write(
+        sessions.join("acct/local_1.json"),
+        record_text("/work/a", "local_1", true),
+    )
+    .unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    cache.attach_events(vec![dir.join("elsewhere").to_str().unwrap().to_string()]);
+    let _ = desk(&sessions, &mut cache, &t);
+    fs::write(
+        sessions.join("acct/local_1.json"),
+        record_text("/work/a", "local_1", false),
+    )
+    .unwrap();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 0);
+    assert_eq!(
+        asked(&mut d, "/work/a"),
+        Answer::no("an unarchived app session names it")
+    );
+}

@@ -37,6 +37,13 @@ import Testing
         #expect(Dashboard.graph(s).map(\.bytes) == [52428800, 104857600, nil, nil])   // week and month are null in the made-up scorecard
     }
 
+    @Test func aKindWithNothingSizedReadsNotMeasuredNeverZeroBytes() {
+        let plan = Data(#"{"things":5,"bytes":0,"sized":0,"kinds":[{"kind":"temp","label":"Temporary files","things":3,"bytes":0,"sized":0},{"kind":"caches","label":"Caches","things":2,"bytes":4000000000,"sized":1}]}"#.utf8)
+        let lines = Dashboard.rightNow(snapshot(plan: plan).plan)
+        #expect(lines[1] == "Temporary files: 3, not measured")
+        #expect(lines[2] == "Caches: 2, 4.0 GB (1 of 2 sized)")
+    }
+
     @Test func aNullValueReadsNotMeasuredNeverZero() {
         let s = snapshot()
         #expect(Dashboard.saved(s, .day)[3].value == "not measured")   // cpuFreed is null in the contract's example

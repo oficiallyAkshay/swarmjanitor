@@ -102,6 +102,10 @@ The fallback of the event stream. It stats every known folder and opens one only
 
 A folder's time changes only when an entry of that folder is added, removed or renamed. A file written deeper down is not seen by this pass. A rule that needs file contents or sizes needs a read, or the event stream.
 
+### Desktop session records: the file event stream
+
+The loop watches the desktop app's session record folders at file level, with the transcript history. A look in step with the stream reads a record again only when the stream names it, and keeps the tables built from the records (by id, by path, the folders above) until one changes. A quiet look then does no `readdir`, no `stat` and no rebuild. One full look runs first, and again after lost events, a new app folder, or a record folder the stream does not watch.
+
 ### Walk design that meets the bar: the file event stream
 
 - FSEvents names the folders that changed (folder level, one second of coalescing), so the cost follows the changes, not the number of folders. The engine reads only those folders.
@@ -156,6 +160,10 @@ The full look keeps, for each transcript written in the last half hour (`RECENT_
 ### Plain-copy keying starts no git
 
 The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Decision: `git` is not started, so `tests/no_harm.rs` keeps `owners/command.rs` as the one file that starts a program. A start of git for each repository would add a process start for work the reader does with no program. A tree this reader cannot read gives no names and finds no copy; it never judges one.
+
+### Session scratch folders get a removal verdict; worktrees and plain copies do not yet
+
+`copyrules.rs` ports the own checks of the `session-scratch` rule (the `scratch` kind of `src/judge.mjs`): plain folder, readable session records, owner asked with the folder name as session id, one walk (a finished session lets it go at once, any other must be unchanged since the idle backstop), nothing uses it, file flags. A git checkout or bare repository inside the folder keeps it: its unsaved-work check starts git, which the engine never does. The `worktrees` and `plain-copies` kinds need a `git status` and a commit lookup (and a SHA-1 of the tree, for which no crate is allowed), so they keep their folder with the reason "not ported". A `Remove` is still only an answer; the preview never acts.
 
 ### Files the Rust engine may write
 

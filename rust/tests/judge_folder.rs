@@ -502,3 +502,58 @@ fn a_look_keep_under_another_look_is_asked_again_with_the_look_already_taken() {
     assert_eq!(calls.first().map(String::as_str), Some("print"));
     assert_eq!(calls.len(), 3, "{calls:?}");
 }
+
+struct Ruled(Vec<Option<String>>);
+impl Judge for Ruled {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::Remove("test".into())
+    }
+    fn ask_rule(&mut self, _path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        self.0.push(rule.map(str::to_string));
+        (Verdict::Remove("test".into()), 0)
+    }
+}
+
+#[test]
+fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
+    let root = home("ruled");
+    linked(&root, "g");
+    let mut judge = Ruled(Vec::new());
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
+        every_turns: 100,
+        cache_file: None,
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut judge),
+        transcripts: None,
+        ask: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    assert_eq!(judge.0, vec![Some("worktrees".to_string())]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_removal_under_a_rule_not_ported_is_a_keep_that_names_the_rule() {
+    use swarmjanitor::rulejudge::gate_folder;
+    let gone = gate_folder("worktrees", Verdict::Remove("x".into()));
+    assert!(
+        matches!(&gone, Verdict::Keep(w) if w.contains("worktrees") && w.contains("not ported")),
+        "{gone:?}"
+    );
+    let keep = Verdict::Keep("owner alive".into());
+    assert_eq!(gate_folder("worktrees", keep.clone()), keep);
+    assert!(gate_folder("dev-caches", Verdict::Remove("x".into())) == Verdict::Remove("x".into()));
+    assert!(gate_folder("no-such-rule", Verdict::Remove("x".into())).is_keep());
+}
