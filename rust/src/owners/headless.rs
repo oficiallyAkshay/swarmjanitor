@@ -196,6 +196,29 @@ impl HeadlessOwner {
             };
             let kept = self.transcripts.borrow_mut().derived(KEY, sig);
             let set = kept.unwrap_or_else(|| {
+                // Sessions the stream named since the result was kept: ask only those, and grow the result.
+                let grown = self
+                    .transcripts
+                    .borrow_mut()
+                    .take_derived::<HashSet<String>>(KEY, sig);
+                if let Some((mut set, named)) = grown {
+                    {
+                        let grown = Rc::make_mut(&mut set);
+                        for s in self.running.iter().filter(|s| named.contains(&s.id)) {
+                            if let Some(cwd) = &s.cwd {
+                                let hit = self
+                                    .transcripts
+                                    .borrow_mut()
+                                    .short_scratches_shared(&s.id, std::slice::from_ref(cwd));
+                                grown.extend(hit.1.iter().cloned());
+                            }
+                        }
+                    }
+                    self.transcripts
+                        .borrow_mut()
+                        .keep_derived(KEY, sig, Rc::clone(&set));
+                    return set;
+                }
                 let mut set = HashSet::new();
                 for s in &self.running {
                     if let Some(cwd) = &s.cwd {

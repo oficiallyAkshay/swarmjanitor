@@ -298,6 +298,7 @@ extern "C" {
         newlen: usize,
     ) -> i32;
     fn getuid() -> u32;
+    fn getppid() -> i32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
     fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
@@ -496,6 +497,18 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
+}
+
+/// The process id of the parent of this process (0 on another system).
+#[cfg(target_os = "macos")]
+pub fn parent_pid() -> i64 {
+    // SAFETY: `getppid` takes no argument, reads no memory and cannot fail.
+    i64::from(unsafe { getppid() })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn parent_pid() -> i64 {
+    0
 }
 
 /// The user id of this process.

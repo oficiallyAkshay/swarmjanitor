@@ -130,6 +130,20 @@
 				"neverTouch": ""
 			}
 		},
+		"runaway-agent-command": {
+			"about": "one command an agent's shell started that holds over 40 percent of the Mac's memory while memory has been critical for 20 seconds, and holds no unsaved work",
+			"subject": "process",
+			"owner": "none",
+			"act": "end",
+			"on": true,
+			"rebuildable": false,
+			"inSessions": true,
+			"marks": {
+				"criticalSeconds": 20,
+				"sharePercent": 40,
+				"neverTouch": ""
+			}
+		},
 		"listed-run-folders": {
 			"about": "an old run folder inside a folder the person lists, that nothing uses and no unpushed git work sits in",
 			"subject": "folder",

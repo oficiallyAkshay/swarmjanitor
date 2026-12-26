@@ -13,8 +13,17 @@ use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 8] = [
+pub const FOLDER_PORTED: [&str; 17] = [
+    "idle-node-modules",
+    "rebuildable-folders",
     "session-scratch",
+    "worktrees",
+    "plain-copies",
+    "temp-entries",
+    "private-tmp-folders",
+    "listed-run-folders",
+    "finished-board-runs",
+    "module-caches",
     "dev-caches",
     "claude-vm-images",
     "uv-cache-entries",
@@ -102,14 +111,14 @@ fn unreadable_inside(look: &Look) -> Option<&'static str> {
         .then_some("a process that could not be read may be inside")
 }
 
-fn gone(rule_name: &str) -> Verdict {
+pub(crate) fn gone(rule_name: &str) -> Verdict {
     let about = rule(rule_name).map_or("", |r| r.about.as_str());
     Verdict::Remove(format!(
         "rule {rule_name}: {about}, its owner is gone or it is idle"
     ))
 }
 
-fn keep(why: &str) -> Verdict {
+pub(crate) fn keep(why: &str) -> Verdict {
     Verdict::keep(why)
 }
 
@@ -269,11 +278,11 @@ pub fn judge_uv_entry(e: &UvEntry, look: &Look) -> Verdict {
 }
 
 /// The failure texts of a list that could not be read (`OPEN_FILES_FAILED`, `PROCESSES_FAILED` of the Mac platform).
-const OPEN_FILES_FAILED: &str = "lsof failed";
+pub(crate) const OPEN_FILES_FAILED: &str = "lsof failed";
 const PROCESSES_FAILED: &str = "ps failed";
 
 /// `notPlainFolder` of `src/rebuildables.mjs`: why a path that must be a plain folder is not one.
-fn not_plain_folder(path: &str) -> Option<&'static str> {
+pub(crate) fn not_plain_folder(path: &str) -> Option<&'static str> {
     match fs::symlink_metadata(path) {
         Err(_) => Some("gone"),
         Ok(m) if m.file_type().is_symlink() => Some("a link"),
@@ -468,6 +477,26 @@ pub fn judge_closed_ticket_folder(
     git: GitAnswer,
     look: &Look,
 ) -> Verdict {
+    judge_board_folder("closed-ticket-folders", path, owner, git, look)
+}
+
+/// finished-board-runs: judged as closed-ticket-folders is, with the run's state as the owner.
+pub fn judge_finished_board_run(
+    path: &str,
+    owner: &OwnerAnswer,
+    git: GitAnswer,
+    look: &Look,
+) -> Verdict {
+    judge_board_folder("finished-board-runs", path, owner, git, look)
+}
+
+fn judge_board_folder(
+    rule_name: &str,
+    path: &str,
+    owner: &OwnerAnswer,
+    git: GitAnswer,
+    look: &Look,
+) -> Verdict {
     if !look.read {
         return keep("the look could not be read, so the judge leaves the item alone");
     }
@@ -491,7 +520,56 @@ pub fn judge_closed_ticket_folder(
     if let Some(w) = not_plain_folder(path) {
         return keep(w);
     }
-    gone("closed-ticket-folders")
+    gone(rule_name)
+}
+
+fn plain_real_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+fn sorted_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// `find` of finished-board-runs: the run folders right inside each board's worktrees folder, or one level down inside a
+/// folder no run names (`names_a_run` says whether the board's records name the path). A linked git worktree (its
+/// `.git` is a file) is the worktrees rule's. A worktrees folder that cannot be resolved has none to find.
+pub fn find_finished_board_runs(
+    worktrees: &[String],
+    names_a_run: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in worktrees {
+        let Ok(root) = fs::canonicalize(w) else {
+            continue;
+        };
+        for first in sorted_names(&root) {
+            let path = root.join(&first);
+            if !plain_real_dir(&path) {
+                continue;
+            }
+            let level: Vec<std::path::PathBuf> = if names_a_run(&path.to_string_lossy()) {
+                vec![path]
+            } else {
+                sorted_names(&path).iter().map(|n| path.join(n)).collect()
+            };
+            for p in level {
+                let linked = fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
+                if plain_real_dir(&p) && !linked {
+                    out.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One browser build (`<name>-<revision>`) found in the Playwright browsers folder, with the builds an installed
@@ -632,4 +710,130 @@ pub fn judge_playwright_build(b: &PlaywrightBuild, look: &Look) -> Verdict {
         return keep(w);
     }
     gone("playwright-browsers")
+}
+
+/// The lockfiles whose hash may name a module cache (`LOCKFILES` of `src/judge.mjs`).
+pub(crate) const LOCKFILES: [&str; 6] = [
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+];
+
+/// One module cache found: a hash-named folder in a listed cache folder, with the repositories that were visited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleCache {
+    pub path: String,
+    pub name: String,
+    pub repo_paths: Vec<String>,
+}
+
+/// `find` of module-caches: each hash-named entry (8 or more hex digits) of a listed folder, when it is a link or holds
+/// a `node_modules` folder. A listed folder must be absolute, a real folder and no link. With no repository visited
+/// nothing is found: any cache could still be in use.
+pub fn find_module_caches(dirs: &[String], repo_paths: &[String]) -> Vec<ModuleCache> {
+    if repo_paths.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        let plain = Path::new(dir).is_absolute()
+            && fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
+        let Some(real) = plain.then(|| fs::canonicalize(dir).ok()).flatten() else {
+            continue;
+        };
+        let Ok(rd) = fs::read_dir(&real) else {
+            continue;
+        };
+        let mut names: Vec<(String, bool)> = rd
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().to_string(),
+                    e.file_type().is_ok_and(|t| t.is_symlink()),
+                )
+            })
+            .collect();
+        names.sort();
+        for (name, link) in names {
+            let hash = name.len() >= 8 && name.bytes().all(|c| c.is_ascii_hexdigit());
+            let path = format!("{}/{name}", real.to_string_lossy());
+            let has_nm =
+                fs::symlink_metadata(format!("{path}/node_modules")).is_ok_and(|m| m.is_dir());
+            if hash && (link || has_nm) {
+                out.push(ModuleCache {
+                    path,
+                    name,
+                    repo_paths: repo_paths.to_vec(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// module-caches: a plain folder, open files and working folders known, no repository links its `node_modules` to it, no
+/// lockfile hash names it, nothing in use.
+pub fn judge_module_cache(c: &ModuleCache, look: &Look) -> Verdict {
+    if !look.read {
+        return keep("the look could not be read, so the judge leaves the item alone");
+    }
+    if let Some(w) = not_plain_folder(&c.path) {
+        return keep(w);
+    }
+    let (Some(_), Some(open)) = (look.cwds.as_ref(), look.open_paths.as_ref()) else {
+        return keep(OPEN_FILES_FAILED);
+    };
+    for p in &c.repo_paths {
+        let link = Path::new(p).join("node_modules");
+        let Ok(m) = fs::symlink_metadata(&link) else {
+            continue;
+        };
+        if !m.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(to) = fs::read_link(&link) else {
+            continue;
+        };
+        let at = lexical(&link.parent().unwrap_or(Path::new("/")).join(to));
+        if crate::liveness::within(&at, &c.path) {
+            return keep("a repository links to it");
+        }
+    }
+    for p in &c.repo_paths {
+        for f in LOCKFILES {
+            if let Ok(bytes) = fs::read(Path::new(p).join(f)) {
+                let hex: String = crate::lookprint::sha256(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if hex.starts_with(&c.name.to_lowercase()) {
+                    return keep("a repository's lockfile hash needs it");
+                }
+            }
+        }
+    }
+    let live =
+        crate::liveness::dir_has_live_cwd(look.cwds.as_deref(), &c.path, look.unreadable_may_be_in);
+    if live != Some(false) || open.iter().any(|p| crate::liveness::within(p, &c.path)) {
+        return keep("in use, or an install runs in it");
+    }
+    gone("module-caches")
+}
+
+/// `path.resolve` without touching the disk: `.` and `..` folded away.
+fn lexical(p: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::Normal(n) => parts.push(n.to_string_lossy().to_string()),
+            _ => {}
+        }
+    }
+    format!("/{}", parts.join("/"))
 }

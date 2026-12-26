@@ -533,6 +533,23 @@ pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     verdict
 }
 
+/// The verdict of the `plain-copies` rule for the folder at `path`, a copy of the known repository `repo`: the owner is
+/// asked for the path, and the plain-copy judge asks that repository's git only when every cheaper question has passed.
+pub fn judge_plain_asked(
+    taken: &mut Taken,
+    path: &str,
+    git: &dyn crate::plaincopy::GitSource,
+) -> (Verdict, u8) {
+    let owner = taken
+        .owners
+        .as_mut()
+        .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
+    taken.look.system_flagged = flagged_in(path);
+    let out = crate::plaincopy::judge_plain_copy(path, &owner, &taken.look, git);
+    taken.look.system_flagged = Vec::new();
+    (out.verdict, out.question)
+}
+
 /// The verdict of the `session-scratch` rule for the folder at `path`: its owner is asked with the folder's name as the
 /// session id (and as the short scratch number inside the `s` group), as `scratchCandidates` names them.
 pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
@@ -573,6 +590,8 @@ pub struct Judging {
     taken: Option<Taken>,
     /// The look was taken for its print: the next `begin` keeps it.
     fresh: bool,
+    /// The plain copies of this walk, by path, each with the known repository it copies.
+    plain: HashMap<String, String>,
 }
 
 impl Judging {
@@ -590,6 +609,7 @@ impl Judging {
             kept: Kept::default(),
             taken: None,
             fresh: false,
+            plain: HashMap::new(),
         }
     }
 
@@ -615,6 +635,10 @@ impl crate::run::Judge for Judging {
         } else {
             self.kept.desktop.note_dirty_files(&dirty.records);
         }
+    }
+
+    fn note_plain(&mut self, copies: Vec<(String, String)>) {
+        self.plain = copies.into_iter().collect();
     }
 
     fn look_print(&mut self) -> Option<String> {
@@ -680,6 +704,13 @@ impl crate::run::Judge for Judging {
         if rule == Some("session-scratch") {
             if let Some(t) = self.taken.as_mut() {
                 return judge_scratch_asked(t, path);
+            }
+        }
+        if rule == Some("plain-copies") {
+            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
+                let git = crate::gitcli::GitCli::new(repo);
+                // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
+                return judge_plain_asked(t, path, &git);
             }
         }
         let (verdict, question) = self.ask_asked(path);

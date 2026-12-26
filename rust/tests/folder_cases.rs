@@ -6,10 +6,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use swarmjanitor::foldrules::{
-    find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_playwright_builds,
-    find_test_folders, find_uv_entries, find_vm_images, judge_chrome_copy,
-    judge_closed_ticket_folder, judge_dev_cache, judge_playwright_build, judge_test_folder,
-    judge_uv_entry, judge_vm_image, FOLDER_PORTED,
+    find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_finished_board_runs,
+    find_module_caches, find_playwright_builds, find_test_folders, find_uv_entries, find_vm_images,
+    judge_chrome_copy, judge_closed_ticket_folder, judge_dev_cache, judge_finished_board_run,
+    judge_module_cache, judge_playwright_build, judge_test_folder, judge_uv_entry, judge_vm_image,
+    FOLDER_PORTED,
 };
 use swarmjanitor::jsonv::{self, Value};
 use swarmjanitor::judge::Look;
@@ -18,6 +19,17 @@ use swarmjanitor::owners::{Answer, Item};
 use swarmjanitor::rulejudge::rule;
 use swarmjanitor::types::Verdict;
 use swarmjanitor::types::{GitAnswer, OwnerAnswer};
+
+const REPO_RULES: [&str; 8] = [
+    "temp-entries",
+    "private-tmp-folders",
+    "listed-run-folders",
+    "idle-node-modules",
+    "rebuildable-folders",
+    "session-scratch",
+    "worktrees",
+    "plain-copies",
+];
 
 fn cases() -> Vec<Value> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases");
@@ -156,7 +168,8 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
     let mut ran = 0;
     for c in cases().iter().filter(|c| c.get("tree").is_some()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
-        if !FOLDER_PORTED.contains(&name) {
+        // The five repository rules need real git repositories to plant (`repo_folders.rs` holds their cases); the three temp rules have `temp_rules.rs`.
+        if !FOLDER_PORTED.contains(&name) || REPO_RULES.contains(&name) {
             continue;
         }
         let id = c.get("id").and_then(Value::str).unwrap();
@@ -236,6 +249,67 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                     let v = judge_closed_ticket_folder(&p, &o, GitAnswer::NotARepo, &l);
                     (p, v)
                 })
+                .collect()
+        } else if name == "finished-board-runs" {
+            let runs: Vec<(String, String)> = c.get("boards").unwrap().arr()[0]
+                .get("runs")
+                .map(|t| match t {
+                    Value::Obj(m) => m
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.str().unwrap_or("").to_string()))
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+            let wt = r.join("worktrees").to_string_lossy().to_string();
+            let board = Board {
+                worktrees: wt.clone(),
+                work: None,
+                runs,
+                tickets: Vec::new(),
+            };
+            let owner = BoardOwner::new(&[board]);
+            let ask = |p: &str| {
+                owner.ask(&Item {
+                    path: p.to_string(),
+                    ..Item::default()
+                })
+            };
+            find_finished_board_runs(&[wt], &|p| !matches!(ask(p), Answer::NotMine))
+                .into_iter()
+                .map(|p| {
+                    let o = match ask(&p) {
+                        Answer::Yes(_) => OwnerAnswer::Over { who: String::new() },
+                        Answer::No(w) => OwnerAnswer::Mine { who: w },
+                        Answer::NotMine => OwnerAnswer::NotMine,
+                    };
+                    let v = judge_finished_board_run(&p, &o, GitAnswer::NotARepo, &l);
+                    (p, v)
+                })
+                .collect()
+        } else if name == "module-caches" {
+            let dirs: Vec<String> = fill(
+                c.get("marks")
+                    .and_then(|x| x.get("moduleCacheDirs"))
+                    .and_then(Value::str)
+                    .unwrap_or(""),
+                &rs,
+            )
+            .split(':')
+            .map(str::to_string)
+            .collect();
+            let mut repo_paths: Vec<String> = Vec::new();
+            for repo in ctx.and_then(|x| x.get("repos")).map_or(&[][..], Value::arr) {
+                for rec in repo.get("records").map_or(&[][..], Value::arr) {
+                    let p = fill(rec.get("path").and_then(Value::str).unwrap(), &rs);
+                    if !repo_paths.contains(&p) {
+                        repo_paths.push(p);
+                    }
+                }
+            }
+            find_module_caches(&dirs, &repo_paths)
+                .iter()
+                .map(|m| (m.path.clone(), judge_module_cache(m, &l)))
                 .collect()
         } else if name == "playwright-browsers" {
             let root = ctx

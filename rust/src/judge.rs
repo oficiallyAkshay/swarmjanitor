@@ -129,7 +129,7 @@ fn run(item: &Item, look: &Look) -> Out {
 
 // ── time ────────────────────────────────────────────────────────────────────
 
-fn idle_ms(look: &Look, low: bool) -> i64 {
+pub(crate) fn idle_ms(look: &Look, low: bool) -> i64 {
     let days = if look.idle_days > 0 {
         look.idle_days
     } else {
