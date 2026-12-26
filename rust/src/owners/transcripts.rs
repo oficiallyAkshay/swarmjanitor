@@ -711,11 +711,19 @@ pub struct Transcripts {
     keep_answers: bool,
     /// The last answer for each session, by id, with the working folders it was asked with.
     answers: HashMap<String, (Vec<String>, Answer)>,
+    /// The sessions answered from their files (not from a kept answer) since `answer_gen` began, in order: a reader
+    /// that keeps what it made of the answers takes the sessions after the place it stopped at.
+    reread: Vec<String>,
+    /// Counts the times every kept answer was dropped, so a reader knows its own copy of them is stale.
+    answer_gen: u64,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
     pub answers_kept: u64,
 }
+
+/// Most re-read sessions listed before a reader that keeps its own copy is told to make it again.
+const MAX_REREAD: usize = 100_000;
 
 impl Transcripts {
     pub fn new(history_dir: &str, store: Option<&str>) -> Transcripts {
@@ -750,6 +758,8 @@ impl Transcripts {
             named_ids: HashSet::new(),
             keep_answers: false,
             answers: HashMap::new(),
+            reread: Vec::new(),
+            answer_gen: 0,
             files_trusted: 0,
             answers_kept: 0,
         }
@@ -800,6 +810,19 @@ impl Transcripts {
     pub fn named_sessions(&self) -> Option<Vec<String>> {
         self.keep_answers
             .then(|| self.named_ids.iter().cloned().collect())
+    }
+
+    /// Where the list of re-read sessions stands: pass it to `rereads_since` later.
+    pub fn answers_mark(&self) -> (u64, usize) {
+        (self.answer_gen, self.reread.len())
+    }
+
+    /// The sessions answered from their files since `mark`, or `None` when every kept answer was dropped since (or
+    /// answers are not kept): the reader then makes its copy again.
+    pub fn rereads_since(&self, mark: (u64, usize)) -> Option<&[String]> {
+        (self.keep_answers && mark.0 == self.answer_gen)
+            .then(|| self.reread.get(mark.1..))
+            .flatten()
     }
 
     /// The file level stream named these files as written, made, removed or renamed since the last call.
@@ -855,6 +878,8 @@ impl Transcripts {
         self.missed.clear();
         self.named_ids.clear();
         self.answers.clear();
+        self.reread.clear();
+        self.answer_gen += 1;
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1357,6 +1382,11 @@ impl Transcripts {
             self.named_ids.remove(id);
             self.answers
                 .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+            if self.reread.len() >= MAX_REREAD {
+                self.reread.clear();
+                self.answer_gen += 1;
+            }
+            self.reread.push(id.to_string());
         }
         answer
     }

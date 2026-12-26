@@ -37,6 +37,124 @@ pub struct Record {
 pub struct DesktopCache {
     records: HashMap<String, (String, Record)>,
     pub vanished: bool,
+    short: Rc<RefCell<ShortIndex>>,
+}
+
+/// What each session's scratch numbers add up to over the records, kept between looks so a look asks the
+/// transcript reader only for the sessions that changed: a record read again or gone, a session whose transcript
+/// the file stream named, or one another reader had the reader read again. Everything is asked again when the
+/// reader dropped its kept answers or keeps none.
+#[derive(Default)]
+struct ShortIndex {
+    built: bool,
+    mark: (u64, usize),
+    /// Records read again or gone since the last look, by file: `None` is gone.
+    pending: HashMap<String, Option<Record>>,
+    /// The record of each file that names a session, and the numbers it gave: `(number, open)`.
+    parts: HashMap<String, (Record, Vec<(String, bool)>)>,
+    by_cli: HashMap<String, Vec<String>>,
+    /// For each number, how many records hold it open and how many hold it archived.
+    counts: HashMap<String, (u32, u32)>,
+}
+
+impl ShortIndex {
+    fn drop_part(&mut self, file: &str) {
+        let Some((rec, nums)) = self.parts.remove(file) else {
+            return;
+        };
+        for (n, open) in nums {
+            if let Some(c) = self.counts.get_mut(&n) {
+                if open {
+                    c.0 -= 1;
+                } else {
+                    c.1 -= 1;
+                }
+                if *c == (0, 0) {
+                    self.counts.remove(&n);
+                }
+            }
+        }
+        if let Some(cli) = &rec.cli {
+            if let Some(files) = self.by_cli.get_mut(cli) {
+                files.retain(|f| f != file);
+                if files.is_empty() {
+                    self.by_cli.remove(cli);
+                }
+            }
+        }
+    }
+
+    fn add_part(&mut self, file: &str, rec: &Record, transcripts: &RefCell<Transcripts>) {
+        self.drop_part(file);
+        let Some(cli) = &rec.cli else { return };
+        if rec.archived && rec.side {
+            return;
+        }
+        let (own, every) = transcripts.borrow_mut().short_scratches_of(cli, &rec.cwds);
+        // Every number a session names keeps; only its own, last one can say it is over.
+        let nums: Vec<(String, bool)> = if !rec.archived {
+            every.into_iter().map(|n| (n, true)).collect()
+        } else {
+            own.into_iter().map(|n| (n, false)).collect()
+        };
+        for (n, open) in &nums {
+            let c = self.counts.entry(n.clone()).or_default();
+            if *open {
+                c.0 += 1;
+            } else {
+                c.1 += 1;
+            }
+        }
+        self.by_cli
+            .entry(cli.clone())
+            .or_default()
+            .push(file.to_string());
+        self.parts.insert(file.to_string(), (rec.clone(), nums));
+    }
+
+    /// Brings the index up to date with `all` (every record by file) and the reader's answers.
+    fn refresh(&mut self, all: &[(String, Record)], transcripts: &RefCell<Transcripts>) {
+        let pending = std::mem::take(&mut self.pending);
+        let incremental = self.built && {
+            let t = transcripts.borrow();
+            t.named_sessions().is_some() && t.rereads_since(self.mark).is_some()
+        };
+        if !incremental {
+            self.parts.clear();
+            self.by_cli.clear();
+            self.counts.clear();
+            for (file, rec) in all {
+                self.add_part(file, rec, transcripts);
+            }
+        } else {
+            for (file, rec) in pending {
+                match rec {
+                    Some(rec) => self.add_part(&file, &rec, transcripts),
+                    None => self.drop_part(&file),
+                }
+            }
+            let mut ids: HashSet<String> = HashSet::new();
+            {
+                let t = transcripts.borrow();
+                ids.extend(t.named_sessions().unwrap_or_default());
+                ids.extend(
+                    t.rereads_since(self.mark)
+                        .unwrap_or_default()
+                        .iter()
+                        .cloned(),
+                );
+            }
+            for id in ids {
+                for file in self.by_cli.get(&id).cloned().unwrap_or_default() {
+                    if let Some((rec, _)) = self.parts.get(&file).cloned() {
+                        self.add_part(&file, &rec, transcripts);
+                    }
+                }
+            }
+        }
+        self.mark = transcripts.borrow().answers_mark();
+        self.built = true;
+    }
 }
 
 fn is_app_folder(n: &str) -> bool {
@@ -252,7 +370,10 @@ fn cut_record(file: &str) -> Result<Record, OwnerError> {
 }
 
 /// Every record under each of `dirs`, through the cache. A record that vanished is dropped, and counted.
-fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<Vec<Record>, OwnerError> {
+fn read_records(
+    dirs: &[String],
+    cache: &mut DesktopCache,
+) -> Result<Vec<(String, Record)>, OwnerError> {
     let mut seen: HashSet<String> = HashSet::new();
     fn walk(
         d: &str,
@@ -276,7 +397,13 @@ fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<Vec<Record>
                     .map_err(|_| OwnerError::new("a session record cannot be read"))?;
                 let key = format!("{}.{}:{}", md.mtime(), md.mtime_nsec(), md.len());
                 if cache.records.get(&p).map(|r| &r.0) != Some(&key) {
-                    cache.records.insert(p.clone(), (key, cut_record(&p)?));
+                    let rec = cut_record(&p)?;
+                    cache
+                        .short
+                        .borrow_mut()
+                        .pending
+                        .insert(p.clone(), Some(rec.clone()));
+                    cache.records.insert(p.clone(), (key, rec));
                 }
                 seen.insert(p);
             }
@@ -299,6 +426,7 @@ fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<Vec<Record>
             vanished += 1;
         }
         cache.records.remove(&file);
+        cache.short.borrow_mut().pending.insert(file, None);
     }
     // Several at once look like the app's trouble, not the person's: nothing is answered for.
     if vanished > 1 {
@@ -311,7 +439,7 @@ fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<Vec<Record>
     files.sort();
     Ok(files
         .into_iter()
-        .map(|f| cache.records[f].1.clone())
+        .map(|f| (f.clone(), cache.records[f].1.clone()))
         .collect())
 }
 
@@ -334,12 +462,13 @@ fn with_parents(path: &str) -> Vec<String> {
 }
 
 pub struct DesktopOwner {
-    all: Vec<Record>,
+    all: Vec<(String, Record)>,
+    short_index: Rc<RefCell<ShortIndex>>,
     listed: HashSet<String>,
     by_id: HashMap<String, bool>,
     by_path: HashMap<String, bool>,
     above: HashSet<String>,
-    short: Option<HashMap<String, bool>>,
+    short_ready: bool,
     transcripts: Rc<RefCell<Transcripts>>,
 }
 
@@ -366,7 +495,7 @@ impl DesktopOwner {
             }
         }
         let (mut by_id, mut by_path, mut above) = (HashMap::new(), HashMap::new(), HashSet::new());
-        for r in &all {
+        for (_, r) in &all {
             if r.archived && r.side {
                 continue;
             }
@@ -384,39 +513,30 @@ impl DesktopOwner {
         }
         Ok(DesktopOwner {
             all,
+            short_index: cache.short.clone(),
             listed,
             by_id,
             by_path,
             above,
-            short: None,
+            short_ready: false,
             transcripts,
         })
     }
 
     fn by_short(&mut self, n: &str) -> Option<bool> {
-        if self.short.is_none() {
-            let mut short = HashMap::new();
-            for r in &self.all {
-                let Some(cli) = &r.cli else { continue };
-                if r.archived && r.side {
-                    continue;
-                }
-                let (own, every) = self
-                    .transcripts
-                    .borrow_mut()
-                    .short_scratches_of(cli, &r.cwds);
-                // Every number a session names keeps; only its own, last one can say it is over.
-                if !r.archived {
-                    for number in every {
-                        note(&mut short, number, true);
-                    }
-                } else if let Some(own) = own {
-                    note(&mut short, own, false);
-                }
-            }
-            self.short = Some(short);
+        if !self.short_ready {
+            self.short_index
+                .borrow_mut()
+                .refresh(&self.all, &self.transcripts);
+            self.short_ready = true;
         }
-        self.short.as_ref().and_then(|m| m.get(n).copied())
+        let index = self.short_index.borrow();
+        let (open, closed) = index.counts.get(n).copied()?;
+        if open > 0 {
+            Some(true)
+        } else {
+            (closed > 0).then_some(false)
+        }
     }
 
     pub fn ask(&mut self, item: &Item) -> Answer {

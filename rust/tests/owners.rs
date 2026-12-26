@@ -972,3 +972,92 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
         "lost events: files are sized again"
     );
 }
+
+#[test]
+fn the_desktop_reader_asks_only_the_sessions_the_stream_named_and_keeps_the_numbers_of_the_others()
+{
+    let dir = temp("desktopkept");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let sessions = dir.join("sessions/acct");
+    fs::create_dir_all(&sessions).unwrap();
+    // s1 is open in the app, s2 is archived (over); s3 and s4 are archived with no number of interest
+    for (i, (cli, archived)) in [("s1", false), ("s2", true), ("s3", true), ("s4", false)]
+        .iter()
+        .enumerate()
+    {
+        let rec = format!("{{\"sessionId\":\"local_{i}\",\"cliSessionId\":\"{cli}\",\"cwd\":\"/w/{cli}\",\"isArchived\":{archived}}}");
+        fs::write(sessions.join(format!("local_{i}.json")), rec).unwrap();
+    }
+    // The reader is asked with the working folders of each record: give the files a name the folders find.
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    let t = Rc::new(RefCell::new(t));
+    let dirs = sessions.parent().unwrap().to_str().unwrap().to_string();
+    let item = |n: &str| Item {
+        path: "/elsewhere".into(),
+        short_scratch: Some(n.into()),
+        ..Item::default()
+    };
+    let mut cache = DesktopCache::default();
+    let mut d = DesktopOwner::new(&dirs, None, &mut cache, t.clone()).unwrap();
+    assert!(
+        d.ask(&item("1")).why().is_some(),
+        "an open session's number keeps"
+    );
+    assert_eq!(
+        d.ask(&item("2")),
+        Answer::yes(),
+        "an archived session's own number is over"
+    );
+    assert_eq!(t.borrow().answers_kept, 0);
+
+    // Nothing named: the next look asks the reader for no session at all, and answers the same.
+    let mut d = DesktopOwner::new(&dirs, None, &mut cache, t.clone()).unwrap();
+    assert!(d.ask(&item("1")).why().is_some());
+    assert_eq!(d.ask(&item("2")), Answer::yes());
+    assert_eq!(t.borrow().answers_kept, 0, "no session was asked");
+
+    // s1 gains a number and the stream names it: only s1 is asked again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut body = fs::read_to_string(&s1).unwrap();
+    body.push_str("{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/9/scratchpad\"}\n");
+    fs::write(&s1, body).unwrap();
+    t.borrow_mut().note_dirty_files(std::slice::from_ref(&s1));
+    let mut d = DesktopOwner::new(&dirs, None, &mut cache, t.clone()).unwrap();
+    assert!(
+        d.ask(&item("9")).why().is_some(),
+        "the named session's new number keeps"
+    );
+    assert!(d.ask(&item("1")).why().is_some());
+    assert_eq!(d.ask(&item("2")), Answer::yes());
+    assert_eq!(t.borrow().answers_kept, 0, "the others were not asked");
+
+    // A record archived since is read again, and its numbers move from open to over.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(
+        sessions.join("local_0.json"),
+        "{\"sessionId\":\"local_0\",\"cliSessionId\":\"s1\",\"cwd\":\"/w/s1\",\"isArchived\":true,\"x\":1}",
+    )
+    .unwrap();
+    let mut d = DesktopOwner::new(&dirs, None, &mut cache, t.clone()).unwrap();
+    assert_eq!(
+        d.ask(&item("9")),
+        Answer::yes(),
+        "its own, last number says it is over"
+    );
+    assert_eq!(
+        d.ask(&item("1")),
+        Answer::NotMine,
+        "the first number no longer keeps it"
+    );
+
+    // Lost events drop every kept answer: the index is made again from the records.
+    t.borrow_mut().events_lost();
+    let mut d = DesktopOwner::new(&dirs, None, &mut cache, t.clone()).unwrap();
+    assert_eq!(d.ask(&item("9")), Answer::yes());
+    assert_eq!(d.ask(&item("2")), Answer::yes());
+}
