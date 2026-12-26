@@ -520,6 +520,26 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
 }
 
 #[test]
+fn reading_for_the_found_repositories_holds_only_their_verdicts() {
+    use swarmjanitor::cachefile::read_verdicts_of;
+    let dir = std::env::temp_dir().join(format!("sj-rs-of-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 3_000);
+    let found: std::collections::HashSet<String> = (0..3_000)
+        .step_by(10)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let mut v = read_verdicts_of(&f, &found).unwrap();
+    assert_eq!(v.len(), 600);
+    assert!(matches!(v.get_mut("/w/r10/v10"), Some(Hit::Look(1))));
+    assert!(v.get_mut("/w/r11/v11").is_none());
+    // A missing file is none, as for the whole read.
+    assert!(read_verdicts_of(&dir.join("none.json"), &found).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for() {
     let dir = std::env::temp_dir().join(format!("sj-head-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
