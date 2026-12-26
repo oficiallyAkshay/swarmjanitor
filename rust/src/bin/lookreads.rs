@@ -628,7 +628,12 @@ fn main() {
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let asks: Vec<(String, Vec<String>)> = (0..n)
-                .map(|i| (format!("cli-{i:06}"), vec![format!("/scratch/work/item-{i}")]))
+                .map(|i| {
+                    (
+                        format!("cli-{i:06}"),
+                        vec![format!("/scratch/work/item-{i}")],
+                    )
+                })
                 .collect();
             let mut ask = |t: &mut Transcripts| {
                 asks.iter()
