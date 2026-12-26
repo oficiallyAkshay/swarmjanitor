@@ -18,6 +18,12 @@ const SCRIPT = join(ROOT, "bin", "swarmjanitor.mjs");
 const NODE = "/opt/made-up/bin/node";
 const CONFIG = { parent: "P-1", posthogKeyRef: "op://made-up-vault/made-up-item/read key", linearKeyFile: "/opt/made-up/linear.token", env: "MADE_UP_FLAG=1" };
 
+/** No real build: setup here runs on the real repo, which holds rust/, and CI has cargo. */
+const noCargo = () => {
+	throw Object.assign(new Error("cargo not found"), { code: "ENOCARGO" });
+};
+const notRust = (problems) => problems.filter((p) => !p.startsWith("rust engine not built"));
+
 function home(settings) {
 	const h = mkdtempSync(join(tmpdir(), "home-"));
 	const dir = join(h, ".swarmjanitor");
@@ -43,8 +49,8 @@ function fakeLaunchctl(loaded = new Set()) {
 test("setup loads the hourly error-ticket job on a Mac whose settings hold errorTickets; a second run changes nothing", async () => {
 	const { h, plist } = home({ autoUpdate: true, errorTickets: CONFIG });
 	const lc = fakeLaunchctl();
-	const first = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, ...lc });
-	assert.deepEqual(first.problems, []);
+	const first = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo, ...lc });
+	assert.deepEqual(notRust(first.problems), []);
 	assert.ok(first.changes.includes(`loaded the job ${ERROR_TICKETS_LABEL}`), first.changes.join("\n"));
 	assert.ok(lc.loaded.has(ERROR_TICKETS_LABEL));
 	const text = readFileSync(plist, "utf8");
@@ -53,14 +59,15 @@ test("setup loads the hourly error-ticket job on a Mac whose settings hold error
 	assert.ok(text.includes(join(ROOT, "ops", "error-tickets.mjs")), "runs the installed copy's loop");
 	assert.ok(text.includes(CONFIG.posthogKeyRef) && text.includes(CONFIG.linearKeyFile), "both keys are read at run time");
 	assert.ok(text.includes(join(h, ".swarmjanitor", "error-tickets.log")));
-	const second = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, ...lc });
+	const second = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo, ...lc });
 	assert.deepEqual(second.changes, []);
+	assert.deepEqual(notRust(second.problems), []);
 });
 
 test("setup on a Mac without errorTickets installs no error-ticket job", async () => {
 	const { h, plist } = home({ autoUpdate: true });
 	const lc = fakeLaunchctl();
-	const r = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, ...lc });
+	const r = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo, ...lc });
 	assert.ok(!r.changes.some((c) => c.includes(ERROR_TICKETS_LABEL)));
 	assert.ok(!lc.loaded.has(ERROR_TICKETS_LABEL));
 	assert.throws(() => readFileSync(plist));
@@ -69,7 +76,7 @@ test("setup on a Mac without errorTickets installs no error-ticket job", async (
 test("a broken errorTickets setting is a setup problem, never a half-written job", async () => {
 	const { h, dir, plist } = home({ errorTickets: { parent: "P-1", posthogKeyRef: "x", linearKeyFile: "relative/path" } });
 	assert.ok(errorTicketsConfig(dir).error);
-	const r = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, ...fakeLaunchctl() });
+	const r = await setup({ home: h, nodePath: NODE, scriptPath: SCRIPT, cargo: noCargo, ...fakeLaunchctl() });
 	assert.ok(r.problems.some((p) => p.startsWith("errorTickets:")), r.problems.join("\n"));
 	assert.throws(() => readFileSync(plist));
 });
