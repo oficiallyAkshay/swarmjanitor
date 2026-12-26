@@ -37,7 +37,7 @@ test("spells: one line per spell, from warn or critical back to normal, with its
 	at(5 * MIN);
 	s.update(null); // an unknown reading neither starts nor ends a spell
 	s.update("normal");
-	assert.deepEqual(spells(), [{ start: "2026-12-21T10:01:00.000Z", end: "2026-12-21T10:04:30.000Z", sec: 210, peak: "critical", freedMb: 512, handSteps: [], tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 } }]);
+	assert.deepEqual(spells(), [{ start: "2026-12-21T10:01:00.000Z", end: "2026-12-21T10:04:30.000Z", sec: 210, peak: "critical", freedMb: 512, handSteps: [], heavy: false, tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 } }]);
 });
 
 test("spells: longerThan is true only once the open spell has lasted that long", () => {
@@ -97,7 +97,7 @@ test("spells: a spell open when the engine stops goes on in the next engine, or 
 	assert.equal(existsSync(spellFile(dir)), false);
 	b.at(4 * MIN);
 	b.s.update("normal");
-	assert.deepEqual(b.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:04:00.000Z", sec: 240, peak: "critical", freedMb: 100, handSteps: [], tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 } }]);
+	assert.deepEqual(b.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:04:00.000Z", sec: 240, peak: "critical", freedMb: 100, handSteps: [], heavy: false, tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 } }]);
 
 	// Restarted cool: the spell ended by the stop, at the last time it was known hot.
 	const c = clocked({ dir });
@@ -107,7 +107,7 @@ test("spells: a spell open when the engine stops goes on in the next engine, or 
 	const d = clocked({ dir });
 	d.at(3 * MIN);
 	d.s.update("normal");
-	assert.deepEqual(d.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:01:00.000Z", sec: 60, peak: "warn", freedMb: 0, handSteps: [], tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 }, why: "no process list was read in the spell", cut: "engine stopped" }]);
+	assert.deepEqual(d.spells(), [{ start: "2026-12-21T10:00:00.000Z", end: "2026-12-21T10:01:00.000Z", sec: 60, peak: "warn", freedMb: 0, handSteps: [], heavy: false, tried: { passes: 0, processes: 0, candidates: 0, acted: 0, named: 0, folders: 0, folderCandidates: 0 }, why: "no process list was read in the spell", cut: "engine stopped" }]);
 });
 
 test("spells: a spell that freed nothing names why no act was possible, from what its passes saw", () => {
@@ -136,4 +136,51 @@ test("spells: a spell that freed nothing names why no act was possible, from wha
 	at(50_000);
 	s.update("normal");
 	assert.equal("why" in spells()[2], false, "a spell that freed memory has no why");
+});
+
+test("spells: criticalSince is when the pressure turned critical and has stayed there; warn, normal or a new spell clear it", () => {
+	const { s, at } = clocked();
+	assert.equal(s.criticalSince(), null);
+	at(1000);
+	s.update("warn");
+	assert.equal(s.criticalSince(), null);
+	at(2000);
+	s.update("critical");
+	at(9000);
+	s.update("critical");
+	s.update(null);
+	assert.equal(s.criticalSince(), T0 + 2000);
+	at(10_000);
+	s.update("warn");
+	assert.equal(s.criticalSince(), null);
+	at(11_000);
+	s.update("critical");
+	assert.equal(s.criticalSince(), T0 + 11_000);
+});
+
+test("spells: heavy is true when a pass of the spell saw one command of an agent over the share, else false", () => {
+	const { s, at, spells } = clocked();
+	s.update("warn");
+	s.sawHeavy(false);
+	at(MIN);
+	s.update("normal");
+	s.update("warn");
+	at(2 * MIN);
+	s.sawHeavy(true);
+	s.sawHeavy(false); // a later pass without it does not undo it
+	at(3 * MIN);
+	s.update("normal");
+	s.sawHeavy(true); // no spell is open: nothing is kept
+	assert.deepEqual(spells().map((l) => l.heavy), [false, true]);
+});
+
+test("spells: heavy is kept when a spell carries over to the next engine", () => {
+	const dir = mkdtempSync(join(tmpdir(), "spell-heavy-"));
+	const first = clocked({ dir });
+	first.s.update("critical");
+	first.s.sawHeavy(true);
+	first.s.stop();
+	const second = clocked({ dir });
+	second.s.update("normal");
+	assert.equal(second.spells()[0].heavy, true);
 });

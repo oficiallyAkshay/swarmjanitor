@@ -29,6 +29,7 @@
 		"orphan-test-run": "process",
 		"pause-bulk-work": "process",
 		"quiet-headless-job": "process",
+		"runaway-agent-command": "process",
 		"resume-bulk-work": "process",
 		"unconnected-tool-server": "process",
 		"heat": "process"

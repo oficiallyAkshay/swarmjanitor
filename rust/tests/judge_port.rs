@@ -4,13 +4,15 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use swarmjanitor::judge::{judge, judge_with, lifts_at, Look};
+use swarmjanitor::judge::{judge, judge_asked, judge_with, lifts_at, Look};
 use swarmjanitor::types::*;
 
 const DAY: i64 = 24 * 60 * 60_000;
 
 fn scratch(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("sj-judge-{}-{name}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("sj-judge-{}-{n}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p
@@ -36,7 +38,9 @@ fn look() -> Look {
         now_ms: now + 30 * DAY,
         boot_ms: 0,
         idle_days: 7,
-        user_id: fs::metadata(std::env::temp_dir()).unwrap().uid(),
+        user_id: fs::metadata(std::env::current_exe().unwrap())
+            .unwrap()
+            .uid(),
         owners_readable: true,
         cwds: Some(vec![]),
         open_paths: Some(vec![]),
@@ -48,7 +52,7 @@ fn look() -> Look {
 
 fn why(v: &Verdict) -> &str {
     match v {
-        Verdict::Keep(w) | Verdict::Remove(w) => w,
+        Verdict::Keep(w) | Verdict::Remove(w) | Verdict::Pause(w) => w,
     }
 }
 
@@ -146,6 +150,7 @@ fn a_process_inside_or_an_unread_list_keeps_it() {
         ppid: 2,
         uid: 501,
         command: format!("tool {}", p.display()),
+        started_ms: 0,
     }]);
     assert!(why(&judge_with(&item, &l)).contains("a live process names it"));
     let mut l = look();
@@ -326,4 +331,28 @@ fn judge_without_a_look_fails_closed() {
     let v = judge(&folder_item(&f, OwnerAnswer::NotMine, GitAnswer::NotARepo));
     assert!(v.is_keep());
     assert!(why(&v).contains("could not be read"));
+}
+
+#[test]
+fn a_keep_names_the_question_that_gave_it() {
+    let (p, f) = old_dir("asked");
+    let ask = |o: OwnerAnswer, l: &Look| judge_asked(&folder_item(&f, o, GitAnswer::NotARepo), l);
+    // 2: a live owner. 7: a recent change. 4: unsaved work. 5: protected. Remove: none.
+    let (_, q) = ask(OwnerAnswer::Mine { who: "s".into() }, &look());
+    assert_eq!(q, 2);
+    let mut young = look();
+    young.now_ms -= 30 * DAY;
+    let (v, q) = ask(OwnerAnswer::Unknown, &young);
+    assert!(v.is_keep());
+    assert_eq!(q, 7);
+    let item = folder_item(&f, OwnerAnswer::NotMine, GitAnswer::Dirty);
+    let (v, q) = judge_asked(&item, &look());
+    assert!(v.is_keep(), "{v:?}");
+    assert_eq!(q, 4);
+    let mut prot = look();
+    prot.protected = Some(vec![p.to_string_lossy().into_owned()]);
+    assert_eq!(ask(OwnerAnswer::NotMine, &prot).1, 5);
+    let (v, q) = ask(OwnerAnswer::NotMine, &look());
+    assert!(matches!(v, Verdict::Remove(_)));
+    assert_eq!(q, 0);
 }

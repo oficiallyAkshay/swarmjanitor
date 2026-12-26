@@ -70,7 +70,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, uptime } from "node:os";
+import { homedir, tmpdir, totalmem, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -79,6 +79,8 @@ import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
+import { createHeavyTrial } from "./heavy-trial.mjs";
+import { heavyCommands } from "./rules/runaway-agent-command.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
 import { readTop, realMb, withRealMemory } from "./memreader.mjs";
@@ -100,7 +102,8 @@ import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mj
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
-import { statusRows, writeStatus } from "./status.mjs";
+import { SIZER_MARKS, loadSizes, sizePass } from "./sizer.mjs";
+import { loadStore, saveStore, sizeStore, statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
@@ -293,6 +296,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		list.forEach((o) => metrics.see(o));
 	};
 	const cache = openCache(dir);
+	const keptSizes = loadSizes(dir);
+	let sizing = null;
+	let sizedAt = Date.now();
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
 	// Each hourly job logs its own CPU and time (hourly.mjs), and has its own minute of the hour.
 	const job = jobMeter({ log });
@@ -301,6 +307,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
 	canary ??= createCanary({ dir, commit: tested, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
+	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
+	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -312,7 +320,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	}
 	// Made once the lock is held: the saved day and alert hours are read after the engine before this one has written them.
 	const claims = claimMeter({ freeBytes: () => platform.diskSpace().freeBytes });
-	report ??= createReport({ log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
+	const folders = loadStore(dir);
+	report ??= createReport({ onSizes: (by) => sizeStore(folders, by), log, notify, dir, onAct: (r) => claims.claim(r), onAlert: (state) => spells.handStep(`alert: ${state}`) });
 	// The code this engine started from, beside its lock: `swarmjanitor update` restarts it when the installed copy differs,
 	// and leaves it to restart itself while `walkSince` names a running walk.
 	const record = (walk = {}) => writeFileSync(join(dir, "engine.json"), `${JSON.stringify({ pid: process.pid, code: tested, ...walk })}\n`);
@@ -374,7 +383,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The real acts, one at a time, each read against a fresh process list. A test passes `act` to carry out the acts
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
-	act ??= realAct({ report, processes: listProcesses, ...actDeps });
+	act ??= realAct({ report, processes: listProcesses, engineDir: dir, ...actDeps });
 	const relief = createRelief({ dir, log, onBack: (b) => report.cameBack?.(b), actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
 			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
 			// A stop ends a batch of removals at its next folder, so the walk ends, and saves its verdicts, within the stop's wait.
@@ -411,9 +420,14 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			// The bulk-work rules act only while the Mac is hot, or only once it is cool again: their finds read the heat.
 			memSpells.sawProcesses(processes);
 			// memSpell: a memory spell is open (the kernel's pressure, not CPU heat); memLong: it passed its pause mark.
-			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), launchdJobs: () => readJobPids(platform.launchctlList) };
+			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), criticalSince: memSpells.criticalSince(), launchdJobs: () => readJobPids(platform.launchctlList) };
 			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
 			report.sawFast(seen);
+			// A spell's line says whether one command of an agent held over the runaway share of the memory in any pass.
+			if (look.memSpell) {
+				const share = registry.current().rules.get("runaway-agent-command")?.marks.sharePercent;
+				memSpells.sawHeavy(Number.isFinite(share) && heavyCommands(processes, share, totalmem() / 2 ** 20).length > 0);
+			}
 			// Only the rules that found something are in the line: the rest are counts of zero.
 			const would = Object.fromEntries(Object.entries(rules).filter(([, r]) => r.candidates > 0).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			if (Object.keys(would).length) appendHistory(dir, { loop: "fast", rules: would });
@@ -621,7 +635,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const realFinders = async () =>
 			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
-		const status = statusRows();
+		const status = statusRows({ store: folders, sizes: keptSizes });
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
 		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
@@ -707,19 +721,40 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		};
 		const cleared = () => (handed ? { acted: since(relieved.acted, handed.acted), named: relieved.named.slice(handed.named), left: relieved.left.slice(handed.left) } : relieved);
 		if (lost) return { ...counts, paused: "canary lost", relief: cleared(), stages: staged() };
+		// A walk's verdicts are merged by path into the last status, so a partial walk refreshes what it saw and keeps the rest.
+		const writeSt = (full) => timed("status", () => {
+			writeStatus(dir, status.rows({ full }));
+			saveStore(dir, folders);
+		});
 		// A canary walk saw no real folder: the status file and the report keep the last real walk's.
 		if (alone) return { ...counts, ...(cut && { stopped: true }), stages: staged() };
-		// A memory spell's walk saw some of the folders: it moves no clock and writes no status.
-		if (memory) return { ...counts, ...(cut && { stopped: true }), relief: cleared(), stages: staged() };
+		// A memory spell's walk saw some of the folders: it moves no clock, and its status is merged into the last.
+		if (memory) {
+			await writeSt(false);
+			return { ...counts, ...(cut && { stopped: true }), relief: cleared(), stages: staged() };
+		}
 		cache.data.walkedAt = engine.state.lastSlowAt;
 		// A pass that ended before its last rule is followed at once by the clearing, which saves.
 		if (!walked.rest) await save();
-		// A stop ends the walk at once: a cut walk writes no status. What earlier rules removed stays removed.
-		if (cut) return { ...counts, stopped: true, relief: cleared(), stages: staged() };
-		// A pass that left candidates unasked saw only part of the folders: the clearing after it writes the status.
-		if (!walked.left && !walked.rest && !scope) {
-			report.sawSlow(held);
-			await timed("status", () => writeStatus(dir, status.rows()));
+		// A stop ends the walk at once: its status is merged too. What earlier rules removed stays removed.
+		if (cut) {
+			await writeSt(false);
+			return { ...counts, stopped: true, relief: cleared(), stages: staged() };
+		}
+		// A pass that left candidates unasked saw only part of the folders: it merges them, and the clearing writes the rest.
+		const whole = !walked.left && !walked.rest && !scope;
+		if (whole) report.sawSlow(held);
+		await writeSt(whole);
+		// What the walk left alone and never measured is sized a little each pass, at low priority, and not while hot.
+		// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
+		if (whole && !sizing && Date.now() - sizedAt >= SIZER_MARKS.gapMs) {
+			const wanted = new Set(status.leftPaths());
+			sizing = sizePass({ dir, sizes: keptSizes, unsized: status.unsized(), keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
+				.catch(() => 0)
+				.finally(() => {
+					sizing = null;
+					sizedAt = Date.now();
+				});
 		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
@@ -747,8 +782,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
-	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
+	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
 	helperTimer.unref();
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();
@@ -783,28 +818,43 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes, memStays: memLeft && memSpells.longerThan(SPELL.endWithinMs) });
 			metrics.tick();
+			if (!canary.halted() && heavyTrial.tick()) {
+				cache.data.heavyAt = Date.now();
+				job("heavy", () => heavyTrial.run()).catch(() => {});
+			}
 			if (canary.tick()) {
 				cache.data.canaryAt = Date.now();
 				job("canary", () => engine.runSlow("canary")).catch(() => {});
 			}
 		}, marks.tickMs);
-	if (!stopped)
-		hourTimer = setInterval(async () => {
-			await job("hour", async () => {
-				const line = await hour();
-				if (line && !stopped) log({ selfHour: line });
-				self.hour();
-				await sampleNode().catch(() => {});
-				const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
-				if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
-				const free = disk.line();
-				if (free && !stopped) log({ diskHour: free });
-				const claimed = claims.line();
-				if (claimed && !stopped) log({ claimHour: claimed });
-				rotateLog(join(dir, "engine.log"));
-				if (!stopped) await checkTickets();
-			});
-		}, marks.selfHourMs);
+	// When the last hour line was due is kept in the cache (`hourAt`), so an engine that restarts more often than hourly
+	// still writes it: a restart waits only for what is left of the hour, and never starts a new one.
+	const hourMs = marks.selfHourMs;
+	if (!(Number.isFinite(cache.data.hourAt) && cache.data.hourAt <= Date.now())) cache.data.hourAt = Date.now();
+	const hourJob = () =>
+		job("hour", async () => {
+			cache.data.hourAt = Date.now();
+			const line = await hour();
+			if (line && !stopped) log({ selfHour: line });
+			self.hour();
+			await sampleNode().catch(() => {});
+			const hourCompare = compare.line({ floorMb: EMPTY_PROGRAM_MB });
+			if (!stopped) log({ compare: hourCompare.compare.compare, ...hourCompare.parts });
+			const free = disk.line();
+			if (free && !stopped) log({ diskHour: free });
+			const claimed = claims.line();
+			if (claimed && !stopped) log({ claimHour: claimed });
+			rotateLog(join(dir, "engine.log"));
+			if (!stopped) await checkTickets();
+		});
+	const hourNext = () => {
+		if (stopped) return;
+		hourTimer = setTimeout(async () => {
+			await hourJob();
+			hourNext();
+		}, Math.max(0, cache.data.hourAt + hourMs - Date.now()));
+	};
+	if (!stopped) hourNext();
 
 	function stop(c, why) {
 		if (stopped) return;
@@ -842,6 +892,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));
 	canary.stop();
+	heavyTrial.stop();
 	await api.close();
 	await settle("metrics", metrics.flush().then(() => {}));
 	clearTimeout(late);

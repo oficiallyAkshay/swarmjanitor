@@ -1,18 +1,6 @@
 #!/usr/bin/env node
-// The swarmjanitor command. With no command it prints its version; `help` lists every command. `run` is the one background engine process
-// (launchd starts it); `session-end --pid <pid>` tells the engine that a session is ending, so the slow loop runs
-// once that process has exited; `metrics [on|off]` shows or sets the anonymous metrics (docs/telemetry.md); `resume`
-// lifts the stop a lost canary put on removals. `report --before [--from <date>] [--to <date>]` prints Virama and Trash
-// Panda's numbers for a 7-day window from their logs (src/before.mjs). `report --since <date> [--to <date>] [--json]`
-// prints this Mac's numbers since the swap from the engine log, then the old tools' numbers for the 7 days before it
-// (src/after.mjs). `stats [--days <n>]` prints what each rule found
-// and would act on in the last days, from the history log (src/history.mjs).
-// `explain <pid or folder>` prints its rule, owner, verdict and why; `preview` lists what a run would do and does
-// nothing (src/explain.mjs). `services` shows what the services guard has switched off; `services restore` restores
-// all of it now (src/services.mjs). `setup` moves the old tools' settings in and installs the jobs, the session hook
-// and auto-update; `retire` removes Virama and Trash Panda, keeping their logs; `update [--auto]` updates the
-// installed copy (src/setup.mjs). `api-standin [<socket>]` serves the examples of the engine API contract (docs/api/openapi.json)
-// on a socket, with no engine (src/api-standin.mjs).
+// The swarmjanitor command. With no command it prints its version; `help` prints every command from the COMMANDS table
+// below, which holds each command's usage and what it does. The commands are implemented in src/.
 // On a system with no platform part every command prints the refusal and exits 78.
 
 import { readFileSync } from "node:fs";
@@ -21,12 +9,14 @@ import { refusal } from "../src/platform/index.mjs";
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const no = refusal();
 // The one table of commands: `help` prints from it, and a test checks every dispatched command has a row.
+// Usage column width in help: a usage longer than it prints alone, and its description follows on the next line at the column.
+const HELP_USAGE_WIDTH = 24;
 const COMMANDS = [
 	{ name: "run", usage: "run", description: "run the background engine (launchd starts it)" },
-	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a new copy with it)" },
+	{ name: "load-check", usage: "load-check", description: "load the engine modules and start nothing (update tries a copy)" },
 	{ name: "session-end", usage: "session-end --pid <pid>", description: "tell the engine a session is ending" },
 	{ name: "metrics", usage: "metrics [on|off]", description: "show or set the anonymous metrics" },
-	{ name: "report", usage: "report --before | --since <date>", description: "print the numbers for a window, from the logs" },
+	{ name: "report", usage: "report --before|--since <date> [--from|--to <date>] [--json]", description: "print the numbers for a window (a date alone is midnight UTC, a date-time alone is local time)" },
 	{ name: "stats", usage: "stats [--days <n>]", description: "print what each rule found in the last days" },
 	{ name: "explain", usage: "explain <pid or folder>", description: "print the rule, owner and verdict for one thing" },
 	{ name: "preview", usage: "preview", description: "list what a run would do, and do nothing" },
@@ -35,6 +25,7 @@ const COMMANDS = [
 	{ name: "setup", usage: "setup", description: "move the old tools' settings in and install the jobs" },
 	{ name: "retire", usage: "retire", description: "remove the old tools, keeping their logs" },
 	{ name: "update", usage: "update [--auto]", description: "update the installed copy" },
+	{ name: "engine", usage: "engine [node|rust]", description: "show or set which engine cleans (the `engine` setting)" },
 	{ name: "resume", usage: "resume", description: "lift the stop a lost canary put on removals" },
 	{ name: "help", usage: "help", description: "print this list" },
 ];
@@ -102,7 +93,10 @@ if (no) {
 	if (window.error) {
 		process.stderr.write(`swarmjanitor: ${window.error}\n`);
 		process.exitCode = 64;
-	} else process.stdout.write(formatBefore(beforeNumbers(readOldLogs(homedir()), window)));
+	} else {
+		const numbers = beforeNumbers(readOldLogs(homedir()), window);
+		process.stdout.write(args.includes("--json") ? `${JSON.stringify(numbers)}\n` : formatBefore(numbers));
+	}
 } else if (command === "stats") {
 	const { formatStats, historyStats, readHistory } = await import("../src/history.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
@@ -134,15 +128,21 @@ if (no) {
 	const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 	if (word === "restore") {
 		const done = await restoreAll(dir);
-		process.stdout.write(json ? `${JSON.stringify(done)}\n` : done.restored ? `Restored ${plural(done.restored, "service")}.\n` : "Nothing to restore.\n");
+		const sys = done.system ?? 0;
+		const failed = sys > 0 && done.helper !== "done";
+		if (failed) process.exitCode = 1;
+		const parts = [];
+		if (done.restored) parts.push(`Restored ${plural(done.restored, "service")}`);
+		if (sys) parts.push(`${plural(sys, "system service")} went to the helper, which answered: ${done.helper}${failed ? ", so they may still be off" : ""}`);
+		process.stdout.write(json ? `${JSON.stringify(done)}\n` : parts.length ? `${parts.join("; ")}.\n` : "Nothing to restore.\n");
 	} else if (word === undefined) {
 		const rec = readRecord(dir);
-		const n = (k) => rec?.[k]?.length ?? 0;
+		const n = (k) => (Array.isArray(rec?.[k]) ? rec[k].length : 0);
 		process.stdout.write(
 			json
 				? `${JSON.stringify(rec ?? { acted: false })}\n`
 				: rec
-					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed.\n`
+					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed${n("system") ? `, ${plural(n("system"), "system service")} switched off through the helper` : ""}.\n`
 					: "The services guard has switched nothing off.\n",
 		);
 	} else {
@@ -158,7 +158,7 @@ if (no) {
 	process.stdout.write("serving the examples of docs/api/openapi.json\n");
 	for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => standin.close().then(() => process.exit(0)));
 } else if (command === "setup" || command === "retire" || command === "update") {
-	const { refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
+	const { ensureRustJob, refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const { homedir } = await import("node:os");
 	const { fileURLToPath } = await import("node:url");
@@ -173,11 +173,29 @@ if (no) {
 						const auto = args.includes("--auto");
 						const moved = update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto });
 						const job = await refreshEngineJob({ home, dir: platform.settingsDir(), auto });
-						return { changes: [...moved.changes, ...job.changes], problems: [...moved.problems, ...job.problems] };
+						const root = fileURLToPath(new URL("..", import.meta.url));
+						const rust = await ensureRustJob({ home, dir: platform.settingsDir(), root, auto });
+						return { changes: [...moved.changes, ...job.changes, ...rust.changes], problems: [...moved.problems, ...job.problems, ...rust.problems] };
 					})();
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);
 	if (problems.length) process.exitCode = 1;
+} else if (command === "engine") {
+	const { readEngine, setEngine, ENGINES } = await import("../src/engine-switch.mjs");
+	const { platform } = await import("../src/platform/index.mjs");
+	const dir = platform.settingsDir();
+	if (args[0] !== undefined && !ENGINES.includes(args[0])) {
+		process.stderr.write("swarmjanitor: engine takes node, rust or nothing\n");
+		process.exitCode = 64;
+	} else {
+		try {
+			if (args[0] !== undefined) await setEngine(dir, args[0]);
+			process.stdout.write(`${readEngine(dir)}\n`);
+		} catch (e) {
+			process.stderr.write(`swarmjanitor: ${e.message}\n`);
+			process.exitCode = 1;
+		}
+	}
 } else if (command === "resume") {
 	const { isHalted, resume } = await import("../src/canary.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
@@ -187,7 +205,7 @@ if (no) {
 } else if (first === "--version") {
 	process.stdout.write(`swarmjanitor ${version}\n`);
 } else if (command === "help") {
-	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => `  ${c.usage.padEnd(34)} ${c.description}`).join("\n")}\n`);
+	process.stdout.write(`swarmjanitor ${version}\n\n${COMMANDS.map((c) => (c.usage.length > HELP_USAGE_WIDTH ? `  ${c.usage}\n  ${"".padEnd(HELP_USAGE_WIDTH)} ${c.description}` : `  ${c.usage.padEnd(HELP_USAGE_WIDTH)} ${c.description}`)).join("\n")}\n`);
 } else if (command === undefined) {
 	process.stdout.write(`swarmjanitor ${version}\nRun "swarmjanitor help" to list the commands.\n`);
 } else {

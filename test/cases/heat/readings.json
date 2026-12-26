@@ -1,0 +1,1116 @@
+[
+	{
+		"id": "cpu: over 80 percent for a minute makes a hot time, and the first reading under ends it",
+		"steps": [
+			{
+				"for": 5,
+				"cpuPct": 10
+			},
+			{
+				"for": 90,
+				"cpuPct": 95
+			},
+			{
+				"for": 3,
+				"cpuPct": 20
+			},
+			{
+				"for": 70,
+				"cpuPct": 5
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "cool",
+						"was": null,
+						"memory": null,
+						"cpuPct": 10
+					}
+				},
+				{
+					"at": 65,
+					"line": {
+						"verdict": "hot",
+						"was": "cool",
+						"memory": null,
+						"cpuPct": 95
+					}
+				},
+				{
+					"at": 95,
+					"line": {
+						"cpuSpell": {
+							"start": "2026-12-01T00:00:05.000Z",
+							"end": "2026-12-01T00:01:35.000Z",
+							"lengthMs": 90000,
+							"slowed": [],
+							"paused": [],
+							"handStep": null
+						}
+					}
+				},
+				{
+					"at": 155,
+					"line": {
+						"verdict": "cool",
+						"was": "hot",
+						"memory": null,
+						"cpuPct": 20
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "every-30s"
+				},
+				{
+					"at": 30,
+					"reason": "every-30s"
+				},
+				{
+					"at": 60,
+					"reason": "every-30s"
+				},
+				{
+					"at": 65,
+					"reason": "cpu"
+				},
+				{
+					"at": 95,
+					"reason": "every-30s"
+				},
+				{
+					"at": 125,
+					"reason": "every-30s"
+				},
+				{
+					"at": 155,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "cool"
+				},
+				{
+					"at": 10,
+					"verdict": "cool"
+				},
+				{
+					"at": 20,
+					"verdict": "cool"
+				},
+				{
+					"at": 30,
+					"verdict": "cool"
+				},
+				{
+					"at": 40,
+					"verdict": "cool"
+				},
+				{
+					"at": 50,
+					"verdict": "cool"
+				},
+				{
+					"at": 60,
+					"verdict": "cool"
+				},
+				{
+					"at": 65,
+					"verdict": "hot"
+				},
+				{
+					"at": 75,
+					"verdict": "hot"
+				},
+				{
+					"at": 85,
+					"verdict": "hot"
+				},
+				{
+					"at": 95,
+					"verdict": "cool"
+				},
+				{
+					"at": 105,
+					"verdict": "cool"
+				},
+				{
+					"at": 115,
+					"verdict": "cool"
+				},
+				{
+					"at": 125,
+					"verdict": "cool"
+				},
+				{
+					"at": 135,
+					"verdict": "cool"
+				},
+				{
+					"at": 145,
+					"verdict": "cool"
+				},
+				{
+					"at": 155,
+					"verdict": "cool"
+				},
+				{
+					"at": 165,
+					"verdict": "cool"
+				}
+			]
+		}
+	},
+	{
+		"id": "cpu: over 80 percent for less than a minute is never hot",
+		"steps": [
+			{
+				"for": 5,
+				"cpuPct": 10
+			},
+			{
+				"for": 50,
+				"cpuPct": 99
+			},
+			{
+				"for": 40,
+				"cpuPct": 10
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "cool",
+						"was": null,
+						"memory": null,
+						"cpuPct": 10
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "every-30s"
+				},
+				{
+					"at": 30,
+					"reason": "every-30s"
+				},
+				{
+					"at": 60,
+					"reason": "every-30s"
+				},
+				{
+					"at": 90,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "cool"
+				},
+				{
+					"at": 10,
+					"verdict": "cool"
+				},
+				{
+					"at": 20,
+					"verdict": "cool"
+				},
+				{
+					"at": 30,
+					"verdict": "cool"
+				},
+				{
+					"at": 40,
+					"verdict": "cool"
+				},
+				{
+					"at": 50,
+					"verdict": "cool"
+				},
+				{
+					"at": 60,
+					"verdict": "cool"
+				},
+				{
+					"at": 70,
+					"verdict": "cool"
+				},
+				{
+					"at": 80,
+					"verdict": "cool"
+				},
+				{
+					"at": 90,
+					"verdict": "cool"
+				}
+			]
+		}
+	},
+	{
+		"id": "cpu: a hot time that cools and comes back within a minute is one hot time in the log",
+		"steps": [
+			{
+				"for": 70,
+				"cpuPct": 90
+			},
+			{
+				"for": 30,
+				"cpuPct": 10
+			},
+			{
+				"for": 70,
+				"cpuPct": 90
+			},
+			{
+				"for": 80,
+				"cpuPct": 10
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "cool",
+						"was": null,
+						"memory": null,
+						"cpuPct": 90
+					}
+				},
+				{
+					"at": 60,
+					"line": {
+						"verdict": "hot",
+						"was": "cool",
+						"memory": null,
+						"cpuPct": 90
+					}
+				},
+				{
+					"at": 70,
+					"line": {
+						"cpuSpell": {
+							"start": "2026-12-01T00:00:00.000Z",
+							"end": "2026-12-01T00:01:10.000Z",
+							"lengthMs": 70000,
+							"slowed": [],
+							"paused": [],
+							"handStep": null
+						}
+					}
+				},
+				{
+					"at": 130,
+					"line": {
+						"verdict": "cool",
+						"was": "hot",
+						"memory": null,
+						"cpuPct": 10
+					}
+				},
+				{
+					"at": 160,
+					"line": {
+						"verdict": "hot",
+						"was": "cool",
+						"memory": null,
+						"cpuPct": 90
+					}
+				},
+				{
+					"at": 170,
+					"line": {
+						"cpuSpell": {
+							"start": "2026-12-01T00:01:40.000Z",
+							"end": "2026-12-01T00:02:50.000Z",
+							"lengthMs": 70000,
+							"slowed": [],
+							"paused": [],
+							"handStep": null
+						}
+					}
+				},
+				{
+					"at": 230,
+					"line": {
+						"verdict": "cool",
+						"was": "hot",
+						"memory": null,
+						"cpuPct": 10
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "every-30s"
+				},
+				{
+					"at": 30,
+					"reason": "every-30s"
+				},
+				{
+					"at": 60,
+					"reason": "cpu"
+				},
+				{
+					"at": 90,
+					"reason": "every-30s"
+				},
+				{
+					"at": 120,
+					"reason": "every-30s"
+				},
+				{
+					"at": 150,
+					"reason": "every-30s"
+				},
+				{
+					"at": 160,
+					"reason": "cpu"
+				},
+				{
+					"at": 190,
+					"reason": "every-30s"
+				},
+				{
+					"at": 220,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "cool"
+				},
+				{
+					"at": 10,
+					"verdict": "cool"
+				},
+				{
+					"at": 20,
+					"verdict": "cool"
+				},
+				{
+					"at": 30,
+					"verdict": "cool"
+				},
+				{
+					"at": 40,
+					"verdict": "cool"
+				},
+				{
+					"at": 50,
+					"verdict": "cool"
+				},
+				{
+					"at": 60,
+					"verdict": "hot"
+				},
+				{
+					"at": 70,
+					"verdict": "cool"
+				},
+				{
+					"at": 80,
+					"verdict": "cool"
+				},
+				{
+					"at": 90,
+					"verdict": "cool"
+				},
+				{
+					"at": 100,
+					"verdict": "cool"
+				},
+				{
+					"at": 110,
+					"verdict": "cool"
+				},
+				{
+					"at": 120,
+					"verdict": "cool"
+				},
+				{
+					"at": 130,
+					"verdict": "cool"
+				},
+				{
+					"at": 140,
+					"verdict": "cool"
+				},
+				{
+					"at": 150,
+					"verdict": "cool"
+				},
+				{
+					"at": 160,
+					"verdict": "hot"
+				},
+				{
+					"at": 170,
+					"verdict": "cool"
+				},
+				{
+					"at": 180,
+					"verdict": "cool"
+				},
+				{
+					"at": 190,
+					"verdict": "cool"
+				},
+				{
+					"at": 200,
+					"verdict": "cool"
+				},
+				{
+					"at": 210,
+					"verdict": "cool"
+				},
+				{
+					"at": 220,
+					"verdict": "cool"
+				},
+				{
+					"at": 230,
+					"verdict": "cool"
+				},
+				{
+					"at": 240,
+					"verdict": "cool"
+				}
+			]
+		}
+	},
+	{
+		"id": "memory: warn then critical then normal is one spell with its peak, and the fast loop looks every 5 seconds",
+		"steps": [
+			{
+				"for": 3,
+				"pressure": "normal",
+				"cpuPct": 10
+			},
+			{
+				"for": 12,
+				"pressure": "warn",
+				"cpuPct": 10
+			},
+			{
+				"for": 6,
+				"pressure": "critical",
+				"cpuPct": 10
+			},
+			{
+				"for": 70,
+				"pressure": "normal",
+				"cpuPct": 10
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "cool",
+						"was": null,
+						"memory": "normal",
+						"cpuPct": 10
+					}
+				},
+				{
+					"at": 3,
+					"line": {
+						"verdict": "hot",
+						"was": "cool",
+						"memory": "warn",
+						"cpuPct": 10
+					}
+				},
+				{
+					"at": 21,
+					"line": {
+						"memorySpell": {
+							"start": "2026-12-01T00:00:03.000Z",
+							"end": "2026-12-01T00:00:21.000Z",
+							"sec": 18,
+							"peak": "critical",
+							"freedMb": 0,
+							"handSteps": [],
+							"heavy": false,
+							"tried": {
+								"passes": 0,
+								"processes": 0,
+								"candidates": 0,
+								"acted": 0,
+								"named": 0,
+								"folders": 0,
+								"folderCandidates": 0
+							},
+							"why": "no process list was read in the spell"
+						}
+					}
+				},
+				{
+					"at": 81,
+					"line": {
+						"verdict": "cool",
+						"was": "hot",
+						"memory": "normal",
+						"cpuPct": 10
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "every-30s"
+				},
+				{
+					"at": 3,
+					"reason": "memory"
+				},
+				{
+					"at": 8,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 13,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 18,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 48,
+					"reason": "every-30s"
+				},
+				{
+					"at": 78,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "cool"
+				},
+				{
+					"at": 3,
+					"verdict": "hot"
+				},
+				{
+					"at": 13,
+					"verdict": "hot"
+				},
+				{
+					"at": 21,
+					"verdict": "cool"
+				},
+				{
+					"at": 31,
+					"verdict": "cool"
+				},
+				{
+					"at": 41,
+					"verdict": "cool"
+				},
+				{
+					"at": 51,
+					"verdict": "cool"
+				},
+				{
+					"at": 61,
+					"verdict": "cool"
+				},
+				{
+					"at": 71,
+					"verdict": "cool"
+				},
+				{
+					"at": 81,
+					"verdict": "cool"
+				}
+			]
+		}
+	},
+	{
+		"id": "memory: an app of the owner's that quits in the spell is a hand step, and the freed memory is counted",
+		"steps": [
+			{
+				"for": 2,
+				"pressure": "normal",
+				"cpuPct": 5,
+				"procs": [
+					{
+						"pid": 900,
+						"startKey": "a1",
+						"rssKb": 307200,
+						"command": "/Applications/Notes Demo.app/Contents/MacOS/Notes Demo"
+					}
+				]
+			},
+			{
+				"for": 10,
+				"pressure": "warn",
+				"cpuPct": 5,
+				"procs": [
+					{
+						"pid": 900,
+						"startKey": "a1",
+						"rssKb": 307200,
+						"command": "/Applications/Notes Demo.app/Contents/MacOS/Notes Demo"
+					}
+				],
+				"tried": {
+					"processes": 400,
+					"candidates": 3,
+					"acted": 1,
+					"named": 1,
+					"kept": [
+						"a held by its parent",
+						"a held by its parent"
+					]
+				},
+				"freedMb": 120.4
+			},
+			{
+				"for": 10,
+				"pressure": "warn",
+				"cpuPct": 5,
+				"procs": [],
+				"tried": {
+					"folders": 2,
+					"folderCandidates": 5
+				}
+			},
+			{
+				"for": 65,
+				"pressure": "normal",
+				"cpuPct": 5
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "cool",
+						"was": null,
+						"memory": "normal",
+						"cpuPct": 5
+					}
+				},
+				{
+					"at": 2,
+					"line": {
+						"verdict": "hot",
+						"was": "cool",
+						"memory": "warn",
+						"cpuPct": 5
+					}
+				},
+				{
+					"at": 22,
+					"line": {
+						"memorySpell": {
+							"start": "2026-12-01T00:00:02.000Z",
+							"end": "2026-12-01T00:00:22.000Z",
+							"sec": 20,
+							"peak": "warn",
+							"freedMb": 120,
+							"handSteps": [
+								"quit Notes Demo (300 MB)"
+							],
+							"heavy": false,
+							"tried": {
+								"passes": 1,
+								"processes": 400,
+								"candidates": 3,
+								"acted": 1,
+								"named": 1,
+								"folders": 2,
+								"folderCandidates": 5
+							}
+						}
+					}
+				},
+				{
+					"at": 82,
+					"line": {
+						"verdict": "cool",
+						"was": "hot",
+						"memory": "normal",
+						"cpuPct": 5
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "every-30s"
+				},
+				{
+					"at": 2,
+					"reason": "memory"
+				},
+				{
+					"at": 7,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 12,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 17,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 47,
+					"reason": "every-30s"
+				},
+				{
+					"at": 77,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "cool"
+				},
+				{
+					"at": 2,
+					"verdict": "hot"
+				},
+				{
+					"at": 12,
+					"verdict": "hot"
+				},
+				{
+					"at": 22,
+					"verdict": "cool"
+				},
+				{
+					"at": 32,
+					"verdict": "cool"
+				},
+				{
+					"at": 42,
+					"verdict": "cool"
+				},
+				{
+					"at": 52,
+					"verdict": "cool"
+				},
+				{
+					"at": 62,
+					"verdict": "cool"
+				},
+				{
+					"at": 72,
+					"verdict": "cool"
+				},
+				{
+					"at": 82,
+					"verdict": "cool"
+				}
+			]
+		}
+	},
+	{
+		"id": "unknown: readings with no level and no CPU are cool, and the first reading gives the first verdict",
+		"steps": [
+			{
+				"for": 40
+			},
+			{
+				"for": 15,
+				"pressure": "normal",
+				"cpuPct": 1
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "cool",
+						"was": null,
+						"memory": null,
+						"cpuPct": null
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "every-30s"
+				},
+				{
+					"at": 30,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "cool"
+				},
+				{
+					"at": 10,
+					"verdict": "cool"
+				},
+				{
+					"at": 20,
+					"verdict": "cool"
+				},
+				{
+					"at": 30,
+					"verdict": "cool"
+				},
+				{
+					"at": 40,
+					"verdict": "cool"
+				},
+				{
+					"at": 50,
+					"verdict": "cool"
+				}
+			]
+		}
+	},
+	{
+		"id": "both: memory and cpu hot together give one hot verdict, and it ends when both are back",
+		"steps": [
+			{
+				"for": 65,
+				"pressure": "warn",
+				"cpuPct": 99
+			},
+			{
+				"for": 20,
+				"pressure": "normal",
+				"cpuPct": 99
+			},
+			{
+				"for": 5,
+				"pressure": "normal",
+				"cpuPct": 1
+			},
+			{
+				"for": 70,
+				"pressure": "normal",
+				"cpuPct": 1
+			}
+		],
+		"expect": {
+			"lines": [
+				{
+					"at": 0,
+					"line": {
+						"verdict": "hot",
+						"was": null,
+						"memory": "warn",
+						"cpuPct": 99
+					}
+				},
+				{
+					"at": 65,
+					"line": {
+						"memorySpell": {
+							"start": "2026-12-01T00:00:00.000Z",
+							"end": "2026-12-01T00:01:05.000Z",
+							"sec": 65,
+							"peak": "warn",
+							"freedMb": 0,
+							"handSteps": [],
+							"heavy": false,
+							"tried": {
+								"passes": 0,
+								"processes": 0,
+								"candidates": 0,
+								"acted": 0,
+								"named": 0,
+								"folders": 0,
+								"folderCandidates": 0
+							},
+							"why": "no process list was read in the spell"
+						}
+					}
+				},
+				{
+					"at": 85,
+					"line": {
+						"cpuSpell": {
+							"start": "2026-12-01T00:00:00.000Z",
+							"end": "2026-12-01T00:01:25.000Z",
+							"lengthMs": 85000,
+							"slowed": [],
+							"paused": [],
+							"handStep": null
+						}
+					}
+				},
+				{
+					"at": 145,
+					"line": {
+						"verdict": "cool",
+						"was": "hot",
+						"memory": "normal",
+						"cpuPct": 1
+					}
+				}
+			],
+			"fast": [
+				{
+					"at": 0,
+					"reason": "memory"
+				},
+				{
+					"at": 5,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 10,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 15,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 20,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 25,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 30,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 35,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 40,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 45,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 50,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 55,
+					"reason": "memory-hot"
+				},
+				{
+					"at": 60,
+					"reason": "cpu"
+				},
+				{
+					"at": 90,
+					"reason": "every-30s"
+				},
+				{
+					"at": 120,
+					"reason": "every-30s"
+				},
+				{
+					"at": 150,
+					"reason": "every-30s"
+				}
+			],
+			"reports": [
+				{
+					"at": 0,
+					"verdict": "hot"
+				},
+				{
+					"at": 10,
+					"verdict": "hot"
+				},
+				{
+					"at": 20,
+					"verdict": "hot"
+				},
+				{
+					"at": 30,
+					"verdict": "hot"
+				},
+				{
+					"at": 40,
+					"verdict": "hot"
+				},
+				{
+					"at": 50,
+					"verdict": "hot"
+				},
+				{
+					"at": 60,
+					"verdict": "hot"
+				},
+				{
+					"at": 70,
+					"verdict": "hot"
+				},
+				{
+					"at": 80,
+					"verdict": "hot"
+				},
+				{
+					"at": 85,
+					"verdict": "cool"
+				},
+				{
+					"at": 95,
+					"verdict": "cool"
+				},
+				{
+					"at": 105,
+					"verdict": "cool"
+				},
+				{
+					"at": 115,
+					"verdict": "cool"
+				},
+				{
+					"at": 125,
+					"verdict": "cool"
+				},
+				{
+					"at": 135,
+					"verdict": "cool"
+				},
+				{
+					"at": 145,
+					"verdict": "cool"
+				},
+				{
+					"at": 155,
+					"verdict": "cool"
+				}
+			]
+		}
+	}
+]

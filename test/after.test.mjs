@@ -101,7 +101,7 @@ test("after-unknown: a number the log does not hold prints as unknown, never as 
 	const text = formatAfter(afterNumbers(Array.from({ length: 24 }, (_, i) => line(`22T${String(i).padStart(2, "0")}:00:00.000`, { start: 1 })), WINDOW));
 	for (const name of ["Lowest free disk", "Own memory", "Own CPU"]) assert.match(text, new RegExp(`^${name}: unknown$`, "m"));
 	// A log that reaches the window but holds no disk or self line: those numbers alone are unknown.
-	const quiet = afterNumbers([line("20T00:00:00.000", { start: 1 }), line("29T00:00:00.000", { stop: "signal" })], WINDOW);
+	const quiet = afterNumbers([line("20T00:00:00.000", { start: 1 }), line("23T00:00:00.000", { start: 1 }), line("29T00:00:00.000", { stop: "signal" })], WINDOW);
 	assert.equal(quiet.lowestFreeBytes, null);
 	assert.equal(quiet.self, null);
 	assert.equal(quiet.ended, 0);
@@ -205,4 +205,76 @@ test("after-came-back: a process or folder that comes back within a day takes it
 	assert.equal(n.freedMb, 100);
 	assert.equal(n.freedBytes, 6 * GIB);
 	assert.equal(n.ended, 5);
+});
+
+test("after-full-log: afterNumbers reads 200,000 log lines without a stack overflow", () => {
+	const t0 = Date.parse("2026-12-01T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 200_000; i++) lines.push({ at: new Date(t0 + i * 3000).toISOString(), disk: { lowestBytes: 1e9 } });
+	const n = afterNumbers(lines, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.covered, true);
+	assert.ok(n.coveredDays > 0 && n.coveredDays <= 7, String(n.coveredDays));
+});
+
+test("after-short-log: a 2-minute log states its hours and prints the numbers, not no-history", () => {
+	const t0 = Date.parse("2026-12-04T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 120; i++) lines.push({ at: new Date(t0 + i * 1000).toISOString(), disk: { lowestBytes: 5 * GIB } });
+	const n = afterNumbers(lines, { from: Date.parse("2026-12-01T00:00:00Z"), to: Date.parse("2026-12-08T00:00:00Z") });
+	assert.equal(n.covered, true);
+	const text = formatAfter(n);
+	assert.match(text, /Engine log covers: 1 hour of 7 days/);
+	assert.doesNotMatch(text, /No history/);
+	assert.match(text, /Lowest free disk: 5\.0 GB|Lowest free disk: 5 GB|Lowest free disk: (?!unknown)/);
+	assert.match(text, /Note: the engine log starts/);
+});
+
+test("after-full-log: self and spell lines are read from a long log (most is a loop)", () => {
+	const t0 = Date.parse("2026-12-01T00:00:00Z");
+	const lines = [];
+	for (let i = 0; i < 200_000; i++) {
+		const at = new Date(t0 + i * 3000).toISOString();
+		lines.push(i % 2 ? { at, self: { rssMb: 50 + (i % 7), heapMb: 10, cpuPct: 0.1, peakMb: 60 + (i % 9) } } : { at, memorySpell: { start: new Date(t0 + i * 3000 - (i % 100) * 1000).toISOString(), end: at, sec: i % 100, peak: "warn", freedMb: 0, handSteps: [] } });
+	}
+	const n = afterNumbers(lines, { from: t0, to: t0 + 7 * 864e5 });
+	assert.equal(n.self.peakMb, 68);
+	assert.equal(n.memory.longestSec, 98);
+});
+
+test("after-gap: an engine log with no line inside the window does not cover it", () => {
+	const lines = [line("10T00:00:00.000", { self: {} }), line("29T00:00:00.000", { self: {} })];
+	const n = afterNumbers(lines, WINDOW);
+	assert.equal(n.covered, false);
+	assert.equal(n.freedBytes, null);
+	assert.equal(n.ended, null);
+	assert.equal(n.alerts, null);
+	assert.ok(Number.isFinite(n.firstAt));
+	const text = formatAfter(n);
+	assert.match(text, /^The engine log has no entries in this window; it began 2026-12-10 00:00 UTC\.$/m);
+	assert.doesNotMatch(text, /No history exists yet/);
+});
+
+test("after-spell-spans: a spell that spans the window with no line in it covers it", () => {
+	const lines = [{ at: "2026-12-10T00:00:00Z" }, { at: "2026-12-24T00:00:00Z", memorySpell: { start: "2026-12-15T00:00:00Z", end: "2026-12-24T00:00:00Z" } }];
+	const from = Date.parse("2026-12-19T00:00:00Z");
+	const to = Date.parse("2026-12-22T00:00:00Z");
+	const n = afterNumbers(lines, { from, to });
+	assert.equal(n.covered, true);
+	assert.equal(n.coveredDays, 3);
+	assert.equal(n.memory.count, 1);
+	assert.equal(n.memory.longestSec, 3 * 86400);
+	assert.match(formatAfter(n), /Engine log covers: 3 of 3 days/);
+});
+
+test("after-non-object-line: a log line that is not an object is skipped, not a crash", () => {
+	const home = join(fileURLToPath(new URL(".", import.meta.url)), `.tmp-nonobj-${process.pid}`);
+	mkdirSync(join(home, ".swarmjanitor"), { recursive: true });
+	try {
+		writeFileSync(join(home, ".swarmjanitor", "engine.log"), '{"at":"2026-12-24T00:00:00Z"}\nnull\n5\n[1]\n');
+		const r = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url)), "report", "--since", "2026-12-19"], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+		assert.equal(r.status, 0, r.stderr);
+		assert.doesNotMatch(r.stderr, /TypeError/);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
 });

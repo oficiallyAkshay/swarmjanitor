@@ -2,6 +2,9 @@
 
 #[cfg(target_os = "macos")]
 pub mod fsevents;
+pub mod mmap;
+#[cfg(target_os = "macos")]
+pub mod procfiles;
 pub mod sqlite;
 
 #[repr(C)]
@@ -20,8 +23,29 @@ struct Rusage {
     rest: [i64; 13],
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Timespec {
+    sec: i64,
+    nsec: i64,
+}
+
+#[cfg(target_os = "macos")]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 16;
+#[cfg(not(target_os = "macos"))]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+
 extern "C" {
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    fn clock_gettime(clock: i32, ts: *mut Timespec) -> i32;
+}
+
+/// CPU time used by the calling thread so far, in milliseconds. A test that shares the process with others reads this.
+pub fn thread_cpu_ms() -> f64 {
+    let mut t = Timespec::default();
+    // SAFETY: Timespec matches struct timespec on 64-bit macOS and Linux.
+    unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.sec as f64 * 1000.0 + t.nsec as f64 / 1e6
 }
 
 /// CPU time used by this process so far, in milliseconds (user plus system).
@@ -41,6 +65,26 @@ pub fn peak_rss_bytes() -> i64 {
     u.maxrss
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::os::raw::c_void, goal: usize) -> usize;
+}
+
+/// Gives the pages the allocator holds free back to the system (a null zone is every zone, a goal of 0 is all of them).
+/// A look that read many small folders leaves megabytes of free blocks that still count in the footprint. Returns the
+/// bytes given back; 0 where the call does not exist.
+pub fn give_back_memory() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a null zone means all zones and a goal of 0 means no limit; the call reads and writes no memory of ours.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }
@@ -55,38 +99,118 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
 }
 
-#[cfg(target_os = "macos")]
 extern "C" {
-    fn sysctlbyname(
-        name: *const std::ffi::c_char,
-        oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize,
-        newp: *mut std::ffi::c_void,
-        newlen: usize,
-    ) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
 }
 
-/// The memory pressure level of the Mac: 1 normal, 2 warn, 4 critical (`kern.memorystatus_vm_pressure_level`, as the
-/// Swift probe reads it). `None` when it cannot be read, and always on another system.
-#[cfg(target_os = "macos")]
-pub fn pressure_level() -> Option<i32> {
-    let mut level: i32 = 0;
-    let mut len = std::mem::size_of::<i32>();
-    // SAFETY: the name is a NUL-ended literal; `level` and `len` are live and `len` is its size in bytes.
-    let rc = unsafe {
-        sysctlbyname(
-            c"kern.memorystatus_vm_pressure_level".as_ptr(),
-            (&mut level as *mut i32).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
+/// What a signal call came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Sent,
+    /// No such process (`ESRCH`): it ended before the call reached it.
+    Gone,
+    /// Any other refusal, with its `errno`.
+    Refused(i32),
+}
+
+/// Sends signal `sig` to `pid`. The act module is the only caller; it checks the process is the one judged first.
+pub fn send_signal(pid: i32, sig: i32) -> Sent {
+    // SAFETY: `kill` takes two integers and reads no memory.
+    if unsafe { kill(pid, sig) } == 0 {
+        return Sent::Sent;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(3) => Sent::Gone,
+        other => Sent::Refused(other.unwrap_or(0)),
+    }
+}
+
+/// True while `pid` is a process this user may signal or one that exists but is another user's (signal 0 sends nothing).
+pub fn signal_alive(pid: i32) -> bool {
+    // SAFETY: as `send_signal`; signal 0 only checks.
+    unsafe { kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) }
+}
+
+/// The priority of a process. `Background` is what `taskpolicy -b` sets, `Lowest` what `renice -n 20` sets, `Normal` what `taskpolicy -B` sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Background,
+    Lowest,
+    Normal,
+}
+
+/// Sets the priority of `pid`. `Sent::Gone` when it ended first.
+pub fn set_priority(pid: i32, how: Priority) -> Sent {
+    // PRIO_PROCESS is 0 and PRIO_DARWIN_PROCESS is 4; PRIO_DARWIN_BG is 0x1000 (sys/resource.h).
+    let (which, prio) = match how {
+        Priority::Background => (4, 0x1000),
+        Priority::Normal => (4, 0),
+        Priority::Lowest => (0, 20),
     };
-    (rc == 0).then_some(level)
+    // SAFETY: `setpriority` takes three integers and reads no memory.
+    if unsafe { setpriority(which, pid as u32, prio) } == 0 {
+        return Sent::Sent;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(3) => Sent::Gone,
+        other => Sent::Refused(other.unwrap_or(0)),
+    }
 }
 
+// ── readings: memory pressure, CPU ticks and processes, read from the kernel with no program started ──
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{
+    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
+    proc_table,
+};
+
+/// When the machine started, in ms since the epoch, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn boot_ms() -> Option<i64> {
+    None
+}
+
+/// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 pub fn pressure_level() -> Option<i32> {
+    None
+}
+
+/// `(idle, total)` CPU ticks of the whole machine, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn cpu_ticks() -> Option<(u64, u64)> {
+    None
+}
+
+/// The raw process table, one entry for each process of every owner.
+#[cfg(not(target_os = "macos"))]
+pub fn proc_table() -> Option<Vec<u8>> {
+    None
+}
+
+/// `(cpu_ms, footprint_kb)` of one process, or `None` (the process is another user's or gone).
+#[cfg(not(target_os = "macos"))]
+pub fn pid_cpu_footprint(_pid: i32) -> Option<(u64, u64)> {
+    None
+}
+
+/// The program path of one process, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_path(_pid: i32) -> Option<String> {
+    None
+}
+
+/// Calls `each` with the raw socket record of every socket one process holds open; none off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn for_each_socket(_pid: i32, _each: &mut dyn FnMut(&[u8])) {}
+
+/// The raw arguments and environment of one process; none off the Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
     None
 }
 
@@ -94,6 +218,13 @@ pub fn pressure_level() -> Option<i32> {
 /// 8 KB buffer, no per-entry stat) and with `read_dir` on any other system. A link is no folder. `None` when the
 /// folder cannot be opened.
 pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    let names = list_subfolders_packed(path)?;
+    Some((0..names.len()).map(|i| names.get(i).to_string()).collect())
+}
+
+/// As `list_subfolders`, kept in one packed list (in the order read) so a folder of 30,000 names holds no `String` for
+/// each.
+pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::Packed> {
     #[cfg(target_os = "macos")]
     {
         bulk::list_subfolders(path)
@@ -101,11 +232,11 @@ pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
     #[cfg(not(target_os = "macos"))]
     {
         let rd = std::fs::read_dir(path).ok()?;
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         for e in rd.flatten() {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 if let Some(n) = e.file_name().to_str() {
-                    out.push(n.to_string());
+                    out.push(n);
                 }
             }
         }
@@ -154,7 +285,7 @@ mod bulk {
     /// After the name reference (8 bytes) comes the object type.
     const OBJTYPE_AT: usize = 32;
 
-    pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
         let mut c = path.as_os_str().as_bytes().to_vec();
         c.push(0);
         // SAFETY: `c` is NUL-ended and lives for the call.
@@ -172,7 +303,7 @@ mod bulk {
             forkattr: 0,
         };
         let mut buf = [0u64; 1024]; // 8 KB
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         loop {
             // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
             let n = unsafe {
@@ -211,7 +342,7 @@ mod bulk {
                         .position(|&b| b == 0)
                         .map_or(rec_end, |z| name_at + z);
                     if rd(OBJTYPE_AT) == VDIR {
-                        out.push(String::from_utf8_lossy(&bytes[name_at..end]).into_owned());
+                        out.push(&String::from_utf8_lossy(&bytes[name_at..end]));
                     }
                 }
                 p += len;
@@ -224,6 +355,20 @@ mod bulk {
 }
 #[cfg(target_os = "macos")]
 extern "C" {
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    fn proc_pidfdinfo(
+        pid: i32,
+        fd: i32,
+        flavor: i32,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
     fn sysctl(
         name: *mut i32,
         namelen: u32,
@@ -233,8 +378,158 @@ extern "C" {
         newlen: usize,
     ) -> i32;
     fn getuid() -> u32;
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    fn getppid() -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
+    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+const PROC_PIDLISTFDS: i32 = 1;
+#[cfg(target_os = "macos")]
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+
+/// The raw descriptor list of a process (`proc_pidinfo`, `PROC_PIDLISTFDS`). `None` when the kernel refuses.
+#[cfg(target_os = "macos")]
+pub fn fd_list(pid: i32) -> Option<Vec<u8>> {
+    // SAFETY: a null buffer asks only for the byte count; no memory is written.
+    let need = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize + 64 * 8];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDLISTFDS,
+            0,
+            buf.as_mut_ptr().cast(),
+            buf.len() as i32,
+        )
+    };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw `socket_fdinfo` of one descriptor (`proc_pidfdinfo`, `PROC_PIDFDSOCKETINFO`).
+#[cfg(target_os = "macos")]
+pub fn socket_fdinfo(pid: i32, fd: i32) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe {
+        proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDSOCKETINFO,
+            buf.as_mut_ptr().cast(),
+            buf.len() as i32,
+        )
+    };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw arguments block of a process (`sysctl kern.procargs2`).
+#[cfg(target_os = "macos")]
+pub fn procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1i32, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len: usize = 0;
+    // SAFETY: `mib` has 3 entries as passed; a null buffer asks only for the size.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is live with `len` bytes, and `len` is its size.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fd_list(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn socket_fdinfo(_pid: i32, _fd: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+
+/// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
+/// environment), as the kernel filled it. `None` when the process cannot be read (it ended, or belongs to another
+/// user), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len = 0usize;
+    // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn kern_procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
 }
 
 /// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
@@ -284,6 +579,18 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
+/// The process id of the parent of this process (0 on another system).
+#[cfg(target_os = "macos")]
+pub fn parent_pid() -> i64 {
+    // SAFETY: `getppid` takes no argument, reads no memory and cannot fail.
+    i64::from(unsafe { getppid() })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn parent_pid() -> i64 {
+    0
+}
+
 /// The user id of this process.
 #[cfg(target_os = "macos")]
 pub fn current_uid() -> u32 {
@@ -305,7 +612,7 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
     const RUSAGE_INFO_V4: i32 = 4;
     let mut buf = [0u64; 64];
     // SAFETY: `buf` is live, 8-byte aligned and 512 bytes, more than the struct the kernel fills for flavor 4.
-    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
+    let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr().cast()) };
     (rc == 0).then(|| (buf[2 + 7], buf[2 + 28]))
 }
 
@@ -316,14 +623,30 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 
 /// What the file event stream has named since the last call; empty on a system with no stream.
 pub fn take_dirty() -> crate::events::Dirty {
-    stream::take()
+    stream::take(0)
+}
+
+/// What the stream over the transcript history has named since the last call; empty on a system with no stream.
+pub fn take_history_dirty() -> crate::events::Dirty {
+    stream::take(1)
+}
+
+/// Starts a second event stream over the transcript history folder, with its own queue. As `start_events`.
+pub fn start_history_events(dir: &str) -> bool {
+    stream::start(1, &[dir.to_string()], &[])
 }
 
 /// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
 pub fn start_events(roots: &[String]) -> bool {
-    stream::start(roots)
+    stream::start(0, roots, &[])
+}
+
+/// As `start_events`, and the streams of `file_roots` (each also one of `roots`) name every transcript file written,
+/// made or removed (`Dirty::files`), so a reader of those files size-checks only the ones named.
+pub fn start_events_with_files(roots: &[String], file_roots: &[String]) -> bool {
+    stream::start(0, roots, file_roots)
 }
 
 #[cfg(target_os = "macos")]
@@ -332,23 +655,24 @@ mod stream {
     use crate::events::{Dirty, Queue};
     use std::sync::{Mutex, OnceLock};
 
-    static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
-    static STARTED: OnceLock<bool> = OnceLock::new();
+    /// Queue 0 is the walk roots', queue 1 the transcript history's.
+    static QUEUES: [Mutex<Option<Queue>>; 2] = [Mutex::new(None), Mutex::new(None)];
+    static STARTED: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
     /// The running streams, one for each root; they live for the whole process.
     static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
 
     const LATENCY_SECONDS: f64 = 1.0;
 
-    pub fn take() -> Dirty {
-        QUEUE
+    pub fn take(which: usize) -> Dirty {
+        QUEUES[which]
             .lock()
             .ok()
             .and_then(|mut q| q.as_mut().map(Queue::take))
             .unwrap_or_default()
     }
 
-    pub fn start(roots: &[String]) -> bool {
-        *STARTED.get_or_init(|| {
+    pub fn start(which: usize, roots: &[String], file_roots: &[String]) -> bool {
+        *STARTED[which].get_or_init(|| {
             let streams: Vec<Stream> = roots
                 .iter()
                 .filter_map(|r| {
@@ -356,9 +680,10 @@ mod stream {
                         r,
                         SINCE_NOW,
                         LATENCY_SECONDS,
-                        Box::new(|events| {
-                            if let Ok(mut q) = QUEUE.lock() {
-                                let q = q.get_or_insert_with(Queue::default);
+                        file_roots.contains(r),
+                        Box::new(move |events| {
+                            if let Ok(mut q) = QUEUES[which].lock() {
+                                let q = q.get_or_insert_with(Queue::from_env);
                                 for e in events {
                                     q.push(e.path, e.flags);
                                 }
@@ -378,10 +703,112 @@ mod stream {
 
 #[cfg(not(target_os = "macos"))]
 mod stream {
-    pub fn take() -> crate::events::Dirty {
+    pub fn take(_which: usize) -> crate::events::Dirty {
         crate::events::Dirty::default()
     }
-    pub fn start(_roots: &[String]) -> bool {
+    pub fn start(_which: usize, _roots: &[String], _file_roots: &[String]) -> bool {
         false
+    }
+}
+
+/// The ids of every process the caller may list (`proc_listpids`, all). `None` when it cannot be read, and always on
+/// another system.
+#[cfg(target_os = "macos")]
+pub fn proc_pids() -> Option<Vec<i32>> {
+    // SAFETY: a null buffer asks only for the size in bytes.
+    let need = unsafe { proc_listpids(1, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0i32; need as usize / 4 + 64];
+    // SAFETY: `buf` is live and the size given is its size in bytes.
+    let got = unsafe { proc_listpids(1, 0, buf.as_mut_ptr().cast(), (buf.len() * 4) as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize / 4);
+    buf.retain(|p| *p > 0);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_pids() -> Option<Vec<i32>> {
+    None
+}
+
+/// One `proc_pidinfo` answer (`flavor`, `arg`) for `pid`, as the bytes the kernel filled: `size` is the buffer size
+/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `None` when the process
+/// cannot be read (it ended, or belongs to another user), and always on another system.
+#[cfg(target_os = "macos")]
+pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>> {
+    let size = if size == 0 {
+        // SAFETY: a null buffer asks only for the size in bytes.
+        let need = unsafe { proc_pidinfo(pid, flavor, arg, std::ptr::null_mut(), 0) };
+        if need <= 0 {
+            return None;
+        }
+        need as usize + 8 * 16
+    } else {
+        size
+    };
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is live and the size given is its length.
+    let got = unsafe { proc_pidinfo(pid, flavor, arg, buf.as_mut_ptr().cast(), size as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Option<Vec<u8>> {
+    None
+}
+
+/// The vnode path information of one open file (`proc_pidfdinfo`, flavor 2) as the bytes the kernel filled.
+#[cfg(target_os = "macos")]
+pub fn proc_fd_path_info(pid: i32, fd: i32, size: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is live and the size given is its length.
+    let got = unsafe { proc_pidfdinfo(pid, fd, 2, buf.as_mut_ptr().cast(), size as i32) };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn proc_fd_path_info(_pid: i32, _fd: i32, _size: usize) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn the_boot_time_is_in_the_past_and_not_after_the_first_process_started() {
+        let boot = super::boot_ms().expect("kern.boottime");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!(
+            boot > 946_684_800_000 && boot < now,
+            "boot {boot} now {now}"
+        );
+        let table = super::kern_proc_all().expect("process list");
+        let first = table
+            .as_chunks::<648>()
+            .0
+            .iter()
+            .filter(|e| u32::from_ne_bytes([e[40], e[41], e[42], e[43]]) == 1)
+            .map(|e| i64::from_ne_bytes(e[0..8].try_into().unwrap()) * 1000)
+            .next()
+            .expect("pid 1");
+        // Some macOS builds report a placeholder start (the year 1976) for pid 1: only a real start is compared.
+        if first > 946_684_800_000 {
+            assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
+        }
     }
 }

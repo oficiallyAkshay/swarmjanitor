@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
+import { withEngineLease } from "./engine-switch.mjs";
 import { isAlive, samePid } from "./proc.mjs";
 import { listDir, walkDirs } from "./walk.mjs";
 
@@ -196,9 +197,12 @@ export async function holdProcess({ pid, startKey, was = [] }, how, { processes,
 	return { held: true };
 }
 
+/** The CPU the process used at the reading judged, in percent of one core (the process list's `cpu`); null with no reading. */
+const cpuOf = (proc) => (Number.isFinite(proc?.cpu) ? proc.cpu : null);
+
 /**
  * Runs one act and gives its record to `report.act`: `{ act, subject, target, rule, why, done }`, with `freedBytes`
- * (a folder's size just before it went, null when nothing could size it: counted by its last check, or listed by `size`, one `du`, when the check counts none) or `freedMb` (a process's resident memory), or `refused` (why it did
+ * (a folder's size just before it went, null when nothing could size it: counted by its last check, or listed by `size`, one `du`, when the check counts none) or `freedMb` (a process's resident memory), or, on `end` and `pause`, `freedCpuPct` (its CPU at the reading judged, null with none), or `refused` (why it did
  * not run). `entry` is `{ act: "remove", item, judged }` for a folder (removeFolder), or `{ act, proc }` for a process:
  * `end` (endProcess), or `pause`, `slow`, `lower` or `resume` (holdProcess), with its `rule` and `why`. Gives the record.
  */
@@ -226,11 +230,11 @@ export async function logAct(entry, { report, size = platform.duBytes, freeBytes
 		// The memory it held alone, read before it ends; null when it cannot be read, never its resident size (shared pages).
 		const footprintMb = await readFootprint(proc.pid, footprint);
 		const r = await endProcess(proc, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), ...(r.ended ? { freedMb: footprintMb, freedCpuPct: Number.isFinite(proc.cpu) ? proc.cpu : 0 } : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: Boolean(r.ended), freedCpuPct: cpuOf(proc), ...(r.ended ? { freedMb: footprintMb } : { refused: r.why }) };
 	} else if (HOLDS.includes(act)) {
 		const { proc } = entry;
 		const r = await holdProcess(proc, act, opts);
-		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, ...(r.held ? {} : { refused: r.why }) };
+		record = { act, subject: "process", target: `${proc.pid} (${label(proc.command ?? "")})`, rule, why, maker: makerOf({ subject: "process", command: proc.command, rule }), done: r.held, freedCpuPct: cpuOf(proc), ...(r.held ? {} : { refused: r.why }) };
 	} else throw new Error(`no act ${act}`);
 	report.act(record);
 	return record;
@@ -289,8 +293,10 @@ const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed
  * slowed | lowered | resumed: true }` when the act took (a removal with the `bytes` it freed), else `{}`. `deps` go to the acts (`processes`, and in tests
  * `kill`, `remove`, `priority`, `size`).
  */
-export function realAct({ report, ...deps }) {
+export function realAct({ report, engineDir, ...deps }) {
 	const queue = createActs();
+	// With `engineDir`, each act runs under the engine lease and only while `settings.json` there names "node" (src/engine-switch.mjs).
+	const gated = (run) => (engineDir ? withEngineLease(engineDir, "node", run) : run());
 	const entryOf = (item) => {
 		const rule = item.rule ?? "heat";
 		const why = item.verdict?.remove ?? item.remove ?? item.pause ?? null;
@@ -301,13 +307,13 @@ export function realAct({ report, ...deps }) {
 	const one = (item) => {
 		if (item.act === "name") return Promise.resolve({});
 		const entry = entryOf(item);
-		return queue.run(async () => resultOf(entry.act, await logAct(entry, { report, ...deps })));
+		return queue.run(() => gated(async () => resultOf(entry.act, await logAct(entry, { report, ...deps }))).then((r) => (r?.refused ? {} : r)));
 	};
 	// Many folder removals as one act (removeFolders): one rm for each 200, and their act lines written together. A
 	// removal whose delete failed gives `{ error }`, which relief handles as the throw of a single act.
 	one.many = (items) => {
 		const entries = items.map(entryOf);
-		return queue.run(async () => {
+		return queue.run(() => gated(async () => {
 			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
 			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
 			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany });
@@ -320,7 +326,7 @@ export function realAct({ report, ...deps }) {
 			});
 			report.acts ? report.acts(records) : records.forEach((r) => report.act(r));
 			return out;
-		});
+		})).then((r) => (r?.refused ? items.map(() => ({})) : r));
 	};
 	return one;
 }
