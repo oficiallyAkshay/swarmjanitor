@@ -34,6 +34,10 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 | Build profile | `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. | Defaults are `opt-level 3`, `lto false`, `codegen-units 16`, `panic unwind`, `strip none` ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)). The Perf Book names these settings for size and says to benchmark ([build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). Measured (Linux musl, sleep and walk programs): 370 KB and 388 KB on disk. Binary size does not set memory in use; resident code pages do, so measure both. |
 | Signing and start | On Apple silicon the program must carry a signature to run; `codesign -s - <binary>` gives an ad-hoc one (see [Apple, code signing](https://developer.apple.com/documentation/security/code_signing_services)). launchd starts it with `KeepAlive` and a low-priority `ProcessType` ([launchd.plist man page](https://developer.apple.com/library/archive/documentation/Darwin/Reference/ManPages/man5/launchd.plist.5.html)); the Node engine's job file already does the restart. | Not measured. |
 
+## The engine setting
+
+The `engine` setting (`node` or `rust`) picks the engine that cleans. The acts (`rust/src/act.rs`) and the setting with its lease (`rust/src/engineswitch.rs`) are the only code of the crate that signals a process or removes a folder, and `tests/no_harm.rs` limits what those two files may name. Each act takes the lease and reads the setting again at that moment, as `src/engine-switch.mjs` does, and a test of the Node suite checks the two follow one protocol. The release binary links only system libraries.
+
 ## Memory and CPU budget
 
 Limits, as peak physical footprint in MB. The basis of a row marked estimate is arithmetic, not a measurement.

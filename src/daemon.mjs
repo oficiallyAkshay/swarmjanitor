@@ -383,7 +383,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The real acts, one at a time, each read against a fresh process list. A test passes `act` to carry out the acts
 	// on what it planted alone (test/pressure.test.mjs), or `actDeps` to stand in for the system calls.
 	const listProcesses = async () => (probe ? probe.processes() : readProcesses());
-	act ??= realAct({ report, processes: listProcesses, ...actDeps });
+	act ??= realAct({ report, processes: listProcesses, engineDir: dir, ...actDeps });
 	const relief = createRelief({ dir, log, onBack: (b) => report.cameBack?.(b), actMany: act.many && (async (items) => ((stopped || canary.halted()) ? items.map(() => ({})) : act.many(items))), act: async (item) => {
 			// A lost canary halts every act but a resume, which only undoes a pause or a slow, until a person looks.
 			// A stop ends a batch of removals at its next folder, so the walk ends, and saves its verdicts, within the stop's wait.
