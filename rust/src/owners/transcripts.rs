@@ -726,7 +726,7 @@ pub struct Transcripts {
     /// True once `keep_answers` asked for the last answer of each session to be kept.
     keep_answers: bool,
     /// The last answer for each session, by id, with the working folders it was asked with.
-    answers: HashMap<String, (Vec<String>, Answer)>,
+    answers: HashMap<String, (Vec<String>, Rc<Answer>)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
@@ -1406,11 +1406,12 @@ impl Transcripts {
     /// In file event mode, a session whose transcript the stream did not name
     /// since its last answer gets that answer back with no read (`answers_kept`): the look answers only the sessions
     /// the stream named.
-    pub fn short_scratches_of(
-        &mut self,
-        id: &str,
-        cwds: &[String],
-    ) -> (Option<String>, Vec<String>) {
+    pub fn short_scratches_of(&mut self, id: &str, cwds: &[String]) -> Answer {
+        (*self.short_scratches_shared(id, cwds)).clone()
+    }
+
+    /// `short_scratches_of` with the answer shared: a kept answer is one lookup by the borrowed id and no copy.
+    pub fn short_scratches_shared(&mut self, id: &str, cwds: &[String]) -> Rc<Answer> {
         if self.keep_answers && !self.named_ids.contains(id) {
             if let Some((asked, answer)) = self.answers.get(id) {
                 if asked.as_slice() == cwds {
@@ -1419,7 +1420,7 @@ impl Transcripts {
                 }
             }
         }
-        let answer = self.short_scratches_read(id, cwds);
+        let answer = Rc::new(self.short_scratches_read(id, cwds));
         if self.keep_answers {
             self.answer_epoch += 1;
             self.named_ids.remove(id);

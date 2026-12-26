@@ -5,6 +5,8 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
+//! `events <root> <passes> <changed>` (the event-fed look: a quiet pass with `changed` 0, a changed-folder pass with that many
+//! folders named and appended each pass; only the look is timed),
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
@@ -365,6 +367,64 @@ fn main() {
             }
             done("found", &format!("keeps {k} verdicts {v}"));
         }
+        "events" => {
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads events <root> <passes> <changed folders each pass>");
+                std::process::exit(2);
+            };
+            let passes = arg(&args, 3);
+            let changed: usize = args.get(4).and_then(|a| a.parse().ok()).unwrap_or(0);
+            let real = std::fs::canonicalize(format!("{root}/history")).expect("history folder");
+            let n = std::fs::read_dir(&real).map_or(0, Iterator::count);
+            let mut transcripts = Transcripts::new(real.to_str().expect("utf8"), None);
+            transcripts.attach_events();
+            // The first look is the full one that syncs the reader; the passes below are the repeat looks.
+            let ask = |t: &mut Transcripts, i: usize| {
+                let (own, all) = t.short_scratches_of(
+                    &format!("cli-{i:06}"),
+                    &[format!("/scratch/work/item-{i}")],
+                );
+                usize::from(own.is_some()) + all.len()
+            };
+            transcripts.end_look();
+            let mut answered = (0..n).map(|i| ask(&mut transcripts, i)).sum::<usize>();
+            let first = cpu_ms();
+            let mut look_ms = 0.0;
+            for pass in 0..passes {
+                let named: Vec<String> = (0..changed.min(n))
+                    .map(|k| {
+                        let i = (pass * changed + k) % n;
+                        let cwd = format!("/scratch/work/item-{i}");
+                        let dir = real.join(claude_scratch_name(&cwd));
+                        let line = format!(
+                            "{{\"sessionId\":\"cli-{i:06}\",\"scratchpadDirectory\":\"/tmp/s/{}/scratchpad\"}}\n",
+                            1000 + i
+                        );
+                        let mut f = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(dir.join(format!("cli-{i:06}.jsonl")))
+                            .expect("transcript");
+                        std::io::Write::write_all(&mut f, line.as_bytes()).expect("append");
+                        dir.to_str().expect("utf8").to_string()
+                    })
+                    .collect();
+                // Only the look is timed: the appends above stand for the writer, not for this reader.
+                let before = cpu_ms();
+                transcripts.note_dirty(&named);
+                transcripts.end_look();
+                answered += (0..n).map(|i| ask(&mut transcripts, i)).sum::<usize>();
+                look_ms += cpu_ms() - before;
+            }
+            let each = look_ms / passes.max(1) as f64;
+            println!(
+                "events look_cpu_ms_each_pass {each:.3} first_look_cpu_ms {first:.2} ms_per_second_at_120s {:.4}",
+                each / 120.0
+            );
+            done(
+                "events",
+                &format!("sessions {n} changed_each_pass {changed} answered {answered}"),
+            );
+        }
         "gensessions" => {
             let Some(root) = args.get(2) else {
                 eprintln!("usage: lookreads gensessions <root> <n>");
@@ -616,6 +676,49 @@ fn main() {
                 &format!("sessions {n} answered {answered} first_look_cpu_ms {first:.2} repeat_looks {passes} repeat_cpu_ms {repeat:.2} folders_read {read} folders_trusted {trusted}"),
             );
         }
+        "transcripts-kept" => {
+            // The whole repeat look over every session from the kept answers: file stream attached, answers kept, the
+            // 500 questions built once, no copy of an answer.
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcripts-kept <root> <passes>");
+                std::process::exit(2);
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let history = std::fs::canonicalize(format!("{root}/history"))
+                .expect("history folder")
+                .to_string_lossy()
+                .into_owned();
+            let mut t = Transcripts::new(&history, Some(&format!("{root}/transcripts.list")));
+            t.attach_file_events();
+            t.keep_answers();
+            t.expect_sessions(n);
+            let asks: Vec<(String, Vec<String>)> = (0..n)
+                .map(|i| {
+                    (
+                        format!("cli-{i:06}"),
+                        vec![format!("/scratch/work/item-{i}")],
+                    )
+                })
+                .collect();
+            let mut answered = 0;
+            for (id, cwds) in &asks {
+                let a = t.short_scratches_shared(id, cwds);
+                answered += usize::from(a.0.is_some()) + a.1.len();
+            }
+            let passes = arg(&args, 3);
+            let again = cpu_ms();
+            for _ in 0..passes {
+                for (id, cwds) in &asks {
+                    let a = t.short_scratches_shared(id, cwds);
+                    answered += usize::from(a.0.is_some()) + a.1.len();
+                }
+            }
+            let repeat = cpu_ms() - again;
+            done(
+                part,
+                &format!("sessions {n} answered {answered} repeat_looks {passes} repeat_cpu_ms {repeat:.2} kept {}", t.answers_kept),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -691,7 +794,7 @@ fn main() {
             );
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|transcripts-events|transcriptloop|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|events|gensessions|transcripts|transcriptsfed|transcripts-events|transcripts-kept|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
@@ -767,6 +870,30 @@ mod tests {
         let board = board_rows(9);
         assert_eq!(ask_board(&board, 9), 3);
         assert!(ask_program(&sh_yes(), "/x", None).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_event_fed_look_trusts_quiet_folders_and_reads_a_named_one() {
+        let root = std::env::temp_dir().join(format!("lookreads-ev-{}", std::process::id()));
+        let root = root.to_str().unwrap().to_string();
+        gen_sessions(&root, 4);
+        let real = std::fs::canonicalize(format!("{root}/history")).unwrap();
+        let mut t = Transcripts::new(real.to_str().unwrap(), None);
+        t.attach_events();
+        let cwd = ["/scratch/work/item-1".to_string()];
+        let first = t.short_scratches_of("cli-000001", &cwd).0;
+        assert_eq!(first.as_deref(), Some("1001"));
+        t.end_look();
+        let dir = real.join(claude_scratch_name(&cwd[0]));
+        let line = "{\"sessionId\":\"cli-000001\",\"scratchpadDirectory\":\"/tmp/s/7777/x\"}\n";
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("cli-000001.jsonl"))
+            .unwrap();
+        std::io::Write::write_all(&mut f, line.as_bytes()).unwrap();
+        t.note_dirty(&[dir.to_str().unwrap().to_string()]);
+        assert!(t.short_scratches_of("cli-000001", &cwd).0.is_some());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

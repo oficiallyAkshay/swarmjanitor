@@ -50,6 +50,7 @@ pub mod spellfile;
 pub mod spells;
 #[allow(unsafe_code)]
 pub mod sys;
+pub mod topnames;
 pub mod types;
 pub mod walk;
 
