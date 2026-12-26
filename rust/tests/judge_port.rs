@@ -10,7 +10,9 @@ use swarmjanitor::types::*;
 const DAY: i64 = 24 * 60 * 60_000;
 
 fn scratch(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("sj-judge-{}-{name}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("sj-judge-{}-{n}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p
@@ -36,7 +38,9 @@ fn look() -> Look {
         now_ms: now + 30 * DAY,
         boot_ms: 0,
         idle_days: 7,
-        user_id: fs::metadata(std::env::temp_dir()).unwrap().uid(),
+        user_id: fs::metadata(std::env::current_exe().unwrap())
+            .unwrap()
+            .uid(),
         owners_readable: true,
         cwds: Some(vec![]),
         open_paths: Some(vec![]),
@@ -48,7 +52,7 @@ fn look() -> Look {
 
 fn why(v: &Verdict) -> &str {
     match v {
-        Verdict::Keep(w) | Verdict::Remove(w) => w,
+        Verdict::Keep(w) | Verdict::Remove(w) | Verdict::Pause(w) => w,
     }
 }
 
@@ -146,6 +150,7 @@ fn a_process_inside_or_an_unread_list_keeps_it() {
         ppid: 2,
         uid: 501,
         command: format!("tool {}", p.display()),
+        started_ms: 0,
     }]);
     assert!(why(&judge_with(&item, &l)).contains("a live process names it"));
     let mut l = look();
