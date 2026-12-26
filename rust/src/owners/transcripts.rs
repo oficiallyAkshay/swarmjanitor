@@ -743,6 +743,9 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// What the last logged look of the loop said (answers, folders trusted, folders opened), so a repeat that says
+    /// the same writes no line.
+    pub last_turn: Option<(usize, u64, u64)>,
     /// The looks that went over the chunks of the kept list one by one.
     pub kept_walks: u64,
     /// The chunks of the kept list a look went to (looked up by folder name, or walked), in all.
@@ -805,6 +808,7 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            last_turn: None,
             kept_walks: 0,
             chunks_visited: 0,
             chunks_walked: 0,

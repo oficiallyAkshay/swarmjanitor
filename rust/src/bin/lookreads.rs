@@ -635,7 +635,13 @@ fn main() {
                     )
                 })
                 .collect();
+            // CPU at the start of the second ask and at the start of the last: the whole turn between (events, look,
+            // log line, sleep call), with the start and the first full look left out.
+            let marks = std::cell::Cell::new((0.0f64, 0.0f64, 0u64));
             let mut ask = |t: &mut Transcripts| {
+                let (first, _, calls) = marks.get();
+                let now = cpu_ms();
+                marks.set((if calls == 1 { now } else { first }, now, calls + 1));
                 asks.iter()
                     .map(|(id, cwds)| {
                         let a = t.short_scratches_shared(id, cwds);
@@ -669,12 +675,20 @@ fn main() {
             swarmjanitor::run::run_with(
                 &mut log,
                 Some(turns),
-                std::time::Duration::from_secs(1),
+                std::time::Duration::from_millis(
+                    args.get(4).and_then(|a| a.parse().ok()).unwrap_or(1000),
+                ),
                 Some(job),
             );
+            let (first, last, calls) = marks.get();
+            let per_turn = if calls > 2 {
+                (last - first) / (calls - 2) as f64
+            } else {
+                0.0
+            };
             done(
                 "transcriptloop",
-                &format!("streaming {streaming} turns {turns}"),
+                &format!("streaming {streaming} turns {turns} per_turn_ms {per_turn:.4}"),
             );
         }
         "transcripts-events" => {
