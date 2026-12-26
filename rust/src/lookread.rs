@@ -16,7 +16,7 @@ use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
 use crate::owners::{Answer, Item as OwnerItem};
 use crate::procread::LookReader;
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Process, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -270,6 +270,20 @@ fn read_open_files(pid: i32) -> Option<Vec<String>> {
     )
 }
 
+/// The processes as the judge sees them. The command of each is taken as it stands in `table`: `apply_commands` put the
+/// full line there once, so the kernel is not asked again for each process at each re-read.
+fn proc_refs(table: &[Process]) -> Vec<ProcRef> {
+    table
+        .iter()
+        .map(|p| ProcRef {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            command: p.command.clone(),
+        })
+        .collect()
+}
+
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail. `reader` keeps what each process showed: a process
 /// it has not met is read at once, a known one only in its turn in the rotation (`procread::ROTATE`), so a steady
@@ -290,17 +304,7 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
     reader.ensure_files(&read_open_files);
     let got = reader.gathered();
     Processes {
-        procs: Some(
-            table
-                .iter()
-                .map(|p| ProcRef {
-                    pid: p.pid,
-                    ppid: p.ppid,
-                    uid: p.uid,
-                    command: crate::readings::command_line(p.pid, &p.command),
-                })
-                .collect(),
-        ),
+        procs: Some(proc_refs(&table)),
         cwds: Some(got.cwds),
         open_paths: Some(got.open_paths),
         unreadable_may_be_in: got.unreadable,
@@ -619,6 +623,22 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn the_judge_gets_the_command_the_table_holds_and_the_kernel_is_not_asked_again() {
+        // The own pid is a live process: a kernel read would give this test's own line, not the marker.
+        let table = [Process {
+            pid: std::process::id() as i32,
+            ppid: 1,
+            uid: 7,
+            command: "marker full line".into(),
+            ..Process::default()
+        }];
+        let refs = proc_refs(&table);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].command, "marker full line");
+        assert_eq!((refs[0].ppid, refs[0].uid), (1, 7));
     }
 
     #[test]
