@@ -239,6 +239,18 @@
   }
  },
  {
+  "name": "runaway-agent-command",
+  "subject": "process",
+  "owner": "none",
+  "judge": null,
+  "on": true,
+  "marks": {
+   "criticalSeconds": 20,
+   "sharePercent": 40,
+   "neverTouch": ""
+  }
+ },
+ {
   "name": "session-scratch",
   "subject": "folder",
   "owner": "session",
