@@ -72,7 +72,8 @@ pub struct TranscriptAsk<'a> {
 }
 
 /// One turn of the question: every `every_turns` turns the reader is asked, and one `transcripts` line says how many
-/// folders the look trusted with no `lstat`, how many it opened, and the CPU of the turn.
+/// folders the look trusted with no `lstat`, how many it opened, and the time of the look. A repeat that opens nothing and
+/// says what the last line said writes no line.
 fn transcript_turn<W: Write>(log: &mut Log<W>, job: &mut WalkJob, done: u64) {
     let (Some(rc), Some(a)) = (job.transcripts.as_ref(), job.ask.as_mut()) else {
         return;
@@ -81,17 +82,36 @@ fn transcript_turn<W: Write>(log: &mut Log<W>, job: &mut WalkJob, done: u64) {
         return;
     }
     let mut t = rc.borrow_mut();
-    let cpu0 = crate::cpu_ms();
+    let start = std::time::Instant::now();
     let (trusted0, read0) = (t.folders_trusted, t.folders_read);
-    let answers = (a.ask)(&mut t);
+    // The question is the same every turn: a reader that kept its answers and saw nothing change gives the same count.
+    let answers = match t.repeat_answers() {
+        Some(n) => n,
+        None => {
+            let n = (a.ask)(&mut t);
+            t.remember_answers(n);
+            n
+        }
+    };
     t.end_look();
+    let said = (
+        answers,
+        t.folders_trusted - trusted0,
+        t.folders_read - read0,
+    );
+    // A repeat look that says what the last line said (nothing opened, the same answers) writes no line: a quiet turn
+    // costs the look alone, with no clock read, no format and no write.
+    if said.2 == 0 && t.last_turn == Some(said) {
+        return;
+    }
+    t.last_turn = Some(said);
     log.write(&[
         ("engine", Value::Str("rust")),
         ("event", Value::Str("transcripts")),
-        ("answers", Value::Int(answers as i64)),
-        ("trusted", Value::Int((t.folders_trusted - trusted0) as i64)),
-        ("opened", Value::Int((t.folders_read - read0) as i64)),
-        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+        ("answers", Value::Int(said.0 as i64)),
+        ("trusted", Value::Int(said.1 as i64)),
+        ("opened", Value::Int(said.2 as i64)),
+        ("cpuMs", Value::Int(start.elapsed().as_millis() as i64)),
     ]);
 }
 
@@ -330,12 +350,14 @@ struct Tally {
 impl Tally {
     /// Adds the counts of one slice of the slow pass to `total` and judges the folders it asked, one at a time, so the
     /// asked paths are never held together.
+    #[allow(clippy::too_many_arguments)] // the judge parts, the slice, the three records of the walk, the clock and the rule reader
     fn take(
         &mut self,
         (judge, hot, rest): Parts,
         part: SlowPass,
         total: &mut SlowPass,
         recorded: &mut Verdicts,
+        report: &mut Report,
         now: i64,
         rule_of: &dyn Fn(&str) -> Option<String>,
     ) {
@@ -362,6 +384,9 @@ impl Tally {
             pacer.before_folder();
             self.judged += 1;
             let answer = j.ask_rule(path, rule_of(path).as_deref()).0;
+            if let Some(node) = part.node_keeps.get(path) {
+                report.compare(path, node, &answer, folder_print(path).as_deref());
+            }
             if self.record {
                 record_judged(recorded, path, &answer, j.print(path), now);
             }
@@ -536,6 +561,7 @@ fn walk_once<W: Write>(
                     part,
                     &mut slow,
                     &mut recorded,
+                    report,
                     now,
                     &rule_of,
                 );
@@ -558,6 +584,7 @@ fn walk_once<W: Write>(
                 part,
                 &mut slow,
                 &mut recorded,
+                report,
                 now,
                 &rule_of,
             );
@@ -586,6 +613,9 @@ fn walk_once<W: Write>(
                 judged += 1;
                 let before = owns.then(|| folder_print(path)).flatten();
                 let answer = j.ask_rule(path, rule_of(path).as_deref());
+                if let Some(node) = slow.node_keeps.get(path) {
+                    report.compare(path, node, &answer.0, folder_print(path).as_deref());
+                }
                 if !owns {
                     let print = j.print(path);
                     record_judged(&mut recorded, path, &answer.0, print, now);
@@ -623,7 +653,6 @@ fn walk_once<W: Write>(
     }
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
-    report.differs += slow.differs as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
     drop(std::mem::take(&mut slow.asked));
@@ -1207,7 +1236,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
         let mut log = Log::new(Vec::new());
         let turns = 300;
-        let before = crate::cpu_ms();
+        let before = crate::thread_cpu_ms();
         run_jobs(
             &mut log,
             Some(turns),
@@ -1218,7 +1247,7 @@ mod tests {
             Some(&file),
             None,
         );
-        let spent = crate::cpu_ms() - before;
+        let spent = crate::thread_cpu_ms() - before;
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
         assert!(text.contains("\"programsStarted\":0"), "{text}");
@@ -1398,6 +1427,95 @@ mod tests {
         );
         // Turn 2: `a` is named again but did not change: nothing is opened.
         assert!(lines[2].contains("\"opened\":0"), "{}", lines[2]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_repeat_look_that_says_what_the_last_line_said_writes_no_line() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let t = Transcripts::new(root.to_str().unwrap(), None);
+        let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut answers = 5;
+        let mut ask = |_: &mut Transcripts| {
+            answers += usize::from(answers == 5);
+            answers
+        };
+        let job = WalkJob {
+            roots: vec![],
+            top_names: None,
+            every_turns: u64::MAX,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            level: &mut level,
+            rest: &mut rest,
+            events: None,
+            judge: None,
+            transcripts: Some(t),
+            ask: Some(TranscriptAsk {
+                every_turns: 1,
+                ask: &mut ask,
+            }),
+            look_rules: None,
+            scratch_root: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(5), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"event\":\"transcripts\"") && l.contains("\"answers\""))
+            .collect();
+        // Turn 0 says 6 answers; the four repeats say the same and write nothing.
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains("\"answers\":6"), "{}", lines[0]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_repeat_turn_with_no_change_does_not_ask_the_reader_again() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-noask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut t = Transcripts::for_loop(root.to_str().unwrap(), None);
+        t.attach_file_events();
+        t.keep_answers();
+        let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut asked = 0;
+        let mut ask = |t: &mut Transcripts| {
+            asked += 1;
+            t.short_scratches_shared("s1", &[]).1.len()
+        };
+        let job = WalkJob {
+            roots: vec![],
+            top_names: None,
+            every_turns: u64::MAX,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            level: &mut level,
+            rest: &mut rest,
+            events: None,
+            judge: None,
+            transcripts: Some(t),
+            ask: Some(TranscriptAsk {
+                every_turns: 1,
+                ask: &mut ask,
+            }),
+            look_rules: None,
+            scratch_root: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(6), Duration::ZERO, Some(job));
+        assert_eq!(asked, 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
