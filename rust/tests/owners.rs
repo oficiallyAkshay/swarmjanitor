@@ -510,6 +510,22 @@ fn a_board_is_read_from_its_records_file() {
         o.ask(&item(format!("{root}/work/oss8"))),
         Answer::No("its ticket OSS-8 is open".into())
     );
+    // The streaming read gives the same answers and keeps only hashes.
+    let streamed = BoardOwner::from_files(&[(
+        db.to_str().unwrap(),
+        &format!("{root}/wt"),
+        Some(&format!("{root}/work")),
+    )])
+    .unwrap();
+    assert_eq!(streamed.kept_bytes(), 8 * 4);
+    assert_eq!(
+        streamed.ask(&item(format!("{root}/wt/OSS-2-1/x"))),
+        Answer::yes()
+    );
+    assert_eq!(
+        streamed.ask(&item(format!("{root}/work/oss7-job"))),
+        Answer::yes()
+    );
     // No tickets table: no ticket is closed. A missing file or runs table is an error.
     let db2 = dir.join("b2.db");
     make_db(&db2, "create table runs(id text, state text);");
@@ -707,6 +723,43 @@ fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers
     let _ = f.short_scratches_of("s1", &[]);
     assert_eq!(f.answers_kept, 0);
     assert_eq!(f.named_sessions(), None);
+}
+
+#[test]
+fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
+    let dir = temp("derivedkept");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "nothing kept yet");
+    let _ = t.short_scratches_of("s1", &[]);
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    assert_eq!(t.derived::<Vec<u8>>("k", 1).as_deref(), Some(&vec![1u8]));
+    assert_eq!(t.derived_kept, 1);
+    assert!(
+        t.derived::<Vec<u8>>("k", 2).is_none(),
+        "another session list"
+    );
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert!(
+        t.derived::<Vec<u8>>("k", 1).is_none(),
+        "a session was named"
+    );
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![2u8]));
+    t.events_lost();
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "events were lost");
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.keep_answers();
+    f.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    assert!(
+        f.derived::<Vec<u8>>("k", 1).is_none(),
+        "no file level stream: nothing kept"
+    );
 }
 
 #[test]
@@ -1007,5 +1060,121 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
     assert_eq!(
         t.files_trusted, before,
         "lost events: files are sized again"
+    );
+}
+
+#[test]
+fn a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows() {
+    let runs: Vec<(String, String)> = (0..20_000)
+        .map(|i| {
+            (
+                format!("OSS-{i}#17000000{i}-1"),
+                (if i % 3 == 0 { "running" } else { "done" }).to_string(),
+            )
+        })
+        .collect();
+    let tickets: Vec<(String, String)> = (0..7_000)
+        .map(|i| {
+            (
+                format!("OSS-{i}"),
+                (if i % 2 == 0 { "done" } else { "todo" }).to_string(),
+            )
+        })
+        .collect();
+    let (n_runs, n_tickets) = (runs.len(), tickets.len());
+    let o = BoardOwner::new(&[Board {
+        worktrees: "/wt".into(),
+        work: Some("/work".into()),
+        runs,
+        tickets,
+    }]);
+    assert!(
+        o.kept_bytes() <= 8 * (n_runs + n_tickets),
+        "{}",
+        o.kept_bytes()
+    );
+    let item = |p: &str| Item {
+        path: p.to_string(),
+        ..Item::default()
+    };
+    assert_eq!(o.ask(&item("/wt/OSS-3-17000000")), Answer::NotMine);
+    assert_eq!(
+        o.ask(&item("/wt/OSS-3-170000003-1")),
+        Answer::no("its board run is live")
+    );
+    assert_eq!(o.ask(&item("/wt/OSS-4-170000004-1")), Answer::yes());
+    assert_eq!(o.ask(&item("/work/oss6-x")), Answer::yes());
+}
+
+#[test]
+fn a_repeat_look_reads_a_session_file_again_only_when_its_size_or_time_changed() {
+    let dir = temp("sessionreread");
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("100.json");
+    let write = |cwd: &str| {
+        fs::write(
+            &file,
+            format!(r#"{{"pid":100,"sessionId":"s-one","entrypoint":"sdk-cli","cwd":"{cwd}"}}"#),
+        )
+        .unwrap();
+    };
+    let look = || {
+        let history = Rc::new(RefCell::new(Transcripts::new(
+            dir.join("history").to_str().unwrap(),
+            None,
+        )));
+        HeadlessOwner::new(
+            sessions.to_str().unwrap(),
+            &mut HashMap::new(),
+            &|pid| pid == 100,
+            history,
+        )
+        .unwrap()
+    };
+    write("/work/first");
+    let item_at = |p: &str| Item {
+        path: p.to_string(),
+        id: None,
+        short_scratch: None,
+        pid: None,
+        session_pid: None,
+    };
+    assert!(look().ask(&item_at("/work/first")).why().is_some());
+    // the same file looked at again gives the same answer
+    assert!(look().ask(&item_at("/work/first")).why().is_some());
+    // a file of another size is read again
+    write("/work/second-folder");
+    let mut o = look();
+    assert!(o.ask(&item_at("/work/second-folder")).why().is_some());
+    assert!(o.ask(&item_at("/work/first")).why().is_none());
+    // a file that is gone is no session
+    fs::remove_file(&file).unwrap();
+    assert!(look().ask(&item_at("/work/second-folder")).why().is_none());
+}
+
+#[test]
+fn kept_answers_stay_right_over_repeat_looks_and_a_grown_transcript_with_the_table_sized_first() {
+    let dir = temp("sized");
+    let hist = dir.join("history");
+    history(&hist);
+    let mut t = Transcripts::new(hist.to_str().unwrap(), None);
+    t.expect_sessions(4);
+    t.expect_sessions(4);
+    for _ in 0..3 {
+        t.end_look();
+        assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+        assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    }
+    // The transcript gains a line that names another number: the kept answer grows, in place.
+    let file = hist.join("a/c/s2.jsonl");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("{\"sessionId\":\"s2\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n");
+    fs::write(&file, text).unwrap();
+    t.end_look();
+    let (own, all) = t.short_scratches_of("s2", &[]);
+    assert_eq!(
+        (own.as_deref(), all),
+        (Some("7"), vec!["2".to_string(), "7".to_string()])
     );
 }

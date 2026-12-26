@@ -115,3 +115,32 @@ const BUDGET: usize = 2_000_000;
 const READ_BUDGET: usize = 900_000;
 /// Bytes still held after the reads.
 const READ_KEPT: usize = 800_000;
+
+/// Bytes the kept times and sizes of 6,000 transcripts may hold after a file level look.
+const FSTATS_KEPT: usize = 800_000;
+
+#[test]
+fn the_kept_time_and_size_of_6000_transcripts_are_keyed_by_a_hash_not_by_the_path() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let (root, history, _list) = made_history("fstats");
+    let mut reader = Transcripts::new(&history, None);
+    reader.attach_file_events();
+    reader.expect_sessions(6000);
+    let before = LIVE.load(Relaxed);
+    for a in 0..10 {
+        for b in 0..20 {
+            for c in 0..30 {
+                reader.short_scratches_of(
+                    &format!("{a}-{b}-{c}"),
+                    &[format!("/nowhere/{a}/{b}/{c}")],
+                );
+            }
+        }
+    }
+    let kept = LIVE.load(Relaxed) - before;
+    assert!(
+        kept < FSTATS_KEPT,
+        "{kept} bytes stay for 6,000 transcripts"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
