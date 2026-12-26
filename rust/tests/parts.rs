@@ -21,14 +21,8 @@ fn folder() -> Folder {
 
 #[test]
 fn the_owner_part_without_a_body_knows_nothing() {
-    assert_eq!(
-        owners::owner_of_process(&owners::NamedOwners::default(), &process()),
-        OwnerAnswer::Unknown
-    );
-    assert_eq!(
-        owners::owner_of_folder(&owners::NamedOwners::default(), &folder()),
-        OwnerAnswer::Unknown
-    );
+    assert_eq!(owners::owner_of_process(&process()), OwnerAnswer::Unknown);
+    assert_eq!(owners::owner_of_folder(&folder()), OwnerAnswer::Unknown);
     assert_eq!(owners::git_of_folder(&folder()), GitAnswer::Unknown);
 }
 
@@ -61,4 +55,14 @@ fn the_judge_with_no_look_keeps_every_item_whatever_the_other_parts_say() {
     }
     assert_eq!(kind_of(&items[0]), Kind::Process);
     assert_eq!(kind_of(&items[1]), Kind::Folder);
+}
+
+#[test]
+fn owner_readers_pass_less_often_by_the_measured_miss() {
+    use swarmjanitor::consts::*;
+    let measured = OWNER_PASS_MEASURED_S;
+    assert_eq!(DESKTOP_PASS_EVERY_S, 6 * measured);
+    assert_eq!(HEADLESS_PASS_EVERY_S, 36 * measured);
+    assert_eq!(TRANSCRIPTS_PASS_EVERY_S, 3 * measured);
+    assert_eq!(BOARD_PASS_EVERY_S, 3 * measured);
 }

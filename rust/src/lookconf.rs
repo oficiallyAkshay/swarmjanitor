@@ -1,7 +1,7 @@
 //! What the user's settings add to the look: the boards whose runs own folders (`settings.json`, `boards`), the owner
 //! commands it names (`ownerCommands`) and the apps the user protects (`rules.json`, `protected`). Port of the readers
 //! in `src/settings.mjs` and `userProtected` of `src/protected.mjs`. It only reads. The preview starts no program, so an
-//! owner command is asked by the owner set like any other reader.
+//! owner command is kept as named (`commands`); the look runs it for each folder it judges.
 
 use crate::json::{parse, Json};
 use std::path::Path;
@@ -18,7 +18,7 @@ pub struct BoardSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LookConf {
     pub boards: Vec<BoardSpec>,
-    /// The owner commands named (valid ones only), each a program and its arguments.
+    /// The owner commands named (valid ones only): each a program path first, then its arguments.
     pub commands: Vec<Vec<String>>,
     /// The apps the user added to the protected list; `None` when `rules.json` is there and cannot be read.
     pub protected: Option<Vec<String>>,
@@ -52,13 +52,15 @@ pub fn commands_of(parsed: &Json) -> Vec<Vec<String>> {
         return Vec::new();
     };
     list.iter()
-        .filter_map(|c| match c {
-            Json::Arr(a) => {
-                let argv: Option<Vec<String>> =
-                    a.iter().map(|x| x.as_str().map(str::to_string)).collect();
-                argv.filter(|v| v.first().is_some_and(|p| p.starts_with('/')))
-            }
-            _ => None,
+        .filter_map(|c| {
+            let Json::Arr(a) = c else { return None };
+            let argv: Vec<String> = a
+                .iter()
+                .map(|x| x.as_str().map(str::to_string))
+                .collect::<Option<_>>()?;
+            argv.first()
+                .is_some_and(|p| p.starts_with('/'))
+                .then_some(argv)
         })
         .collect()
 }
@@ -199,12 +201,15 @@ mod tests {
     }
 
     #[test]
-    fn owner_commands_count_only_lists_of_strings_with_an_absolute_program() {
+    fn owner_commands_keep_only_lists_of_strings_with_an_absolute_program() {
         let c = conf_in(
             Some(r#"{"ownerCommands":[["/bin/x","a"],["x"],[],["/y",1],"/z"]}"#),
             None,
         );
-        assert_eq!(c.commands.len(), 1);
+        assert_eq!(
+            c.commands,
+            vec![vec!["/bin/x".to_string(), "a".to_string()]]
+        );
     }
 
     #[test]

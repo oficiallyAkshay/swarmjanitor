@@ -84,11 +84,24 @@ fn an_unreadable_session_record_keeps_every_folder() {
     let _ = fs::remove_dir_all(&h);
 }
 
+/// A folder `name` under `root` that a repository next to it lists as a linked worktree: the loop judges such folders,
+/// never the repository's own checkout.
+fn linked(root: &Path, name: &str) {
+    let admin = root.join(format!("main-{name}/.git/worktrees/w"));
+    fs::create_dir_all(&admin).unwrap();
+    fs::create_dir_all(root.join(name)).unwrap();
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}/{name}/.git\n", root.display()),
+    )
+    .unwrap();
+}
+
 #[test]
 fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let root = home("loop-tree");
     for g in 0..3 {
-        fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+        linked(&root, &format!("g{g}"));
     }
     let state = home("loop-state");
     let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0, None);
@@ -105,7 +118,9 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         events: None,
         judge: Some(&mut judging),
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -130,16 +145,12 @@ impl Judge for Fake {
         self.0.push(path.to_string());
         Verdict::Remove("test".into())
     }
-    fn ask_process(&mut self, p: &swarmjanitor::types::Process) -> Verdict {
-        self.0.push(format!("pid {}", p.pid));
-        Verdict::Remove("test".into())
-    }
 }
 
 #[test]
 fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let root = home("fake");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let mut fake = Fake(Vec::new());
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
@@ -154,7 +165,9 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         events: None,
         judge: Some(&mut fake),
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -182,34 +195,28 @@ fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, 
 }
 
 #[test]
-fn a_named_owner_command_that_says_no_keeps_the_folder_for_its_owner() {
+fn a_named_owner_command_is_run_and_its_no_keeps_the_folder() {
     let (mut taken, h) = look_with(
         "cmd",
-        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo no"]]}"#),
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo no","owner"]]}"#),
         None,
     );
     assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(
-        matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
-        "{v:?}"
-    );
+    assert!(text(&v).contains("its owner is alive"), "{v:?}");
     let _ = fs::remove_dir_all(&h);
 }
 
 #[test]
-fn a_named_owner_command_that_says_not_mine_leaves_the_owner_unknown() {
+fn a_failing_owner_command_keeps_only_the_folder_it_failed_on() {
     let (mut taken, h) = look_with(
-        "cmd2",
-        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo 'not mine'"]]}"#),
+        "cmdfail",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","exit 3","owner"]]}"#),
         None,
     );
     assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(
-        !matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
-        "{v:?}"
-    );
+    assert!(matches!(v, swarmjanitor::types::Verdict::Keep(_)), "{v:?}");
     let _ = fs::remove_dir_all(&h);
 }
 
@@ -256,9 +263,6 @@ impl Judge for Keeper {
     fn ask(&mut self, _path: &str) -> Verdict {
         Verdict::keep("protected branch")
     }
-    fn ask_process(&mut self, _p: &swarmjanitor::types::Process) -> Verdict {
-        Verdict::keep("protected branch")
-    }
 }
 
 fn own_cache_walk(root: &Path, file: &Path, owns: bool) -> String {
@@ -285,7 +289,9 @@ fn own_cache_walk_with(
         events: None,
         judge: Some(judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -295,7 +301,7 @@ fn own_cache_walk_with(
 #[test]
 fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk_asks_nothing() {
     let root = home("own-tree");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let state = home("own-state");
     let file = state.join("cache.json");
     let out = own_cache_walk(&root, &file, true);
@@ -319,7 +325,7 @@ fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk
 #[test]
 fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
     let root = home("not-own-tree");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let state = home("not-own-state");
     let file = state.join("cache.json");
     let out = own_cache_walk(&root, &file, false);
@@ -330,87 +336,6 @@ fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
     assert!(!file.exists());
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
-}
-
-#[test]
-fn a_process_of_an_open_session_is_kept_for_its_owner() {
-    use swarmjanitor::lookread::judge_process;
-    use swarmjanitor::types::Process;
-    let h = home("proc");
-    let paths = SessionPaths::under(h.to_str().unwrap());
-    let work = h.join("work/p");
-    fs::create_dir_all(&work).unwrap();
-    record(&paths, "s9", work.to_str().unwrap(), false);
-    let mut taken = take_look(&paths, &mut Kept::default(), 0, 0, 0, None);
-    // A Linux run cannot read processes, so the list is made known and empty.
-    taken.look.procs = Some(Vec::new());
-    let p = Process {
-        pid: 4242,
-        uid: 0,
-        // The desktop reader matches a path exactly, so the program path is the session's own folder.
-        command: work.to_str().unwrap().to_string(),
-        ..Process::default()
-    };
-    let v = judge_process(&mut taken, &p);
-    assert!(
-        matches!(&v, Verdict::Keep(w) if w.contains("its owner is alive")),
-        "{v:?}"
-    );
-    let _ = fs::remove_dir_all(&h);
-}
-
-#[test]
-fn the_process_job_judges_each_candidate_with_the_judge_of_the_walk() {
-    use swarmjanitor::run::{run_jobs, ProcessJob};
-    use swarmjanitor::types::Process;
-    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
-    let mut fake = Fake(Vec::new());
-    let mut read = || {
-        vec![
-            Process {
-                pid: 7,
-                ..Process::default()
-            },
-            Process {
-                pid: 8,
-                ..Process::default()
-            },
-        ]
-    };
-    let job = WalkJob {
-        roots: Vec::new(),
-        every_turns: 1,
-        cache_file: None,
-        hot: &mut hot,
-        level: &mut level,
-        rest: &mut rest,
-        events: None,
-        judge: Some(&mut fake),
-        transcripts: None,
-        owns_cache: false,
-        look: None,
-        look_rules: None,
-    };
-    let procs = ProcessJob {
-        every_turns: 1,
-        read: &mut read,
-    };
-    let mut log = Log::new(Vec::new());
-    run_jobs(
-        &mut log,
-        Some(1),
-        Duration::ZERO,
-        Some(job),
-        Some(procs),
-        None,
-        None,
-    );
-    let text = String::from_utf8(log.into_inner()).unwrap();
-    assert!(
-        text.contains("\"judged\":2") && text.contains("\"wouldRemove\":2"),
-        "{text}"
-    );
-    assert!(fake.0.contains(&"pid 7".to_string()) && fake.0.contains(&"pid 8".to_string()));
 }
 
 #[test]
@@ -446,9 +371,6 @@ impl Judge for Saying {
     fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
         (self.ask(path), self.1)
     }
-    fn ask_process(&mut self, _p: &swarmjanitor::types::Process) -> Verdict {
-        Verdict::keep(self.0)
-    }
 }
 
 fn spec() -> Option<swarmjanitor::run::LookSpec> {
@@ -461,7 +383,7 @@ fn spec() -> Option<swarmjanitor::run::LookSpec> {
 
 fn keeps_walk(tag: &str, why: &'static str, question: u8) -> (String, String, String) {
     let root = home(&format!("{tag}-tree"));
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let state = home(&format!("{tag}-state"));
     let file = state.join("cache.json");
     let first = own_cache_walk_with(&root, &file, true, spec(), &mut Saying(why, question));
@@ -507,9 +429,6 @@ impl Judge for Printed {
         self.0.push(path.to_string());
         Verdict::keep("test")
     }
-    fn ask_process(&mut self, _p: &swarmjanitor::types::Process) -> Verdict {
-        Verdict::keep("test")
-    }
     fn look_print(&mut self) -> Option<String> {
         self.0.push("print".into());
         Some("print-one".into())
@@ -521,7 +440,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     use swarmjanitor::cachefile::{write_cache, Cache};
     use swarmjanitor::json::Json;
     let root = home(tag);
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let cache_file = root.join("cache.json");
     let mut cache = Cache::default();
     cache.head.push((
@@ -548,7 +467,9 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         events: None,
         judge: Some(&mut judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
