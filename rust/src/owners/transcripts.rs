@@ -1260,11 +1260,12 @@ impl Transcripts {
         }
     }
 
-    /// The folders below the history folder that the stream named, as their first path part; `None` when it named the
+    /// The folders below the history folder that the stream named, as their first path part, and whether it named the
     /// history folder itself (a folder may have come or gone).
-    fn named_projects(&self) -> Option<HashSet<String>> {
+    fn named_projects(&self) -> (HashSet<String>, bool) {
         let root = self.history_dir.trim_end_matches('/');
         let mut out = HashSet::new();
+        let mut root_named = false;
         for d in &self.dirty {
             let Some(rest) = d.strip_prefix(root) else {
                 continue;
@@ -1274,11 +1275,12 @@ impl Transcripts {
             }
             let rest = rest.trim_start_matches('/');
             if rest.is_empty() {
-                return None;
+                root_named = true;
+                continue;
             }
             out.insert(rest.split('/').next().unwrap_or("").to_string());
         }
-        Some(out)
+        (out, root_named)
     }
 
     /// Lists the history folder from `kept` (empty, or stale after a folder came or went). With `spill` and nothing
@@ -1289,7 +1291,7 @@ impl Transcripts {
         kept: &mut Kept,
         changed: &mut bool,
         print: (u64, u64),
-        spill: bool,
+        (spill, trust): (bool, Option<&HashSet<String>>),
     ) -> bool {
         let Ok(ents) = fs::read_dir(root) else {
             return false;
@@ -1306,6 +1308,17 @@ impl Transcripts {
         for p in subs.iter() {
             while i < kept.chunks.len() && kept.project_of(i) < p {
                 kept.remove(i);
+            }
+            if trust.is_some_and(|n| !n.contains(p))
+                && i < kept.chunks.len()
+                && kept.project_of(i) == p
+            {
+                // The stream did not name this folder, and the list holds it: it is as it was, with no `stat`.
+                self.folders_trusted += 1;
+                while i < kept.chunks.len() && kept.project_of(i) == p {
+                    i += 1;
+                }
+                continue;
             }
             self.project(root, p, kept, &mut i, changed);
         }
@@ -1333,8 +1346,15 @@ impl Transcripts {
         };
         let print = print_of(&md);
         let mut kept = std::mem::take(&mut self.kept);
-        let trusted = self.events && self.synced && kept.root == Some(print);
-        let named = if trusted { self.named_projects() } else { None };
+        // The list is whole as of the last look and the stream has been heard since: a folder it did not name is as it was.
+        let heard = self.events && self.synced && kept.root.is_some();
+        let trusted = heard && kept.root == Some(print);
+        let (named_set, root_named) = if heard {
+            self.named_projects()
+        } else {
+            (HashSet::new(), false)
+        };
+        let named = (trusted && !root_named).then_some(named_set.clone());
         if trusted && named.as_ref().is_some_and(|n| n.is_empty()) {
             // The stream named no folder and the history folder itself is as it was: nothing to walk.
             self.folders_trusted += kept.chunks.len() as u64;
@@ -1365,10 +1385,16 @@ impl Transcripts {
                     self.chunks_visited += kept.chunks.len() as u64;
                 }
             }
-        } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
+        } else if self.rebuild(
+            root,
+            &mut kept,
+            &mut changed,
+            print,
+            (true, heard.then_some(&named_set)),
+        ) {
             if !kept.finish_spill() {
                 kept = Kept::default();
-                self.rebuild(root, &mut kept, &mut changed, print, false);
+                self.rebuild(root, &mut kept, &mut changed, print, (false, None));
             } else if kept.spill.is_some() {
                 self.chunks_spilled += kept.spill.as_ref().map_or(0, |s| s.count) as u64;
             }
