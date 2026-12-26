@@ -381,6 +381,26 @@ fn a_refresh_the_stream_named_nothing_for_does_not_walk_the_kept_list() {
 }
 
 #[test]
+fn a_refresh_after_a_named_folder_looks_up_its_chunks_and_visits_no_other() {
+    let dir = temp("refresh-lookup");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert!(t.refresh() >= 8);
+    let visited = t.chunks_visited;
+    let trusted = t.folders_trusted;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("a/c/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/a/c")]);
+    assert_eq!(t.refresh(), 1);
+    let looked = t.chunks_visited - visited;
+    assert!((1..=3).contains(&looked), "visited {looked} chunks");
+    assert!(t.folders_trusted > trusted);
+}
+
+#[test]
 fn a_list_cut_short_or_for_another_folder_is_not_used() {
     let dir = temp("cut");
     let hist = dir.join("history");
