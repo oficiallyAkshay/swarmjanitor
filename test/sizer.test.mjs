@@ -62,3 +62,29 @@ test("sizePass does nothing while hot, ignores a failed read, and forgets a fold
 	assert.deepEqual(calls, ["/x/a"]);
 	assert.equal(sizes.size, 0);
 });
+
+test("sizePass sizes the many children of one parent with one listing, keyed as the status keys them", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const sizes = new Map();
+	const kids = Array.from({ length: 30 }, (_, i) => `/var/folders/zz/T/k${i}`);
+	const calls = { one: [], parent: [] };
+	const measure = async (p) => { calls.one.push(p); return 7; };
+	const childSizes = async (parent) => { calls.parent.push(parent); return [{ path: parent, bytes: 1 }, ...kids.map((path) => ({ path, bytes: 4096 }))]; };
+	const unsized = [...kids, "/x/lone"];
+	assert.equal(await sizePass({ dir, sizes, unsized, keep: () => true, measure, childSizes }), 31);
+	assert.deepEqual(calls.parent, ["/var/folders/zz/T"]);
+	assert.deepEqual(calls.one, ["/x/lone"]);
+	assert.equal(sizes.get("/var/folders/zz/T/k3"), 4096);
+	assert.equal(sizes.has("/var/folders/zz/T"), false);
+});
+
+test("a bulk listing stops while hot and at the time budget", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "sizer-"));
+	const kids = Array.from({ length: 30 }, (_, i) => `/t/k${i}`);
+	let asked = 0;
+	const childSizes = async () => { asked++; return []; };
+	assert.equal(await sizePass({ dir, sizes: new Map(), unsized: kids, keep: () => true, hot: () => true, measure: async () => 0, childSizes }), 0);
+	assert.equal(asked, 0);
+	assert.equal(await sizePass({ dir, sizes: new Map(), unsized: kids, keep: () => true, now: (() => { let t = 0; return () => (t += 100); })(), marks: { budgetMs: 50 }, measure: async () => 0, childSizes }), 0);
+	assert.equal(asked, 0);
+});
