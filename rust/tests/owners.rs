@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use swarmjanitor::json::{parse, Json};
-use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
+use swarmjanitor::owners::board::{file_stamp, ticket_of_folder, Board, BoardOwner};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -537,6 +537,22 @@ fn a_board_is_read_from_its_records_file() {
     make_db(&db3, "create table other(a text);");
     assert!(Board::from_file(db3.to_str().unwrap(), "/w", None).is_err());
     assert!(Board::from_file(dir.join("none.db").to_str().unwrap(), "/w", None).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_records_file_stamp_moves_only_when_the_file_is_written() {
+    let dir = temp("stamp");
+    let db = dir.join("board.db");
+    let path = db.to_str().unwrap();
+    assert_eq!(file_stamp(path), None);
+    make_db(&db, "create table runs(id text, state text);");
+    let first = file_stamp(path).expect("a written file has a stamp");
+    assert_eq!(file_stamp(path).as_deref(), Some(first.as_str()));
+    make_db(&db, "insert into runs values('OSS-1#1','done');");
+    let second = file_stamp(path).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(file_stamp(path).as_deref(), Some(second.as_str()));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1456,4 +1472,29 @@ fn desktop_records_outside_the_watched_folders_are_walked_on_every_look() {
         asked(&mut d, "/work/a"),
         Answer::no("an unarchived app session names it")
     );
+}
+
+#[test]
+fn the_board_reader_opens_the_file_with_a_small_page_cache_and_no_memory_map() {
+    let dir = temp("sqlite-small");
+    let db = dir.join("board.db");
+    make_db(
+        &db,
+        "create table runs(id text, state text); insert into runs values('a','done');",
+    );
+    let ask = |sql: &str| {
+        let mut got = Vec::new();
+        let read =
+            swarmjanitor::sys::sqlite::for_each_pair(db.to_str().unwrap(), sql, &mut |v, _| {
+                got.push(v.to_string())
+            });
+        read.map(|()| got)
+    };
+    let (cache, map) = match ask("PRAGMA cache_size") {
+        Err(e) if e == "no sqlite library" => return,
+        other => (other.unwrap(), ask("PRAGMA mmap_size").unwrap()),
+    };
+    // The default cache is -2000 (2000 KiB); the default map size is not 0 on every build.
+    assert_eq!(cache, ["-64"]);
+    assert_eq!(map, ["0"]);
 }

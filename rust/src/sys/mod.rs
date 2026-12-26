@@ -490,8 +490,15 @@ pub fn procargs(_pid: i32) -> Option<Vec<u8>> {
 /// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
 /// environment), as the kernel filled it. `None` when the process cannot be read (it ended, or belongs to another
 /// user), and always on another system.
-#[cfg(target_os = "macos")]
 pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    kern_procargs_into(pid, &mut buf).then_some(buf)
+}
+
+/// As `kern_procargs`, into `buf`, which is cleared and grown to the answer. A caller that reads many processes keeps
+/// one buffer, so the heap does not take a fresh block (and keep it) for each process.
+#[cfg(target_os = "macos")]
+pub fn kern_procargs_into(pid: i32, buf: &mut Vec<u8>) -> bool {
     let mut mib = [1, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
     let mut len = 0usize;
     // SAFETY: `mib` has three entries; a null buffer asks only for the size, written to `len`.
@@ -506,9 +513,10 @@ pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
         )
     };
     if rc != 0 || len == 0 {
-        return None;
+        return false;
     }
-    let mut buf = vec![0u8; len];
+    buf.clear();
+    buf.resize(len, 0);
     // SAFETY: `buf` is `len` bytes and live; the kernel writes at most `len` and sets `len` to what it wrote.
     let rc = unsafe {
         sysctl(
@@ -521,15 +529,15 @@ pub fn kern_procargs(pid: i32) -> Option<Vec<u8>> {
         )
     };
     if rc != 0 {
-        return None;
+        return false;
     }
     buf.truncate(len);
-    Some(buf)
+    true
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn kern_procargs(_pid: i32) -> Option<Vec<u8>> {
-    None
+pub fn kern_procargs_into(_pid: i32, _buf: &mut Vec<u8>) -> bool {
+    false
 }
 
 /// The raw `kinfo_proc` table of every process of every owner (`sysctl KERN_PROC_ALL`), one call to size it and one to
@@ -577,6 +585,42 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
+}
+
+/// Gives `each` the raw `kinfo_proc` record of every process of every owner, one at a time (`sysctl KERN_PROC_PID` for
+/// each id `proc_pids` lists), so no table of the whole list is held: the list is 648 bytes a process, about 0.4 MB for
+/// 600 processes, and the loop's footprint is measured at its highest. A process that ended between the two calls is
+/// skipped. `false` when the ids cannot be listed, and always on another system.
+#[cfg(target_os = "macos")]
+pub fn each_kern_proc(each: &mut dyn FnMut(&[u8; 648])) -> bool {
+    let Some(pids) = proc_pids() else {
+        return false;
+    };
+    let mut rec = [0u8; 648];
+    for pid in pids {
+        let mut mib = [1, 14, 1, pid]; // CTL_KERN, KERN_PROC, KERN_PROC_PID, pid
+        let mut len = rec.len();
+        // SAFETY: `mib` has four entries; `rec` is live and `len` bytes, and the kernel writes at most that many.
+        let rc = unsafe {
+            sysctl(
+                mib.as_mut_ptr(),
+                4,
+                rec.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && len == rec.len() {
+            each(&rec);
+        }
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn each_kern_proc(_each: &mut dyn FnMut(&[u8; 648])) -> bool {
+    false
 }
 
 /// The process id of the parent of this process (0 on another system).
@@ -810,5 +854,36 @@ mod tests {
         if first > 946_684_800_000 {
             assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
         }
+    }
+
+    #[test]
+    fn each_kern_proc_gives_the_record_of_each_process_with_no_table() {
+        let me = std::process::id() as i32;
+        let (mut seen, mut mine, mut pid1) = (0usize, false, false);
+        assert!(super::each_kern_proc(&mut |rec| {
+            let pid = i32::from_ne_bytes([rec[40], rec[41], rec[42], rec[43]]);
+            seen += 1;
+            mine |= pid == me;
+            pid1 |= pid == 1;
+        }));
+        let table = super::kern_proc_all().expect("process list");
+        let whole = table.len() / 648;
+        // The two reads are not one instant: a few processes may start or end between them.
+        assert!(seen.abs_diff(whole) <= 20, "{seen} against {whole}");
+        assert!(mine && pid1, "own pid {mine}, pid 1 {pid1}");
+    }
+
+    #[test]
+    fn one_buffer_serves_each_process_arguments_read() {
+        let me = std::process::id() as i32;
+        let mut buf = Vec::new();
+        assert!(super::kern_procargs_into(me, &mut buf));
+        let first = buf.clone();
+        let (ptr, cap) = (buf.as_ptr(), buf.capacity());
+        assert_eq!(super::kern_procargs(me).as_deref(), Some(first.as_slice()));
+        assert!(super::kern_procargs_into(me, &mut buf));
+        assert_eq!((buf.as_ptr(), buf.capacity()), (ptr, cap));
+        assert_eq!(buf, first);
+        assert!(!super::kern_procargs_into(i32::MAX, &mut buf));
     }
 }

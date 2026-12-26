@@ -59,6 +59,38 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
+/// Reads a file a line at a time into one buffer that is kept from line to line, so each line does not allocate and grow
+/// a string of its own (a line holds `CHUNK` verdicts, about 80 KB, and the freed strings of earlier lines would stay in
+/// the heap). Ends as `BufRead::lines` does: a `\n` or `\r\n` is taken off.
+struct LineBuf<R: BufRead> {
+    from: R,
+    buf: String,
+}
+
+impl<R: BufRead> LineBuf<R> {
+    fn new(from: R) -> LineBuf<R> {
+        LineBuf {
+            from,
+            buf: String::new(),
+        }
+    }
+
+    /// The next line; `Ok(None)` at the end of the file.
+    fn next_line(&mut self) -> std::io::Result<Option<&str>> {
+        self.buf.clear();
+        if self.from.read_line(&mut self.buf)? == 0 {
+            return Ok(None);
+        }
+        if self.buf.ends_with('\n') {
+            self.buf.pop();
+            if self.buf.ends_with('\r') {
+                self.buf.pop();
+            }
+        }
+        Ok(Some(&self.buf))
+    }
+}
+
 /// How many verdicts `each_chunk` hands over at once.
 pub const BATCH: usize = 100;
 
@@ -68,22 +100,20 @@ pub const BATCH: usize = 100;
 /// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
 /// about the rest again.
 pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let head = parse(&lines.next()?.ok()?)?;
+    let mut lines = LineBuf::new(BufReader::new(File::open(file).ok()?));
+    let head = parse(lines.next_line().ok()??)?;
     if head.get("format")?.as_f64()? != FORMAT {
         return None;
     }
-    for line in lines {
+    while let Ok(Some(l)) = lines.next_line() {
         let mut out = Verdicts::default();
-        let whole = line.ok().and_then(|l| {
-            json::each_pair(&l, &mut |dir, name, _, v| {
-                if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(dir, name), hit);
-                }
-                if out.len() >= BATCH {
-                    each(std::mem::take(&mut out));
-                }
-            })
+        let whole = json::each_pair(l, &mut |dir, name, _, v| {
+            if let Some(hit) = hit_of(&v) {
+                out.put(&joined(dir, name), hit);
+            }
+            if out.len() >= BATCH {
+                each(std::mem::take(&mut out));
+            }
         });
         if whole.is_none() {
             return Some(());
@@ -402,8 +432,8 @@ pub fn rewrite_keeping_with(
     keep: impl Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let head_line = lines.next()?.ok()?;
+    let mut lines = LineBuf::new(BufReader::new(File::open(file).ok()?));
+    let head_line = lines.next_line().ok()??.to_string();
     if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
         return None;
     }
@@ -418,79 +448,15 @@ pub fn rewrite_keeping_with(
     }
 }
 
-/// Writes verdicts as cache lines of `CHUNK` verdicts each, `{ [parent folder]: { [name]: verdict } }`, as they come: a
-/// verdict goes straight to the writer, and only the open line's state (its count and its folder) is kept.
-struct Lines<W: Write> {
-    out: W,
-    in_line: usize,
-    dir: Option<String>,
-}
-
-impl<W: Write> Lines<W> {
-    fn new(out: W) -> Self {
-        Lines {
-            out,
-            in_line: 0,
-            dir: None,
-        }
-    }
-
-    /// Text written as it is (the head line).
-    fn raw(&mut self, text: &str) -> std::io::Result<()> {
-        self.out.write_all(text.as_bytes())
-    }
-
-    fn put(&mut self, dir: &str, name: &str, text: &str) -> std::io::Result<()> {
-        if self.in_line == 0 {
-            self.out.write_all(b"\n{")?;
-        }
-        if self.dir.as_deref() != Some(dir) {
-            if self.dir.is_some() {
-                self.out.write_all(b"},")?;
-            }
-            write!(self.out, "{}:{{", Json::Str(dir.to_string()).render())?;
-            self.dir = Some(dir.to_string());
-        } else {
-            self.out.write_all(b",")?;
-        }
-        write!(
-            self.out,
-            "{}:{}",
-            Json::Str(name.to_string()).render(),
-            text
-        )?;
-        self.in_line += 1;
-        if self.in_line == CHUNK {
-            self.close_line()?;
-        }
-        Ok(())
-    }
-
-    fn close_line(&mut self) -> std::io::Result<()> {
-        if self.dir.take().is_some() {
-            self.out.write_all(b"}}")?;
-        }
-        self.in_line = 0;
-        Ok(())
-    }
-
-    fn finish(&mut self) -> std::io::Result<()> {
-        if self.in_line > 0 {
-            self.close_line()?;
-        }
-        self.out.flush()
-    }
-}
-
 fn write_kept(
     tmp: &Path,
     head_line: &str,
-    lines: impl Iterator<Item = std::io::Result<String>>,
+    mut lines: LineBuf<impl BufRead>,
     keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut out = Lines::new(BufWriter::new(
+    let mut out = BufWriter::new(
         fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -498,15 +464,15 @@ fn write_kept(
             .mode(0o600)
             .open(tmp)
             .ok()?,
-    ));
-    out.raw(head_line).ok()?;
+    );
+    out.write_all(head_line.as_bytes()).ok()?;
+    let mut line = Line::default();
     let (mut kept, mut dropped) = (0usize, 0usize);
-    for line in lines {
-        // Each verdict is written as its own text the moment it is read: no line of the file is built as a tree and no
-        // chunk is held before it is written.
-        let line = line.ok()?;
+    while let Some(text) = lines.next_line().ok()? {
+        // Each verdict is read, tested and written on its own, so no tree of the line and no list of the output
+        // chunk is built: one line of text, one output chunk of text and one verdict are in memory.
         let mut failed = false;
-        json::each_pair(&line, &mut |dir, name, text, _| {
+        json::each_pair(text, &mut |dir, name, _, v| {
             if failed {
                 return;
             }
@@ -519,8 +485,9 @@ fn write_kept(
                 dropped += 1;
                 return;
             }
+            line.add(dir, name, &v.render());
             kept += 1;
-            failed = out.put(dir, name, text).is_err();
+            failed = line.full() && line.flush(&mut out).is_none();
         })?;
         if failed {
             return None;
@@ -528,9 +495,92 @@ fn write_kept(
     }
     for (path, hit) in added.iter() {
         let (dir, name) = split(path);
-        out.put(dir, name, &json_of(hit).render()).ok()?;
+        line.add(dir, name, &json_of(hit).render());
         kept += 1;
+        if line.full() {
+            line.flush(&mut out)?;
+        }
     }
-    out.finish().ok()?;
+    line.flush(&mut out)?;
+    out.flush().ok()?;
     Some(Rewrite { kept, dropped })
+}
+
+/// One output line of the cache as text: up to `CHUNK` verdicts, `{"dir":{"name":verdict,...},...}`, a folder that
+/// follows its own kept as one object.
+#[derive(Default)]
+struct Line {
+    text: String,
+    dir: Option<String>,
+    n: usize,
+}
+
+impl Line {
+    fn add(&mut self, dir: &str, name: &str, verdict: &str) {
+        if self.dir.as_deref() == Some(dir) {
+            self.text.push(',');
+        } else {
+            self.text
+                .push_str(if self.dir.is_some() { "}," } else { "{" });
+            Json::Str(dir.to_string()).write(&mut self.text);
+            self.text.push_str(":{");
+            self.dir = Some(dir.to_string());
+        }
+        Json::Str(name.to_string()).write(&mut self.text);
+        self.text.push(':');
+        self.text.push_str(verdict);
+        self.n += 1;
+    }
+
+    fn full(&self) -> bool {
+        self.n >= CHUNK
+    }
+
+    /// Writes the line (after a line break) and starts the next; `None` when the write failed.
+    fn flush(&mut self, out: &mut impl Write) -> Option<()> {
+        if self.n > 0 {
+            self.text.push_str("}}");
+            out.write_all(b"\n").ok()?;
+            out.write_all(self.text.as_bytes()).ok()?;
+        }
+        self.text.clear();
+        self.dir = None;
+        self.n = 0;
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_buffer_holds_each_line_in_turn_and_takes_the_line_break_off() {
+        let text = "{\"format\":4}\r\n{\"a\":{}}\nlast";
+        let mut lines = LineBuf::new(std::io::Cursor::new(text));
+        assert_eq!(lines.next_line().unwrap(), Some("{\"format\":4}"));
+        let (ptr, cap) = (lines.buf.as_ptr(), lines.buf.capacity());
+        assert_eq!(lines.next_line().unwrap(), Some("{\"a\":{}}"));
+        assert_eq!(lines.next_line().unwrap(), Some("last"));
+        assert_eq!(lines.next_line().unwrap(), None);
+        assert_eq!((lines.buf.as_ptr(), lines.buf.capacity()), (ptr, cap));
+    }
+
+    #[test]
+    fn an_output_line_is_the_compact_text_of_its_folders() {
+        let mut line = Line::default();
+        line.add("/r", "a", "1");
+        line.add("/r", "b", "[2,3]");
+        line.add("/s", "c\"", "{\"k\":\"v\"}");
+        assert!(!line.full());
+        let mut out = Vec::new();
+        line.flush(&mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\n{\"/r\":{\"a\":1,\"b\":[2,3]},\"/s\":{\"c\\\"\":{\"k\":\"v\"}}}"
+        );
+        let mut again = Vec::new();
+        line.flush(&mut again).unwrap();
+        assert!(again.is_empty());
+    }
 }

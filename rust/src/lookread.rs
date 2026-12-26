@@ -103,7 +103,7 @@ pub fn never_reached_roots(home: &str, claude_config: Option<&str>) -> Vec<(Stri
 pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
-    boards: BoardOwner,
+    boards: Rc<BoardOwner>,
     /// The owner commands the user named; none starts nothing.
     commands: Vec<Vec<String>>,
 }
@@ -118,6 +118,9 @@ pub struct Kept {
     transcripts: Option<Rc<RefCell<Transcripts>>>,
     /// What each process showed when it was last read, so the next look reads only the new and the due ones.
     procs: LookReader,
+    /// The board readers' hashes with the stamp of each records file they were read from: a look whose files carry
+    /// the same stamps asks the same readers again and reads no file.
+    boards: Option<(Vec<String>, Rc<BoardOwner>)>,
 }
 
 impl Owners {
@@ -134,7 +137,23 @@ impl Owners {
             .iter()
             .map(|b| (b.db.as_str(), b.worktrees.as_str(), b.work.as_deref()))
             .collect();
-        let boards = BoardOwner::from_files(&specs).ok()?;
+        let key: Option<Vec<String>> = specs
+            .iter()
+            .map(|(db, wt, work)| {
+                crate::owners::board::file_stamp(db).map(|s| format!("{db}|{wt}|{work:?}|{s}"))
+            })
+            .collect();
+        let boards = match (&key, &kept.boards) {
+            (Some(k), Some((was, owner))) if k == was => owner.clone(),
+            _ => {
+                kept.boards = None;
+                let owner = Rc::new(BoardOwner::from_files(&specs).ok()?);
+                if let Some(k) = key {
+                    kept.boards = Some((k, owner.clone()));
+                }
+                owner
+            }
+        };
         let transcripts = match &kept.transcripts {
             Some(shared) => {
                 shared.borrow_mut().end_look();

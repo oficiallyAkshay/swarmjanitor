@@ -15,6 +15,8 @@ const SQLITE_OPEN_READONLY: c_int = 1;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 
+const PRAGMAS: &str = "PRAGMA cache_size=-64; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;";
+
 #[cfg(target_os = "macos")]
 const LIB: &str = "/usr/lib/libsqlite3.dylib";
 #[cfg(not(target_os = "macos"))]
@@ -31,6 +33,13 @@ type Prepare = unsafe extern "C" fn(
 type Step = unsafe extern "C" fn(*mut c_void) -> c_int;
 type Text = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
 type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
+type Exec = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    *mut c_void,
+    *mut c_void,
+    *mut *mut c_char,
+) -> c_int;
 
 struct Lib {
     handle: *mut c_void,
@@ -97,6 +106,20 @@ pub fn for_each_pair(db: &str, sql: &str, each: &mut dyn FnMut(&str, &str)) -> R
         unsafe { close(conn) };
         return Err("the board records file cannot be opened".into());
     }
+    // The reader keeps no row and reads a file of gigabytes once: a small page cache and no memory map keep SQLite's
+    // own memory low (the default cache holds about 2 MB of pages, and a mapped file counts as footprint).
+    let exec: Exec = lib.sym("sqlite3_exec")?;
+    let pragmas = CString::new(PRAGMAS).map_err(|e| e.to_string())?;
+    // SAFETY: `conn` is open; `pragmas` is a valid C string; no callback and no error text are asked for.
+    unsafe {
+        exec(
+            conn,
+            pragmas.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
     let mut stmt: *mut c_void = std::ptr::null_mut();
     // SAFETY: `conn` is open; `sql` is a valid C string; -1 means it is NUL ended.
     let rc = unsafe { prepare(conn, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };

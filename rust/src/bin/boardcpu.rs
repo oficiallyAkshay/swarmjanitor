@@ -1,9 +1,9 @@
 //! Measures the board reader on a real records file: `boardcpu <records file> [passes]` reads the file the way the
-//! engine does (`Board::from_file`) and prints the size of the file, the rows of `runs` and `tickets`, and the CPU time
-//! of each pass. Read the peak footprint from outside with `/usr/bin/time -l`. Trial program: it reads only.
+//! engine does (`BoardOwner::from_files`, no row kept) and prints the size of the file, the bytes of hashes kept, and
+//! the CPU time of each pass. Read the peak footprint from outside with `/usr/bin/time -l`. Trial program: it reads only.
 
 use swarmjanitor::cpu_ms;
-use swarmjanitor::owners::board::Board;
+use swarmjanitor::owners::board::BoardOwner;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -16,11 +16,11 @@ fn main() {
     println!("file bytes {bytes}");
     for pass in 1..=passes {
         let start = cpu_ms();
-        match Board::from_file(db, "/nonexistent", None) {
-            Ok(b) => println!(
-                "pass {pass}: runs {} tickets {} cpu_ms {:.1}",
-                b.runs.len(),
-                b.tickets.len(),
+        match BoardOwner::from_files(&[(db.as_str(), "/nonexistent/wt", Some("/nonexistent/work"))])
+        {
+            Ok(o) => println!(
+                "pass {pass}: kept_bytes {} cpu_ms {:.1}",
+                o.kept_bytes(),
                 cpu_ms() - start
             ),
             Err(e) => {
