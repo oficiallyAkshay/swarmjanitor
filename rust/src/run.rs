@@ -873,6 +873,30 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_with_the_report_costs_under_one_ms_of_cpu_and_starts_no_program() {
+        // One turn a second at 1 ms of CPU is 0.1 percent of a core, a tenth of the 1 percent bar.
+        // The source scan allows no folder removal, so the file sits in the temp folder under a fixed name.
+        let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
+        let mut log = Log::new(Vec::new());
+        let turns = 300;
+        let before = crate::cpu_ms();
+        run_jobs(
+            &mut log,
+            Some(turns),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(&file),
+            None,
+        );
+        let spent = crate::cpu_ms() - before;
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
+        assert!(text.contains("\"programsStarted\":0"), "{text}");
+    }
+
+    #[test]
     fn turns_between_walks_feed_apply_from_the_event_stream() {
         let root = std::env::temp_dir().join(format!("sj-run-ev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
