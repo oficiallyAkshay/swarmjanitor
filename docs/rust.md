@@ -76,7 +76,7 @@ Accepted, on purpose: the first look costs about 40 ms once per start, because e
 - Say in the result: the machine kind, the build, the number of runs, and whether the tree was made up.
 - Linux is a proxy: [rust-experiments/run.sh](rust-experiments/run.sh) polls `VmHWM` and CPU ticks. A Linux number is labelled Linux and never stands for a Mac number.
 - Linux with no C compiler: `rust/.cargo/config.toml` points the musl target at `rust-lld`, so run from `rust/` with `--target x86_64-unknown-linux-musl`.
-- The peak footprint of `/bin/ps` itself is not measured, because it is setuid root and needs a run as root.
+- The peak footprint of `/bin/ps` itself: `/usr/bin/time -l /bin/ps ...` prints no "peak memory footprint" line for a setuid root program run by another user, only the maximum resident size. Run it as root for the true number. Without root, copy `/bin/ps` to a temporary folder (the copy is not setuid), time that copy with the arguments the engine uses (`-Eaxww -o pid=,lstart=,command=`, and `-o pid=,stat= -p <pids>`), read only the two summary lines (never print the `-E` output: it holds process environments), and label the result as a copy run as the owner.
 
 ## Small Rust tools and licences
 
@@ -116,14 +116,14 @@ The level is read with `sysctlbyname`. No simulation is run, because it needs ro
 
 ### Owner readers cadence
 
-At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (2026-12-25): a slower pass for each, longer by the size of its miss. The values are in `consts.rs`, and `rust/tests/parts.rs` pins them.
+At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (2026-12-25): a slower pass for each, longer by the size of its miss. Decision (2026-12-26): the four read together on a Mac still missed the bar by their sum, so the desktop and board passes were widened again; the bar holds for the sum of the four. The values are in `consts.rs`, and `rust/tests/parts.rs` pins them.
 
 | Reader | Pass |
 |---|---|
-| Desktop | 12 minutes (`DESKTOP_PASS_EVERY_S`) |
+| Desktop | 18 minutes (`DESKTOP_PASS_EVERY_S`) |
 | Headless | 72 minutes (`HEADLESS_PASS_EVERY_S`) |
 | Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
-| Board in memory | 6 minutes (`BOARD_PASS_EVERY_S`) |
+| Board in memory | 10 minutes (`BOARD_PASS_EVERY_S`) |
 
 The cost: an answer can be as old as its pass, so a session that ends is cleared later. To undo it, lower a constant.
 

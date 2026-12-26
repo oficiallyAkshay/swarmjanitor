@@ -1250,3 +1250,26 @@ fn a_full_miss_after_its_gap_reads_a_named_file_once_for_all_the_paths_it_asks()
         "each path read the named transcript again"
     );
 }
+
+#[test]
+fn a_kept_answer_is_shared_not_copied_until_the_stream_names_the_session() {
+    let dir = temp("sharedanswer");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    let first = t.short_scratches_shared("s1", &[]);
+    let again = t.short_scratches_shared("s1", &[]);
+    assert!(
+        std::rc::Rc::ptr_eq(&first, &again),
+        "the same answer, no copy"
+    );
+    assert_eq!(t.answers_kept, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    let named = t.short_scratches_shared("s1", &[]);
+    assert!(!std::rc::Rc::ptr_eq(&first, &named), "named: read again");
+    assert_eq!(t.short_scratches_of("s1", &[]), *named);
+}

@@ -676,6 +676,49 @@ fn main() {
                 &format!("sessions {n} answered {answered} first_look_cpu_ms {first:.2} repeat_looks {passes} repeat_cpu_ms {repeat:.2} folders_read {read} folders_trusted {trusted}"),
             );
         }
+        "transcripts-kept" => {
+            // The whole repeat look over every session from the kept answers: file stream attached, answers kept, the
+            // 500 questions built once, no copy of an answer.
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcripts-kept <root> <passes>");
+                std::process::exit(2);
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let history = std::fs::canonicalize(format!("{root}/history"))
+                .expect("history folder")
+                .to_string_lossy()
+                .into_owned();
+            let mut t = Transcripts::new(&history, Some(&format!("{root}/transcripts.list")));
+            t.attach_file_events();
+            t.keep_answers();
+            t.expect_sessions(n);
+            let asks: Vec<(String, Vec<String>)> = (0..n)
+                .map(|i| {
+                    (
+                        format!("cli-{i:06}"),
+                        vec![format!("/scratch/work/item-{i}")],
+                    )
+                })
+                .collect();
+            let mut answered = 0;
+            for (id, cwds) in &asks {
+                let a = t.short_scratches_shared(id, cwds);
+                answered += usize::from(a.0.is_some()) + a.1.len();
+            }
+            let passes = arg(&args, 3);
+            let again = cpu_ms();
+            for _ in 0..passes {
+                for (id, cwds) in &asks {
+                    let a = t.short_scratches_shared(id, cwds);
+                    answered += usize::from(a.0.is_some()) + a.1.len();
+                }
+            }
+            let repeat = cpu_ms() - again;
+            done(
+                part,
+                &format!("sessions {n} answered {answered} repeat_looks {passes} repeat_cpu_ms {repeat:.2} kept {}", t.answers_kept),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -751,7 +794,7 @@ fn main() {
             );
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|events|gensessions|transcripts|transcriptsfed|transcripts-events|transcriptloop|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|events|gensessions|transcripts|transcriptsfed|transcripts-events|transcripts-kept|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
