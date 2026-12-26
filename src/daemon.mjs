@@ -635,7 +635,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const realFinders = async () =>
 			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
-		const status = statusRows({ store: folders, sizes: keptSizes });
+		const status = statusRows({ store: folders, sizes: keptSizes, boardRoots: settings.current().boards.flatMap((b) => [b.worktrees, b.work].filter(Boolean)) });
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
 		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);

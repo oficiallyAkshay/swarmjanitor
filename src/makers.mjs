@@ -10,7 +10,8 @@
  */
 
 import { lstatSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
+import { ruleFacts } from "./facts.mjs";
 
 export const UNKNOWN = "unknown";
 export const TYPES = ["test folder", "work folder", "session scratch", "package cache", "browser copy", "process"];
@@ -48,6 +49,13 @@ export function gitSource(path, read = (p) => readFileSync(p, "utf8")) {
 	}
 }
 
+/** The rules whose folder name is the session itself (rule ids from the rules' own facts, never a second list). */
+const NAMED_BY_FOLDER = new Set(["worktrees", "session-scratch"].map((n) => ruleFacts(n).name));
+/** The rules whose folders only a board makes: its run or ticket folder name is the run, which is the session. */
+const BOARD_RULES = new Set(["finished-board-runs", "listed-run-folders", "closed-ticket-folders"].map((n) => ruleFacts(n).name));
+
+const underRoot = (path, roots) => typeof path === "string" && (roots ?? []).some((r) => typeof r === "string" && r && path.startsWith(r.endsWith(sep) ? r : r + sep));
+
 const readerOf = (agent) => (typeof agent === "string" ? agent.replace(/ \d+$/, "") : null);
 
 /**
@@ -55,20 +63,24 @@ const readerOf = (agent) => (typeof agent === "string" ? agent.replace(/ \d+$/, 
  * agent, session }`: `agent` and `session` are what the judge's verdict carries (the owner reader that named the
  * session, and its id). `source` reads the folder's git remote (injectable for tests).
  */
-export function makerOf({ subject = "folder", path, command, rule, agent, session } = {}, { source = gitSource } = {}) {
+export function makerOf({ subject = "folder", path, command, rule, agent, session, boardRoots } = {}, { source = gitSource } = {}) {
 	const subjectIsProcess = subject === "process";
 	const type = subjectIsProcess ? "process" : (MAKER_TYPES[rule] ?? UNKNOWN);
 	const text = (subjectIsProcess ? command : path) ?? "";
 	const found = APPS.find((e) => (e.rule && e.rule === rule) || (e.re && e.re.test(text)));
 	const reader = MAKER_READERS[readerOf(agent)];
+	const isFolder = !subjectIsProcess && typeof path === "string";
+	// With no owner reader, a folder a board made names its run: agent board, session the folder name.
+	const byBoard = isFolder && !reader && (BOARD_RULES.has(rule) || underRoot(path, boardRoots));
+	const named = isFolder && (byBoard || NAMED_BY_FOLDER.has(rule)) ? basename(path) : null;
 	const from = found ?? (reader && reader.app !== UNKNOWN ? reader : null);
 	return {
 		app: from?.app ?? UNKNOWN,
 		company: from?.company ?? UNKNOWN,
 		type,
 		source: !subjectIsProcess && typeof path === "string" ? source(path) : UNKNOWN,
-		agent: reader?.agent ?? (readerOf(agent) || UNKNOWN),
-		session: typeof session === "string" && session ? session : UNKNOWN,
+		agent: reader?.agent ?? (readerOf(agent) || (byBoard ? "board" : UNKNOWN)),
+		session: typeof session === "string" && session ? session : (named ?? UNKNOWN),
 	};
 }
 

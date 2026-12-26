@@ -26,7 +26,7 @@
  */
 
 import { closeSync, lstatSync, openSync, readSync, renameSync, writeFileSync, writeSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { UNKNOWN, makerOf } from "./makers.mjs";
 import { BACKSTOP_KEEP } from "./judge.mjs";
 
@@ -56,9 +56,6 @@ export function stateOf(verdict) {
 }
 
 const zeros = () => Object.fromEntries(STATES.map((s) => [s, 0]));
-
-/** The rules whose folder name is the worktree or session folder itself: with no session read, the name stands for it. */
-const NAMED_BY_FOLDER = new Set(["worktree", "scratch"]);
 
 /** The file that keeps one entry per folder across walks, beside `status.json`. */
 export const foldersFile = (dir) => join(dir, "status-folders.json");
@@ -149,7 +146,7 @@ const gone = (path) => {
  * measured over earlier passes, src/sizer.mjs). A folder inside another left-alone folder is counted once, in the outer
  * one. `unsized()` lists the outer left-alone folders with no size yet.
  */
-export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
+export function statusRows({ store = new Map(), sizes = new Map(), boardRoots = [] } = {}) {
 	const visited = new Set();
 	const isLeft = (path) => store.get(path)?.state !== undefined && store.get(path).state !== "clearable";
 	const left = () => {
@@ -172,9 +169,9 @@ export function statusRows({ store = new Map(), sizes = new Map() } = {}) {
 			const was = store.get(item.path);
 			// What names the owner: the owner reader and session of the verdict, else the folder's session id, else what an
 			// earlier walk knew, else the app a known path or rule shows, else the worktree's own folder name.
-			const maker = makerOf({ path: item.path, rule: item.rule, agent: verdict.agent, session: verdict.session ?? item.id }, { source: () => UNKNOWN });
+			const maker = makerOf({ path: item.path, rule: item.rule, agent: verdict.agent, session: verdict.session ?? item.id, boardRoots }, { source: () => UNKNOWN });
 			const agent = verdict.agent ?? was?.agent ?? (maker.agent !== UNKNOWN ? maker.agent : null);
-			const session = verdict.session ?? item.id ?? was?.session ?? (NAMED_BY_FOLDER.has(item.rule) ? basename(item.path) : null);
+			const session = verdict.session ?? item.id ?? was?.session ?? (maker.session !== UNKNOWN ? maker.session : null);
 			const state = stateOf(verdict);
 			// The size the engine already measured (a scratch walk lists it); none is guessed and none starts a walk.
 			const bytes = Number.isFinite(verdict.bytes) ? verdict.bytes : (was?.bytes ?? null);
