@@ -471,17 +471,15 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
-/// True when no process has this pid any more (signal 0 answers `ESRCH`, error 3). A process that exists but is not
-/// ours answers `EPERM`, so it is not gone. Always false off the Mac.
+/// True when no process has this pid any more (`proc_pidinfo` answers `ESRCH`, error 3). A process that exists but is not
+/// ours answers another error, so it is not gone. Always false off the Mac.
 #[cfg(target_os = "macos")]
 pub fn process_gone(pid: i32) -> bool {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
     const ESRCH: i32 = 3;
-    // SAFETY: `kill` with signal 0 sends nothing; it only checks that the pid exists.
-    let r = unsafe { kill(pid, 0) };
-    r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH)
+    const PROC_PIDTBSDINFO: i32 = 3;
+    // SAFETY: a null buffer of size 0 asks only for the size of the answer; the kernel writes nothing.
+    let r = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, std::ptr::null_mut(), 0) };
+    r <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH)
 }
 
 #[cfg(not(target_os = "macos"))]
