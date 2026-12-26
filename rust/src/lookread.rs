@@ -512,19 +512,6 @@ impl Judging {
         }
     }
 
-    /// The look taken by the last `begin`, for the loop's folder turn; `None` before any look.
-    pub fn look(&self) -> Option<Look> {
-        self.taken.as_ref().map(|t| t.look.clone())
-    }
-
-    /// The real owner of the folder at `path`, read from the session folders of the last look (`Unknown` keeps).
-    pub fn owner_of(&mut self, path: &str) -> OwnerAnswer {
-        self.taken
-            .as_mut()
-            .and_then(|t| t.owners.as_mut())
-            .map_or(OwnerAnswer::Unknown, |o| o.ask(path))
-    }
-
     /// Makes every look ask the loop's transcript reader, so a running engine reads the history folders once and
     /// afterwards only the ones the event stream names.
     pub fn with_transcripts(mut self, transcripts: Rc<RefCell<Transcripts>>) -> Judging {

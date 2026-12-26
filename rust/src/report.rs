@@ -23,8 +23,6 @@ pub struct Report {
     pub differs: u64,
     pub candidates: u64,
     pub asked: u64,
-    /// Folders the judge was asked about by the loop's folder turn.
-    pub judged: u64,
 }
 
 /// What the kernel says about this process at one moment.
