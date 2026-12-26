@@ -1098,3 +1098,29 @@ fn the_desktop_reader_asks_only_the_sessions_the_stream_named_and_keeps_the_numb
     assert_eq!(d.ask(&item("9")), Answer::yes());
     assert_eq!(d.ask(&item("2")), Answer::yes());
 }
+
+#[test]
+fn kept_answers_stay_right_over_repeat_looks_and_a_grown_transcript_with_the_table_sized_first() {
+    let dir = temp("sized");
+    let hist = dir.join("history");
+    history(&hist);
+    let mut t = Transcripts::new(hist.to_str().unwrap(), None);
+    t.expect_sessions(4);
+    t.expect_sessions(4);
+    for _ in 0..3 {
+        t.end_look();
+        assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+        assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    }
+    // The transcript gains a line that names another number: the kept answer grows, in place.
+    let file = hist.join("a/c/s2.jsonl");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("{\"sessionId\":\"s2\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n");
+    fs::write(&file, text).unwrap();
+    t.end_look();
+    let (own, all) = t.short_scratches_of("s2", &[]);
+    assert_eq!(
+        (own.as_deref(), all),
+        (Some("7"), vec!["2".to_string(), "7".to_string()])
+    );
+}

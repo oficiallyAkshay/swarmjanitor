@@ -630,10 +630,21 @@ enum Fresh {
     Gone,
 }
 
+/// What a past look read of one transcript for short scratch numbers. `all` is the numbers joined by commas (one
+/// allocation, digits only), and `own` is the place of the session's own number in it (it is always one of them), so no
+/// number is kept twice.
 struct ShortHit {
     at: u64,
-    all: Vec<String>,
-    own: Option<String>,
+    own: Option<u32>,
+    all: Box<str>,
+}
+
+/// A 64-bit FNV-1a hash of `s`: the kept answers are keyed by the hash of a transcript's path, so the path is not kept
+/// as text (about 60 bytes for each of 20,000 transcripts).
+fn hash_of(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 struct MentionHit {
@@ -668,7 +679,7 @@ pub struct Transcripts {
     listed: bool,
     /// `(mtime in ms, size)` of each transcript of this look by its ordinal: NaN until read, minus infinity when gone.
     stats: Vec<(f64, u64)>,
-    short: HashMap<String, ShortHit>,
+    short: HashMap<u64, ShortHit>,
     mentions: HashMap<String, MentionHit>,
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
@@ -796,6 +807,12 @@ impl Transcripts {
     pub fn attach_file_events(&mut self) {
         self.attach_events();
         self.file_level = true;
+    }
+
+    /// Sizes the kept per-transcript answers once for `n` sessions. A table that grows by doubling holds the old and the
+    /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
+    pub fn expect_sessions(&mut self, n: usize) {
+        self.short.reserve(n.saturating_sub(self.short.len()));
     }
 
     /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
@@ -1398,46 +1415,69 @@ impl Transcripts {
             let Some((_, size)) = self.stat_path(&file) else {
                 continue;
             };
-            let mut hit = self
-                .short
-                .remove(&file)
-                .filter(|h| h.at <= size)
-                .unwrap_or(ShortHit {
+            let key = hash_of(&file);
+            // Read the kept answer, never take it out: a take-out and put-back for each ask leaves a dead slot in the
+            // table, and enough dead slots make it grow to twice the size.
+            let mut hit = self.short.get(&key).filter(|h| h.at <= size).map_or(
+                ShortHit {
                     at: 0,
-                    all: Vec::new(),
+                    all: "".into(),
                     own: None,
-                });
-            if hit.at < size {
-                let mut found: Vec<String> = hit.all.clone();
-                let mut last = hit.own.clone();
+                },
+                |h| ShortHit {
+                    at: h.at,
+                    all: h.all.clone(),
+                    own: h.own,
+                },
+            );
+            let changed = hit.at < size;
+            if changed {
+                let mut found: Vec<String> = hit
+                    .all
+                    .split(',')
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let mut last = hit.own;
                 let marker = format!("\"sessionId\":\"{id}\"");
                 let at = read_lines(&file, hit.at, &mut |line| {
                     for n in scratch_numbers(line) {
-                        if !found.contains(&n) {
-                            found.push(n.clone());
-                        }
+                        let place = match found.iter().position(|f| *f == n) {
+                            Some(p) => p,
+                            None => {
+                                found.push(n);
+                                found.len() - 1
+                            }
+                        };
                         if contains(line, marker.as_bytes()) {
-                            last = Some(n);
+                            last = Some(place as u32);
                         }
                     }
                 });
                 // A file that could not be read says nothing, and is looked at again.
                 hit = ShortHit {
                     at: at.unwrap_or(0),
-                    all: found,
+                    all: found.join(",").into(),
                     own: last,
                 };
             }
-            for n in &hit.all {
-                if !all.contains(n) {
-                    all.push(n.clone());
+            let numbers: Vec<&str> = hit.all.split(',').filter(|n| !n.is_empty()).collect();
+            for n in &numbers {
+                if !all.iter().any(|a| a == n) {
+                    all.push((*n).to_string());
                 }
             }
-            if hit.own.is_some() {
-                last_own = hit.own.clone();
+            if let Some(p) = hit.own {
+                last_own = numbers.get(p as usize).map(|n| (*n).to_string());
             }
-            if hit.at > 0 {
-                self.short.insert(file, hit);
+            let keep = hit.at > 0;
+            drop(numbers);
+            if changed {
+                if keep {
+                    self.short.insert(key, hit);
+                } else {
+                    self.short.remove(&key);
+                }
             }
         }
         (last_own, all)
