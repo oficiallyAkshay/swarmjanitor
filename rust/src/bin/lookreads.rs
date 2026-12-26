@@ -1,5 +1,6 @@
 //! Measures the reads of the loop's look on a Mac, one part for each run so `/usr/bin/time -l` gives that part's peak:
 //! `lookreads floor`, `lookreads procs <all|orphan> <passes>`, `lookreads owners <passes>`,
+//! `lookreads cmdlines <passes>` (process list plus the command lines of this user's processes),
 //! `lookreads print <rules> <passes>`, `lookreads gen <file> <keeps> <verdicts>`, `lookreads keeps <file> <passes>`,
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
@@ -25,7 +26,7 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{orphan_of, processes_where};
+use swarmjanitor::readings::{command_lines_where, orphan_of, processes_where};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -199,6 +200,16 @@ fn main() {
                 };
             }
             done("procs", &format!("{} built {n}", args[2]));
+        }
+        "cmdlines" => {
+            let uid = current_uid();
+            let (mut total, mut read) = (0, 0);
+            for _ in 0..arg(&args, 2) {
+                let mut list = processes_where(&|_| true);
+                total = list.len();
+                read = command_lines_where(&mut list, &|p| p.uid == uid);
+            }
+            done("cmdlines", &format!("processes {total} lines {read}"));
         }
         "owners" => {
             let list = processes_where(&|_| true);
