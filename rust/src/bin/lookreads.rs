@@ -5,12 +5,16 @@
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
+//! `events <root> <passes> <changed>` (the event-fed look: a quiet pass with `changed` 0, a changed-folder pass with that many
+//! folders named and appended each pass; only the look is timed),
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
 //! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
-//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`).
+//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`), and the judging of each
+//! candidate: `lookreads judge <folders> <passes>` takes one look (real processes, an empty home) and asks the judge about
+//! `folders` made-up folders (each with a `.git` entry) and about every process the candidate rule `orphan_of` picks.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -21,7 +25,9 @@ use std::rc::Rc;
 use swarmjanitor::cache::{Hit, OwnKeep};
 use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache, Cache};
 use swarmjanitor::json::Json;
+use swarmjanitor::judge::judge_with;
 use swarmjanitor::lookprint::look_print;
+use swarmjanitor::lookread::{judge_folder, take_look, Kept, SessionPaths};
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
@@ -32,6 +38,7 @@ use swarmjanitor::owners::Item;
 use swarmjanitor::readings::{
     command_lines_for, orphan_of, processes_where, read_command_line, CommandLines,
 };
+use swarmjanitor::types::{Item as JudgeItem, OwnerAnswer};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -360,6 +367,64 @@ fn main() {
             }
             done("found", &format!("keeps {k} verdicts {v}"));
         }
+        "events" => {
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads events <root> <passes> <changed folders each pass>");
+                std::process::exit(2);
+            };
+            let passes = arg(&args, 3);
+            let changed: usize = args.get(4).and_then(|a| a.parse().ok()).unwrap_or(0);
+            let real = std::fs::canonicalize(format!("{root}/history")).expect("history folder");
+            let n = std::fs::read_dir(&real).map_or(0, Iterator::count);
+            let mut transcripts = Transcripts::new(real.to_str().expect("utf8"), None);
+            transcripts.attach_events();
+            // The first look is the full one that syncs the reader; the passes below are the repeat looks.
+            let ask = |t: &mut Transcripts, i: usize| {
+                let (own, all) = t.short_scratches_of(
+                    &format!("cli-{i:06}"),
+                    &[format!("/scratch/work/item-{i}")],
+                );
+                usize::from(own.is_some()) + all.len()
+            };
+            transcripts.end_look();
+            let mut answered = (0..n).map(|i| ask(&mut transcripts, i)).sum::<usize>();
+            let first = cpu_ms();
+            let mut look_ms = 0.0;
+            for pass in 0..passes {
+                let named: Vec<String> = (0..changed.min(n))
+                    .map(|k| {
+                        let i = (pass * changed + k) % n;
+                        let cwd = format!("/scratch/work/item-{i}");
+                        let dir = real.join(claude_scratch_name(&cwd));
+                        let line = format!(
+                            "{{\"sessionId\":\"cli-{i:06}\",\"scratchpadDirectory\":\"/tmp/s/{}/scratchpad\"}}\n",
+                            1000 + i
+                        );
+                        let mut f = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(dir.join(format!("cli-{i:06}.jsonl")))
+                            .expect("transcript");
+                        std::io::Write::write_all(&mut f, line.as_bytes()).expect("append");
+                        dir.to_str().expect("utf8").to_string()
+                    })
+                    .collect();
+                // Only the look is timed: the appends above stand for the writer, not for this reader.
+                let before = cpu_ms();
+                transcripts.note_dirty(&named);
+                transcripts.end_look();
+                answered += (0..n).map(|i| ask(&mut transcripts, i)).sum::<usize>();
+                look_ms += cpu_ms() - before;
+            }
+            let each = look_ms / passes.max(1) as f64;
+            println!(
+                "events look_cpu_ms_each_pass {each:.3} first_look_cpu_ms {first:.2} ms_per_second_at_120s {:.4}",
+                each / 120.0
+            );
+            done(
+                "events",
+                &format!("sessions {n} changed_each_pass {changed} answered {answered}"),
+            );
+        }
         "gensessions" => {
             let Some(root) = args.get(2) else {
                 eprintln!("usage: lookreads gensessions <root> <n>");
@@ -686,8 +751,50 @@ fn main() {
             }
             done("boardfile", &format!("runs {runs}"));
         }
+        "judge" => {
+            let folders = arg(&args, 2);
+            let root = std::env::temp_dir().join(format!("lookreads-judge-{}", std::process::id()));
+            let home = root.join("home");
+            std::fs::create_dir_all(&home).expect("home");
+            let paths: Vec<String> = (0..folders)
+                .map(|i| {
+                    let d = root.join(format!("repo-{i}"));
+                    std::fs::create_dir_all(d.join(".git")).expect("folder");
+                    d.to_string_lossy().into_owned()
+                })
+                .collect();
+            let uid = current_uid();
+            let sp = SessionPaths::under(&home.to_string_lossy());
+            let mut verdicts = 0;
+            let mut procs = 0;
+            let t = std::time::Instant::now();
+            let mut taken = take_look(&sp, &mut Kept::default(), 0, 0, uid, None);
+            let look_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let cpu_start = cpu_ms();
+            for _ in 0..arg(&args, 3) {
+                for p in &paths {
+                    let _ = judge_folder(&mut taken, p);
+                    verdicts += 1;
+                }
+                let list = processes_where(&orphan_of(uid));
+                procs = list.len();
+                for p in list {
+                    let item = JudgeItem::Process(p, OwnerAnswer::Unknown);
+                    let _ = judge_with(&item, &taken.look);
+                    verdicts += 1;
+                }
+            }
+            let judge_cpu = cpu_ms() - cpu_start;
+            let _ = std::fs::remove_dir_all(&root);
+            done(
+                "judge",
+                &format!(
+                    "folders {folders} processes {procs} verdicts {verdicts} look_wall_ms {look_ms:.2} judging_cpu_ms {judge_cpu:.2}"
+                ),
+            );
+        }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|transcripts-events|transcripts-kept|transcriptloop|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|events|gensessions|transcripts|transcriptsfed|transcripts-events|transcripts-kept|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
@@ -763,6 +870,30 @@ mod tests {
         let board = board_rows(9);
         assert_eq!(ask_board(&board, 9), 3);
         assert!(ask_program(&sh_yes(), "/x", None).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_event_fed_look_trusts_quiet_folders_and_reads_a_named_one() {
+        let root = std::env::temp_dir().join(format!("lookreads-ev-{}", std::process::id()));
+        let root = root.to_str().unwrap().to_string();
+        gen_sessions(&root, 4);
+        let real = std::fs::canonicalize(format!("{root}/history")).unwrap();
+        let mut t = Transcripts::new(real.to_str().unwrap(), None);
+        t.attach_events();
+        let cwd = ["/scratch/work/item-1".to_string()];
+        let first = t.short_scratches_of("cli-000001", &cwd).0;
+        assert_eq!(first.as_deref(), Some("1001"));
+        t.end_look();
+        let dir = real.join(claude_scratch_name(&cwd[0]));
+        let line = "{\"sessionId\":\"cli-000001\",\"scratchpadDirectory\":\"/tmp/s/7777/x\"}\n";
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("cli-000001.jsonl"))
+            .unwrap();
+        std::io::Write::write_all(&mut f, line.as_bytes()).unwrap();
+        t.note_dirty(&[dir.to_str().unwrap().to_string()]);
+        assert!(t.short_scratches_of("cli-000001", &cwd).0.is_some());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

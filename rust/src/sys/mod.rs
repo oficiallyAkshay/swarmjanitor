@@ -64,12 +64,19 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level, proc_table,
+    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
+    proc_table,
 };
 
 /// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 pub fn pressure_level() -> Option<i32> {
+    None
+}
+
+/// When the Mac last started, in ms since the epoch; `None` when it cannot be read, and always on another system.
+#[cfg(not(target_os = "macos"))]
+pub fn boot_ms() -> Option<i64> {
     None
 }
 
@@ -662,4 +669,30 @@ pub fn proc_fd_path_info(pid: i32, fd: i32, size: usize) -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn proc_fd_path_info(_pid: i32, _fd: i32, _size: usize) -> Option<Vec<u8>> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn the_boot_time_is_in_the_past_and_not_after_the_first_process_started() {
+        let boot = super::boot_ms().expect("kern.boottime");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!(
+            boot > 946_684_800_000 && boot < now,
+            "boot {boot} now {now}"
+        );
+        let table = super::kern_proc_all().expect("process list");
+        let first = table
+            .as_chunks::<648>()
+            .0
+            .iter()
+            .filter(|e| u32::from_ne_bytes([e[40], e[41], e[42], e[43]]) == 1)
+            .map(|e| i64::from_ne_bytes(e[0..8].try_into().unwrap()) * 1000)
+            .next()
+            .expect("pid 1");
+        assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
+    }
 }
