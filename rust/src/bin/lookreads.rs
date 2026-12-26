@@ -9,7 +9,7 @@
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
-//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
+//! `flags <tree> <passes>` (the file-flag scan of one folder), plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
 //! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`).
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
@@ -359,6 +359,20 @@ fn main() {
                 v = cache.verdicts.len();
             }
             done("found", &format!("keeps {k} verdicts {v}"));
+        }
+        "flags" => {
+            // `flags <tree> <passes>`: the file-flag scan (`flagged_in`) of one folder.
+            let Some(tree) = args.get(2) else {
+                eprintln!("usage: lookreads flags <tree> <passes>");
+                std::process::exit(2);
+            };
+            let mut found = 0;
+            let before = cpu_ms();
+            for _ in 0..arg(&args, 3) {
+                found = swarmjanitor::lookread::flagged_in(tree).len();
+            }
+            let each = (cpu_ms() - before) / arg(&args, 3) as f64;
+            done("flags", &format!("flagged {found} each_ms {each:.3}"));
         }
         "gensessions" => {
             let Some(root) = args.get(2) else {
