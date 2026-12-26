@@ -143,6 +143,10 @@ pub trait Source {
     fn pressure(&mut self) -> Option<Pressure>;
     fn cpu_pct(&mut self) -> Option<f64>;
     fn processes(&mut self) -> Vec<Process>;
+    /// How many processes there are. A source that can count without building the list overrides it.
+    fn process_count(&mut self) -> usize {
+        self.processes().len()
+    }
 }
 
 /// The kernel, read directly.
@@ -164,87 +168,14 @@ impl Source for Kernel {
     fn processes(&mut self) -> Vec<Process> {
         processes()
     }
-}
-
-/// One process from a line of "pid start ppid uid command" (`ps -o pid=,lstart=,ppid=,uid=,command=`, run with
-/// `TZ=UTC`). Footprint and CPU are not in this list and stay 0.
-fn process_of(line: &str) -> Option<Process> {
-    let (pid, started_ms, rest) = crate::owners::ps::split_line(line)?;
-    let mut rest = rest;
-    let ppid = crate::owners::ps::field(&mut rest)?.parse().ok()?;
-    let uid = crate::owners::ps::field(&mut rest)?.parse().ok()?;
-    let command = rest.trim_end().to_string();
-    Some(Process {
-        pid,
-        ppid,
-        uid,
-        started_ms,
-        footprint_kb: 0,
-        cpu_ms: 0,
-        stopped: false,
-        command,
-    })
-}
-
-/// The processes in `text`, one per line; a line that does not parse is skipped.
-pub fn parse_processes(text: &str) -> Vec<Process> {
-    text.lines().filter_map(process_of).collect()
-}
-
-/// Every process of every owner, from one `ps` run read a line at a time, for the owner read: it matches the
-/// command text `ps -E` prints, which the kernel path in `processes` does not give. Empty when `ps` cannot be read.
-pub fn ps_processes() -> Vec<Process> {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    let program = if cfg!(target_os = "macos") {
-        "/bin/ps"
-    } else {
-        "ps"
-    };
-    let Ok(mut child) = Command::new(program)
-        .args(["-axww", "-o", "pid=,lstart=,ppid=,uid=,command="])
-        .env("TZ", "UTC")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return Vec::new();
-    };
-    let Some(out) = child.stdout.take() else {
-        return Vec::new();
-    };
-    let deadline = std::time::Instant::now() + crate::owners::ps::READ_TIMEOUT;
-    let mut list = Vec::new();
-    for raw in BufReader::new(out).split(b'\n').map_while(Result::ok) {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            break;
-        }
-        list.extend(process_of(&String::from_utf8_lossy(&raw)));
+    fn process_count(&mut self) -> usize {
+        entries().len()
     }
-    let _ = child.wait();
-    list
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_gives_a_process_and_a_padded_day_works() {
-        let p =
-            parse_processes("  42 Mon Dec  7 10:00:00 2026     1   501 /bin/x --a b\nnot a line\n");
-        assert_eq!(p.len(), 1);
-        assert_eq!((p[0].pid, p[0].ppid, p[0].uid), (42, 1, 501));
-        assert_eq!(p[0].command, "/bin/x --a b");
-        assert_eq!(p[0].started_ms, 1_796_637_600_000);
-    }
-
-    #[test]
-    fn the_live_ps_list_holds_this_process() {
-        let me = std::process::id() as i32;
-        assert!(ps_processes().iter().any(|p| p.pid == me));
-    }
 
     #[test]
     fn the_levels_are_the_kernels() {
@@ -431,6 +362,90 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
     move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
+/// The pids whose full command line is worth reading: the processes the rule accepts and every ancestor of one, found
+/// by following parent pids inside the table. Nothing else is read, so the cost follows the candidates (a few) and not
+/// the process count (hundreds). Sorted, each pid once.
+pub fn args_wanted(table: &[Process], rule: &dyn Fn(&Raw) -> bool) -> Vec<i32> {
+    let ppid_of: std::collections::HashMap<i32, i32> =
+        table.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut want = std::collections::BTreeSet::new();
+    for p in table {
+        let raw = Raw {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            comm: p.command.as_bytes(),
+        };
+        if !rule(&raw) {
+            continue;
+        }
+        let mut pid = p.pid;
+        // The hop count stops a loop in a table that changed while it was read.
+        for _ in 0..64 {
+            if pid <= 1 || !want.insert(pid) {
+                break;
+            }
+            match ppid_of.get(&pid) {
+                Some(&up) => pid = up,
+                None => break,
+            }
+        }
+    }
+    want.into_iter().collect()
+}
+
+/// Full command lines for the candidates of `rule` and their ancestors only: `(pid, command line)`. A process whose
+/// arguments cannot be read (it ended, or it is not this user's) is left out.
+pub fn command_lines_for(table: &[Process], rule: &dyn Fn(&Raw) -> bool) -> Vec<(i32, String)> {
+    args_wanted(table, rule)
+        .into_iter()
+        .filter_map(|pid| Some((pid, read_command_line(pid)?)))
+        .collect()
+}
+
+/// Command lines kept between passes. A command line never changes for one process, and `(pid, started_ms)` names one
+/// process for good, so a repeat pass reads `KERN_PROCARGS2` only for a process it has not seen: the cost of a pass
+/// follows the new candidates and not the candidates there are.
+#[derive(Default)]
+pub struct CommandLines {
+    kept: std::collections::HashMap<(i32, i64), String>,
+}
+
+impl CommandLines {
+    /// Like `command_lines_where`, answering from the kept lines and asking `read` for the rest. A process that left
+    /// the table is forgotten; one whose arguments could not be read is left out and asked again next pass.
+    pub fn lines_where(
+        &mut self,
+        table: &[Process],
+        rule: &dyn Fn(&Raw) -> bool,
+        read: &dyn Fn(i32) -> Option<String>,
+    ) -> Vec<(i32, String)> {
+        let started: std::collections::HashMap<i32, i64> =
+            table.iter().map(|p| (p.pid, p.started_ms)).collect();
+        self.kept
+            .retain(|(pid, at), _| started.get(pid) == Some(at));
+        let mut out = Vec::new();
+        for pid in args_wanted(table, rule) {
+            let key = (pid, started[&pid]);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.kept.entry(key) {
+                match read(pid) {
+                    Some(args) => slot.insert(args),
+                    None => continue,
+                };
+            }
+            out.push((pid, self.kept[&key].clone()));
+        }
+        out
+    }
+}
+
+/// The kernel's answer for one pid, parsed (`None` when it ended or is not this user's).
+pub fn read_command_line(pid: i32) -> Option<String> {
+    crate::sys::kern_procargs(pid)
+        .as_deref()
+        .and_then(parse_procargs)
+}
+
 #[cfg(test)]
 mod raw_tests {
     use super::*;
@@ -462,6 +477,17 @@ mod raw_tests {
     }
 
     #[test]
+    fn a_procargs_answer_reads_back_as_the_command_line() {
+        let mut raw = 3u32.to_le_bytes().to_vec();
+        raw.extend(b"/usr/bin/node\0\0\0node\0/tmp/a b.js\0--x\0HOME=/h\0");
+        assert_eq!(
+            parse_procargs(&raw).as_deref(),
+            Some("node /tmp/a b.js --x")
+        );
+        assert_eq!(parse_procargs(&[1, 0]), None);
+    }
+
+    #[test]
     fn the_kernel_list_holds_this_process_when_read_on_a_mac() {
         let me = std::process::id() as i32;
         let got = processes_where(&|p| p.pid == me);
@@ -471,6 +497,71 @@ mod raw_tests {
         } else {
             assert!(got.is_empty());
         }
+    }
+
+    fn proc(pid: i32, ppid: i32, uid: u32) -> Process {
+        Process {
+            pid,
+            ppid,
+            uid,
+            ..Process::default()
+        }
+    }
+
+    #[test]
+    fn only_candidates_and_their_ancestors_have_their_arguments_read() {
+        // 100 (mine, orphan) <- 50 <- 20 <- 1; 300 is mine with a running parent 200 (not a candidate); 400 is another user's orphan.
+        let table = vec![
+            proc(1, 0, 0),
+            proc(20, 1, 501),
+            proc(50, 20, 501),
+            proc(100, 1, 501),
+            proc(200, 20, 501),
+            proc(300, 200, 501),
+            proc(400, 1, 0),
+        ];
+        // Candidates: the caller's processes whose parent is launchd: 20 and 100.
+        assert_eq!(args_wanted(&table, &orphan_of(501)), vec![20, 100]);
+        // A rule that accepts 300 pulls in 200 and 20 only.
+        assert_eq!(
+            args_wanted(&table, &|p: &Raw| p.pid == 300),
+            vec![20, 200, 300]
+        );
+        // Nothing accepted, nothing read.
+        assert!(args_wanted(&table, &|_: &Raw| false).is_empty());
+    }
+
+    #[test]
+    fn a_repeat_pass_reads_only_the_processes_it_has_not_seen() {
+        use std::cell::RefCell;
+        let table = vec![proc(1, 0, 0), proc(100, 1, 501), proc(101, 1, 501)];
+        let asked = RefCell::new(Vec::new());
+        let read = |pid: i32| {
+            asked.borrow_mut().push(pid);
+            Some(format!("p{pid}"))
+        };
+        let mut kept = CommandLines::default();
+        let first = kept.lines_where(&table, &orphan_of(501), &read);
+        assert_eq!(first.len(), 2);
+        assert_eq!(asked.borrow().len(), 2);
+        // Same table: nothing is asked again, the answer is the same.
+        assert_eq!(kept.lines_where(&table, &orphan_of(501), &read), first);
+        assert_eq!(asked.borrow().len(), 2);
+        // Pid 100 ended and the number came back for a new process (another start time): it is read again.
+        let mut later = table.clone();
+        later[1].started_ms = 9;
+        kept.lines_where(&later, &orphan_of(501), &read);
+        assert_eq!(*asked.borrow(), vec![100, 101, 100]);
+        // A process that cannot be read is left out and asked again.
+        let none = |_: i32| None;
+        let mut fresh = CommandLines::default();
+        assert!(fresh.lines_where(&table, &orphan_of(501), &none).is_empty());
+    }
+
+    #[test]
+    fn a_parent_loop_ends() {
+        let table = vec![proc(10, 11, 501), proc(11, 10, 501)];
+        assert_eq!(args_wanted(&table, &|p: &Raw| p.pid == 10), vec![10, 11]);
     }
 
     #[test]

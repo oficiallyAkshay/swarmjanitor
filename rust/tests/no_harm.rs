@@ -34,6 +34,13 @@ const FORBIDDEN: &[&str] = &[
     "fs::copy",
     "set_permissions",
     "exit_group",
+    // Every other way to start a program: a pass reads the kernel and starts none.
+    "posix_spawn",
+    "fork(",
+    "execv",
+    "popen",
+    "system(",
+    "spawn(",
 ];
 
 /// The words of `FORBIDDEN` that only writing a file needs. `src/cachefile.rs` alone may use them, to write the Node
@@ -47,13 +54,17 @@ const WRITING: &[&str] = &[
     "remove_file",
 ];
 const CACHE_WRITER: &str = "cachefile.rs";
+/// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
+const LIST_WRITER: &str = "transcripts.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
 }
 
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
-    let writer = file.file_name().is_some_and(|n| n == CACHE_WRITER);
+    let writer = file
+        .file_name()
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
     FORBIDDEN
         .iter()
         .filter(|w| !(writer && WRITING.contains(w)))
@@ -81,13 +92,8 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     );
     // The trial programs under src/bin measure and are not the engine.
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
-    // The owner command reader starts the program a setting names, and ends it only when it hangs. The two `ps`
-    // readers start one fixed read-only program.
-    files.retain(|f| {
-        !f.ends_with("owners/command.rs")
-            && !f.ends_with("owners/ps.rs")
-            && !f.ends_with("readings.rs")
-    });
+    // The owner command reader starts the program a setting names, and ends it only when it hangs.
+    files.retain(|f| !f.ends_with("owners/command.rs"));
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
     files.retain(|f| f.file_name().is_some_and(|n| n != CACHE_SOURCE));
@@ -106,18 +112,17 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
 }
 
 #[test]
-fn only_the_owner_command_and_the_two_ps_readers_start_a_program() {
+fn only_the_owner_command_reader_starts_a_program() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
-    let mut starters: Vec<_> = files
+    let starters: Vec<_> = files
         .iter()
         .filter(|f| fs::read_to_string(f).unwrap().contains("Command::new"))
         .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
         .collect();
-    starters.sort();
-    assert_eq!(starters, ["command.rs", "ps.rs", "readings.rs"]);
+    assert_eq!(starters, ["command.rs"]);
     // It may end only its own child, and holds no removal or write.
     let text = fs::read_to_string(src.join("owners/command.rs")).unwrap();
     for w in ["remove_", "fs::write", "SIGKILL", "libc::", "unlink"] {
@@ -187,6 +192,16 @@ fn the_scan_sees_a_planted_call() {
     assert_eq!(forbidden_in(planted), Some("remove_dir"));
     assert_eq!(forbidden_in("unsafe { libc::kill(1, 9) }"), Some("kill"));
     assert_eq!(forbidden_in("fn f() { let _ = 1 + 1; }"), None);
+    for planted in [
+        "posix_spawn(p)",
+        "unsafe { fork() }",
+        "execvp(x)",
+        "popen(c, m)",
+        "system(c)",
+        "thread::spawn(f)",
+    ] {
+        assert!(forbidden_in(planted).is_some(), "{planted}");
+    }
 }
 
 #[test]
@@ -309,33 +324,6 @@ fn a_second_engine_exits_while_the_first_holds_the_lock() {
         .unwrap()
         .contains("already running"));
     first.wait().unwrap();
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn a_walk_turn_runs_the_live_ps_reader_and_logs_the_owners_line() {
-    let dir = std::env::temp_dir().join(format!("sj-rs-own-{}", std::process::id()));
-    let root = dir.join("root");
-    fs::create_dir_all(&root).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
-        .args([
-            "--dir",
-            dir.to_str().unwrap(),
-            "--walk-root",
-            root.to_str().unwrap(),
-            "--turns",
-            "1",
-        ])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    let line = text
-        .lines()
-        .find(|l| l.contains("\"event\":\"owners\""))
-        .expect(&text);
-    assert!(line.contains("\"ok\":true"), "{line}");
-    assert!(!line.contains("\"processes\":0,"), "{line}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
