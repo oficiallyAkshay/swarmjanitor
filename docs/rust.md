@@ -140,7 +140,7 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 - The readers are asked in order: desktop, headless, a board, each owner command. The first `no` keeps the item. `Over` needs a `yes` and no `no`. A reader that cannot be loaded never makes an item removable.
 - A missing library, file or table keeps every item.
 - An owner command gets the item's path as its last argument and 10 seconds. A failure keeps the item. `owners/command.rs` is the one file that starts a program.
-- Board files are read only, through the system `libsqlite3`, loaded with `dlopen`. No row is kept, only a hash of each id. The file is opened with a 64 KiB page cache and no memory map (`PRAGMAS` in `sys/sqlite.rs`), because the library's default cache is 2000 pages and a board file is read once.
+- Board files are read only, through the system `libsqlite3`, loaded with `dlopen`. No row is kept, only a hash of each id. The file is opened with a 64 KiB page cache and no memory map (`PRAGMAS` in `sys/sqlite.rs`), because the library's default cache is 2000 pages and a board file is read once. The hashes stay between looks with a stamp of each file (its size and change time, the change counter in its header, and the size and change time of its write-ahead log, `file_stamp` in `owners/board.rs`); a look that finds the same stamps reads no file, and a stamp that cannot be read reads the rows.
 
 ### Full-miss question
 
