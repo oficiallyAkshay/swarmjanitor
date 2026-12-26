@@ -19,6 +19,7 @@ pub mod gitq;
 pub mod heat;
 pub mod json;
 pub mod judge;
+pub mod kernel;
 pub mod launchd;
 pub mod listeners;
 pub mod liveness;
