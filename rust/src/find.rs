@@ -18,6 +18,25 @@ pub struct CodeRepos {
     pub refused: Vec<String>,
 }
 
+/// What changes when a folder changes, as the print of a repository in the Node engine's `cache.json` is written
+/// (`folderPrint` of `src/rules.mjs`): `mtimeMs:ctimeMs:ino`, the times in milliseconds as a number with a fraction.
+/// `None` when it cannot be read or is no folder (never cached). The order differs from `folderPrint` of
+/// `src/act.mjs` (`ino:mtimeMs:ctimeMs`, `lookread::folder_print`), which keys the act check and not the cache.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, n: i64| s as f64 * 1000.0 + n as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
+    ))
+}
+
 /// Git repositories up to two levels under each root, and the folders there that hold no `.git` and are inside no
 /// checkout. A name that starts with a dot and `node_modules` are skipped.
 pub fn find_code_repos(roots: &[String]) -> CodeRepos {
@@ -168,6 +187,39 @@ fn walk(
     }
 }
 
+/// The linked worktrees of the repositories, as `linkedCopies` lists them: each folder named by a `gitdir` file in a
+/// repository's `.git/worktrees/*`, never the repository's own checkout, each once, and only a folder that still
+/// exists. Read from those files, so no git program runs. Sorted by repository, then by the worktree's name.
+pub fn linked_worktrees(repos: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for repo in repos {
+        let repo = repo.as_ref();
+        let main = fs::canonicalize(repo).ok();
+        let Ok(rd) = fs::read_dir(Path::new(repo).join(".git").join("worktrees")) else {
+            continue;
+        };
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for dir in names {
+            let Ok(text) = fs::read_to_string(dir.join("gitdir")) else {
+                continue;
+            };
+            let Some(wt) = text.trim_end().strip_suffix("/.git") else {
+                continue;
+            };
+            let Ok(real) = fs::canonicalize(wt) else {
+                continue;
+            };
+            if Some(&real) == main.as_ref() || !seen.insert(real) {
+                continue;
+            }
+            out.push(wt.to_string());
+        }
+    }
+    out
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {
@@ -220,4 +272,95 @@ pub fn scratch_candidates(root: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The top-level names of a known repository's remote default branch, or `None` when it has none or cannot be read.
+/// The caller supplies it: reading the names takes a git program, which the preview does not start.
+pub type TopNames<'a> = dyn FnMut(&str) -> Option<Vec<String>> + 'a;
+
+/// The first known repository whose remote default branch has every one of its top-level names in `names`.
+pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) -> Option<String> {
+    repos
+        .iter()
+        .find(|r| top(r).is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n))))
+        .cloned()
+}
+
+/// Every folder of `plain` that is no known repository and copies one (a folder that cannot be read is skipped),
+/// as the real path of the folder.
+pub fn plain_copies(plain: &[String], known: &[String], top: &mut TopNames) -> Vec<String> {
+    let known_real: HashSet<PathBuf> = known
+        .iter()
+        .filter_map(|k| fs::canonicalize(k).ok())
+        .collect();
+    let mut out = Vec::new();
+    for dir in plain {
+        let Ok(real) = fs::canonicalize(dir) else {
+            continue;
+        };
+        if known_real.contains(&real) {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&real) else {
+            continue;
+        };
+        let names: HashSet<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .collect();
+        if copy_of(&names, known, top).is_some() {
+            out.push(real.to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("sj-find-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_folder_with_every_top_name_is_a_plain_copy_of_the_first_repo_that_fits() {
+        let root = tmp("copies");
+        for d in ["copy", "other", "repo"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("copy/a.txt"), "").unwrap();
+        fs::write(root.join("copy/b.txt"), "").unwrap();
+        fs::write(root.join("other/a.txt"), "").unwrap();
+        let known = vec![root.join("repo").to_string_lossy().into_owned()];
+        let plain: Vec<String> = ["copy", "other", "repo"]
+            .iter()
+            .map(|d| root.join(d).to_string_lossy().into_owned())
+            .collect();
+        let mut top = |_: &str| Some(vec!["a.txt".to_string(), "b.txt".to_string()]);
+        let got = plain_copies(&plain, &known, &mut top);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].ends_with("/copy"));
+        let mut none = |_: &str| None;
+        assert!(plain_copies(&plain, &known, &mut none).is_empty());
+        let mut empty = |_: &str| Some(Vec::new());
+        assert!(plain_copies(&plain, &known, &mut empty).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scratch_folders_are_the_entries_of_the_group_folders() {
+        let root = tmp("scratch");
+        for d in ["-work-a/s1", "s/42", "X--b/s2", "plain/s3"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let mut got = scratch_candidates(root.to_str().unwrap());
+        got.sort();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got.iter().all(|p| !p.contains("/plain/")));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -40,6 +40,7 @@ struct DashboardView: View {
             Divider()
             ScorecardSection(card: model.card, window: $model.window)
             Divider()
+            Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
         }
         .padding(14)

@@ -59,6 +59,24 @@ const PROC_FDINFO_SIZE: usize = 8;
 /// `struct socket_fdinfo` is 792 bytes (`proc_fileinfo` 24, `socket_info` 768).
 const SOCKET_FDINFO_MAX: usize = 1024;
 
+/// When the Mac last started, in ms since the epoch (`kern.boottime`, a `timeval` of seconds and microseconds). `None`
+/// when it cannot be read, and always on another system.
+pub fn boot_ms() -> Option<i64> {
+    let mut tv = [0i64; 2]; // tv_sec, then tv_usec in the low 32 bits
+    let mut len = std::mem::size_of_val(&tv);
+    // SAFETY: the name is a NUL-ended literal; `tv` is 16 live bytes, the size of a `timeval`, and `len` says so.
+    let rc = unsafe {
+        sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            tv.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == 16 && tv[0] > 0).then(|| tv[0] * 1000 + (tv[1] as i32 as i64) / 1000)
+}
+
 /// The kernel's memory pressure level: 1 normal, 2 warn, 4 critical.
 pub fn pressure_level() -> Option<i32> {
     let name = CString::new("kern.memorystatus_vm_pressure_level").ok()?;
@@ -75,25 +93,6 @@ pub fn pressure_level() -> Option<i32> {
         )
     };
     (rc == 0 && len == std::mem::size_of::<c_int>()).then_some(level)
-}
-
-/// When the Mac started, in seconds since 1970 (`kern.boottime`, the `struct timeval` Node's `os.uptime()` reads).
-pub fn boot_secs() -> Option<i64> {
-    let name = CString::new("kern.boottime").ok()?;
-    // `struct timeval` is a 64-bit second count, then a 32-bit microsecond count padded to 16 bytes.
-    let mut tv = [0i64; 2];
-    let mut len = std::mem::size_of_val(&tv);
-    // SAFETY: `name` is a NUL-terminated string; `tv` and `len` are valid for 16 bytes; no new value is set.
-    let rc = unsafe {
-        sysctlbyname(
-            name.as_ptr(),
-            tv.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null(),
-            0,
-        )
-    };
-    (rc == 0 && len == 16 && tv[0] > 0).then_some(tv[0])
 }
 
 /// `(idle, total)` CPU ticks of the whole machine: the counters `os.cpus()` sums in Node.
