@@ -12,12 +12,16 @@
 //!                                            repeat misses each with `named` transcripts named as written
 //!   transcriptsevents <passes> <history dir> <list file> <named>   event mode: one full look, then `passes`
 //!                                            repeat looks (`refresh`) each with `named` folders named as changed
+//!   transcripts-events <passes> <history dir> <list file> <since ms ago> <settle s>   (macOS; looks fed by the stream)
+//!   all <passes> <history dir> <list file> <sessions dir> <registry file> <headless dir> <board file>
+//!       every reader above in one process, one pass after another, the peak footprint printed at the end
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use swarmjanitor::cpu_ms;
+use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -153,6 +157,65 @@ fn main() {
                 t.end_look();
             }
         }
+        "all" => {
+            let ago = 86_400_000.0;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            let t = Rc::new(RefCell::new(Transcripts::new(&arg(3), Some(&arg(4)))));
+            let mut cache = DesktopCache::default();
+            let mut seen: HashMap<String, Option<String>> = HashMap::new();
+            let roots = vec![(arg(3), 1usize)];
+            let path = format!("{}/zz-no-such-folder/x", arg(3));
+            let item = |i: usize| Item {
+                path: format!("/wt/none-{i}"),
+                id: Some(format!("none-{i}")),
+                pid: Some(100 + i as i32),
+                session_pid: Some(100 + i as i32 / 3),
+                ..Item::default()
+            };
+            for p in 0..passes {
+                let c0 = cpu_ms();
+                let procs = swarmjanitor::readings::processes();
+                let proc_owner = ProcessOwner::new(&procs);
+                let board = Board::from_file(&arg(8), "/wt", Some("/work")).ok();
+                let board_owner = board
+                    .as_ref()
+                    .map(|b| BoardOwner::new(std::slice::from_ref(b)));
+                let reg = (!arg(6).is_empty()).then(|| arg(6));
+                let desktop = DesktopOwner::new(&arg(5), reg.as_deref(), &mut cache, t.clone());
+                let headless = HeadlessOwner::new(&arg(7), &mut seen, &|_| false, t.clone());
+                let named = t
+                    .borrow_mut()
+                    .mentioned(&roots, &|_| false, &path, now - ago);
+                let mut yes_now = named as usize;
+                for i in 0..400 {
+                    let it = item(i);
+                    asked += 1;
+                    yes_now += (proc_owner.ask(&it).word() == "yes") as usize;
+                    if let Some(b) = &board_owner {
+                        yes_now += (b.ask(&it).word() == "yes") as usize;
+                    }
+                }
+                if let Ok(mut d) = desktop {
+                    for i in 0..400 {
+                        yes_now += (d.ask(&item(i)).word() == "yes") as usize;
+                    }
+                }
+                if let Ok(mut h) = headless {
+                    for i in 0..400 {
+                        yes_now += (h.ask(&item(i)).word() == "yes") as usize;
+                    }
+                }
+                yes += yes_now;
+                t.borrow_mut().end_look();
+                let spent = cpu_ms() - c0;
+                ask_ms += spent;
+                let fp = swarmjanitor::footprint_bytes()
+                    .map_or(0.0, |(_, max)| max as f64 / 1_048_576.0);
+                extra += &format!(" pass{p}_cpu_ms {spent:.1} peak_footprint_mb {fp:.2}");
+            }
+        }
         "transcriptsmiss" => {
             let named: usize = arg(5).parse().unwrap_or(1);
             let mut t = Transcripts::new(&arg(3), Some(&arg(4)));
@@ -245,9 +308,75 @@ fn main() {
                 t.folders_read, t.folders_trusted
             );
         }
+        #[cfg(target_os = "macos")]
+        "transcripts-events" => {
+            // The engine's path: one stream on the history folder feeds `note_dirty`; a look trusts every
+            // folder the stream did not name. `arg(6)` is the seconds to wait before each repeat look, so
+            // real sessions write meanwhile. The stream's own CPU is counted in `cpu_ms_total`.
+            use std::sync::{Arc, Mutex};
+            use swarmjanitor::events::Queue;
+            use swarmjanitor::sys::fsevents::{Stream, SINCE_NOW};
+            let ago: f64 = arg(5).parse().unwrap_or(86_400_000.0);
+            let settle: u64 = arg(6).parse().unwrap_or(2);
+            let history = swarmjanitor::events::real_roots(vec![arg(3)]).remove(0);
+            let queue = Arc::new(Mutex::new(Queue::default()));
+            let q = Arc::clone(&queue);
+            let stream = Stream::start(
+                &history,
+                SINCE_NOW,
+                1.0,
+                false,
+                Box::new(move |evs| {
+                    let mut q = q.lock().unwrap();
+                    for e in evs {
+                        q.push(e.path, e.flags);
+                    }
+                }),
+            )
+            .expect("the stream starts");
+            let mut t = Transcripts::new(&history, Some(&arg(4)));
+            t.attach_events();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            let roots = vec![(history.clone(), 1usize)];
+            let path = format!("{history}/zz-no-such-folder/x");
+            let mut named_total = 0usize;
+            for p in 0..passes {
+                std::thread::sleep(Duration::from_secs(if p == 0 { 0 } else { settle }));
+                let c0 = cpu_ms();
+                let dirty = queue.lock().unwrap().take();
+                named_total += dirty.folders.len();
+                if dirty.rescan {
+                    t.events_lost();
+                } else {
+                    t.note_dirty(&dirty.folders);
+                }
+                let before = (t.folders_read, t.folders_trusted);
+                let named = t.mentioned(&roots, &|_| false, &path, now - ago);
+                let spent = cpu_ms() - c0;
+                if p > 0 {
+                    ask_ms += spent;
+                }
+                asked += 1;
+                yes += named as usize;
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.1} named {} rescan {} opened {} trusted {}",
+                    dirty.folders.len(),
+                    dirty.rescan,
+                    t.folders_read - before.0,
+                    t.folders_trusted - before.1
+                );
+                t.end_look();
+            }
+            extra += &format!(
+                " named_total {named_total} stream_id {}",
+                stream.latest_id()
+            );
+        }
         _ => {
             eprintln!(
-                "usage: ownersbench process|command|desktop|headless|transcripts <passes> ..."
+                "usage: ownersbench process|command|desktop|headless|transcripts|transcripts-events|transcriptsmiss|transcriptsevents|all <passes> ..."
             );
             std::process::exit(2);
         }

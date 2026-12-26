@@ -9,7 +9,7 @@ use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdi
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::{find_code_repos, find_found, plain_copies, scratch_candidates, TopNames};
+use crate::find::{find_found, find_plain, plain_copies_in, scratch_candidates, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
 use crate::readings::Source;
@@ -21,6 +21,7 @@ use crate::spell::{open_text, parse_open, Closed, Open, Spells};
 use crate::spellfile;
 use crate::types::Verdict;
 use crate::walk::{Pacer, Walker};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -127,6 +128,9 @@ pub trait Judge {
     }
     /// What the file event stream named since the last turn, for a judge whose readers are fed by it.
     fn note_events(&mut self, _dirty: &crate::events::Dirty) {}
+    /// The plain copies this walk found, each with the known repository it copies (copy path, repository path). A judge
+    /// that knows the `plain-copies` rule asks that repository's git about the copy; the default ignores the list.
+    fn note_plain(&mut self, _copies: Vec<(String, String)>) {}
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -318,6 +322,9 @@ struct Tally {
     judged: i64,
     would_remove: i64,
     kept: i64,
+    /// The folders the judge kept, with the time, so a keep less than `KEEP_REUSE_MS` old is answered with no look.
+    kept_at: HashMap<String, i64>,
+    reused: i64,
 }
 
 impl Tally {
@@ -341,6 +348,12 @@ impl Tally {
             return;
         };
         for path in &part.asked {
+            if self.kept_at.contains_key(path) {
+                self.judged += 1;
+                self.reused += 1;
+                self.kept += 1;
+                continue;
+            }
             if !self.begun {
                 j.begin();
                 self.begun = true;
@@ -354,11 +367,18 @@ impl Tally {
             }
             match answer {
                 Verdict::Remove(_) => self.would_remove += 1,
-                Verdict::Keep(_) | Verdict::Pause(_) => self.kept += 1,
+                Verdict::Keep(_) | Verdict::Pause(_) => {
+                    self.kept += 1;
+                    self.kept_at.insert(path.clone(), now);
+                }
             }
         }
     }
 }
+
+/// How long a keep of the judge is reused, in milliseconds (one hour, four walks). A keep is the safe answer, so
+/// reuse can only keep longer, never remove sooner; a `Remove` is always judged again against a fresh look.
+const KEEP_REUSE_MS: i64 = 60 * 60 * 1000;
 
 /// One walk: the folder-time pass over each root, then the slow pass over the repositories found, against the cached
 /// verdicts. Logs one `walk` line.
@@ -367,6 +387,7 @@ fn walk_once<W: Write>(
     walker: &mut Walker,
     job: &mut WalkJob,
     report: &mut Report,
+    kept_at: &mut HashMap<String, i64>,
 ) {
     let cpu0 = crate::cpu_ms();
     let (mut folders, mut opened, mut changed) = (0, 0, 0);
@@ -392,13 +413,15 @@ fn walk_once<W: Write>(
     // A plain copy (a folder with no .git) is a candidate when its top-level names match a repository's remote default
     // branch; the names are read from each repository's .git folder, so no program starts. Only a loop given the
     // names reader looks, and it lists the folders once more, because the packed set above keeps no plain copy.
+    let mut plain_of: Vec<(String, String)> = Vec::new();
     if let Some(top) = job.top_names.as_deref_mut() {
-        let repos = find_code_repos(&job.roots);
-        tagged.extend(
-            plain_copies(&repos.plain, &repos.found, top)
-                .into_iter()
-                .map(|p| (p, 0)),
-        );
+        let plain = find_plain(&job.roots);
+        plain_of = plain_copies_in(&plain, &found, top);
+        tagged.extend(plain_of.iter().map(|(p, _)| (p.clone(), 0)));
+    }
+    // The judge learns each copy's known repository now that the list is there, so it can ask that repository's git.
+    if let Some(j) = job.judge.as_deref_mut() {
+        j.note_plain(plain_of);
     }
     drop(found);
     if let Some(root) = job.scratch_root.as_deref() {
@@ -478,16 +501,18 @@ fn walk_once<W: Write>(
         rule_of: &rule_of,
     });
     let mut slow = SlowPass::default();
-    let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own) =
-        (0i64, 0i64, 0i64, 0i64);
+    let (mut judged, mut would_remove, mut kept_by_judge, mut recorded_own, mut reused) =
+        (0i64, 0i64, 0i64, 0i64, 0i64);
     // The keeps worth caching when the Node engine owns the file, written into it with the rewrite.
     let mut recorded = Verdicts::default();
     if !owns {
         // The cache is read a line at a time. Each line answers the candidates it names and is dropped, and a folder
         // is judged as soon as it is asked, so memory grows with neither the kept verdicts nor the asked paths.
         let mut answered = vec![false; cands.len()];
+        kept_at.retain(|_, at| now - *at < KEEP_REUSE_MS);
         let mut tally = Tally {
             record: job.cache_file.is_some(),
+            kept_at: std::mem::take(kept_at),
             ..Tally::default()
         };
         let file = job.cache_file.clone();
@@ -540,6 +565,8 @@ fn walk_once<W: Write>(
         judged = tally.judged;
         would_remove = tally.would_remove;
         kept_by_judge = tally.kept;
+        reused = tally.reused;
+        *kept_at = std::mem::take(&mut tally.kept_at);
     } else {
         let mut pacer = Pacer::new(&mut *job.hot, &mut *job.rest);
         slow = slow_pass_with(
@@ -640,6 +667,7 @@ fn walk_once<W: Write>(
         ("judged", Value::Int(judged)),
         ("wouldRemove", Value::Int(would_remove)),
         ("keptByJudge", Value::Int(kept_by_judge)),
+        ("reused", Value::Int(reused)),
         ("recorded", Value::Int(recorded_own)),
         ("cacheWritten", Value::Bool(written)),
         ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
@@ -828,6 +856,7 @@ fn run_inner<W: Write>(
         .and_then(|text| parse_open(&text));
     let mut last_level = 1;
     let mut report = Report::default();
+    let mut kept_at: HashMap<String, i64> = HashMap::new();
     let (mut watch, mut cpu_spells) = (Watch::new(Marks::default()), CpuSpells::default());
     while turns.is_none_or(|n| done < n) {
         if let Some(w) = watching.as_mut() {
@@ -855,7 +884,7 @@ fn run_inner<W: Write>(
         if let Some(j) = job.as_mut() {
             last_level = pressure_event(log, last_level, (j.level)());
             if done % j.every_turns.max(1) == 0 {
-                walk_once(log, &mut walker, j, &mut report);
+                walk_once(log, &mut walker, j, &mut report, &mut kept_at);
             } else {
                 events_once(log, &mut walker, j);
             }

@@ -17,7 +17,18 @@ fn main() {
     let mut log = Log::new(stdout());
     let (mut dir, mut turns, mut roots, mut facts, mut own_cache) =
         (None, None, Vec::new(), None, false);
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    // A first word that is no option is a command of `bin/swarmjanitor.mjs`; `run` goes on to the engine below.
+    if args
+        .peek()
+        .is_some_and(|a| !a.starts_with("--") || a == "--version" || a == "--help")
+    {
+        if args.peek().map(String::as_str) == Some("run") {
+            args.next();
+        } else {
+            std::process::exit(command(&args.collect::<Vec<_>>()));
+        }
+    }
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = Some(v),
@@ -250,6 +261,27 @@ fn main() {
         Some(&report),
         Some(watching),
     );
+}
+
+/// One command of the table in `cli.rs`: prints its answer and gives its exit code. The settings folder is
+/// `$HOME/.swarmjanitor`, as for the Node build.
+fn command(args: &[String]) -> i32 {
+    let home = std::env::var("HOME").ok();
+    let Some(dir) = settings::settings_dir(None, home.as_deref()) else {
+        eprintln!("swarmjanitor: no settings folder: set HOME");
+        return 2;
+    };
+    let ctx = swarmjanitor::cli::Ctx {
+        dir: &dir,
+        now_ms: swarmjanitor::log::now_ms(),
+        metrics_env_off: std::env::var("SWARMJANITOR_METRICS").is_ok_and(|v| v == "off"),
+        ppid: swarmjanitor::parent_pid(),
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    let code = swarmjanitor::cli::dispatch(args, &ctx, &mut out, &mut err);
+    print!("{out}");
+    eprint!("{err}");
+    code
 }
 
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
