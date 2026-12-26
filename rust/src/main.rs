@@ -145,6 +145,9 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
+    // The plain-copy finder reads each repository's remote default branch from its .git folder; no program starts.
+    let mut memo = swarmjanitor::gitobj::TopMemo::default();
+    let mut top = |repo: &str| memo.names(repo);
     // The preview's question to the transcript reader: how many transcripts name a probe session.
     let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
@@ -156,6 +159,7 @@ fn main() {
     }
     let job = run::WalkJob {
         roots,
+        top_names: Some(&mut top),
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         owns_cache: own_cache,
