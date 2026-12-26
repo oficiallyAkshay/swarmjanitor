@@ -104,6 +104,9 @@ pub fn dispatch(args: &[String], ctx: &Ctx, out: &mut String, err: &mut String) 
             out.push_str(&help());
             0
         }
+        Some("report") if !rest.iter().any(|a| a == "--since") => {
+            report_before(rest, ctx, out, err)
+        }
         Some("session-end") => session_end(rest, ctx, err),
         Some("metrics") => metrics(rest, ctx, out, err),
         Some("stats") => stats(rest, ctx, out, err),
@@ -390,4 +393,28 @@ fn services(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i
             64
         }
     }
+}
+
+/// `report --before`: the old tools' numbers. The home folder is the parent of the settings folder.
+fn report_before(rest: &[String], ctx: &Ctx, out: &mut String, err: &mut String) -> i32 {
+    let window = if rest.iter().any(|a| a == "--before") {
+        crate::before::window_of(rest, ctx.now_ms as f64)
+    } else {
+        Err("report needs --since <date> (this Mac since the swap) or --before (the old tools' numbers)")
+    };
+    let (from, to) = match window {
+        Ok(w) => w,
+        Err(why) => {
+            err.push_str(&format!("swarmjanitor: {why}\n"));
+            return 64;
+        }
+    };
+    let home = ctx.dir.parent().unwrap_or(ctx.dir);
+    let numbers = crate::before::before_numbers(&crate::before::read_old_logs(home), from, to);
+    out.push_str(&if rest.iter().any(|a| a == "--json") {
+        crate::before::to_json(&numbers)
+    } else {
+        crate::before::format_before(&numbers)
+    });
+    0
 }

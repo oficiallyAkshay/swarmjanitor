@@ -94,7 +94,6 @@ fn a_command_not_ported_says_so_and_an_unknown_one_is_refused() {
     let d = temp("unported");
     let c = ctx(&d, 0);
     for name in [
-        "report",
         "explain",
         "preview",
         "setup",
@@ -107,6 +106,10 @@ fn a_command_not_ported_says_so_and_an_unknown_one_is_refused() {
         assert_eq!((code, out.as_str()), (69, ""), "{name}");
         assert!(err.contains("not in the Rust build yet"), "{err}");
     }
+    // `report` with no window flag is refused as Node refuses it; `--before` is answered.
+    let (code, _, err) = go(&["report"], &c);
+    assert_eq!(code, 64);
+    assert!(err.contains("report needs --since"), "{err}");
     let (code, _, err) = go(&["nope"], &c);
     assert_eq!(code, 64);
     assert!(err.contains("unknown command nope"));

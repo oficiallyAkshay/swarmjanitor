@@ -10,6 +10,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod before;
 pub mod bulk;
 pub mod cache;
 pub mod cachefile;
