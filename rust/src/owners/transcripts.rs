@@ -1389,10 +1389,7 @@ impl Transcripts {
             if mtime == f64::NEG_INFINITY || mtime < since || skip(&file) {
                 continue;
             }
-            found = match names_of(mentions, &file, size, key, roots) {
-                None => true,
-                Some(names) => names.contains(want),
-            };
+            found = names_of(mentions, &file, size, key, roots, want);
             if found {
                 break;
             }
