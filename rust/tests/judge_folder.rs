@@ -32,7 +32,7 @@ fn record(paths: &SessionPaths, name: &str, cwd: &str, archived: bool) {
 
 fn text(v: &Verdict) -> &str {
     match v {
-        Verdict::Keep(w) | Verdict::Remove(w) => w,
+        Verdict::Keep(w) | Verdict::Remove(w) | Verdict::Pause(w) => w,
     }
 }
 
@@ -108,6 +108,8 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -120,7 +122,6 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -155,6 +156,8 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -167,7 +170,6 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -279,6 +281,8 @@ fn own_cache_walk_with(
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: Some(file.to_path_buf()),
         owns_cache: owns,
@@ -291,7 +295,6 @@ fn own_cache_walk_with(
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -376,7 +379,6 @@ impl Judge for Saying {
 fn spec() -> Option<swarmjanitor::run::LookSpec> {
     Some(swarmjanitor::run::LookSpec {
         print: "lookprint123".into(),
-        rule: Some("a-rule".into()),
         low: false,
     })
 }
@@ -400,7 +402,7 @@ fn a_look_keep_is_written_as_a_number_with_its_entry_and_answers_the_next_walk()
     let (first, text, again) = keeps_walk("lk", "the process list is unknown", 0);
     assert!(first.contains("\"recorded\":1"), "{first}");
     assert!(
-        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"a-rule\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
+        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"worktrees\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
         "{text}"
     );
     assert!(text.lines().nth(1).unwrap().contains(":0}"), "{text}");
@@ -447,6 +449,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         "keeps".into(),
         Json::Arr(vec![Json::Obj(vec![
             ("look".into(), Json::Str(under.into())),
+            ("rule".into(), Json::Str("worktrees".into())),
             ("verdict".into(), Json::Str("keep".into())),
         ])]),
     ));
@@ -457,6 +460,8 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: Some(cache_file),
         owns_cache: false,
@@ -469,7 +474,6 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -497,4 +501,58 @@ fn a_look_keep_under_another_look_is_asked_again_with_the_look_already_taken() {
     );
     assert_eq!(calls.first().map(String::as_str), Some("print"));
     assert_eq!(calls.len(), 3, "{calls:?}");
+}
+
+struct Ruled(Vec<Option<String>>);
+impl Judge for Ruled {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::Remove("test".into())
+    }
+    fn ask_rule(&mut self, _path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        self.0.push(rule.map(str::to_string));
+        (Verdict::Remove("test".into()), 0)
+    }
+}
+
+#[test]
+fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
+    let root = home("ruled");
+    linked(&root, "g");
+    let mut judge = Ruled(Vec::new());
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
+        every_turns: 100,
+        cache_file: None,
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut judge),
+        transcripts: None,
+        ask: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    assert_eq!(judge.0, vec![Some("worktrees".to_string())]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn every_folder_rule_is_ported_so_a_removal_stands_and_an_unknown_rule_keeps() {
+    use swarmjanitor::rulejudge::{gate_folder, not_ported, rules};
+    assert!(not_ported().is_empty(), "{:?}", not_ported());
+    for r in rules().iter().filter(|r| r.folder) {
+        let v = gate_folder(&r.name, Verdict::Remove("x".into()));
+        assert_eq!(v, Verdict::Remove("x".into()), "{}", r.name);
+    }
+    let keep = Verdict::Keep("owner alive".into());
+    assert_eq!(gate_folder("worktrees", keep.clone()), keep);
+    assert!(gate_folder("no-such-rule", Verdict::Remove("x".into())).is_keep());
 }

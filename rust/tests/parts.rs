@@ -59,10 +59,12 @@ fn the_judge_with_no_look_keeps_every_item_whatever_the_other_parts_say() {
 
 #[test]
 fn owner_readers_pass_less_often_by_the_measured_miss() {
+    // The four readers together stay under the bar of 0.03 ms each second: the desktop and board passes were widened
+    // after the four were measured together on a Mac (the numbers are on the pull request, not here).
     use swarmjanitor::consts::*;
     let measured = OWNER_PASS_MEASURED_S;
-    assert_eq!(DESKTOP_PASS_EVERY_S, 6 * measured);
+    assert_eq!(DESKTOP_PASS_EVERY_S, 9 * measured);
     assert_eq!(HEADLESS_PASS_EVERY_S, 36 * measured);
     assert_eq!(TRANSCRIPTS_PASS_EVERY_S, 3 * measured);
-    assert_eq!(BOARD_PASS_EVERY_S, 3 * measured);
+    assert_eq!(BOARD_PASS_EVERY_S, 5 * measured);
 }

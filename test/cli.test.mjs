@@ -102,6 +102,16 @@ test("commands-print-plain: a record of system services is counted by services a
 	assert.equal(r.status, 1);
 });
 
+test("commands-print-plain: a services record whose system value is no list counts 0 system services", () => {
+	const put = (d) => writeFileSync(join(d, "services-acted.json"), JSON.stringify({ at: "x", system: "oops" }));
+	const r = withHome(put, "services");
+	assert.equal(r.stdout, "The services guard has acted since x: 0 switched off, 0 paused, 0 slowed.\n");
+});
+
+test("cli-help-zone: the report usage says what a date and a date-time without a zone mean", () => {
+	assert.match(runWith("help").stdout, /midnight UTC.*local time/s);
+});
+
 test("cli-help-flags: --help and -h list the commands and --version prints the version, all exit 0", () => {
 	const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	for (const flag of ["--help", "-h"]) {
