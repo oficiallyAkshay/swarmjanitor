@@ -696,6 +696,13 @@ struct Miss {
 /// A session's answer: the owner, if known, and the files that back it.
 type Answer = (Option<String>, Vec<String>);
 
+/// The most sessions the stream names that are followed for a reader's grown result.
+const MAX_NAMED_LOG: usize = 4096;
+
+/// What a reader derived: the answer epoch and session list signature it holds for, the value, and the position in
+/// the named log when it was kept.
+type Derived = (u64, u64, Rc<dyn Any>, u64);
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
@@ -764,7 +771,11 @@ pub struct Transcripts {
     /// Grows each time a kept answer may have changed: a session named, a read, lost events.
     answer_epoch: u64,
     /// What a reader worked out from the kept answers, by its key: the epoch and the list signature it holds for.
-    derived: HashMap<&'static str, (u64, u64, Rc<dyn Any>)>,
+    derived: HashMap<&'static str, Derived>,
+    /// The ids of the sessions the file stream named, in order, so a reader can ask again only those named since it
+    /// built its derived result. `log_base` is the position of its first entry in all.
+    named_log: Vec<String>,
+    log_base: u64,
     /// The looks a reader answered from its derived result, one lookup for all its sessions, in all.
     pub derived_kept: u64,
 }
@@ -808,6 +819,8 @@ impl Transcripts {
             answers_kept: 0,
             answer_epoch: 0,
             derived: HashMap::new(),
+            named_log: Vec::new(),
+            log_base: 0,
             derived_kept: 0,
         }
     }
@@ -871,7 +884,7 @@ impl Transcripts {
         if !self.keep_answers {
             return None;
         }
-        let (epoch, held, value) = self.derived.get(key)?;
+        let (epoch, held, value, _) = self.derived.get(key)?;
         if *epoch != self.answer_epoch || *held != sig {
             return None;
         }
@@ -883,8 +896,33 @@ impl Transcripts {
     /// Keeps what a reader derived under `key` for the session list `sig`, as of the answers now kept.
     pub fn keep_derived<T: 'static>(&mut self, key: &'static str, sig: u64, value: Rc<T>) {
         if self.keep_answers {
-            self.derived.insert(key, (self.answer_epoch, sig, value));
+            let pos = self.log_base + self.named_log.len() as u64;
+            self.derived
+                .insert(key, (self.answer_epoch, sig, value, pos));
         }
+    }
+
+    /// The result a reader kept under `key` for the session list `sig` even though sessions were named since, with the
+    /// ids named since it was kept. The reader asks again only those sessions and keeps the result grown (a
+    /// transcript only gains lines, so a removed one leaves a number behind, which keeps an item: the safe side).
+    /// The entry is taken out, so the reader holds the only copy and grows it in place. `None` when it must be
+    /// worked out: no entry, another session list, lost events or too many sessions named since.
+    pub fn take_derived<T: 'static>(
+        &mut self,
+        key: &'static str,
+        sig: u64,
+    ) -> Option<(Rc<T>, HashSet<String>)> {
+        if !self.keep_answers {
+            return None;
+        }
+        let (_, held, _, pos) = self.derived.get(key)?;
+        if *held != sig || *pos < self.log_base {
+            return None;
+        }
+        let from = (*pos - self.log_base) as usize;
+        let ids: HashSet<String> = self.named_log[from..].iter().cloned().collect();
+        let (_, _, value, _) = self.derived.remove(key)?;
+        Some((value.downcast::<T>().ok()?, ids))
     }
 
     /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
@@ -912,7 +950,13 @@ impl Transcripts {
                 let name = f.rsplit('/').next().unwrap_or(f);
                 if let Some(id) = name.strip_suffix(".jsonl") {
                     self.named_ids.insert(id.to_string());
+                    self.named_log.push(id.to_string());
                 }
+            }
+            if self.named_log.len() > MAX_NAMED_LOG {
+                // Too many to follow: a reader worked out before this works its result out again.
+                self.log_base += self.named_log.len() as u64;
+                self.named_log.clear();
             }
         }
     }
@@ -950,6 +994,8 @@ impl Transcripts {
         self.answers.clear();
         self.answer_epoch += 1;
         self.derived.clear();
+        self.log_base += self.named_log.len() as u64;
+        self.named_log.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
