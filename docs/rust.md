@@ -78,6 +78,7 @@ Budget for the engine, footprint in MB:
 | Walk, 40,000 folders | 0.6 | Measured. |
 | Log | 0.02 | **Estimate**. |
 | Wait (`kevent`) | 0.0 | Measured. |
+| Git folder reader (`gitobj.rs`, plain-copy finder) | 1.0 | **Measured** (2026-12-26, Mac; see "The git folder reader on a Mac (OSS-6078)"): 0.9 to 1.0 MB over the floor for 1 to 10 repositories. |
 | **Total, if nothing is freed between parts** | **2.9** | Under the 5 MB bar with 2.1 MB left. Parts run one after another, so the true peak may be lower; the allocator may keep freed pages, so do not count on it. |
 
 Node, same Mac, read from the live engine: footprint 76 MB, peak 111 MB (`footprint <pid>`); `cpuPct` 0.3 to 0.4 in its own log (steady, one minute windows), a slow pass costs 336 ms of CPU in one logged case. One hundredth of Node's steady CPU is about 0.003 percent of one core, 0.03 ms each second.
@@ -789,6 +790,21 @@ Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result 
 ### Candidates of the walk: plain copies and scratch folders
 
 The slow pass in `rust/src/run.rs` now asks about the same three kinds of folder as the Node rules, so the cache keeps the verdicts of all of them and `rewrite_keeping` no longer drops the plain copies and scratch folders the Node engine cached: the repositories found, the plain copies of one (`find::plain_copies`) and the session folders of the scratch root (`find::scratch_candidates`, root from `CLAUDE_CODE_TMPDIR` or `/private/tmp`, plus `/claude-<uid>`, as `src/platform/darwin.mjs`). The plain-copy finder takes the top-level names of a repository's remote default branch from a caller-given reader (`WalkJob::top_names`). The engine now passes `gitobj::TopMemo::names`: `rust/src/gitobj.rs` reads the names from the `.git` folder with no program (the ref `origin/HEAD`, else the newest remote ref by commit date as Node does; loose objects and version-2 pack files with offset and reference deltas; a small inflate written in the crate, no crate added). An object it cannot read gives `None`, which finds no copy. The names are kept while the times of `packed-refs`, `origin/HEAD` and the remote refs are unchanged, as Node keeps them by stamp. Evidence (2026-12-25, Rust stable, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib gitobj` (3 tests) and `--test gitobj` (names equal `git ls-tree` for a clone, a repack with deltas, packed refs, a loose repository and a repository with no remote branch) pass; `cargo clippy --locked --lib --tests -- -D warnings` and `cargo fmt --check` report nothing. Memory and CPU of the read were not measured on a Mac: the objects read are one commit and one tree (at most 8 MB inflated, in practice a few kilobytes) for each repository whose remote ref changed, so the cost is an estimate until the Mac run.
+
+## The git folder reader on a Mac (OSS-6078)
+
+Measured on a Mac (2026-12-26, Apple silicon, macOS 26.4, release build, ad-hoc signed) with `gitnames <list file> <reads> [fresh]` (`rust/src/bin/gitnames.rs`, a trial program that reads only; it calls `TopMemo::names`, the call the engine makes) under `/usr/bin/time -l`, three runs each. The repositories are 10 clones of this repository (packed objects, a remote branch, 4 top-level names each, a 4.4 MB `.git` folder). "Floor" is a start that reads nothing: 1.57 MB.
+
+| Run | Peak footprint (MB) | CPU |
+|---|---|---|
+| 1 repository, 1 cold read | 2.46 to 2.47 (0.9 over the floor) | 2.4 to 2.6 ms |
+| 10 repositories, 1 cold read each | 2.54 to 2.59 (1.0 over) | 21 to 22 ms (2.1 ms a repository) |
+| 10 repositories, 100 cold reads each (1,000 reads) | 2.98 to 3.26 | 2.1 to 2.3 s (about 2.2 ms a read; the allocator keeps freed pages, so the peak is above one read) |
+| 10 repositories, 1,000 repeat reads each (10,000 reads, memo answers) | 2.64 to 2.69 | 0.52 to 0.58 s (about 0.05 ms a read: the stat calls of the stamp) |
+
+Reading: the cold read of a repository costs about 2 ms and is paid only when a remote ref changes (the memo keeps the names while the times of `packed-refs`, `origin/HEAD` and the remote refs are unchanged). The memory is 1.0 MB over the floor, so the reader fits the 1.0 MB row above and the 5 MB bar. A repeat read costs about 0.05 ms, so a walk over 1,000 found repositories whose refs did not change costs about 50 ms of CPU, which is over the one hundredth bar for a walk each 900 s only if the walk runs more than about once in two seconds; the memo keeps it far below the cold cost. Not measured: a repository with a large pack (the biggest one on this Mac held a 3 MB `.git` folder), and the memo cost for 30,000 repositories (it holds one entry for each).
+
+Reproduce: clone a repository ten times, write the paths one a line to a file, then `/usr/bin/time -l gitnames <file> 100 fresh` and `/usr/bin/time -l gitnames <file> 1000`.
 
 ## The look's command-line reads on a Mac (OSS-6055)
 
