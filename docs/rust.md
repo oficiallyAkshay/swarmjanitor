@@ -456,42 +456,7 @@ On Linux the wiring test `the_loop_walks_first_then_every_n_turns_and_logs_each_
 
 Measured on a Mac (2026-12-25, release profile, `/usr/bin/time -l`, trial program `rust/src/bin/cacherw.rs`, a 90,000-verdict file of 4.6 MB, 30 lines of 1,500 verdicts): "peak memory footprint" with the found list loaded and no rewrite 5,996,952 bytes (30,000 found paths); with the rewrite 7,356,824 bytes (30,000 kept, 60,000 dropped). The rewrite adds 1.36 MB. With an empty found list the process is 1,573,248 bytes without the rewrite and 2,605,464 with it (adds 1.03 MB). The whole-file rewrite it replaces peaked at 93.3 MB. The rewrite is under the 5 MB bar by itself (1.0 to 1.4 MB); the 4.4 MB of the 30,000-path found set is the loop's own list, not the rewrite, and it is the part that decides whether a process that holds a list that size stays under 5 MB in all.
 
-## The loop's peak footprint on a Mac, not idle (OSS-6011)
-
-Program: `swarmjanitor-rs --dir <settings folder> --walk-root <tree> --turns 35`, release build of this commit, read from outside by `/usr/bin/time -l` ("peak memory footprint"). The tree is 60 made-up repositories (a `.git` folder in each) in 721 folders; 35 turns of 1 s run the first walk, the process list at turn 0 and at turn 30, and the cache rewrite. The cache is `cache.json` in the settings folder, made by `lookreads gen <file> <keeps> <verdicts>`. Apple silicon Mac, 10 cores, macOS 26.4, 2026-12-25, three runs each:
-
-| Cache in the settings folder | Peak footprint (bytes) | Bar of 5 MB |
-|---|---|---|
-| None | 2,408,832; 2,507,160; 2,507,160 | met |
-| 600 verdicts (200 keeps) | 2,490,776 in all three runs | met |
-| 90,000 verdicts, 2,000 keeps | 39,485,872; 39,469,488; 39,469,488 | not met |
-
-CPU of the 90,000-verdict runs: 0.39 to 0.45 s user and 0.08 to 0.09 s system in 35 turns, of which the walk was 498 ms in its log line. Cause of the 39.5 MB: the walk calls `read_verdicts` (`run.rs`), which is `read_cache` and keeps every verdict, as the "loop's look reads" table above shows (38.9 MB for the same file shape); the line-at-a-time rewrite after it is not the cost.
-
-Load: this is not an idle Mac. The load average was 3.7 to 6.0 on 10 cores during the runs, because other builds and compiles ran on it, so the idle reading the 5 MB bar was asked for is not made. The footprint is memory the Mac charges to the process, so the load should move it little (the three runs of each row agree within 0.1 MB while the load moved from 6.0 to 3.7), but that is a reading of these runs, not a measurement on an idle Mac.
-
-### The walk reads only the verdicts of the repositories it found (OSS-6011)
-
-`walk_once` in `rust/src/run.rs` now calls `read_cache_for` with the parent folders of the repositories the walk found, in place of `read_verdicts`. A line of the cache file that names none of those folders is never parsed, so the file is never held whole. The `walk` log line's `cacheVerdicts` now counts the verdicts read (those under the found folders), not every verdict in the file; `cacheKept` and `cacheDropped` still count the whole file, as the rewrite sees it. Test: `the_loop_walk_reads_only_the_verdicts_of_the_repositories_it_found` in `rust/tests/slow_port.rs` (3 verdicts of found repositories and 200 elsewhere: 3 read, 3 kept, 200 dropped; it failed first with 203 read). The assert on `cacheVerdicts` in `the_loop_walks_first_then_every_n_turns_and_logs_each_walk` changed from 7 to 0 for the same reason: none of the fixture's seven paths is under the made-up tree.
-
-Measured on a Mac (2026-12-25, same program and method as the table above, release build, `/usr/bin/time -l`, a 90,000-verdict cache with 2,000 keeps restored before each run, 60 made-up repositories, 35 turns): peak footprint 3,719,576; 3,735,960 and 3,735,960 bytes, against 39.5 MB before. The 5 MB bar is met with the large cache. CPU 0.21 s user and 0.05 s system in 35 turns (0.39 to 0.45 s user before). This tree has none of the cache's verdict paths, so the walk read none of them and the rewrite dropped all 90,000; the footprint is therefore the loop's floor plus the rewrite, not the cost of reading a cache of found repositories, which grows with the number of repositories found as the section above says.
-
-Load: still not an idle Mac. The load average read 2.9 to 4.0 at the end of the three runs (up to 8.7 before them) on 10 cores, as other builds ran here, and this machine cannot be made idle from inside a run. The idle reading is therefore still not made.
-
 The loop's found set (`walk_once` in `rust/src/run.rs`) is now built by moving the strings of `CodeRepos::found` into the `HashSet`, where it cloned every path before: one copy of each of the 30,000 paths less alive while the cache is rewritten. Not measured: this was written on a Linux machine with no Rust toolchain, so no build, test or Mac peak-footprint number exists for it yet. The 5 MB bar at 30,000 repositories stays open until `/usr/bin/time -l` is read on a Mac (`cacherw` trial program, "peak memory footprint"); the walk tree (old and new copy alive during a pass) is the next part to shrink if the number is still over.
-
-### The loop's peak footprint at the merged head, still not idle (OSS-6011)
-
-Program and method as in the table above (`swarmjanitor-rs --dir <settings folder> --walk-root <tree> --turns 35`, release build, `/usr/bin/time -l`, "peak memory footprint"), 60 made-up repositories, `HOME` set to an empty folder so the transcript reader finds no sessions, the cache restored before each run. Apple silicon Mac, 10 cores, macOS 26.4, 2026-12-25, head `89a1bd3`, load average 6.5 to 9.3 during the runs (not idle).
-
-| Cache in the settings folder | Peak footprint (bytes) | Bar of 5 MB |
-|---|---|---|
-| None | 4,702,616 | met, 0.3 MB to spare |
-| 90,000 verdicts, 2,000 keeps | 7,848,344; 7,913,880; 7,831,960 | not met |
-
-With the real `HOME` of this Mac, the same 90,000-verdict runs peaked at 9.9 to 12.0 MB and left a 3 MB `transcripts.list` in the settings folder, so the transcript reader's cost depends on how many sessions the Mac holds. The walk log line shows `cacheVerdicts` 0 and `cacheDropped` 90,000, as the section above says. The floor without a cache was 2.4 to 2.5 MB at the earlier head and is 4.7 MB now; the transcript reader and the file event stream, wired into the loop since, are the likely cost, and this run did not split it by part. The 3.7 MB reading above is therefore not true of the merged head.
-
-The idle reading is still not made: the engine runs other builds on this Mac, and the load never fell under 5.7 in this run.
 
 ## The board file reader on a Mac (OSS-5499)
 
