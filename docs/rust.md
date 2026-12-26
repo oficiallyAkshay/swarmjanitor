@@ -816,3 +816,7 @@ Why `differs` counts 271 of 285 and `cached` is 0, read from the cache copy itse
 - Cached went from 20 of 639 on the earlier copy to 0 of 285 here: the cache and the candidate set both moved (the Node engine walked again; the 285 candidates are a different set), and its own keeps' `until` times were all past before this run. This is a measurement of a different file, so the two do not compare as a trend.
 
 Not done: pass the registered rules' print and the boot minute into `look_spec` so a Node look keep is answered; until then `cached` stays near 0 on a cache the Node engine wrote. The count of own keeps against look keeps among the 285 candidates was not taken for each candidate (the loop logs no per-candidate kind); the split above is of the whole file.
+
+### A repeat of the all-roots walk on 33 roots (2026-12-26)
+
+The cache's `roots.list` on this Mac now holds 33 roots (all exist); no Mac reachable here has 38, so the 38-root count cannot be measured and the 35-root walk above stands as the measured one. A repeat pass (`swarmjanitor-rs --dir <copy> --turns 1`, a `--walk-root` per root, release build, copy of the Node `cache.json`) gave no `walk` line in about 20 minutes of wall time and was stopped at the run's time limit; the Mac was loaded (load average 9 to 11). So no new `cached` number is taken. The reason a stored verdict's print "differs" is the one found above: the loop's look print is not Node's (empty rules part, boot minute 0), not the folder print.
