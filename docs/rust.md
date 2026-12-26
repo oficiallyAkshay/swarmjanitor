@@ -602,38 +602,6 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 - The 0.15 ms bar holds only when read as the cost of one session's lookup (0.014 ms). A pass that answers every session from the kept result with no system call would be needed to reach one hundredth of Node.
 - Not measured: a real session store. The tree is synthetic (20 lines in each transcript).
 
-### The event-fed repeat look on a Mac, against the one hundredth bar (2026-12-25)
-
-The look that asks "does a transcript name this folder" (`Transcripts::mentioned`), with the file event stream attached (`attach_events`, one full look done, no event naming a folder, so every folder is trusted with no `lstat`), asked for each of 500 sessions in each pass, after `end_look`. Same dev Mac and made-up tree as above (`lookreads gensessions <root> 500`, 1,000 transcripts of 20 lines; a synthetic tree). Rust: `/usr/bin/time -l target/release/lookreads mentions-events <root> <passes>` (`mentions` is the same with no stream). Node: `node ops/mentions-look-bench.mjs <root> <passes>`, one `mentionIndex` for each pass with 500 asks. CPU is the whole process.
-
-| Passes | Rust, stream attached | Rust, no stream | Node |
-|---|---|---|---|
-| 1 | 423 ms, 2.6 MB | 390 ms, 2.6 MB | 661 ms, 28.7 MB |
-| 21 | 6,183 ms | 6,186 ms | 2,746 ms, 40.9 MB |
-| 101 | 28,796 ms, 2.6 MB | 30,160 ms, 2.6 MB | 11,631 ms, 61.9 MB |
-
-A repeat pass over 500 sessions costs: Rust with the stream 284 ms, Rust with no stream 297 ms, Node 110 ms (from the 1 and 101 pass runs).
-
-- The one hundredth bar (Rust at 1 percent of Node's CPU, about 1.1 ms a pass) is **not met**: the event-fed look costs 2.6 times Node's, and the stream saves only 4 percent over no stream.
-- Memory is met (2.6 MB against 29 to 62 MB for Node).
-- Cause, read from the times: the cost is user time (27.7 s of 28.8 s), not system calls. Each question walks every transcript path of the kept list, so a pass is 500 asks over 1,000 files; Node makes one index for each look and answers each ask from it. Trusting a folder with no `lstat` does not touch that walk.
-- Not measured: a real session store, and the loop's own call rate for `mentioned`.
-
-#### After one index for each look (2026-12-25)
-
-`Transcripts::mentioned` now builds one index for each look (`MentionIndex`): the first question walks the transcripts once, and holds only those that name something under the roots (or cannot be read), by name, with their time and path. Each later question is a lookup, then a `since` and `skip` test on the few transcripts that name it. A later question with an older `since` than the index was built for builds it again (`index_builds` counts); `end_look` drops it. Same Mac, tree and commands as above (release build):
-
-| Passes | Rust, stream attached | Rust, no stream | Node |
-|---|---|---|---|
-| 1 | 62 ms, 2.6 MB | 140 ms, 2.6 MB | 654 ms |
-| 101 | 886 ms, 2.8 MB | 1,960 ms, 2.9 MB | 10,746 ms |
-
-A repeat pass over 500 sessions costs: Rust with the stream 8.2 ms (was 284 ms), Rust with no stream 18.2 ms (was 297 ms), Node 101 ms.
-
-- The one hundredth bar (about 1.0 ms a pass) is **still not met**: the event-fed repeat look costs 8 percent of Node's CPU, 35 times less than before the index.
-- What is left, read from the times: system time (0.69 s of 0.89 s over 101 passes). Each look still takes `stat` of every transcript for its time and size (1,000 here). Trusting the stream for files, not only folders, would remove it.
-- Memory is met (2.8 MB). Not measured: a real session store.
-
 Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release build, the `swarmjanitor-rs` loop itself with an empty home folder so no transcript reader runs, one turn, `--walk-root` on a synthetic tree of 30,000 repositories each with a `.git` folder: 60,031 folders, no cache file). `/usr/bin/time -l` "peak memory footprint": 10,371,480 bytes (the engine with the real history folder: 17,416,624 bytes). This is the loop with its judge, not the `cacherw` trial program, and it does not meet the 5 MB bar. Peak resident size after each step of `walk_once` (a temporary print, taken out again): after the walk pass 7.44 MB, after `find_code_repos` 9.86 MB (+2.4 MB for the 30,000 found paths), after the slow pass 11.89 MB (+2.0 MB: the verdicts and the asked list), after the judge and the freed paths 12.98 MB, after the rewrite 12.98 MB (the rewrite adds nothing; the floor is 1.57 MB). So the hash set of found paths (the cut built in b46a78e) is not where the memory is: the walk tree and its pass hold about 6 MB over the floor, and the path strings of `find_code_repos` and the slow pass 4.4 MB more, all alive at once. Next cuts to try: walk the folders for repositories in the same pass as the tree, instead of a second walk that keeps a path string for each repository; hand each found path to the slow pass and the judge one at a time and keep none; find out why the pass alone holds 6 MB for a tree of 1.1 MB of columns. The bar stays open.
 
 `lookprint::rules_json`, `look_print_rules` and `boot_minute` build the rules part of the look print from rule entries (`[name, on, owner, judge, marks]`) and the boot minute, as `rulesPrint` and `bootMinute` of `src/daemon.mjs` do; the test `the_rules_print_and_boot_minute_equal_what_node_prints` pins the values Node printed for the same input. Not done: the rule registry itself (the files of `src/rules/`, their switches and marks), the owner list, and the loop's own look keeps. No Rust toolchain was on the machine that wrote this change, so the test was not run there; CI runs it.
