@@ -177,6 +177,26 @@ fn main() {
             }
             done("procs", &format!("{} built {n}", args[2]));
         }
+        "reread" => {
+            // The first read (every process new) and then `passes` steady re-reads, each timed on its own.
+            let uid = current_uid();
+            let mut reader = swarmjanitor::procread::LookReader::default();
+            let before = cpu_ms();
+            let n = swarmjanitor::lookread::read_processes(uid, &mut reader)
+                .procs
+                .map_or(0, |p| p.len());
+            let first = cpu_ms() - before;
+            let before = cpu_ms();
+            let passes = arg(&args, 2);
+            for _ in 0..passes {
+                swarmjanitor::lookread::read_processes(uid, &mut reader);
+            }
+            let each = (cpu_ms() - before) / passes as f64;
+            done(
+                "reread",
+                &format!("processes {n} first_ms {first:.2} each_ms {each:.3}"),
+            );
+        }
         "owners" => {
             let list = processes_where(&|_| true);
             let mut answered = 0;
