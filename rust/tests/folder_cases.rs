@@ -258,6 +258,24 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                 .iter()
                 .map(|t| (t.path.clone(), judge_test_folder(t, &l)))
                 .collect()
+        } else if name == "session-scratch" {
+            // No session record names these folders: the owner is not known to be over, so the idle days rule.
+            let scratch = fill(
+                ctx.and_then(|x| x.get("scratchRoot"))
+                    .and_then(Value::str)
+                    .unwrap(),
+                &rs,
+            );
+            // The harness protects nothing, as the Node cases do.
+            let mut l = l.clone();
+            l.protected = Some(Vec::new());
+            swarmjanitor::find::scratch_candidates(&scratch)
+                .into_iter()
+                .map(|p| {
+                    let v = swarmjanitor::copyrules::judge_scratch(&p, &OwnerAnswer::NotMine, &l).0;
+                    (p, v)
+                })
+                .collect()
         } else {
             let roots = strings(ctx.and_then(|x| x.get("vmRoots")), &rs);
             find_vm_images(&roots, uid())

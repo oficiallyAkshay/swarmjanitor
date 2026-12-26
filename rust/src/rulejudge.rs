@@ -16,6 +16,22 @@ use crate::types::{GitAnswer, OwnerAnswer, Process, Verdict};
 
 const FACTS: &str = include_str!("../../src/facts.json");
 
+/// The rule's own word on a verdict the folder questions gave a folder it found: a removal stands only when the
+/// rule's own checks are ported. A rule that is not ported keeps the folder, saying so; a keep stays a keep.
+pub fn gate_folder(rule_name: &str, verdict: Verdict) -> Verdict {
+    if !matches!(verdict, Verdict::Remove(_)) {
+        return verdict;
+    }
+    let ported = crate::foldrules::FOLDER_PORTED.contains(&rule_name);
+    match rule(rule_name) {
+        Some(r) if r.folder && !ported => Verdict::Keep(format!(
+            "rule {rule_name} is not ported to Rust yet, so the folder stays"
+        )),
+        Some(r) if r.folder => verdict,
+        _ => Verdict::keep("no rule judges this kind"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// What a rule says about its owner: a session, a parent process, or none.
 pub enum OwnerKind {

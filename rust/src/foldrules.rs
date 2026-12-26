@@ -13,7 +13,8 @@ use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 7] = [
+pub const FOLDER_PORTED: [&str; 8] = [
+    "session-scratch",
     "dev-caches",
     "claude-vm-images",
     "uv-cache-entries",

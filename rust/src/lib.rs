@@ -14,6 +14,7 @@ pub mod bulk;
 pub mod cache;
 pub mod cachefile;
 pub mod consts;
+pub mod copyrules;
 pub mod deadruns;
 pub mod events;
 pub mod find;
