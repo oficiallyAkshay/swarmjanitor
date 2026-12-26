@@ -1,11 +1,15 @@
-# CI: the Rust build and its checks, the Swift tests, then the Node tests on macOS, where the tool reads process, memory and Spotlight state.
-# The Swift step builds swarmjanitor-probe, which the Node engine tests start.
+# CI in three jobs. `linux` runs for every pull request: the leak guard and what gives the same answer on any system.
+# `mac` runs only for a change that can act differently on macOS (ops/ci-scope.mjs decides), and only after `linux` is green:
+# GitHub runs at most 5 Mac jobs at once for the account, so each one that is not needed holds up every other pull request.
+# `ci` is the one required check: green only when each job that had to run is green.
 # Read-only token, no secrets, no publish. Every action is pinned to the full commit of its release tag.
 name: ci
 
-# No run on a push to main: the pull request run already tested the change, and each macOS minute bills at 10 times Linux.
+# No run on a push to main: the pull request run already tested the change. Once a day main gets every check, so a change
+# that took too few shows within a day.
 on:
   pull_request:
+  schedule: [{cron: "23 9 * * *"}]
   workflow_dispatch:
 
 permissions:
@@ -17,10 +21,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ci:
-    runs-on: macos-26
-    # A green run takes under 4 minutes; a hung test ends the job here instead of holding the runner.
+  linux:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      mac: ${{ steps.scope.outputs.mac }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -30,25 +35,82 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # The leak guard runs inside this required job, so it adds no job and no run. It scans only the new commits, by the general rules, with no private list. The macOS runner has no gitleaks, which the action looks for first.
-      - run: brew install gitleaks
+      # It scans only the new commits, by the general rules, with no private list. The daily run has no new commits.
       - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
-      # The Rust engine (rust/): the same checks as AGENTS.md lists, then the memory bar of 5 MB (docs/rust.md, "The bars") read on this Mac with the process look running.
+        if: github.event_name != 'schedule'
+      # The checkout of a pull request is its merge with the base, so the first parent is the base. No renames: both paths of a moved file count.
+      - name: Which Mac checks this change needs
+        id: scope
+        run: |
+          mac=all
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/paths"
+            mac=$(node ops/ci-scope.mjs < "$RUNNER_TEMP/paths")
+          fi
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+          echo "Mac checks: $mac" >> "$GITHUB_STEP_SUMMARY"
+      # The tests that read words or pictures.
+      - run: node --test test/ci-scope.test.mjs test/metrics.test.mjs test/scorecard-note.test.mjs
+      - if: steps.scope.outputs.mac != 'none'
+        run: cargo fmt --check
+        working-directory: rust
+      # A change whose unit tests fail here takes no Mac. The tests in rust/tests/ judge macOS folders and processes: only `mac` runs them.
+      - if: steps.scope.outputs.mac != 'none'
+        run: cargo test --locked --lib
+        working-directory: rust
+      # The Node tests that read files of rust/.
+      - if: steps.scope.outputs.mac != 'none'
+        run: node --test --test-timeout=170000 --test-force-exit "test/rust-*.test.mjs"
+
+  mac:
+    needs: linux
+    if: needs.linux.outputs.mac != 'none'
+    runs-on: macos-26
+    # A green run takes under 6 minutes; a hung test ends the job here instead of holding the runner.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
       - run: cargo build --release --locked
         working-directory: rust
       - run: cargo test --locked
         working-directory: rust
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: rust
-      - run: cargo fmt --check
-        working-directory: rust
-      - name: Idle memory of the Rust binary, with the process look, is at most 5 MB
+      - name: Peak memory of the Rust loop, with its look, is at most 5 MB
         working-directory: rust
         run: |
           mkdir -p "$RUNNER_TEMP/sj-rs"
           /usr/bin/time -l target/release/swarmjanitor-rs --dir "$RUNNER_TEMP/sj-rs" --turns 3 2> "$RUNNER_TEMP/time.txt"
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
-          echo "Rust idle peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$peak" && test "$peak" -le 5242880
-      - run: swift test --package-path mac
-      - run: npm test
+      # The Swift step builds swarmjanitor-probe, which the Node engine tests start.
+      - if: needs.linux.outputs.mac == 'all'
+        run: swift test --package-path mac
+      - if: needs.linux.outputs.mac == 'all'
+        run: npm test
+
+  ci:
+    needs: [linux, mac]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          LINUX: ${{ needs.linux.result }}
+          MAC: ${{ needs.mac.result }}
+          SCOPE: ${{ needs.linux.outputs.mac }}
+        run: |
+          echo "linux: $LINUX, mac: $MAC, Mac checks needed: $SCOPE"
+          test "$LINUX" = success
+          case "$SCOPE" in
+            none) test "$MAC" = skipped ;;
+            rust|all) test "$MAC" = success ;;
+            *) exit 1 ;;
+          esac

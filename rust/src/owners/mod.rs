@@ -6,6 +6,7 @@
 //! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who
 //! hands the answer in (`command`, `board`); the preview never starts a program (`tests/no_harm.rs`).
 
+use crate::settings::OwnerSettings;
 use crate::sys;
 use crate::types::{Folder, GitAnswer, OwnerAnswer, Process};
 use std::collections::HashMap;
@@ -117,31 +118,101 @@ pub fn under(dir: &str) -> String {
     format!("{}/", dir.trim_end_matches('/'))
 }
 
-/// The owner of one process, read from the process list alone: its parent runs (`Mine`), or its parent is gone
-/// (`Over`). A process absent from the list is `NotMine`. No session record is read, so a session pid is not known.
-pub fn owner_in_list(list: &[crate::types::ProcRef], pid: i32) -> OwnerAnswer {
-    let procs: Vec<Process> = list
-        .iter()
-        .map(|r| Process {
-            pid: r.pid,
-            ppid: r.ppid,
-            uid: r.uid,
-            ..Process::default()
-        })
-        .collect();
-    let item = Item {
-        pid: Some(pid),
-        ..Item::default()
-    };
-    match process::ProcessOwner::new(&procs).ask(&item) {
-        Answer::Yes(_) => OwnerAnswer::Over {
-            who: "its parent process".into(),
-        },
-        Answer::No(_) => OwnerAnswer::Mine {
-            who: "its parent process".into(),
-        },
-        Answer::NotMine => OwnerAnswer::NotMine,
+/// How an owner command is started: its program and arguments, the item's path and the session id; it gives what
+/// the command printed. The loop passes `command::run_command`; a test passes a fake.
+pub type Run<'a> = dyn Fn(&[String], &str, &str) -> Result<String, String> + 'a;
+
+/// The owner readers the user names in `settings.json`: each board and each owner command. The desktop and headless
+/// readers are not wired into the loop yet, so a reader set that only says `not mine` leaves the owner unknown.
+#[derive(Default)]
+pub struct NamedOwners {
+    board: Option<board::BoardOwner>,
+    commands: Vec<Vec<String>>,
+    unreadable: Option<String>,
+}
+
+impl NamedOwners {
+    /// Reads the records file of each board once. A board that cannot be read makes every answer `Unknown`, as the
+    /// Node engine keeps every item when a reader cannot load.
+    pub fn new(settings: &OwnerSettings) -> NamedOwners {
+        let mut boards = Vec::new();
+        let mut unreadable = None;
+        for b in &settings.boards {
+            match board::Board::from_file(&b.db, &b.worktrees, b.work.as_deref()) {
+                Ok(read) => boards.push(read),
+                Err(e) => {
+                    unreadable = Some(e.0);
+                    break;
+                }
+            }
+        }
+        NamedOwners {
+            board: (!boards.is_empty()).then(|| board::BoardOwner::new(&boards)),
+            commands: settings.owner_commands.clone(),
+            unreadable,
+        }
     }
+
+    /// True when a board or an owner command is named.
+    pub fn has_readers(&self) -> bool {
+        self.board.is_some() || !self.commands.is_empty()
+    }
+
+    /// Why a board could not be read, when one could not.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// What the named readers say of `item`: one `no` keeps it (`Mine`), a `yes` with no `no` says `Over`, and a
+    /// reader that fails leaves it `Unknown`; with none of them named it is `NotMine`.
+    pub fn ask(&self, item: &Item, run: &Run) -> OwnerAnswer {
+        let failed = std::cell::Cell::new(false);
+        let mut ask = |i: &Item| self.answer(i, run, &failed);
+        let mut readers: Vec<NamedReader> = Vec::new();
+        if self.has_readers() {
+            let r: NamedReader = ("a board or owner command", &mut ask);
+            readers.push(r);
+        }
+        let answer = ask_readers(&mut readers, item);
+        self.settle(answer, failed.get())
+    }
+
+    /// The answer of the boards and then each owner command for `item`: one `no` wins, else one `yes`, else `not
+    /// mine`. A command that fails sets `failed`, which `settle` turns into `Unknown`.
+    pub fn answer(&self, item: &Item, run: &Run, failed: &std::cell::Cell<bool>) -> Answer {
+        let mut yes: Option<Answer> = None;
+        if let Some(b) = &self.board {
+            match b.ask(item) {
+                Answer::No(_) => return Answer::No("board".to_string()),
+                a @ Answer::Yes(_) => yes = Some(a),
+                Answer::NotMine => {}
+            }
+        }
+        for (i, argv) in self.commands.iter().enumerate() {
+            match command::ask_command(&|p, id| run(argv, p, id), &item.path, item.id.as_deref()) {
+                Err(_) => failed.set(true),
+                Ok(Answer::No(_)) => return Answer::No(format!("command {}", i + 1)),
+                Ok(a @ Answer::Yes(_)) => {
+                    yes.get_or_insert(a);
+                }
+                Ok(Answer::NotMine) => {}
+            }
+        }
+        yes.unwrap_or(Answer::NotMine)
+    }
+
+    /// A board that cannot be read, or a command that failed without a `no`, keeps the item: `Unknown`.
+    pub fn settle(&self, answer: OwnerAnswer, failed: bool) -> OwnerAnswer {
+        if self.unreadable.is_some() || (failed && !matches!(answer, OwnerAnswer::Mine { .. })) {
+            return OwnerAnswer::Unknown;
+        }
+        answer
+    }
+}
+
+/// Starts an owner command with the item's path and session id.
+pub fn start(argv: &[String], path: &str, id: &str) -> Result<String, String> {
+    command::run_command(argv, path, id, command::TIMEOUT)
 }
 
 /// The owner of one process when no reader is loaded: nothing can be said. The loop asks `set::OwnerSet` instead.
@@ -516,30 +587,6 @@ mod tests {
     fn a_parent_loop_ends() {
         let procs = [p(5, 6), p(6, 5)];
         assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
-    }
-}
-
-#[cfg(test)]
-mod owner_in_list_tests {
-    use super::*;
-    use crate::types::ProcRef;
-
-    fn r(pid: i32, ppid: i32) -> ProcRef {
-        ProcRef {
-            pid,
-            ppid,
-            uid: 7,
-            command: String::new(),
-        }
-    }
-
-    #[test]
-    fn a_process_is_over_when_its_parent_is_gone_and_mine_when_it_runs() {
-        let list = [r(20, 1), r(21, 20), r(40, 99)];
-        assert!(matches!(owner_in_list(&list, 21), OwnerAnswer::Mine { .. }));
-        assert!(matches!(owner_in_list(&list, 20), OwnerAnswer::Over { .. }));
-        assert!(matches!(owner_in_list(&list, 40), OwnerAnswer::Over { .. }));
-        assert_eq!(owner_in_list(&list, 5), OwnerAnswer::NotMine);
     }
 }
 

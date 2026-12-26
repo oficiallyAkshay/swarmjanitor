@@ -362,22 +362,6 @@ pub fn orphan_of(uid: u32) -> impl Fn(&Raw) -> bool {
     move |p| p.uid == uid && p.ppid == 1 && p.pid > 1
 }
 
-/// The processes of `uid` with their full command lines, for the judge. A process whose line cannot be read keeps the
-/// 16-byte name the table gives. The kernel table is read once; the line of each process is one more call.
-pub fn lines_of(uid: u32) -> Vec<crate::types::ProcRef> {
-    processes_where(&|p| p.uid == uid)
-        .into_iter()
-        .map(|p| crate::types::ProcRef {
-            pid: p.pid,
-            ppid: p.ppid,
-            uid: p.uid,
-            command: crate::sys::kern_procargs(p.pid)
-                .and_then(|r| parse_procargs(&r))
-                .unwrap_or(p.command),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod raw_tests {
     use super::*;

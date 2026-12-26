@@ -23,6 +23,8 @@ Rust (run from `rust/`; run only the tests of the code you changed, by name):
 
 A change under `rust/` runs the Lint and Format commands before its commit, not only the named tests: CI fails a push at either one.
 
+CI takes a GitHub Mac only for a change that needs one: words and pictures take none, a change in `rust/` alone takes the Rust checks, anything else takes every check (`ops/ci-scope.mjs`).
+
 The engine runs on macOS only. Linux can build and unit-test the pure parts; a number measured on Linux is labelled Linux and never stands for a Mac number.
 
 ## Rules
