@@ -561,7 +561,22 @@ Reading:
 
 #### The change (OSS-6252): no row is kept
 
-`BoardOwner::from_files` (the loop's look uses it) reads each row of `runs` and `tickets` through `sys::sqlite::for_each_pair` and keeps only an 8-byte hash of the run's folder name (in a live set or an over set) and of the ticket's id (an open set or a closed set), sorted. A run that is over is still kept as a hash, not dropped, because an over run must answer `yes` and not `not mine`; so for the real board (20,400 runs, 7,403 tickets) the kept names are 27,803 x 8 = 222 KB, against about 0.8 MB of text plus the `Vec` and `String` overhead before. If a live and an over run share a hash, the live one wins (the item is kept). Test: `a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows` (Linux, musl; `kept_bytes` is 8 bytes for each name). **Not measured on a Mac yet:** the peak memory and CPU against the 5 MB and one-hundredth bars need `ownerbench` rerun on the copy of the real board's two columns with `/usr/bin/time -l`; the numbers above are from before this change.
+`BoardOwner::from_files` (the loop's look uses it) reads each row of `runs` and `tickets` through `sys::sqlite::for_each_pair` and keeps only an 8-byte hash of the run's folder name (in a live set or an over set) and of the ticket's id (an open set or a closed set), sorted. A run that is over is still kept as a hash, not dropped, because an over run must answer `yes` and not `not mine`; so for the real board (20,400 runs, 7,403 tickets) the kept names are 27,803 x 8 = 222 KB, against about 0.8 MB of text plus the `Vec` and `String` overhead before. If a live and an over run share a hash, the live one wins (the item is kept). Test: `a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows` (Linux, musl; `kept_bytes` is 8 bytes for each name).
+
+Measured 2026-12-25 on the Mac that holds the board, with `/usr/bin/time -l` and `ownerbench` on a fresh copy of just the two columns (`runs` id and state, `tickets` id and stage: 20,976 runs, 7,573 tickets, 1.05 MB), 400 asks each pass, Apple silicon, macOS 26.4, release build. The copy was made from a read-only open of the live file, which was never changed.
+
+| Run | Before | After: peak memory | After: CPU |
+|---|---|---|---|
+| Floor: start, read nothing | 2.02 MB | 1.95 MB | 3.7 ms to start |
+| 1 pass, 400 asks (three runs) | 8.23 MB | 3.69 to 3.72 MB | read 10.6 to 11.2 ms, asks 0.4 ms |
+| 20 passes | 13.94 MB | 4.78 MB | read 9.4 ms, asks 0.35 ms for each pass |
+| 100 passes | 18.22 MB | 4.85 MB | read 9.3 ms, asks 0.34 ms for each pass |
+
+Reading:
+
+- **Memory: met for the engine's total, not for this reader's 2.8 MB share.** One pass is 1.75 MB over the floor (was 6.2 MB); after 100 passes it is 2.9 MB over (was 16.2 MB) and the total stays under the 5 MB bar. The remaining climb is the allocator keeping the rows' buffers between passes.
+- **CPU: asks fall 17 times, the read rises about 2 times.** The 400 asks cost 0.34 ms for each pass (was 5.9 ms). The read costs 9.3 ms for each pass (was 4.9 ms) because each row is now stepped and hashed one by one. A pass every 120 s is 0.08 ms each second, **about 2.7 times the 0.03 ms bar: not met**; a pass each second is far over.
+- The next change to try is to read the file only when it changed (its change counter in the file header) and keep the hash sets between passes, so an unchanged board costs one header read.
 
 
 ## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
