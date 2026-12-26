@@ -103,5 +103,6 @@ test("status-why: each listed folder records the judge's own reason, and a bare 
 	s.seen({ path: "/c", rule: "worktrees" }, { keep: "it holds unsaved work", question: 4 });
 	const [row] = s.rows();
 	assert.deepEqual(row.reasons, ["its session is over", "it holds unsaved work"]);
-	assert.deepEqual(row.why, { "/a": 0, "/c": 1 });
+	assert.deepEqual(row.why.clearable, [0, null]);
+	assert.deepEqual(row.why.kept, [1]);
 });
