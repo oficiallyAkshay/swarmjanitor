@@ -13,9 +13,8 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, covers, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
+import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, coverageText, coveredDaysOf, coveredHoursOf, covers, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
 
-const HOUR_MS = 3_600_000;
 const MB = 1048576;
 // Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
 const BACK_MS = 10 * 60_000;
@@ -77,12 +76,12 @@ export function afterNumbers(lines, { from, to }) {
 	const logSpan = span(lines, timeOf);
 	const first = logSpan ? logSpan.first : Infinity;
 	const covered = covers(lines, { from, to }, timeOf);
-	const partial = covered && startsLate(first, from) ? first : null;
 	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covered) return none;
+	const partial = startsLate(first, from) ? first : null;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
-	const hours = new Set(lines.map(timeOf).filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
-	const coveredDays = Math.round((hours.size / 24) * 10) / 10;
+	const coveredHours = coveredHoursOf(lines, { from, to }, timeOf);
+	const coveredDays = coveredDaysOf(coveredHours);
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
 	const memory = spellNumbers(lines.filter((l) => l.memorySpell).map((l) => l.memorySpell), { from, to });
@@ -125,7 +124,7 @@ export function afterNumbers(lines, { from, to }) {
 		firstAt: first,
 		covered: true,
 		coveredDays,
-		coveredHours: hours.size,
+		coveredHours,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,
@@ -145,8 +144,6 @@ export function afterNumbers(lines, { from, to }) {
 	};
 }
 
-const noHistory = (what, firstAt, to) => (firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : noHistoryLine(what, firstAt));
-
 /** The after numbers as text, one number a line, in the order of the before report. */
 export function formatAfter(n, { mac = null } = {}) {
 	const days = Math.round(((n.to - n.from) / DAY_MS) * 10) / 10;
@@ -155,9 +152,9 @@ export function formatAfter(n, { mac = null } = {}) {
 	const head = [
 		`Swarm Janitor${mac ? ` on ${mac}` : ""}, from its engine log`,
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
-		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
+		`Engine log covers: ${coverageText(n.coveredDays, n.coveredHours, days)}`,
 	];
-	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt, n.to)].join("\n")}\n`;
+	if (!n.covered) return `${[...head, noHistoryLine("the engine log", n.firstAt, n.to)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,

@@ -5,7 +5,7 @@
 //! other-format file is no cache (`None`), as in Node.
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
-use crate::json::{parse, Json};
+use crate::json::{self, parse, Json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -59,111 +59,69 @@ pub fn read_verdicts(file: &Path) -> Option<Verdicts> {
     read_cache(file).map(|c| c.verdicts)
 }
 
-/// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
-/// the rest of what Node keeps there) and the verdicts.
-#[derive(Debug, Default)]
-pub struct Cache {
-    pub head: Vec<(String, Json)>,
-    pub verdicts: Verdicts,
-}
+/// How many verdicts `each_chunk` hands over at once.
+pub const BATCH: usize = 100;
 
-impl Cache {
-    /// The look keeps of the first line (`keeps`). An entry that is not whole is `None`, keeping its number's place.
-    pub fn keeps(&self) -> Vec<Option<LookKeep>> {
-        let Some((_, Json::Arr(list))) = self.head.iter().find(|(k, _)| k == "keeps") else {
-            return Vec::new();
-        };
-        list.iter()
-            .map(|k| {
-                Some(LookKeep {
-                    look: k.get("look")?.as_str()?.to_string(),
-                    rule: k.get("rule").and_then(Json::as_str).map(String::from),
-                    verdict: k.get("verdict")?.render(),
-                    low: k.get("low").and_then(Json::as_bool).unwrap_or(false),
-                })
-            })
-            .collect()
+/// The verdicts of the cache file at `file`, `BATCH` (at most) at a time: `each` gets them as the line is read and they
+/// are dropped when it returns, so no more than one line's text and one batch are in memory. Gives `None` for a file
+/// that is no format 4 cache (`each` is never called then). A line that cannot be read ends the read: the verdicts of
+/// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
+/// about the rest again.
+pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
+    let mut r = BufReader::new(File::open(file).ok()?);
+    // The first line may hold 90,000 look keeps: it is checked for its format and skipped, never parsed.
+    let buf = r.fill_buf().ok()?;
+    let format = buf.starts_with(b"{\"format\":4,") || buf.starts_with(b"{\"format\":4}");
+    if !format {
+        return None;
     }
-}
-
-/// Reads the cache file at `file`; see `read_verdicts` for what is left out.
-pub fn read_cache(file: &Path) -> Option<Cache> {
-    read_cache_with(file, Some(None))
-}
-
-/// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
-/// the verdict lines (the bulk of a large file) are never read.
-pub fn read_head(file: &Path) -> Option<Cache> {
-    read_cache_with(file, None)
-}
-
-/// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
-/// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
-/// whole.
-pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
-    read_cache_with(file, Some(Some(dirs)))
-}
-
-/// What a walk that does not own the file reads: the verdicts of the parent folders it found, and only the look keeps
-/// those verdicts name, by number.
-#[derive(Debug, Default)]
-pub struct WalkRead {
-    pub verdicts: Verdicts,
-    pub keeps: HashMap<u32, LookKeep>,
+    skip_line(&mut r)?;
+    for line in r.lines() {
+        let mut out = Verdicts::default();
+        let whole = line.ok().and_then(|l| {
+            json::each_pair(&l, &mut |dir, name, _, v| {
+                if let Some(hit) = hit_of(&v) {
+                    out.put(&joined(dir, name), hit);
+                }
+                if out.len() >= BATCH {
+                    each(std::mem::take(&mut out));
+                }
+            })
+        });
+        if whole.is_none() {
+            return Some(());
+        }
+        if !out.is_empty() {
+            each(out);
+        }
+    }
+    Some(())
 }
 
 /// The first line of Node's file starts with the format, as `cache.mjs` writes it.
 const HEAD_START: &[u8] = b"{\"format\":4,";
 
-/// Reads for a walk: the verdicts of `dirs` (as `read_cache_for`) and the look keeps they name. The first line holds
-/// every keep (90,000 of them make a line of several MB), so it is read through a byte buffer and each keep is parsed
-/// only when a verdict names it: no string or tree of the whole line is ever held. `None` when the file is no cache
-/// (or its first line does not start as Node writes it); the caller then reads it the whole way.
-pub fn read_for_walk(file: &Path, dirs: &[String]) -> Option<WalkRead> {
-    let mut r = BufReader::new(File::open(file).ok()?);
+/// The look keeps numbered in `wanted`, read from the first line. The line holds every keep (90,000 of them make a
+/// line of several MB), so it is read through a byte buffer and each wanted keep is parsed alone: no string or tree of
+/// the whole line is held. A file whose first line does not start as Node writes it is read the whole way.
+pub fn read_keeps_for(file: &Path, wanted: &HashSet<u32>) -> Option<HashMap<u32, LookKeep>> {
+    if wanted.is_empty() {
+        return Some(HashMap::new());
+    }
     let mut start = [0u8; 12];
-    r.read_exact(&mut start).ok()?;
-    if start != HEAD_START {
-        return None;
+    let plain = File::open(file)
+        .ok()
+        .is_some_and(|mut f| f.read_exact(&mut start).is_ok() && start == HEAD_START);
+    if !plain {
+        let whole = read_head(file)?.keeps();
+        return Some(
+            wanted
+                .iter()
+                .filter_map(|n| Some((*n, whole.get(*n as usize)?.clone()?)))
+                .collect(),
+        );
     }
-    let mut skipped = false;
-    loop {
-        let buf = r.fill_buf().ok()?;
-        if buf.is_empty() {
-            break;
-        }
-        match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => {
-                r.consume(i + 1);
-                skipped = true;
-                break;
-            }
-            None => {
-                let n = buf.len();
-                r.consume(n);
-            }
-        }
-    }
-    let _ = skipped;
-    let verdicts = read_lines(r.lines(), Some(dirs))?;
-    let mut wanted: HashSet<u32> = HashSet::new();
-    for (_, hit) in verdicts.iter() {
-        match hit {
-            Hit::Look(n) => {
-                wanted.insert(*n);
-            }
-            Hit::Held(h) => {
-                wanted.insert(h.number);
-            }
-            Hit::Own(_) => {}
-        }
-    }
-    let keeps = if wanted.is_empty() {
-        HashMap::new()
-    } else {
-        scan_keeps(file, &wanted)?
-    };
-    Some(WalkRead { verdicts, keeps })
+    scan_keeps(file, wanted)
 }
 
 /// Streams the `keeps` array of the first line and parses the entries numbered in `wanted` (an entry that is not
@@ -248,21 +206,93 @@ fn keep_of(k: &Json) -> Option<LookKeep> {
     })
 }
 
-fn read_lines<I: Iterator<Item = std::io::Result<String>>>(
-    lines: I,
-    want: Option<&[String]>,
-) -> Option<Verdicts> {
-    let mut out = Verdicts::default();
-    read_lines_into(&mut out, lines, want)?;
-    Some(out)
+/// Reads past the end of the current line, holding none of it.
+fn skip_line<R: BufRead>(r: &mut R) -> Option<()> {
+    loop {
+        let buf = r.fill_buf().ok()?;
+        if buf.is_empty() {
+            return Some(());
+        }
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                r.consume(i + 1);
+                return Some(());
+            }
+            None => {
+                let n = buf.len();
+                r.consume(n);
+            }
+        }
+    }
 }
 
-/// The verdict lines: `want` is `Some(dirs)` for the verdicts of those parent folders only, `None` for every one.
-fn read_lines_into<I: Iterator<Item = std::io::Result<String>>>(
-    out: &mut Verdicts,
-    lines: I,
-    want: Option<&[String]>,
-) -> Option<()> {
+/// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
+/// the rest of what Node keeps there) and the verdicts.
+#[derive(Debug, Default)]
+pub struct Cache {
+    pub head: Vec<(String, Json)>,
+    pub verdicts: Verdicts,
+}
+
+impl Cache {
+    /// The look keeps of the first line (`keeps`). An entry that is not whole is `None`, keeping its number's place.
+    pub fn keeps(&self) -> Vec<Option<LookKeep>> {
+        let Some((_, Json::Arr(list))) = self.head.iter().find(|(k, _)| k == "keeps") else {
+            return Vec::new();
+        };
+        list.iter()
+            .map(|k| {
+                Some(LookKeep {
+                    look: k.get("look")?.as_str()?.to_string(),
+                    rule: k.get("rule").and_then(Json::as_str).map(String::from),
+                    verdict: k.get("verdict")?.render(),
+                    low: k.get("low").and_then(Json::as_bool).unwrap_or(false),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Reads the cache file at `file`; see `read_verdicts` for what is left out.
+pub fn read_cache(file: &Path) -> Option<Cache> {
+    read_cache_with(file, Some(None))
+}
+
+/// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
+/// the verdict lines (the bulk of a large file) are never read.
+pub fn read_head(file: &Path) -> Option<Cache> {
+    read_cache_with(file, None)
+}
+
+/// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
+/// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
+/// whole.
+pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
+    read_cache_with(file, Some(Some(dirs)))
+}
+
+/// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
+fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
+    let mut lines = BufReader::new(File::open(file).ok()?).lines();
+    let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
+        return None;
+    };
+    if head
+        .first()
+        .and_then(|(k, v)| (k == "format").then_some(v))
+        .and_then(Json::as_f64)
+        != Some(FORMAT)
+    {
+        return None;
+    }
+    head.remove(0);
+    let mut out = Verdicts::default();
+    let Some(want) = want else {
+        return Some(Cache {
+            head,
+            verdicts: out,
+        });
+    };
     // A folder as it stands in a line: its key, quoted and escaped as Node writes it.
     let keys: Option<Vec<String>> = want.map(|d| {
         d.iter()
@@ -294,32 +324,6 @@ fn read_lines_into<I: Iterator<Item = std::io::Result<String>>>(
             }
         }
     }
-    Some(())
-}
-
-/// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
-fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
-        return None;
-    };
-    if head
-        .first()
-        .and_then(|(k, v)| (k == "format").then_some(v))
-        .and_then(Json::as_f64)
-        != Some(FORMAT)
-    {
-        return None;
-    }
-    head.remove(0);
-    let mut out = Verdicts::default();
-    let Some(want) = want else {
-        return Some(Cache {
-            head,
-            verdicts: out,
-        });
-    };
-    read_lines_into(&mut out, lines, want)?;
     Some(Cache {
         head,
         verdicts: out,
@@ -511,13 +515,13 @@ pub fn rewrite_keeping_with(
     keep: impl Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let head_line = lines.next()?.ok()?;
-    if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
+    let mut r = BufReader::new(File::open(file).ok()?);
+    let buf = r.fill_buf().ok()?;
+    if !(buf.starts_with(b"{\"format\":4,") || buf.starts_with(b"{\"format\":4}")) {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, &keep, added);
+    let done = write_kept(&tmp, r, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -529,8 +533,7 @@ pub fn rewrite_keeping_with(
 
 fn write_kept(
     tmp: &Path,
-    head_line: &str,
-    lines: impl Iterator<Item = std::io::Result<String>>,
+    mut src: BufReader<File>,
     keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
@@ -544,7 +547,26 @@ fn write_kept(
             .open(tmp)
             .ok()?,
     );
-    out.write_all(head_line.as_bytes()).ok()?;
+    // The first line may hold 90,000 look keeps: it is copied as it stands, a buffer at a time, never held or parsed.
+    loop {
+        let buf = src.fill_buf().ok()?;
+        if buf.is_empty() {
+            break;
+        }
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                out.write_all(&buf[..i]).ok()?;
+                src.consume(i + 1);
+                break;
+            }
+            None => {
+                out.write_all(buf).ok()?;
+                let n = buf.len();
+                src.consume(n);
+            }
+        }
+    }
+    let lines = src.lines();
     let mut part: Vec<(String, Vec<(String, Json)>)> = Vec::new();
     let (mut n, mut kept, mut dropped) = (0usize, 0usize, 0usize);
     let mut flush = |part: &mut Vec<(String, Vec<(String, Json)>)>, n: &mut usize| -> Option<()> {
