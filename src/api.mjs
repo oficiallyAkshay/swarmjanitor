@@ -16,6 +16,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { readHistory } from "./history.mjs";
+import { HOUR_MS } from "./hourly.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
@@ -23,7 +24,6 @@ import { STATES, statusFile } from "./status.mjs";
 export const API_VERSION = "1.3.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
-const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 // The scorecard's windows, each ending now.
 const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
