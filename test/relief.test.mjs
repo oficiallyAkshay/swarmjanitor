@@ -110,7 +110,7 @@ test("a respawning process is named only: back within 10 minutes of being ended,
 	assert.deepEqual(other.done, [20, 30, 22]);
 });
 
-test("a removed folder that grows back to half its size within 10 minutes is named only, for a day", async () => {
+test("a removed folder that grows back to half its size within 10 minutes is named only, until the owner clears it", async () => {
 	const root = mkdtempSync(join(tmpdir(), "relief-"));
 	const path = join(root, "build-out");
 	const { c, done, relief, run } = rig();
@@ -123,13 +123,36 @@ test("a removed folder that grows back to half its size within 10 minutes is nam
 	assert.deepEqual(done, [path]);
 	assert.deepEqual(r.named, [path]);
 
-	// A day later it is removed again.
-	c.add(RELIEF.respawnHoldMs);
-	await run([folder(path, 3)]);
-	assert.deepEqual(done, [path, path]);
+	// A day later it is still kept: a folder that came back is not removed again.
+	c.add(RELIEF.respawnHoldMs * 3);
+	const later = await run([folder(path, 3)]);
+	assert.deepEqual(done, [path]);
+	assert.deepEqual(later.named, [path]);
 });
 
-test("relief-respawn-small: a folder made again small within 10 minutes of its removal came back, and is named for a day", async () => {
+test("a folder removed, made again, and judged again on a second pass is kept; the owner clears it from the list", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "relief-kept-"));
+	const path = join(dir, "runs", "finished-run");
+	const { c, done, relief, run } = rig({ dir });
+	await run([folder(path, 5)]);
+	mkdirSync(path, { recursive: true });
+	c.add(48_000);
+	relief.observe({ processes: [] });
+	// Second pass, and a pass after an engine restart: the folder stays.
+	assert.deepEqual((await run([folder(path, 5)])).named, [path]);
+	c.add(RELIEF.respawnHoldMs * 2);
+	const restarted = rig({ dir });
+	assert.deepEqual((await restarted.run([folder(path, 5)])).named, [path]);
+	assert.deepEqual(done, [path]);
+	assert.deepEqual(restarted.done, []);
+	// Only the owner takes it out of the list.
+	writeFileSync(join(dir, "respawning.json"), "[]");
+	const cleared = rig({ dir });
+	assert.deepEqual((await cleared.run([folder(path, 5)])).named, []);
+	assert.deepEqual(cleared.done, [path]);
+});
+
+test("relief-respawn-small: a folder made again small within 10 minutes of its removal came back, and is kept", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "relief-small-"));
 	const path = join(dir, "_cacache");
 	const { c, done, relief, run } = rig({ dir });
@@ -142,9 +165,9 @@ test("relief-respawn-small: a folder made again small within 10 minutes of its r
 	const r = await run([folder(path, 800)]);
 	assert.deepEqual(r.named, [path]);
 	assert.deepEqual(done, [path]);
-	c.add(RELIEF.respawnHoldMs);
+	c.add(RELIEF.respawnHoldMs * 3);
 	await run([folder(path, 800)]);
-	assert.deepEqual(done, [path, path]);
+	assert.deepEqual(done, [path]);
 
 	// A list an older engine wrote, bare names only, marked such caches for good: it is dropped.
 	writeFileSync(join(dir, "respawning.json"), JSON.stringify([path, "/opt/tool --serve"]));
