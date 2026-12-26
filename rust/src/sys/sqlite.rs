@@ -58,6 +58,15 @@ impl Drop for Lib {
 
 /// Runs `sql` on the file and returns its rows as two text columns (a null column is empty).
 pub fn read_pairs(db: &str, sql: &str) -> Result<Vec<(String, String)>, String> {
+    let mut rows = Vec::new();
+    for_each_pair(db, sql, &mut |a, b| {
+        rows.push((a.to_string(), b.to_string()))
+    })?;
+    Ok(rows)
+}
+
+/// Runs `sql` on the file and hands each row's two text columns to `each`, keeping no row (a null column is empty).
+pub fn for_each_pair(db: &str, sql: &str, each: &mut dyn FnMut(&str, &str)) -> Result<(), String> {
     let lib_name = CString::new(LIB).map_err(|e| e.to_string())?;
     // SAFETY: a valid C string and a plain flag.
     let handle = unsafe { dlopen(lib_name.as_ptr(), RTLD_NOW) };
@@ -96,22 +105,24 @@ pub fn read_pairs(db: &str, sql: &str) -> Result<Vec<(String, String)>, String> 
         unsafe { close(conn) };
         return Err("the board records cannot be read".into());
     }
-    let cell = |i: c_int| -> String {
+    let cell = |i: c_int| -> std::borrow::Cow<'static, str> {
         // SAFETY: `stmt` holds a current row; the text pointer is valid until the next step and is copied here.
         let p = unsafe { text(stmt, i) };
         if p.is_null() {
-            String::new()
+            "".into()
         } else {
             // SAFETY: SQLite gives a NUL ended string.
-            unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+            unsafe { CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+                .into()
         }
     };
-    let mut rows = Vec::new();
     let mut result = Ok(());
     loop {
         // SAFETY: `stmt` is a live statement.
         match unsafe { step(stmt) } {
-            SQLITE_ROW => rows.push((cell(0), cell(1))),
+            SQLITE_ROW => each(&cell(0), &cell(1)),
             SQLITE_DONE => break,
             _ => {
                 result = Err("the board records cannot be read".to_string());
@@ -124,5 +135,5 @@ pub fn read_pairs(db: &str, sql: &str) -> Result<Vec<(String, String)>, String> 
         finalize(stmt);
         close(conn);
     }
-    result.map(|()| rows)
+    result
 }
