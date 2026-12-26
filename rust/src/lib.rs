@@ -38,6 +38,7 @@ pub mod proc;
 pub mod procread;
 pub mod protect;
 pub mod readings;
+pub mod registry;
 pub mod report;
 pub mod rules;
 pub mod run;

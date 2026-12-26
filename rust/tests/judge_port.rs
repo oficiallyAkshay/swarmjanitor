@@ -36,7 +36,7 @@ fn look() -> Look {
         now_ms: now + 30 * DAY,
         boot_ms: 0,
         idle_days: 7,
-        user_id: fs::metadata(std::env::temp_dir()).unwrap().uid(),
+        user_id: fs::metadata(scratch("uid")).unwrap().uid(),
         owners_readable: true,
         cwds: Some(vec![]),
         open_paths: Some(vec![]),
