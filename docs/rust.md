@@ -54,6 +54,7 @@ Peak physical footprint on the dev Mac (Apple silicon, 2026-12-24), in MB, read 
 | Process list, owners | `sysctl KERN_PROC_ALL` (674 processes, 36 owners, offsets from `struct kinfo_proc`, 648 bytes, uid at 420) | 1.97 to 2.19 | 0.8 to 1.0 | 0.18 ms for each pass (50 passes 9 ms) | **yes**: sees every owner |
 | | The 400-process pass: `sysctl KERN_PROC_ALL`, owners by `getpwuid`, the first 400 entries (the Mac held 652 to 674; 13 owners), `procs400` of [mac.rs](rust-experiments/mac.rs), read with `/usr/bin/time -l` ("peak memory footprint"), 3 runs each, 2026-12-25 | List and owners, 1 pass: 1.97, 2.00, 1.97 (0.7 to 0.8 over floor). With `proc_pid_rusage` for each of the 400: 1.95, 1.93, 1.93. 50 passes in one program: 1.97 to 2.93 (the program frees and allocates the buffer again each pass, so the peak is not steady) | 0.7 to 0.8 | List and owners: 0.08 to 0.17 ms for each pass. With `proc_pid_rusage` for each of 400: 0.65 to 0.80 ms for each pass (50 passes, 36 to 43 ms, less 4.5 ms start, over 49) | **measured**: the 400 pass fits the 0.9 MB budget. The kernel list is still the whole table (about 650 entries), so this is an upper bound for a Mac with 400 processes |
 | | `proc_listpids` + `proc_pidinfo` + `proc_pid_rusage` | 1.28 to 1.30 | 0.1 | 1.2 ms for each pass | footprint of chosen candidates only: as a normal user it saw 404 processes of one owner, not the others |
+| | The same `procs` mode of [mac.rs](rust-experiments/mac.rs) run again on a Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release profile, ad-hoc signed), `/usr/bin/time -l` "peak memory footprint", 3 runs of 50 passes, 2026-12-25: for each process `proc_pidinfo` (`PROC_PIDTBSDINFO`) then `proc_pid_rusage` | 1.05, 1.05, 1.05 (the sleeping floor on this run is the same 1.05 over 0 MB, so the passes add no measurable footprint) | 0 | 0.19, 0.23 and 0.20 s of CPU for 50 passes, 3.8 to 4.6 ms for each pass of 512 to 515 processes | **measured on a Mac**: `proc_pidinfo` again saw one owner (515, 512 and 512 processes, 1 owner), so it cannot list other users' processes; keep `sysctl KERN_PROC_ALL` for the list. The pass is about 3 times the 1.2 ms of the first run, and 5 to 6 times the 0.65 to 0.80 ms of the `sysctl` pass with `proc_pid_rusage` above |
 | | uid to name by `getpwuid` against reading `/etc/passwd` (131 entries) | 1.97 against 2.19 | | same | `getpwuid`, one lookup for each distinct uid, cached |
 | Walk, 40,201 folders, cache | `std::fs::read_dir`, `HashMap<u64,i64>` | 3.78 | 2.6 | 1.40 s | |
 | | `getattrlistbulk` 32 KB buffer, `HashMap` | 3.3 to 3.6 | 2.1 to 2.4 | 1.2 s (0.04 user, 1.2 system) | |
@@ -598,6 +599,19 @@ Measured with most verdicts kept, on a Mac (2026-12-25, Apple silicon, macOS 26.
 
 Result: the kept verdicts are not held. The rewrite adds 1.1 to 1.2 MB at every share, so the peak rises with the found set (the paths the loop hands in), not with the verdicts kept. The 5 MB bar is met at 10 percent and missed from 50 percent, and every miss is the found set itself: 9,000 to 90,000 paths, where the loop finds hundreds (300 repositories peaked at 3.2 MB). A keep-all rewrite returns the file byte for byte (`cmp` on the 100 percent run). The Mac footprint is larger than the Linux resident size above for the same shares (13.3 against 9.0 MB at 100 percent), as the two numbers count different things.
 
+## The Mac-only code built and tested on a Mac (OSS-5951)
+
+Run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25), from `rust/`, on the code merged with main on 2026-12-25 (fifth run, after main gained the transcript reader memory cut):
+
+| Command | Result |
+|---|---|
+| `cargo build --release --locked` | builds, no warning |
+| `cargo test --locked` | 270 tests pass, 0 failed in 41 test binaries (includes the Mac parts: the `events` and `pass400` bins and the walk port) |
+| `cargo clippy --locked --all-targets -- -D warnings` | no warning |
+| `cargo fmt --check` | no difference |
+
+The crate holds no `statfs` call at this commit, so no test of one exists; the Mac-only parts that exist (`sys` file events, the 400-process pass, the walk) are the ones above.
+
 The loop's found set (`walk_once` in `rust/src/run.rs`) is now built by moving the strings of `CodeRepos::found` into the `HashSet`, where it cloned every path before: one copy of each of the 30,000 paths less alive while the cache is rewritten. Not measured: this was written on a Linux machine with no Rust toolchain, so no build, test or Mac peak-footprint number exists for it yet. The 5 MB bar at 30,000 repositories stays open until `/usr/bin/time -l` is read on a Mac (`cacherw` trial program, "peak memory footprint"); the walk tree (old and new copy alive during a pass) is the next part to shrink if the number is still over.
 
 ## The board file reader on a Mac (OSS-5499)
@@ -705,6 +719,26 @@ Tests: `cargo test --locked --lib lookloop` (4: a process question reads no file
 Measured again on a Mac (Apple silicon, 756 processes, release build, 2026-12-25, three runs of `lookprobe <facts.json> 1`): peak 3.64, 3.65, 3.74 MB (`/usr/bin/time -l`); first folder question 36.9, 37.7, 41.3 ms of CPU (folder look 34.9 to 38.9; list 1.1 to 1.3; process question 0.9 to 1.1), 513 working folders, 4,722 open paths, 243 processes unreadable. The memory bar holds and the first-question CPU is the same as above: about ten times the 3 to 4 ms bar, set by the 4,700 `proc_pidfdinfo` calls.
 
 Not run: Linux (the program is macOS only). `lookprobe` has no test of its own; its reads are tested through `cargo test --locked --lib lookloop`.
+
+#### The change (OSS-6252): no row is kept
+
+`BoardOwner::from_files` (the loop's look uses it) reads each row of `runs` and `tickets` through `sys::sqlite::for_each_pair` and keeps only an 8-byte hash of the run's folder name (in a live set or an over set) and of the ticket's id (an open set or a closed set), sorted. A run that is over is still kept as a hash, not dropped, because an over run must answer `yes` and not `not mine`; so for the real board (20,400 runs, 7,403 tickets) the kept names are 27,803 x 8 = 222 KB, against about 0.8 MB of text plus the `Vec` and `String` overhead before. If a live and an over run share a hash, the live one wins (the item is kept). Test: `a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows` (Linux, musl; `kept_bytes` is 8 bytes for each name).
+
+Measured 2026-12-25 on the Mac that holds the board, with `/usr/bin/time -l` and `ownerbench` on a fresh copy of just the two columns (`runs` id and state, `tickets` id and stage: 20,976 runs, 7,573 tickets, 1.05 MB), 400 asks each pass, Apple silicon, macOS 26.4, release build. The copy was made from a read-only open of the live file, which was never changed.
+
+| Run | Before | After: peak memory | After: CPU |
+|---|---|---|---|
+| Floor: start, read nothing | 2.02 MB | 1.95 MB | 3.7 ms to start |
+| 1 pass, 400 asks (three runs) | 8.23 MB | 3.69 to 3.72 MB | read 10.6 to 11.2 ms, asks 0.4 ms |
+| 20 passes | 13.94 MB | 4.78 MB | read 9.4 ms, asks 0.35 ms for each pass |
+| 100 passes | 18.22 MB | 4.85 MB | read 9.3 ms, asks 0.34 ms for each pass |
+
+Reading:
+
+- **Memory: met for the engine's total, not for this reader's 2.8 MB share.** One pass is 1.75 MB over the floor (was 6.2 MB); after 100 passes it is 2.9 MB over (was 16.2 MB) and the total stays under the 5 MB bar. The remaining climb is the allocator keeping the rows' buffers between passes.
+- **CPU: asks fall 17 times, the read rises about 2 times.** The 400 asks cost 0.34 ms for each pass (was 5.9 ms). The read costs 9.3 ms for each pass (was 4.9 ms) because each row is now stepped and hashed one by one. A pass every 120 s is 0.08 ms each second, **about 2.7 times the 0.03 ms bar: not met**; a pass each second is far over.
+- The next change to try is to read the file only when it changed (its change counter in the file header) and keep the hash sets between passes, so an unchanged board costs one header read.
+
 
 ## The judge with a real owner in the loop (OSS-5984, 2026-12-25)
 
