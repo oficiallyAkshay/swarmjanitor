@@ -309,16 +309,21 @@ fn name_hash(name: &str) -> u32 {
 }
 
 /// The first listing (no list kept) writes each chunk to a file of its own as it is made and keeps only where it lies,
-/// so the 3 MB of packed chunks are never held in memory beside the walk; the list is written from that file.
+/// so the 3 MB of packed chunks are never held in memory beside the walk; the list is written from that file. Only the
+/// length and transcript count of each chunk are kept, 8 bytes a chunk in a second file `<path>.rows` (not the 32 of a
+/// `Chunk` in memory).
 struct Spill {
     out: BufWriter<fs::File>,
+    rows: BufWriter<fs::File>,
     path: String,
     at: u64,
+    count: usize,
 }
 
 impl Drop for Spill {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(format!("{}.rows", self.path));
     }
 }
 
@@ -354,7 +359,8 @@ impl Kept {
     fn put(&mut self, i: usize, replace: bool, new: &[u8], files: u32) {
         self.index = None;
         if self.spill.is_some() {
-            if !replace && i == self.chunks.len() && self.spill_chunk(new, files) {
+            let next = self.spill.as_ref().map_or(0, |s| s.count);
+            if !replace && i == next && self.spill_chunk(new, files) {
                 return;
             }
             self.spill = None;
@@ -379,36 +385,46 @@ impl Kept {
         let Some(s) = self.spill.as_mut() else {
             return false;
         };
-        let (Ok(at), Ok(len)) = (u32::try_from(s.at), u32::try_from(new.len())) else {
+        let (Ok(_), Ok(len)) = (u32::try_from(s.at), u32::try_from(new.len())) else {
             return false;
         };
         if s.out.write_all(new).is_err() {
             return false;
         }
         s.at += u64::from(len);
-        self.chunks.push(Chunk {
-            at,
-            len,
-            files,
-            own: None,
-        });
+        let mut row = [0u8; 8];
+        row[..4].copy_from_slice(&len.to_le_bytes());
+        row[4..].copy_from_slice(&files.to_le_bytes());
+        if s.rows.write_all(&row).is_err() {
+            return false;
+        }
+        s.count += 1;
         true
     }
 
     /// Starts spilling to `path`; nothing is spilled when the file cannot be made.
     fn start_spill(&mut self, path: String) {
-        if let Ok(f) = fs::File::create(&path) {
+        if let (Ok(f), Ok(rows)) = (
+            fs::File::create(&path),
+            fs::File::create(format!("{path}.rows")),
+        ) {
             self.spill = Some(Spill {
                 out: BufWriter::new(f),
+                rows: BufWriter::new(rows),
                 path,
                 at: 0,
+                count: 0,
             });
         }
     }
 
     /// Writes what is spilled to the file; `false` (and the chunks are lost) when it cannot.
     fn finish_spill(&mut self) -> bool {
-        if self.spill.as_mut().is_some_and(|s| s.out.flush().is_err()) {
+        if self
+            .spill
+            .as_mut()
+            .is_some_and(|s| s.out.flush().is_err() || s.rows.flush().is_err())
+        {
             self.spill = None;
             self.spill_failed = true;
         }
@@ -424,16 +440,29 @@ impl Kept {
             self.root = None;
             return;
         };
-        for c in &mut self.chunks {
-            let from = c.at as usize;
-            match all.get(from..from + c.len as usize) {
-                Some(b) => c.own = Some(b.into()),
+        let Ok(rows) = fs::read(format!("{}.rows", s.path)) else {
+            self.chunks.clear();
+            self.root = None;
+            return;
+        };
+        let mut from = 0usize;
+        for row in rows.as_chunks::<8>().0 {
+            let len = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
+            let files = u32::from_le_bytes([row[4], row[5], row[6], row[7]]);
+            match all.get(from..from + len as usize) {
+                Some(b) => self.chunks.push(Chunk {
+                    at: 0,
+                    len,
+                    files,
+                    own: Some(b.into()),
+                }),
                 None => {
                     self.chunks.clear();
                     self.root = None;
                     return;
                 }
             }
+            from += len as usize;
         }
     }
 
@@ -893,6 +922,10 @@ impl Transcripts {
         {
             self.kept = kept;
             self.kept_at = Some(at);
+        } else if self.kept.spill.is_some() {
+            // The spilled chunks were only in the file just removed with the spill: nothing is kept.
+            self.kept = Kept::default();
+            self.kept_at = None;
         }
     }
 
@@ -919,11 +952,17 @@ impl Transcripts {
             w16(out, f.len())?;
             out.write_all(f.as_bytes()).ok()?;
         }
-        out.write_all(&u32::try_from(self.kept.chunks.len()).ok()?.to_le_bytes())
-            .ok()?;
-        for c in &self.kept.chunks {
-            out.write_all(&c.len.to_le_bytes()).ok()?;
-            out.write_all(&c.files.to_le_bytes()).ok()?;
+        if let Some(s) = &self.kept.spill {
+            out.write_all(&u32::try_from(s.count).ok()?.to_le_bytes())
+                .ok()?;
+            std::io::copy(&mut fs::File::open(format!("{}.rows", s.path)).ok()?, out).ok()?;
+        } else {
+            out.write_all(&u32::try_from(self.kept.chunks.len()).ok()?.to_le_bytes())
+                .ok()?;
+            for c in &self.kept.chunks {
+                out.write_all(&c.len.to_le_bytes()).ok()?;
+                out.write_all(&c.files.to_le_bytes()).ok()?;
+            }
         }
         if let Some(s) = &self.kept.spill {
             std::io::copy(&mut fs::File::open(&s.path).ok()?, out).ok()?;
@@ -1229,7 +1268,7 @@ impl Transcripts {
                 kept = Kept::default();
                 self.rebuild(root, &mut kept, &mut changed, print, false);
             } else if kept.spill.is_some() {
-                self.chunks_spilled += kept.chunks.len() as u64;
+                self.chunks_spilled += kept.spill.as_ref().map_or(0, |s| s.count) as u64;
             }
         } else {
             kept = Kept::default();
@@ -1555,6 +1594,8 @@ fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
         }
     }
     files.sort();
+    subs.bytes.shrink_to_fit();
+    subs.ends.shrink_to_fit();
     subs.sort();
     (subs, files)
 }
