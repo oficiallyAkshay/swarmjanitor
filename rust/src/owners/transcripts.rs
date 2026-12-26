@@ -2416,32 +2416,32 @@ mod tests {
         let mut t = StatTable::default();
         t.reserve(1000);
         let slots = t.slots.len();
-        assert!(
-            slots <= 1000 * 10 / 9 + 2,
-            "24 bytes a slot, nine tenths full"
-        );
+        assert!(slots <= 1000 * 10 / 9 + 2, "nine tenths full");
         for k in 0..1000u64 {
-            t.insert(k.wrapping_mul(0x9e37_79b9_7f4a_7c15), (k as f64, k * 2));
+            t.insert(
+                k.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                ((k + 1) as f64 * 1000.0, k * 2),
+            );
         }
         assert_eq!(t.slots.len(), slots, "no insert moved the table");
         for k in 0..1000u64 {
             assert_eq!(
                 t.get(k.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
-                Some((k as f64, k * 2))
+                Some(((k + 1) as f64 * 1000.0, k * 2))
             );
         }
         // Key 0 marks a free slot, so it is stored as key 1: a path hashing to 0 shares the entry of one hashing to 1.
-        t.insert(0, (7.0, 8));
-        assert_eq!(t.get(0), Some((7.0, 8)));
-        assert_eq!(t.get(1), Some((7.0, 8)));
+        t.insert(0, (7000.0, 8));
+        assert_eq!(t.get(0), Some((7000.0, 8)));
+        assert_eq!(t.get(1), Some((7000.0, 8)));
         assert_eq!(t.len, 1000, "an insert of a key held replaces it");
         assert_eq!(t.get(12345), None);
         // Growing past the size given works too.
         let mut g = StatTable::default();
         for k in 1..500u64 {
-            g.insert(k * 7919, (1.0, k));
+            g.insert(k * 7919, (1000.0, k));
         }
-        assert_eq!(g.get(499 * 7919), Some((1.0, 499)));
+        assert_eq!(g.get(499 * 7919), Some((1000.0, 499)));
         assert_eq!(StatTable::default().get(1), None);
     }
 
