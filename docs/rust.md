@@ -568,16 +568,3 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
-
-## The command line of each process on a Mac (OSS-6007)
-
-Program: `rust/src/bin/argsread.rs`, release profile. One pass reads the process list (`KERN_PROC_ALL`), then for each pid asks the kernel for its arguments with `sysctl` `KERN_PROCARGS2` (one call for the size, one for the bytes, as `commandLine` in [Probe.swift](../mac/Sources/SwarmJanitorCore/Probe.swift) does) and parses argc and the strings. Run it as `argsread <passes>`. The parser is pinned by two tests (`cargo test --locked --bin argsread`).
-
-Measured on the dev Mac (Apple silicon, macOS 26.4, 758 to 767 processes), peak memory read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU read inside by `getrusage`, 2026-12-25:
-
-| Run | Peak memory | CPU |
-|---|---|---|
-| One pass (three runs): 516 reads worked, 242 refused by the kernel (other owners and kernel tasks), 861,320 bytes read, longest answer 27,852 bytes | 2,425,216, 2,376,064 and 2,441,600 bytes (2.38 to 2.44 MB; resident size 6.7 MB) | 20.3 to 20.5 ms for the pass; 0.02 s system and no measurable user time by `/usr/bin/time -l` |
-| 50 passes in one program | 2,654,592 bytes (2.65 MB) | 0.73 s system, 0.07 s user in all; about 17 to 20 ms for each pass |
-
-Reading: reading every command line holds about 1.2 MB over the 1.2 MB floor, of which the process list itself is about 0.5 MB (758 entries of 648 bytes), so the reads add well under 1 MB and the 5 MB bar is met with 2.4 MB. The peak does not grow with the number of passes beyond 0.3 MB. The CPU is about 0.026 ms for each process, almost all system time in the kernel. A pass over all 758 each second would cost about 2 percent of one core, hundreds of times the one-hundredth bar, and one every 30 seconds about 0.07 ms each second, still twice the bar of 0.03 ms each second. So the engine reads a command line only for processes the judge asks about (a handful, not 500), where the cost is under 0.2 ms for each pass. Not measured: the cost for a handful of candidates inside the running loop.
