@@ -309,16 +309,21 @@ fn name_hash(name: &str) -> u32 {
 }
 
 /// The first listing (no list kept) writes each chunk to a file of its own as it is made and keeps only where it lies,
-/// so the 3 MB of packed chunks are never held in memory beside the walk; the list is written from that file.
+/// so the 3 MB of packed chunks are never held in memory beside the walk; the list is written from that file. Only the
+/// length and transcript count of each chunk are kept, 8 bytes a chunk in a second file `<path>.rows` (not the 32 of a
+/// `Chunk` in memory).
 struct Spill {
     out: BufWriter<fs::File>,
+    rows: BufWriter<fs::File>,
     path: String,
     at: u64,
+    count: usize,
 }
 
 impl Drop for Spill {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(format!("{}.rows", self.path));
     }
 }
 
@@ -345,6 +350,20 @@ impl Kept {
         self.name(i).split('/').next().unwrap_or("")
     }
 
+    /// The first chunk of the folder `p` below the history folder, or where one would go (the chunks lie sorted).
+    fn first_of(&self, p: &str) -> usize {
+        let (mut lo, mut hi) = (0, self.chunks.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.project_of(mid) < p {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
     /// True for the chunk that holds only a folder and its own transcripts (no folders below it).
     fn is_head(&self, i: usize) -> bool {
         !self.name(i).contains('/')
@@ -354,7 +373,8 @@ impl Kept {
     fn put(&mut self, i: usize, replace: bool, new: &[u8], files: u32) {
         self.index = None;
         if self.spill.is_some() {
-            if !replace && i == self.chunks.len() && self.spill_chunk(new, files) {
+            let next = self.spill.as_ref().map_or(0, |s| s.count);
+            if !replace && i == next && self.spill_chunk(new, files) {
                 return;
             }
             self.spill = None;
@@ -379,36 +399,46 @@ impl Kept {
         let Some(s) = self.spill.as_mut() else {
             return false;
         };
-        let (Ok(at), Ok(len)) = (u32::try_from(s.at), u32::try_from(new.len())) else {
+        let (Ok(_), Ok(len)) = (u32::try_from(s.at), u32::try_from(new.len())) else {
             return false;
         };
         if s.out.write_all(new).is_err() {
             return false;
         }
         s.at += u64::from(len);
-        self.chunks.push(Chunk {
-            at,
-            len,
-            files,
-            own: None,
-        });
+        let mut row = [0u8; 8];
+        row[..4].copy_from_slice(&len.to_le_bytes());
+        row[4..].copy_from_slice(&files.to_le_bytes());
+        if s.rows.write_all(&row).is_err() {
+            return false;
+        }
+        s.count += 1;
         true
     }
 
     /// Starts spilling to `path`; nothing is spilled when the file cannot be made.
     fn start_spill(&mut self, path: String) {
-        if let Ok(f) = fs::File::create(&path) {
+        if let (Ok(f), Ok(rows)) = (
+            fs::File::create(&path),
+            fs::File::create(format!("{path}.rows")),
+        ) {
             self.spill = Some(Spill {
                 out: BufWriter::new(f),
+                rows: BufWriter::new(rows),
                 path,
                 at: 0,
+                count: 0,
             });
         }
     }
 
     /// Writes what is spilled to the file; `false` (and the chunks are lost) when it cannot.
     fn finish_spill(&mut self) -> bool {
-        if self.spill.as_mut().is_some_and(|s| s.out.flush().is_err()) {
+        if self
+            .spill
+            .as_mut()
+            .is_some_and(|s| s.out.flush().is_err() || s.rows.flush().is_err())
+        {
             self.spill = None;
             self.spill_failed = true;
         }
@@ -424,16 +454,29 @@ impl Kept {
             self.root = None;
             return;
         };
-        for c in &mut self.chunks {
-            let from = c.at as usize;
-            match all.get(from..from + c.len as usize) {
-                Some(b) => c.own = Some(b.into()),
+        let Ok(rows) = fs::read(format!("{}.rows", s.path)) else {
+            self.chunks.clear();
+            self.root = None;
+            return;
+        };
+        let mut from = 0usize;
+        for row in rows.as_chunks::<8>().0 {
+            let len = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
+            let files = u32::from_le_bytes([row[4], row[5], row[6], row[7]]);
+            match all.get(from..from + len as usize) {
+                Some(b) => self.chunks.push(Chunk {
+                    at: 0,
+                    len,
+                    files,
+                    own: Some(b.into()),
+                }),
                 None => {
                     self.chunks.clear();
                     self.root = None;
                     return;
                 }
             }
+            from += len as usize;
         }
     }
 
@@ -599,6 +642,20 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// The most files the stream's names are kept for; past it every path gets a full look again.
+const MAX_NAMED: usize = 100_000;
+
+/// A full look that found no transcript naming a path.
+struct Miss {
+    at: std::time::Instant,
+    epoch: u64,
+    since: f64,
+    key: String,
+}
+
+/// A session's answer: the owner, if known, and the files that back it.
+type Answer = (Option<String>, Vec<String>);
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
@@ -616,7 +673,13 @@ pub struct Transcripts {
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
     /// When each path last had a full look that found no transcript naming it.
-    missed: HashMap<String, std::time::Instant>,
+    missed: HashMap<String, Miss>,
+    /// File event mode: a counter that grows each time the stream names files, and the count at which each file was
+    /// last named. A question that missed earlier looks only at the files named after its own count.
+    epoch: u64,
+    named_at: HashMap<String, u64>,
+    /// The full looks that read only the files named since the last miss for their path, in all.
+    pub named_looks: u64,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
     /// The full looks over every transcript that `mentioned` has made.
@@ -631,6 +694,8 @@ pub struct Transcripts {
     pub folders_trusted: u64,
     /// The looks that went over the chunks of the kept list one by one.
     pub kept_walks: u64,
+    /// The chunks of the kept list a look went to (looked up by folder name, or walked), in all.
+    pub chunks_visited: u64,
     /// The chunks walked to find a session's transcripts by its id, in all.
     pub chunks_walked: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
@@ -640,8 +705,16 @@ pub struct Transcripts {
     file_level: bool,
     fstats: HashMap<String, Option<(f64, u64)>>,
     dirty_files: HashSet<String>,
+    /// The session ids whose transcript the file stream named since the session was last answered.
+    named_ids: HashSet<String>,
+    /// True once `keep_answers` asked for the last answer of each session to be kept.
+    keep_answers: bool,
+    /// The last answer for each session, by id, with the working folders it was asked with.
+    answers: HashMap<String, (Vec<String>, Answer)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
+    /// The questions answered from the kept answer, with no read of any file, in all.
+    pub answers_kept: u64,
 }
 
 impl Transcripts {
@@ -658,6 +731,9 @@ impl Transcripts {
             mentions: HashMap::new(),
             miss_gap: None,
             missed: HashMap::new(),
+            epoch: 0,
+            named_at: HashMap::new(),
+            named_looks: 0,
             folders_read: 0,
             full_looks: 0,
             events: false,
@@ -665,12 +741,17 @@ impl Transcripts {
             dirty: HashSet::new(),
             folders_trusted: 0,
             kept_walks: 0,
+            chunks_visited: 0,
             chunks_walked: 0,
             chunks_spilled: 0,
             file_level: false,
             fstats: HashMap::new(),
             dirty_files: HashSet::new(),
+            named_ids: HashSet::new(),
+            keep_answers: false,
+            answers: HashMap::new(),
             files_trusted: 0,
+            answers_kept: 0,
         }
     }
 
@@ -707,10 +788,39 @@ impl Transcripts {
         self.file_level = true;
     }
 
+    /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
+    /// the kept answer for the rest, with no read. Needs a file level stream (`attach_file_events`), the only one that
+    /// names a transcript that only grew; a reader with no such stream keeps nothing.
+    pub fn keep_answers(&mut self) {
+        self.keep_answers = self.file_level;
+    }
+
+    /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
+    /// look that holds the answers of the other sessions asks only these; `None` when answers are not kept.
+    pub fn named_sessions(&self) -> Option<Vec<String>> {
+        self.keep_answers
+            .then(|| self.named_ids.iter().cloned().collect())
+    }
+
     /// The file level stream named these files as written, made, removed or renamed since the last call.
     pub fn note_dirty_files(&mut self, files: &[String]) {
-        if self.file_level {
+        if self.file_level && !files.is_empty() {
+            self.epoch += 1;
+            for f in files {
+                self.named_at.insert(f.clone(), self.epoch);
+            }
+            if self.named_at.len() > MAX_NAMED {
+                // Too many to keep: the next question for each path looks at every transcript again.
+                self.named_at.clear();
+                self.missed.clear();
+            }
             self.dirty_files.extend(files.iter().cloned());
+            for f in files {
+                let name = f.rsplit('/').next().unwrap_or(f);
+                if let Some(id) = name.strip_suffix(".jsonl") {
+                    self.named_ids.insert(id.to_string());
+                }
+            }
         }
     }
 
@@ -741,6 +851,10 @@ impl Transcripts {
         self.dirty.clear();
         self.fstats.clear();
         self.dirty_files.clear();
+        self.named_at.clear();
+        self.missed.clear();
+        self.named_ids.clear();
+        self.answers.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -825,6 +939,10 @@ impl Transcripts {
         {
             self.kept = kept;
             self.kept_at = Some(at);
+        } else if self.kept.spill.is_some() {
+            // The spilled chunks were only in the file just removed with the spill: nothing is kept.
+            self.kept = Kept::default();
+            self.kept_at = None;
         }
     }
 
@@ -851,11 +969,17 @@ impl Transcripts {
             w16(out, f.len())?;
             out.write_all(f.as_bytes()).ok()?;
         }
-        out.write_all(&u32::try_from(self.kept.chunks.len()).ok()?.to_le_bytes())
-            .ok()?;
-        for c in &self.kept.chunks {
-            out.write_all(&c.len.to_le_bytes()).ok()?;
-            out.write_all(&c.files.to_le_bytes()).ok()?;
+        if let Some(s) = &self.kept.spill {
+            out.write_all(&u32::try_from(s.count).ok()?.to_le_bytes())
+                .ok()?;
+            std::io::copy(&mut fs::File::open(format!("{}.rows", s.path)).ok()?, out).ok()?;
+        } else {
+            out.write_all(&u32::try_from(self.kept.chunks.len()).ok()?.to_le_bytes())
+                .ok()?;
+            for c in &self.kept.chunks {
+                out.write_all(&c.len.to_le_bytes()).ok()?;
+                out.write_all(&c.files.to_le_bytes()).ok()?;
+            }
         }
         if let Some(s) = &self.kept.spill {
             std::io::copy(&mut fs::File::open(&s.path).ok()?, out).ok()?;
@@ -1142,18 +1266,29 @@ impl Transcripts {
             self.folders_trusted += kept.chunks.len() as u64;
         } else if kept.root == Some(print) && !(trusted && named.is_none()) {
             self.kept_walks += 1;
-            let mut i = 0;
-            while i < kept.chunks.len() {
-                let p = kept.project_of(i).to_string();
-                match &named {
-                    Some(n) if !n.contains(&p) => {
-                        // The stream did not name this folder: its chunks are trusted with no `lstat`.
-                        while i < kept.chunks.len() && kept.project_of(i) == p {
-                            i += 1;
-                            self.folders_trusted += 1;
-                        }
+            match &named {
+                Some(n) => {
+                    // Look up the chunks of each named folder (the chunks lie sorted by folder); the rest are trusted
+                    // with no `lstat` and are never visited.
+                    let mut names: Vec<&String> = n.iter().collect();
+                    names.sort();
+                    let mut visited = 0usize;
+                    for p in names {
+                        let mut i = kept.first_of(p);
+                        let from = i;
+                        self.project(root, p, &mut kept, &mut i, &mut changed);
+                        visited += i.saturating_sub(from);
                     }
-                    _ => self.project(root, &p, &mut kept, &mut i, &mut changed),
+                    self.chunks_visited += visited as u64;
+                    self.folders_trusted += kept.chunks.len().saturating_sub(visited) as u64;
+                }
+                None => {
+                    let mut i = 0;
+                    while i < kept.chunks.len() {
+                        let p = kept.project_of(i).to_string();
+                        self.project(root, &p, &mut kept, &mut i, &mut changed);
+                    }
+                    self.chunks_visited += kept.chunks.len() as u64;
                 }
             }
         } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
@@ -1161,7 +1296,7 @@ impl Transcripts {
                 kept = Kept::default();
                 self.rebuild(root, &mut kept, &mut changed, print, false);
             } else if kept.spill.is_some() {
-                self.chunks_spilled += kept.chunks.len() as u64;
+                self.chunks_spilled += kept.spill.as_ref().map_or(0, |s| s.count) as u64;
             }
         } else {
             kept = Kept::default();
@@ -1200,11 +1335,33 @@ impl Transcripts {
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
     /// the session's own id, `all` every number any line of its transcripts names. Only what a file gained is read.
+    ///
+    /// In file event mode, a session whose transcript the stream did not name
+    /// since its last answer gets that answer back with no read (`answers_kept`): the look answers only the sessions
+    /// the stream named.
     pub fn short_scratches_of(
         &mut self,
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        if self.keep_answers && !self.named_ids.contains(id) {
+            if let Some((asked, answer)) = self.answers.get(id) {
+                if asked.as_slice() == cwds {
+                    self.answers_kept += 1;
+                    return answer.clone();
+                }
+            }
+        }
+        let answer = self.short_scratches_read(id, cwds);
+        if self.keep_answers {
+            self.named_ids.remove(id);
+            self.answers
+                .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+        }
+        answer
+    }
+
+    fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
@@ -1256,6 +1413,64 @@ impl Transcripts {
         (last_own, all)
     }
 
+    /// The look that follows an earlier miss for `path`: every transcript the stream did not name since then still
+    /// holds what it held, so only the files named after the miss are read. `None` when that cannot be said (no file
+    /// level stream, no earlier miss for this path and these roots, or an earlier cut-off that was later), and the
+    /// caller makes a full look. The set of skipped files only grows between two looks (sessions that are over stay over).
+    fn look_at_named(
+        &mut self,
+        path: &str,
+        key: &str,
+        roots: &[(String, usize)],
+        skip: &dyn Fn(&str) -> bool,
+        want: &str,
+        since: f64,
+    ) -> Option<bool> {
+        let epoch = {
+            let miss = self.missed.get(path)?;
+            if !self.file_level || !self.synced || miss.key != key || since < miss.since {
+                return None;
+            }
+            miss.epoch
+        };
+        let prefix = under(&self.history_dir);
+        let files: Vec<String> = self
+            .named_at
+            .iter()
+            .filter(|(f, at)| **at > epoch && f.starts_with(&prefix))
+            .map(|(f, _)| f.clone())
+            .collect();
+        self.named_looks += 1;
+        let Transcripts {
+            mentions,
+            file_level,
+            fstats,
+            dirty_files,
+            files_trusted,
+            ..
+        } = &mut *self;
+        let mut found = false;
+        for file in files {
+            let (mtime, size) = stat_kept(*file_level, fstats, dirty_files, files_trusted, &file)
+                .unwrap_or((f64::NEG_INFINITY, 0));
+            if mtime == f64::NEG_INFINITY || mtime < since || skip(&file) {
+                continue;
+            }
+            found = names_of(mentions, &file, size, key, roots, want);
+            if found {
+                break;
+            }
+        }
+        let now_epoch = self.epoch;
+        if found {
+            self.missed.remove(path);
+        } else if let Some(miss) = self.missed.get_mut(path) {
+            miss.at = std::time::Instant::now();
+            miss.epoch = now_epoch;
+        }
+        Some(found)
+    }
+
     /// True when a transcript changed at or after `since` (ms) names `path` by its full name, or a path inside it.
     /// `roots` are the `(dir, depth)` folders whose children are asked about; `skip` says which files to leave out.
     pub fn mentioned(
@@ -1265,8 +1480,8 @@ impl Transcripts {
         path: &str,
         since: f64,
     ) -> bool {
-        if let (Some(gap), Some(at)) = (self.miss_gap, self.missed.get(path)) {
-            if at.elapsed() < gap {
+        if let (Some(gap), Some(miss)) = (self.miss_gap, self.missed.get(path)) {
+            if miss.at.elapsed() < gap {
                 return true;
             }
         }
@@ -1289,6 +1504,10 @@ impl Transcripts {
                 .join("/");
             self.list(now_ms());
             self.full_looks += 1;
+            if let Some(found) = self.look_at_named(path, &key, roots, skip, &want, since) {
+                return found;
+            }
+            let epoch = self.epoch;
             let base = under(&self.history_dir);
             let Transcripts {
                 kept,
@@ -1313,15 +1532,19 @@ impl Transcripts {
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
-                found = match names_of(mentions, file, size, &key, roots) {
-                    None => true,
-                    Some(names) => names.contains(&want),
-                };
+                found = names_of(mentions, file, size, &key, roots, &want);
                 found
             });
             if !found && self.miss_gap.is_some() {
-                self.missed
-                    .insert(path.to_string(), std::time::Instant::now());
+                self.missed.insert(
+                    path.to_string(),
+                    Miss {
+                        at: std::time::Instant::now(),
+                        epoch,
+                        since,
+                        key,
+                    },
+                );
             }
             return found;
         }
@@ -1399,6 +1622,8 @@ fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
         }
     }
     files.sort();
+    subs.bytes.shrink_to_fit();
+    subs.ends.shrink_to_fit();
     subs.sort();
     (subs, files)
 }
@@ -1423,14 +1648,17 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
     (subs, files)
 }
 
-/// The names transcript `file`, of size `size`, holds under `roots`; `None` when it cannot be read.
-fn names_of<'a>(
-    mentions: &'a mut HashMap<String, MentionHit>,
+/// Whether transcript `file`, of size `size`, names `want` under `roots`; true when it cannot be read (unknown, so the
+/// name counts as taken). Only a transcript that named something is kept in `mentions`: one that named nothing is
+/// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
+fn names_of(
+    mentions: &mut HashMap<String, MentionHit>,
     file: &str,
     size: u64,
     key: &str,
     roots: &[(String, usize)],
-) -> Option<&'a HashSet<String>> {
+    want: &str,
+) -> bool {
     let mut hit = mentions
         .remove(file)
         .filter(|h| h.key == key && h.at <= size);
@@ -1441,16 +1669,19 @@ fn names_of<'a>(
                 names_in(line, &short_root(dir), *depth, &mut found);
             }
         });
-        // Unreadable: unknown, so every name counts as taken.
-        hit = at.map(|at| MentionHit {
+        let Some(at) = at else { return true };
+        hit = Some(MentionHit {
             key: key.to_string(),
             at,
             names: found,
         });
     }
-    let hit = hit?;
-    mentions.insert(file.to_string(), hit);
-    mentions.get(file).map(|h| &h.names)
+    let Some(hit) = hit else { return true };
+    let named = hit.names.contains(want);
+    if !hit.names.is_empty() {
+        mentions.insert(file.to_string(), hit);
+    }
+    named
 }
 
 fn now_ms() -> i64 {

@@ -47,6 +47,24 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    let mut owners = settings::OwnerSettingsReader::default();
+    let named_settings = owners.current(&dir).clone();
+    let named = &named_settings;
+    for why in &named.refused {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("settings", Value::Str("settings.json")),
+            ("refused", Value::Str(why)),
+        ]);
+    }
+    let named_owners = swarmjanitor::owners::NamedOwners::new(named);
+    if let Some(why) = named_owners.unreadable() {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("owners", Value::Str("board")),
+            ("unreadable", Value::Str(why)),
+        ]);
+    }
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
@@ -57,7 +75,10 @@ fn main() {
         read: &mut read,
         owners: home
             .as_deref()
-            .map(swarmjanitor::owners::set::OwnerPaths::for_home),
+            .map(|h| swarmjanitor::owners::set::OwnerPaths {
+                named: named_settings.clone(),
+                ..swarmjanitor::owners::set::OwnerPaths::for_home(h)
+            }),
     };
     let report = dir.join(REPORT_FILE);
     let mut kernel = Kernel::default();
@@ -102,6 +123,7 @@ fn main() {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::for_loop(h, list.to_str());
         t.attach_file_events();
+        t.keep_answers();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
@@ -131,6 +153,7 @@ fn main() {
         judge: Some(&mut judging),
         transcripts,
         look_rules: Some(&mut look_rules),
+        scratch_root: Some(run::scratch_root()),
     };
     // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
     let mut history_events = || swarmjanitor::take_history_dirty();
