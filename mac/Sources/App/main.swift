@@ -24,11 +24,13 @@ MainActor.assumeIsolated {
             if path == Dashboard.statePath { return Dashboard.madeUpState }
             if path == ScorecardView.path { return ScorecardView.madeUp }
             if let group = ItemGroups.madeUp.keys.first(where: { path == ItemGroups.path($0) }) { return ItemGroups.madeUp[group] }
+            if path.hasPrefix(Distribution.clearedPath) { return Distribution.madeUpCleared }
             return SpaceBy.allCases.first { path.hasPrefix("/v1/space?by=\($0.rawValue)&") }.map(SpaceView.madeUp)
         }
     } else {
         get = { path in UnixSocket.get(socket: socket, path) }
     }
     let bar = MenuBar(get: get)
+    DashboardWindow.shared.configure(get: get)
     withExtendedLifetime(bar) { app.run() }
 }
