@@ -13,7 +13,8 @@ use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 8] = [
+pub const FOLDER_PORTED: [&str; 9] = [
+    "finished-board-runs",
     "module-caches",
     "dev-caches",
     "claude-vm-images",
@@ -468,6 +469,26 @@ pub fn judge_closed_ticket_folder(
     git: GitAnswer,
     look: &Look,
 ) -> Verdict {
+    judge_board_folder("closed-ticket-folders", path, owner, git, look)
+}
+
+/// finished-board-runs: judged as closed-ticket-folders is, with the run's state as the owner.
+pub fn judge_finished_board_run(
+    path: &str,
+    owner: &OwnerAnswer,
+    git: GitAnswer,
+    look: &Look,
+) -> Verdict {
+    judge_board_folder("finished-board-runs", path, owner, git, look)
+}
+
+fn judge_board_folder(
+    rule_name: &str,
+    path: &str,
+    owner: &OwnerAnswer,
+    git: GitAnswer,
+    look: &Look,
+) -> Verdict {
     if !look.read {
         return keep("the look could not be read, so the judge leaves the item alone");
     }
@@ -491,7 +512,56 @@ pub fn judge_closed_ticket_folder(
     if let Some(w) = not_plain_folder(path) {
         return keep(w);
     }
-    gone("closed-ticket-folders")
+    gone(rule_name)
+}
+
+fn plain_real_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+fn sorted_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// `find` of finished-board-runs: the run folders right inside each board's worktrees folder, or one level down inside a
+/// folder no run names (`names_a_run` says whether the board's records name the path). A linked git worktree (its
+/// `.git` is a file) is the worktrees rule's. A worktrees folder that cannot be resolved has none to find.
+pub fn find_finished_board_runs(
+    worktrees: &[String],
+    names_a_run: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in worktrees {
+        let Ok(root) = fs::canonicalize(w) else {
+            continue;
+        };
+        for first in sorted_names(&root) {
+            let path = root.join(&first);
+            if !plain_real_dir(&path) {
+                continue;
+            }
+            let level: Vec<std::path::PathBuf> = if names_a_run(&path.to_string_lossy()) {
+                vec![path]
+            } else {
+                sorted_names(&path).iter().map(|n| path.join(n)).collect()
+            };
+            for p in level {
+                let linked = fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
+                if plain_real_dir(&p) && !linked {
+                    out.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One browser build (`<name>-<revision>`) found in the Playwright browsers folder, with the builds an installed

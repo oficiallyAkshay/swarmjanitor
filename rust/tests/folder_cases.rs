@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use swarmjanitor::foldrules::{
-    find_chrome_copies, find_closed_ticket_folders, find_dev_caches, find_module_caches,
+    find_chrome_copies, find_closed_ticket_folders, find_finished_board_runs, judge_finished_board_run, find_dev_caches, find_module_caches,
     find_playwright_builds, find_test_folders, find_uv_entries, find_vm_images, judge_chrome_copy,
     judge_closed_ticket_folder, judge_dev_cache, judge_module_cache, judge_playwright_build,
     judge_test_folder, judge_uv_entry, judge_vm_image, FOLDER_PORTED,
@@ -234,6 +234,43 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
                         Answer::NotMine => OwnerAnswer::NotMine,
                     };
                     let v = judge_closed_ticket_folder(&p, &o, GitAnswer::NotARepo, &l);
+                    (p, v)
+                })
+                .collect()
+        } else if name == "finished-board-runs" {
+            let runs: Vec<(String, String)> = c.get("boards").unwrap().arr()[0]
+                .get("runs")
+                .map(|t| match t {
+                    Value::Obj(m) => m
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.str().unwrap_or("").to_string()))
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+            let wt = r.join("worktrees").to_string_lossy().to_string();
+            let board = Board {
+                worktrees: wt.clone(),
+                work: None,
+                runs,
+                tickets: Vec::new(),
+            };
+            let owner = BoardOwner::new(&[board]);
+            let ask = |p: &str| {
+                owner.ask(&Item {
+                    path: p.to_string(),
+                    ..Item::default()
+                })
+            };
+            find_finished_board_runs(&[wt], &|p| !matches!(ask(p), Answer::NotMine))
+                .into_iter()
+                .map(|p| {
+                    let o = match ask(&p) {
+                        Answer::Yes(_) => OwnerAnswer::Over { who: String::new() },
+                        Answer::No(w) => OwnerAnswer::Mine { who: w },
+                        Answer::NotMine => OwnerAnswer::NotMine,
+                    };
+                    let v = judge_finished_board_run(&p, &o, GitAnswer::NotARepo, &l);
                     (p, v)
                 })
                 .collect()
