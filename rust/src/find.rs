@@ -23,18 +23,7 @@ pub struct CodeRepos {
 /// `None` when it cannot be read or is no folder (never cached). The order differs from `folderPrint` of
 /// `src/act.mjs` (`ino:mtimeMs:ctimeMs`, `lookread::folder_print`), which keys the act check and not the cache.
 pub fn folder_print(path: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let m = fs::symlink_metadata(path).ok()?;
-    if !m.is_dir() {
-        return None;
-    }
-    let ms = |s: i64, n: i64| s as f64 * 1000.0 + n as f64 / 1e6;
-    Some(format!(
-        "{}:{}:{}",
-        ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec()),
-        m.ino()
-    ))
+    crate::lookread::folder_print(path)
 }
 
 /// Git repositories up to two levels under each root, and the folders there that hold no `.git` and are inside no
