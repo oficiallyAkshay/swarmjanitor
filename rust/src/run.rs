@@ -84,7 +84,7 @@ pub trait Judge {
     }
     /// What changes when the folder changes, read for a keep worth caching; `None` when it cannot be read.
     fn print(&mut self, path: &str) -> Option<String> {
-        crate::lookread::folder_print(path)
+        crate::find::folder_print(path)
     }
 }
 
@@ -97,6 +97,16 @@ pub struct ProcessJob<'a> {
     /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
     /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
     pub owners: Option<crate::owners::set::OwnerPaths>,
+}
+
+/// One owner reader as a job of the loop: every `every_turns` turns it runs `pass` (one look of the reader over its
+/// items; it gives how many it asked) and logs one `owners` line with the reader's `name`, the count and the CPU of
+/// the pass. The caller gives the pass from `consts.rs` (`DESKTOP_PASS_EVERY_S` and the others), so each reader runs
+/// at the pace that meets the CPU bar. The first pass runs at the first turn.
+pub struct OwnerJob<'a> {
+    pub name: &'static str,
+    pub every_turns: u64,
+    pub pass: &'a mut dyn FnMut() -> usize,
 }
 
 /// The watch as a job of the loop: each turn it reads memory pressure and CPU from `source`, logs the hot or cool
@@ -122,6 +132,31 @@ pub fn fast_pass(source: &mut dyn Source, reason: &str) -> String {
 /// cannot be read or is not a folder.
 pub fn folder_print(path: &str) -> Option<String> {
     crate::lookread::folder_print(path)
+}
+
+/// The transcript reader as an owner pass of the loop: each turn it takes the history stream (`events`, as the walk
+/// does). A turn the stream named nothing reads no folder and logs nothing; a turn it named something calls `refresh`
+/// (which gives the folders opened) and logs one `transcripts` line. The first turn refreshes once, to fill the list.
+pub struct TranscriptJob<'a> {
+    pub events: &'a mut dyn FnMut() -> Dirty,
+    pub refresh: &'a mut dyn FnMut() -> u64,
+}
+
+fn transcripts_once<W: Write>(log: &mut Log<W>, job: &mut TranscriptJob, first: bool) {
+    let dirty = (job.events)();
+    if !first && dirty.folders.is_empty() && !dirty.rescan {
+        return;
+    }
+    let cpu0 = crate::cpu_ms();
+    let opened = (job.refresh)();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("transcripts")),
+        ("named", Value::Int(dirty.folders.len() as i64)),
+        ("rescan", Value::Bool(dirty.rescan)),
+        ("opened", Value::Int(opened as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
 }
 
 fn now_ms() -> i64 {
@@ -276,7 +311,7 @@ fn walk_once<W: Write>(
         let own = p.clone();
         Candidate {
             path: p,
-            print: Box::new(move || crate::lookread::folder_print(&own))
+            print: Box::new(move || crate::find::folder_print(&own))
                 as Box<dyn FnOnce() -> Option<String>>,
         }
     };
@@ -564,6 +599,33 @@ pub fn run_spells<W: Write>(
     run_jobs(log, turns, wait, job, None, spell, None, None)
 }
 
+/// As `run_jobs`, and the transcript reader when `transcripts` is given.
+#[allow(clippy::too_many_arguments)]
+pub fn run_all<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    transcripts: Option<TranscriptJob>,
+    report_file: Option<&Path>,
+    watching: Option<WatchJob>,
+) -> u64 {
+    run_inner(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        Vec::new(),
+        transcripts,
+        report_file,
+        watching,
+    )
+}
+
 /// As `run_spells`, and the process list job when `procs` is given, and rewrites `rust-report.json` at `report_file`
 /// after each turn when it is given.
 #[allow(clippy::too_many_arguments)] // one optional job each: walk, process list, spell, report file, watch
@@ -571,9 +633,38 @@ pub fn run_jobs<W: Write>(
     log: &mut Log<W>,
     turns: Option<u64>,
     wait: Duration,
+    job: Option<WalkJob>,
+    procs: Option<ProcessJob>,
+    spell: Option<SpellJob>,
+    report_file: Option<&Path>,
+    watching: Option<WatchJob>,
+) -> u64 {
+    run_inner(
+        log,
+        turns,
+        wait,
+        job,
+        procs,
+        spell,
+        Vec::new(),
+        None,
+        report_file,
+        watching,
+    )
+}
+
+/// As `run_jobs`, one pass of each owner reader in `owners` at its own cadence, and the transcript reader when
+/// `transcripts` is given.
+#[allow(clippy::too_many_arguments)]
+fn run_inner<W: Write>(
+    log: &mut Log<W>,
+    turns: Option<u64>,
+    wait: Duration,
     mut job: Option<WalkJob>,
     mut procs: Option<ProcessJob>,
     mut spell: Option<SpellJob>,
+    mut owners: Vec<OwnerJob>,
+    mut transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
     mut watching: Option<WatchJob>,
 ) -> u64 {
@@ -619,6 +710,9 @@ pub fn run_jobs<W: Write>(
                 events_once(log, &mut walker, j);
             }
         }
+        if let Some(t) = transcripts.as_mut() {
+            transcripts_once(log, t, done == 0);
+        }
         if let Some(t) = job.as_ref().and_then(|j| j.transcripts.clone()) {
             if done % crate::consts::TRANSCRIPT_LOOK_EVERY_S == 0 {
                 let cpu0 = crate::cpu_ms();
@@ -653,6 +747,19 @@ pub fn run_jobs<W: Write>(
                     ("over", c(|c| c.1)),
                     ("notMine", c(|c| c.2)),
                     ("unknown", c(|c| c.3)),
+                    ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                ]);
+            }
+        }
+        for o in owners.iter_mut() {
+            if done % o.every_turns.max(1) == 0 {
+                let cpu0 = crate::cpu_ms();
+                let asked = (o.pass)();
+                log.write(&[
+                    ("engine", Value::Str("rust")),
+                    ("event", Value::Str("owners")),
+                    ("reader", Value::Str(o.name)),
+                    ("asked", Value::Int(asked as i64)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
             }
@@ -716,6 +823,87 @@ mod tests {
     }
 
     #[test]
+    fn each_owner_reader_runs_at_its_own_pass() {
+        let mut log = Log::new(Vec::new());
+        let (mut fast, mut slow) = (|| 3usize, || 1usize);
+        let owners = vec![
+            OwnerJob {
+                name: "desktop",
+                every_turns: 2,
+                pass: &mut fast,
+            },
+            OwnerJob {
+                name: "headless",
+                every_turns: 5,
+                pass: &mut slow,
+            },
+        ];
+        run_inner(
+            &mut log,
+            Some(5),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            owners,
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"reader\":\"desktop\"").count(), 3);
+        assert_eq!(text.matches("\"reader\":\"headless\"").count(), 1);
+        assert!(text.contains("\"asked\":3"));
+    }
+
+    #[test]
+    fn the_transcript_job_reads_on_the_first_turn_and_when_the_stream_names_something() {
+        let mut turn = 0;
+        let mut events = move || {
+            turn += 1;
+            if turn == 3 {
+                Dirty {
+                    folders: vec!["/h/a".into()],
+                    rescan: false,
+                    ..Dirty::default()
+                }
+            } else {
+                Dirty::default()
+            }
+        };
+        let mut calls = 0;
+        let mut refresh = || {
+            calls += 1;
+            7
+        };
+        let job = TranscriptJob {
+            events: &mut events,
+            refresh: &mut refresh,
+        };
+        let mut log = Log::new(Vec::new());
+        run_all(
+            &mut log,
+            Some(5),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(job),
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"transcripts\""))
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"named\":0") && lines[1].contains("\"named\":1"));
+        assert!(lines[1].contains("\"opened\":7"));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
     fn the_process_turn_loads_the_session_readers_and_says_how_many() {
         let dir = std::env::temp_dir().join(format!("sj-run-own-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -756,6 +944,30 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("\"turns\":3"));
+    }
+
+    #[test]
+    fn a_turn_with_the_report_costs_under_one_ms_of_cpu_and_starts_no_program() {
+        // One turn a second at 1 ms of CPU is 0.1 percent of a core, a tenth of the 1 percent bar.
+        // The source scan allows no folder removal, so the file sits in the temp folder under a fixed name.
+        let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
+        let mut log = Log::new(Vec::new());
+        let turns = 300;
+        let before = crate::cpu_ms();
+        run_jobs(
+            &mut log,
+            Some(turns),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(&file),
+            None,
+        );
+        let spent = crate::cpu_ms() - before;
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
+        assert!(text.contains("\"programsStarted\":0"), "{text}");
     }
 
     #[test]
