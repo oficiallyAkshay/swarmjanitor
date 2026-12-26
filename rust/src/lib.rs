@@ -43,6 +43,7 @@ pub mod names;
 pub mod owners;
 pub mod ownlook;
 pub mod packed;
+pub mod plaincopy;
 pub mod proc;
 pub mod procread;
 pub mod protect;
