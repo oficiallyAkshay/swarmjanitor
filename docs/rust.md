@@ -68,7 +68,7 @@ Budget for the engine, footprint in MB:
 |---|---|---|
 | Floor | 1.2 | Measured. |
 | Process list and owners | 0.9 | Measured: 674 processes, 0.8 to 1.0 over floor for 674 processes; 0.7 to 0.8 over floor for the 400-process pass, measured with `/usr/bin/time -l` (table above). |
-| Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate**, not measured. |
+| Judge (rules, 400 verdicts, no regex) | 0.15 | **Estimate** for the rules alone. The judging of each candidate with a real look is **measured** on a Mac (see "The judging of each candidate on a Mac"): 3.2 MB peak with the look and 393 process verdicts, 4.0 to 4.3 MB with 400 to 2,000 folder verdicts too, under the 5 MB bar; the CPU bar is not met for folders. |
 | Owner readers: board records file (real board: 20,400 runs, 7,403 tickets, 400 asks) | 2.8 | **Measured** on the real rows of a board on a Mac: 8.2 MB peak for one pass against a 2.0 MB floor (6.2 MB over its share of 2.8), 18.2 MB after 100 passes (see "The board file reader on a Mac"). Over its share and over the 5 MB bar alone: the rows must not be kept whole. The other readers have rows below. |
 | Owner reader: process (400 asks) | 0.1 | **Measured**: 1.62 to 1.66 MB peak against the 1.57 MB floor, about 0.1 MB over; 0.2 to 0.4 ms CPU for each pass (list build and 400 asks). The list itself is the "Process list and owners" row. |
 | Owner reader: command (`ownerCommands`) | 0.5 | **Measured**: 2.05 to 2.15 MB peak, 0.5 to 0.6 MB over the floor; about 1.1 s of wall time and 1.1 CPU ms for each ask, because each ask starts a program. |
@@ -461,7 +461,7 @@ The readers run together: `readtogether <cache> <paths> <history dir> <list file
 
 - Idle days: 7, or 1 while space is low; the backstop is the later of the last restart and now minus the idle days.
 - Tests: `rust/tests/judge_port.rs` (each question, both subjects), `rust/tests/parts.rs`.
-- Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). No Mac measurement of the judge's memory or CPU yet; the 0.15 MB budget above stays an estimate.
+- Not ported: rules from `rules.json`, rule kinds with their own checks, the full `inspect` walk (nested volumes, hard links), `checkoutsSaved` (the git answer comes from the owners part). The Mac measurement of the judging of each candidate is in "The judging of each candidate on a Mac".
 - Linux run of the whole crate (not a Mac number): `cargo check`, `clippy --all-targets -D warnings` and `fmt --check` pass; `cargo test` passes in every file with `RUSTFLAGS="-Clinker=rust-lld -Clink-self-contained=yes" cargo test --locked --target x86_64-unknown-linux-musl`, since that machine has no `cc`. Code under `cfg(target_os = "macos")` was not compiled there.
 
 ### The memory spell file (preview, OSS-5530)
@@ -957,6 +957,24 @@ Why the print differs (2026-12-25, OSS-6125): the Node walk writes a folder's pr
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
+
+## The judging of each candidate on a Mac (OSS-6076, 2026-12-25)
+
+Program: `lookreads judge <folders> <passes>` (`rust/src/bin/lookreads.rs`, release profile, ad-hoc signed). It takes one look with `take_look` (the real process list, working folders and open files of this user; an empty home, so no session records), then in each pass asks the judge about `folders` made-up folders, each with a `.git` entry (`judge_folder`: owner, git answer, file flags, the full question list), and about every process the candidate rule `orphan_of` picks (`judge_with` on `Item::Process`). Nothing is removed; a verdict is only counted. `/usr/bin/time -l` gives "peak memory footprint"; the judging CPU is user plus system of the verdict loops alone, read with `getrusage` inside the program (the look and the folder setup are outside it). Apple silicon, macOS 26.4, Rust 1.101.0, three runs each.
+
+| Run | Peak memory footprint (MB) | Judging CPU | Look |
+|---|---|---|---|
+| floor (`lookreads floor`) | 1.57 | | |
+| 0 folders, 393 process verdicts | 3.20 to 3.29 | 1.2 to 1.3 ms (3 microseconds each) | 38 ms wall |
+| 400 folders and 393 processes, 1 pass | 4.00 to 4.06 | 376 to 379 ms | 24 to 38 ms wall |
+| 400 folders and 393 processes, 20 passes (15,860 verdicts) | 4.13 to 4.21 | 6.7 to 7.1 s, 0.85 ms for each folder | 23 to 39 ms wall |
+| 2,000 folders and 394 processes, 1 pass | 4.28 to 4.29 | 1.66 to 1.74 s, 0.85 ms for each folder | 37 to 38 ms wall |
+
+Reading:
+- Memory: the look holds 1.6 MB over the floor (the process list, working folders and open files), and the folder verdicts add about 0.8 MB for 400 folders and 1.1 MB for 2,000. Twenty passes add 0.1 to 0.2 MB over one, so it does not grow with the passes. Every row is under the 5 MB bar. The 0.15 MB budget row was for the rules alone; the look is the larger part and is now measured.
+- CPU: a process verdict costs about 3 microseconds, so judging the candidates of the process list is cheap. A folder verdict costs about 0.85 ms, because each one reads the folder for a `.git` entry and for file flags; it is linear in the folders asked. The loop asks only the folders the walk could not keep from its cache, so the cost follows that count (400 folders is about 0.34 s once, not each second). The one-hundredth CPU bar is not met if a pass asks hundreds of folders each second; it holds when the walk asks few, as the cache is meant to leave it.
+- Not covered: the real session records (the home is empty, so no desktop, headless or transcript reader runs here; their costs are in "The owner readers on a Mac"), board files, and owner commands. The folders are made-up and hold only a `.git` folder.
+
 
 ### Rust tests on a Mac with the event-fed transcript reader (2026-12-25)
 
