@@ -184,7 +184,7 @@ The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names
 
 ### How the Rust preview is compared with Node
 
-The preview rewrites `rust-report.json` each turn. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`.
+The preview rewrites `rust-report.json` each turn. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line; an hour in which no report was read gives `differs` and `rustActs` null, never 0. The preview's job passes `--roots-from-cache yes`, so it walks the roots Node keeps in `cache.json` and its verdicts meet Node's; a report of a binary from before `own` and `programs` is still read from its footprint and CPU fields. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`.
 
 ### How the Rust preview reaches each Mac
 

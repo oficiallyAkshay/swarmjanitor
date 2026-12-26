@@ -84,8 +84,10 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 			}
 		},
 		line({ differs, rustActs, floorMb = null } = {}) {
-			const d = differs ?? Math.max(0, (counts?.differs ?? 0) - (base?.differs ?? 0));
-			const a = rustActs ?? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0));
+			// No report read in the hour means nothing was compared: `differs` is null then, never a 0 that reads as agreement.
+			const read = rust.length > 0;
+			const d = differs ?? (read ? Math.max(0, (counts?.differs ?? 0) - (base?.differs ?? 0)) : null);
+			const a = rustActs ?? (read ? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0)) : null);
 			// Each difference: the item, and each engine's verdict and reason; only the strings are kept.
 			const diffs = list.slice(listed).map((x) => ({ item: String(x?.item), node: { verdict: String(x?.node?.verdict), reason: String(x?.node?.reason) }, rust: { verdict: String(x?.rust?.verdict), reason: String(x?.rust?.reason) } }));
 			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb, diffs });
@@ -108,7 +110,12 @@ const REPORT = "rust-report.json";
 export function readRustReport(dir) {
 	try {
 		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-		return r && typeof r === "object" && r.own && r.programs ? r : null;
+		if (!r || typeof r !== "object") return null;
+		if (r.own && r.programs) return r;
+		// A report of an older binary (before `own` and `programs`) holds the footprint and CPU time at the top: the
+		// preview that has not been rebuilt yet still counts, and the program count it kept stays.
+		if (!Number.isFinite(r.peakFootprintBytes) || !Number.isFinite(r.cpuMs)) return null;
+		return { ...r, own: { mb: r.peakFootprintBytes / 1_048_576, cpuMs: r.cpuMs }, programs: { mb: 0, cpuMs: 0, started: num(r.programsStarted) } };
 	} catch {
 		return null;
 	}
