@@ -79,24 +79,29 @@ public enum SpaceView {
         return rounded == rounded.rounded() ? "\(Int(rounded)) \(units[unit])" : "\(rounded) \(units[unit])"
     }
 
-    /// One line for a group: what can be cleared now and what goes later. A size is only what the engine's walk
-    /// measured, so a group with unsized folders says how many were sized.
-    public static func line(_ group: SpaceGroup) -> String {
-        var line = "\(group.key): \(size(group.bytes.clearable)) to clear"
-        if group.bytes.backstop > 0 { line += ", \(size(group.bytes.backstop)) later" }
-        let counted = group.counts.clearable, sized = group.sized.clearable
-        if sized < counted { line += " (\(Int(sized)) of \(Int(counted)) folders sized)" }
-        return line
+    /// The whole size of a group: every state added up.
+    public static func total(_ group: SpaceGroup) -> Double {
+        group.bytes.clearable + group.bytes.backstop + group.bytes.never + group.bytes.kept
     }
 
-    /// Lines for the window: the biggest clearable first.
+    /// One line for a group: its whole size, then the split by state and how many folders were sized. A size is only
+    /// what the engine's walk measured, so the line says how many folders that was.
+    public static func line(_ group: SpaceGroup) -> String {
+        let b = group.bytes, c = group.counts, s = group.sized
+        let counted = Int(c.clearable + c.backstop + c.never + c.kept)
+        let sized = Int(s.clearable + s.backstop + s.never + s.kept)
+        return "\(group.key): \(size(total(group))) (\(size(b.clearable)) clear now, \(size(b.backstop)) later, "
+            + "\(size(b.never)) never, \(size(b.kept)) kept; \(sized) of \(counted) folders sized)"
+    }
+
+    /// Lines for the window: the biggest group first.
     public static func lines(_ reading: Reading) -> [String] {
         switch reading {
         case .engineOff: return ["Swarm Janitor is not running"]
         case .unreadable: return ["Space not read"]
         case .groups(_, let groups, _):
             if groups.isEmpty { return ["No folders found yet"] }
-            let sorted = groups.sorted { ($0.bytes.clearable, $1.key) > ($1.bytes.clearable, $0.key) }
+            let sorted = groups.sorted { (total($0), $1.key) > (total($1), $0.key) }
             return sorted.map(line)
         }
     }
