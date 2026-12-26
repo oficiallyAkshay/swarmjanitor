@@ -131,7 +131,7 @@ At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (202
 | Desktop | 18 minutes (`DESKTOP_PASS_EVERY_S`) |
 | Headless | 72 minutes (`HEADLESS_PASS_EVERY_S`) |
 | Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
-| Board in memory | 10 minutes (`BOARD_PASS_EVERY_S`) |
+| Board in memory | 12 minutes (`BOARD_PASS_EVERY_S`) |
 
 The cost: an answer can be as old as its pass, so a session that ends is cleared later. To undo it, lower a constant.
 
