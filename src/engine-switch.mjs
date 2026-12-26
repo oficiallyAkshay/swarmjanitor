@@ -45,7 +45,7 @@ function takeLease(dir) {
 	try {
 		const holder = Number.parseInt(readFileSync(leaseFile(dir), "utf8"), 10);
 		const old = Date.now() - statSync(leaseFile(dir)).mtimeMs > LEASE_STALE_MS;
-		if (old || !Number.isInteger(holder) || (holder !== process.pid && !isAlive(holder))) unlinkSync(leaseFile(dir));
+		if (old || (Number.isInteger(holder) && holder !== process.pid && !isAlive(holder))) unlinkSync(leaseFile(dir));
 	} catch {}
 	return false;
 }

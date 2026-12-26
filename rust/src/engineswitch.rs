@@ -103,7 +103,7 @@ fn take_lease(dir: &Path) -> Result<bool, std::io::Error> {
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .is_some_and(|age| age > LEASE_STALE);
     let own = std::process::id() as i32;
-    if old || holder.is_none_or(|h| h != own && !sys::signal_alive(h)) {
+    if old || holder.is_some_and(|h| h != own && !sys::signal_alive(h)) {
         let _ = std::fs::remove_file(&file);
     }
     Ok(false)
