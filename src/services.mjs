@@ -239,7 +239,7 @@ export async function reapply(dir, list, deps = {}, busyPct = SERVICE_MARKS.busy
 
 /**
  * Restores everything the record names: enable and start again what ran, SIGCONT and normal priority only for a
- * pid launchd still runs under that label (never a reused pid), and the helper's undo. Removes the record.
+ * pid launchd still runs under that label (never a reused pid), and the helper's undo. Removes the record, unless the helper failed: then it keeps the system services still off.
  */
 export async function restoreAll(dir, deps = {}) {
 	const d = defaults(deps);
@@ -254,7 +254,10 @@ export async function restoreAll(dir, deps = {}) {
 	for (const { label, pid } of rec.paused ?? []) if (pids.get(label) === pid && d.kill(pid, "SIGCONT")) n++;
 	for (const { label, pid } of rec.slowed ?? []) if (pids.get(label) === pid && (await d.run([TASKPOLICY, "-B", "-p", String(pid)])).code === 0) n++;
 	const sys = await helper("on", rec.system ?? [], d);
-	rmSync(recordFile(dir), { force: true });
+	// A helper that failed leaves those system services off: keep only them, so the next restore tries again.
+	// "not installed" never succeeds later, so that record goes.
+	if (sys?.startsWith("failed")) writeRecord(dir, { ...rec, off: [], paused: [], slowed: [], helper: sys });
+	else rmSync(recordFile(dir), { force: true });
 	return { restored: n, system: rec.system?.length ?? 0, helper: sys };
 }
 
