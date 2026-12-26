@@ -414,7 +414,14 @@ fn main() {
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
-            for _ in 0..arg(&args, 3) {
+            // `keep`: file level answers are kept, so a repeat look over an idle history is one lookup for all sessions.
+            let keep = args.iter().any(|a| a == "keep");
+            if keep {
+                transcripts.borrow_mut().attach_file_events();
+                transcripts.borrow_mut().keep_answers();
+            }
+            for pass in 0..arg(&args, 3) {
+                let pass_start = cpu_ms();
                 transcripts.borrow_mut().end_look();
                 match part {
                     "transcripts" => {
@@ -450,6 +457,13 @@ fn main() {
                             .filter(|&i| owner.ask(&item_of(i)).why().is_some())
                             .count();
                     }
+                }
+                if keep {
+                    println!(
+                        "pass {pass} look_cpu_ms {:.3} derived_kept {}",
+                        cpu_ms() - pass_start,
+                        transcripts.borrow().derived_kept
+                    );
                 }
             }
             done(part, &format!("sessions {n} answered {answered}"));
