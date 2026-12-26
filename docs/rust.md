@@ -859,3 +859,18 @@ Measured earlier on the dev Mac (Apple silicon, release build) with the same rea
 
 Accepted, on purpose: the first folder question pays one full read of every process, about 40 ms, once per start, because every process is new at that moment. No folder is judged or removed before one full look at what uses it, and that safety is worth more than 40 ms once. The one hundredth CPU bar is for steady work (about 0.03 ms each second), so it applies to the 60 s re-read (about 1 ms, under the 1.8 ms bar), not to this one read: 40 ms once is under that rate after about 22 minutes of running. An engine that starts more often than every 22 minutes has a fault of its own. The loop asks this folder question: `run.rs` calls the judge for each folder the slow pass asks about. Measured on a Mac on the merged code, rebased on main with the command lines kept (`lookreads reread 60`, three runs, 652 to 656 processes, 60 re-reads each): 0.345 to 0.379 ms of CPU for each 60 s re-read, under the 1.8 ms bar; the first read was 8.5 to 9.2 ms here (fewer processes of this user than the earlier 38 to 41 ms figure, so that figure stays the one to plan with); peak footprint 4.9 to 5.0 MB for the whole program. Cargo build, test, clippy and fmt pass. Test: `a_steady_re_read_reads_about_one_process_in_sixty_so_it_stays_under_the_cpu_bar` in `rust/src/procread.rs` (fails with 52 of 520 known processes read again at a rotation of 10).
 
+
+### Owner-command look, measured on a Mac (2026-12-25)
+
+Apple silicon, macOS 26.4, Rust 1.101.0, release build, `swarmjanitor-rs --dir <settings> --walk-root <tree> --turns 1` under `/usr/bin/time -l`, three runs each. The tree holds 100 made-up linked worktrees (the walk found 501 folders, 430 candidates, all 430 judged). One settings folder names no command; the other names one `ownerCommands` entry, `/bin/sh -c 'echo ...; echo no'`, which answers `no` and so keeps every folder.
+
+| | No command | One command |
+|---|---|---|
+| Peak memory footprint | 9.57 to 10.91 MB | 11.40 to 12.99 MB |
+| CPU of the walk, from the engine's own `cpuMs` | 161 to 182 ms | 332 to 540 ms |
+| CPU of the whole run (`user + sys`, children included) | 0.32 to 0.94 s | 3.5 to 4.9 s |
+| Wall time | 1.4 to 3.0 s | 27.6 to 28.3 s |
+
+- The command costs about 1.6 to 2.1 MB of peak footprint over a run with none, and about 170 to 360 ms of the engine's own CPU for 430 folders. The rest of the whole-run CPU and all of the wall time is the 430 or more programs started (each ask starts one program; 2,468 starts in the three runs, about 2 for each folder, as the look asks a folder before and after the session readers). The cost is set by the number of folders asked and by the user's command, not by the look.
+- The floor here (9.6 to 10.9 MB) is the whole loop with its transcript reader and file events, not the 2 MB idle bar of `--turns 0`; the figures are for one walk of 430 candidates, the worst turn.
+- Tests: `cargo test --locked` on this Mac passes 303 tests in 0 failures (`judge_folder` 17, `owners` 16, `no_harm` 10, the owner-command test of `owners::set` included), so the part Linux could not link is now run.
