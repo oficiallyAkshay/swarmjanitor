@@ -880,7 +880,16 @@ mod tests {
         let mut log = Log::new(Vec::new());
         let turns = 300;
         let before = crate::cpu_ms();
-        run_reported(&mut log, Some(turns), Duration::ZERO, None, Some(&file));
+        run_jobs(
+            &mut log,
+            Some(turns),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            Some(&file),
+            None,
+        );
         let spent = crate::cpu_ms() - before;
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
