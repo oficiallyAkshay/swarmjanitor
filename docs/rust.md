@@ -208,3 +208,12 @@ Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; th
 - A walk over the six smaller worktree roots finds 2 candidates, 1 with a held keep and 1 with no verdict. So `cached` of 0 over 1 to 3 candidates is the candidates' own state (no own keep, or a keep whose folder changed), not a print fault.
 - The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
 - After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
+
+## Sum of the owner readers' peaks in one process, and the transcripts reader on a real history
+
+Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: the process, board, desktop, headless and transcripts readers in one process, one pass after another, 400 asks each). The history folder is this Mac's own session history (about 49.6 GB, 8,251 folders), the sessions folder holds 9 records, the board file is a one-line empty board, and the registry is left out. Read only; nothing was ended or removed.
+
+- Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
+- CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
+- Answers: 1,200 asks, 375 answered differently from "not mine".
+- The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
