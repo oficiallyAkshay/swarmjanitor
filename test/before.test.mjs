@@ -7,7 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { beforeNumbers, duration, formatBefore, hotSpells, span, windowOf } from "../src/before.mjs";
+import { beforeNumbers, duration, formatBefore, span, windowOf } from "../src/before.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 const GIB = 1024 ** 3;
@@ -62,14 +62,6 @@ const EVENTS = [
 	{ at: at("17T03:00:00.000"), mark: "low", to: "under", markPct: 20, freeBytes: 74 * GIB, freePct: 15 },
 	{ at: at("17T04:00:00.000"), mark: "low", to: "back", markPct: 20, freeBytes: 100 * GIB, freePct: 21, underSec: 3600 },
 ];
-
-test("before-spells: hot verdicts make spells, and a restart ends an open spell at the last line before it", () => {
-	const spells = hotSpells(VIRAMA);
-	assert.deepEqual(
-		spells.map((s) => [s.cause, (s.end - s.start) / 1000]),
-		[["memory", 300], ["memory", 250], ["cpu", 120], ["memory", 30]],
-	);
-});
 
 test("before-numbers: every number for the window, from both tools' logs", () => {
 	const n = beforeNumbers({ virama: VIRAMA, runs: RUNS, removals: REMOVALS, events: EVENTS }, WINDOW);

@@ -52,6 +52,7 @@ Limits, as peak physical footprint in MB. The basis of a row marked estimate is 
 | Owner reader: command (`ownerCommands`) | 0.5 | Measured |
 | Owner reader: board records file | 2.8 | Share given to it |
 | Owner readers: desktop records, transcripts | none yet | The whole-engine bar applies |
+| Git folder reader (`gitobj.rs`, plain-copy finder) | 1.0 | Measured |
 
 **The gap.** The owner readers do not all fit in the 2.1 MB that is left, so they run one after another and each drops its tables after its pass. The desktop and transcript readers have no share of their own yet; their tickets bring them under the whole-engine bar.
 
@@ -149,6 +150,10 @@ A question about a path that no transcript names reads every transcript, the cos
 - What a process showed is kept under its pid and start time, which name one process for good. A known process is read again about once an hour.
 - The kernel refuses reads of another owner's processes. A refused read keeps the folder as in use.
 - Struct offsets are checked by tests against a real process, not trusted.
+
+### Plain-copy keying starts no git
+
+The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Decision: `git` is not started, so `tests/no_harm.rs` keeps `owners/command.rs` as the one file that starts a program. A start of git for each repository would add a process start for work the reader does with no program. A tree this reader cannot read gives no names and finds no copy; it never judges one.
 
 ### Files the Rust engine may write
 
