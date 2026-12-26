@@ -45,17 +45,25 @@ pub struct LookReader {
 }
 
 impl LookReader {
-    /// Puts the full command line on each process of `uid`: read once for a process not met before, taken from the
-    /// cache for a known one (a command line does not change), and dropped with the process. A line that cannot be
-    /// read leaves the short name.
+    /// Puts the full command line on each candidate of `uid` (a process `launchd` holds) and on every ancestor of
+    /// one, and on no other process: read once for a process not met before, taken from the cache for a known one
+    /// (a command line does not change), and dropped with the process. A line that cannot be read leaves the short
+    /// name. The cost follows the candidates, a few, and not the process count, hundreds.
     pub fn apply_commands(
         &mut self,
         list: &mut [Process],
         uid: u32,
         line: &dyn Fn(i32) -> Option<String>,
     ) {
+        let wanted: std::collections::HashSet<i32> =
+            crate::readings::args_wanted(list, &crate::readings::orphan_of(uid))
+                .into_iter()
+                .collect();
         let mut next = HashMap::new();
-        for p in list.iter_mut().filter(|p| p.uid == uid) {
+        for p in list
+            .iter_mut()
+            .filter(|p| p.uid == uid && wanted.contains(&p.pid))
+        {
             let key = (p.pid, p.started_ms);
             let got = match self.commands.remove(&key) {
                 Some(g) => g,
@@ -167,9 +175,39 @@ mod tests {
         }
     }
 
+    fn child(pid: i32, ppid: i32, uid: u32) -> Process {
+        Process {
+            ppid,
+            ..proc(pid, 1, uid)
+        }
+    }
+
+    #[test]
+    fn only_candidates_and_their_ancestors_have_their_command_line_read() {
+        // 5 and 6 are held by launchd (candidates); 8 is a plain child of 5; 9 is another user's orphan.
+        let mut list = vec![
+            child(5, 1, 7),
+            child(6, 1, 7),
+            child(8, 5, 7),
+            child(9, 1, 9),
+        ];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let line = |pid: i32| {
+            asked.borrow_mut().push(pid);
+            Some(format!("full {pid}"))
+        };
+        let mut r = LookReader::default();
+        r.apply_commands(&mut list, 7, &line);
+        let mut got = asked.borrow().clone();
+        got.sort();
+        assert_eq!(got, vec![5, 6]);
+        assert_eq!(list[2].command, "p8");
+        assert_eq!(list[3].command, "p9");
+    }
+
     #[test]
     fn a_command_line_is_read_once_for_each_process() {
-        let mut list = vec![proc(5, 1, 7), proc(6, 1, 9)];
+        let mut list = vec![child(5, 1, 7), child(6, 1, 9)];
         let reads = Cell::new(0);
         let line = |pid: i32| {
             reads.set(reads.get() + 1);
