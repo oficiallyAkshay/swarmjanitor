@@ -400,6 +400,70 @@ pub fn rewrite_keeping_with(
     }
 }
 
+/// Writes verdicts as cache lines of `CHUNK` verdicts each, `{ [parent folder]: { [name]: verdict } }`, as they come: a
+/// verdict goes straight to the writer, and only the open line's state (its count and its folder) is kept.
+struct Lines<W: Write> {
+    out: W,
+    in_line: usize,
+    dir: Option<String>,
+}
+
+impl<W: Write> Lines<W> {
+    fn new(out: W) -> Self {
+        Lines {
+            out,
+            in_line: 0,
+            dir: None,
+        }
+    }
+
+    /// Text written as it is (the head line).
+    fn raw(&mut self, text: &str) -> std::io::Result<()> {
+        self.out.write_all(text.as_bytes())
+    }
+
+    fn put(&mut self, dir: &str, name: &str, text: &str) -> std::io::Result<()> {
+        if self.in_line == 0 {
+            self.out.write_all(b"\n{")?;
+        }
+        if self.dir.as_deref() != Some(dir) {
+            if self.dir.is_some() {
+                self.out.write_all(b"},")?;
+            }
+            write!(self.out, "{}:{{", Json::Str(dir.to_string()).render())?;
+            self.dir = Some(dir.to_string());
+        } else {
+            self.out.write_all(b",")?;
+        }
+        write!(
+            self.out,
+            "{}:{}",
+            Json::Str(name.to_string()).render(),
+            text
+        )?;
+        self.in_line += 1;
+        if self.in_line == CHUNK {
+            self.close_line()?;
+        }
+        Ok(())
+    }
+
+    fn close_line(&mut self) -> std::io::Result<()> {
+        if self.dir.take().is_some() {
+            self.out.write_all(b"}}")?;
+        }
+        self.in_line = 0;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        if self.in_line > 0 {
+            self.close_line()?;
+        }
+        self.out.flush()
+    }
+}
+
 fn write_kept(
     tmp: &Path,
     head_line: &str,
@@ -408,7 +472,7 @@ fn write_kept(
     added: &Verdicts,
 ) -> Option<Rewrite> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut out = BufWriter::new(
+    let mut out = Lines::new(BufWriter::new(
         fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -416,68 +480,39 @@ fn write_kept(
             .mode(0o600)
             .open(tmp)
             .ok()?,
-    );
-    out.write_all(head_line.as_bytes()).ok()?;
-    let mut part: Vec<(String, Vec<(String, Json)>)> = Vec::new();
-    let (mut n, mut kept, mut dropped) = (0usize, 0usize, 0usize);
-    let mut flush = |part: &mut Vec<(String, Vec<(String, Json)>)>, n: &mut usize| -> Option<()> {
-        if *n > 0 {
-            let obj = Json::Obj(
-                part.drain(..)
-                    .map(|(d, names)| (d, Json::Obj(names)))
-                    .collect(),
-            );
-            let mut text = String::from("\n");
-            obj.write(&mut text);
-            out.write_all(text.as_bytes()).ok()?;
-        }
-        *n = 0;
-        Some(())
-    };
+    ));
+    out.raw(head_line).ok()?;
+    let (mut kept, mut dropped) = (0usize, 0usize);
     for line in lines {
-        let Json::Obj(dirs) = parse(&line.ok()?)? else {
-            return None;
-        };
-        for (dir, names) in dirs {
-            let Json::Obj(names) = names else {
-                return None;
-            };
-            for (name, v) in names {
-                let whole = joined(&dir, &name);
-                if added.contains(&whole) {
-                    // Replaced by the verdict this walk judged.
-                    continue;
-                }
-                if !keep(&whole) {
-                    dropped += 1;
-                    continue;
-                }
-                match part.last_mut() {
-                    Some((d, ns)) if *d == dir => ns.push((name, v)),
-                    _ => part.push((dir.clone(), vec![(name, v)])),
-                }
-                kept += 1;
-                n += 1;
-                if n == CHUNK {
-                    flush(&mut part, &mut n)?;
-                }
+        // Each verdict is written as its own text the moment it is read: no line of the file is built as a tree and no
+        // chunk is held before it is written.
+        let line = line.ok()?;
+        let mut failed = false;
+        json::each_pair(&line, &mut |dir, name, text, _| {
+            if failed {
+                return;
             }
+            let whole = joined(dir, name);
+            if added.contains(&whole) {
+                // Replaced by the verdict this walk judged.
+                return;
+            }
+            if !keep(&whole) {
+                dropped += 1;
+                return;
+            }
+            kept += 1;
+            failed = out.put(dir, name, text).is_err();
+        })?;
+        if failed {
+            return None;
         }
     }
     for (path, hit) in added.iter() {
         let (dir, name) = split(path);
-        let entry = (name.to_string(), json_of(hit));
-        match part.last_mut() {
-            Some((d, ns)) if d.as_str() == dir => ns.push(entry),
-            _ => part.push((dir.to_string(), vec![entry])),
-        }
+        out.put(dir, name, &json_of(hit).render()).ok()?;
         kept += 1;
-        n += 1;
-        if n == CHUNK {
-            flush(&mut part, &mut n)?;
-        }
     }
-    flush(&mut part, &mut n)?;
-    out.flush().ok()?;
+    out.finish().ok()?;
     Some(Rewrite { kept, dropped })
 }

@@ -668,3 +668,18 @@ Reading:
 `read_processes` (`rust/src/lookread.rs`) pushed every working folder and every open file path of every process onto one list and sorted and de-duplicated it once at the end, so its peak held a path for each open file, not for each distinct path. It now compacts a list (sort, de-duplicate, shrink) each time it has grown past twice what the last compaction left, with a floor of 512, so the peak holds each path about once. The test `a_list_built_by_extend_compact_holds_each_path_once_and_never_much_over_its_distinct_count` pins the peak.
 
 The cache-read cut of this ticket was dropped in the merge with main: main already holds a line-at-a-time read (`each_chunk`, OSS-6066) that supersedes the held-hash read built here, so only the look cut stays. Not measured: no quiet-Mac reading of "peak memory footprint" was taken (the load average was above 4), so the saving is not stated in bytes. The 5 MB bar at 30,000 repositories stays open (the last reading, with main's cache read, is 5.9 MB with no judge and 6.0 MB with the real judge). The re-measure on a quiet Mac is left out.
+
+### The cache rewrite streams its verdicts (OSS-6116, 2026-12-26)
+
+`rewrite_keeping_with` (`rust/src/cachefile.rs`) parsed each line of `cache.json` into a tree and held up to a chunk of copied names before it wrote them. That rewrite, which runs after every walk that does not own the file, was the 0.4 to 0.7 MB the cache added at 30,000 repositories (the read itself, `each_chunk`, was not the cost: a reused line buffer changed nothing). It now reads a line with `json::each_pair` and writes each kept verdict as its own text at once (`Lines`), keeping only the open line's count and folder. The file written is the same bytes: `the_cache_file_rust_writes_is_the_pinned_fixture_node_reads`, the 90,000-verdict rewrite tests and the escape cases in `rust/tests/slow_port.rs` pass (10 of 10), and `rust/tests/no_harm.rs` (24 of 24).
+
+Measured on a Mac (Apple silicon, macOS 26.4, release build, `/usr/bin/time -l` "peak memory footprint", `walkmem walk` on 30,000 made-up repositories and 60,001 folders, two or three runs each; the load average was 9 to 13 throughout, so this is **not** a quiet Mac, but the footprint does not move with load between runs):
+
+| Case | Before | After |
+|---|---|---|
+| No cache, no judge | 4.67 MB | 4.65 to 4.69 MB |
+| 30,000 kept verdicts, no judge | 5.37 MB | 4.83 to 4.88 MB |
+| 30,000 kept verdicts, real judge | not read | 4.88 to 4.93 MB |
+| No cache, real judge | not read | 8.4 to 8.5 MB |
+
+Reading: with a cache file the loop at 30,000 repositories is under the 5 MB bar (5,242,880 bytes), with no judge and with the real judge. Still open: the first walk with no cache file and the real judge (8.4 MB here, with this machine's real session folders: the look's owner readers, not the repository count), and a reading on a quiet Mac.
