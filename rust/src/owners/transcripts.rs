@@ -1328,16 +1328,19 @@ impl Transcripts {
     }
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
-    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<String> {
-        let mut direct: Vec<String> = Vec::new();
+    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> Vec<Found> {
+        let mut direct: Vec<Found> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
                 "{}/{}/{id}.jsonl",
                 self.history_dir.trim_end_matches('/'),
                 claude_scratch_name(c)
             );
-            if self.stat_path(&f).is_some() && !direct.contains(&f) {
-                direct.push(f);
+            // The stat of a direct hit is kept for the caller: one call for each session, not two.
+            if let Some(st) = self.stat_path(&f) {
+                if !direct.iter().any(|(d, _)| *d == f) {
+                    direct.push((f, Some(st)));
+                }
             }
         }
         if !direct.is_empty() {
@@ -1348,6 +1351,9 @@ impl Transcripts {
         let base = under(&self.history_dir);
         self.kept
             .find_named(&base, &target, &mut self.chunks_walked)
+            .into_iter()
+            .map(|f| (f, None))
+            .collect()
     }
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
@@ -1381,8 +1387,8 @@ impl Transcripts {
     fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
-        for file in self.transcripts_of(id, cwds) {
-            let Some((_, size)) = self.stat_path(&file) else {
+        for (file, known) in self.transcripts_of(id, cwds) {
+            let Some((_, size)) = known.or_else(|| self.stat_path(&file)) else {
                 continue;
             };
             let key = hash_of(&file);
@@ -1592,6 +1598,9 @@ impl Transcripts {
         true
     }
 }
+
+/// A transcript path and the `(mtime in ms, size)` already read for it, when one was.
+type Found = (String, Option<(f64, u64)>);
 
 /// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
 fn stat_kept(
