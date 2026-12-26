@@ -986,6 +986,42 @@ fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
 }
 
 #[test]
+fn a_quiet_event_look_over_many_folders_trusts_each_and_reads_only_the_named_one() {
+    let dir = temp("many");
+    let hist = dir.join("history");
+    fs::create_dir_all(&hist).unwrap();
+    for i in 0..2000 {
+        let p = hist.join(format!("p{i:05}"));
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join(format!("s{i}.jsonl")), "{}\n").unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    let _ = t.short_scratches_of("s1", &[]);
+    let (read, trusted) = (t.folders_read, t.folders_trusted);
+
+    t.end_look();
+    let began = std::time::Instant::now();
+    let _ = t.short_scratches_of("s1", &[]);
+    let quiet = began.elapsed();
+    assert_eq!(t.folders_read, read, "a quiet look reads no folder");
+    assert_eq!(t.folders_trusted - trusted, 2000, "each folder is trusted");
+    eprintln!("quiet look over 2000 folders: {quiet:?}");
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("p01000/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/p01000/")]);
+    t.end_look();
+    let before = t.folders_trusted;
+    let began = std::time::Instant::now();
+    assert_eq!(t.short_scratches_of("s9", &[]).1.len(), 0);
+    eprintln!("look with one folder changed: {:?}", began.elapsed());
+    assert_eq!(t.folders_read, read + 1, "only the named folder is read");
+    assert_eq!(t.folders_trusted - before, 1999);
+}
+
+#[test]
 fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_it() {
     let dir = temp("nameindex");
     let hist = dir.join("history");
