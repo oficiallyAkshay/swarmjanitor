@@ -128,7 +128,8 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	// Trash Panda's three logs reach back different lengths, so each number asks the log it comes from.
 	const hSpan = span(runs);
 	const rSpan = span(removals);
-	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs]]) {
+	const eSpan = span(events);
+	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs], ["Trash Panda's event log", eSpan, events]]) {
 		if (covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
 	}
 
@@ -175,9 +176,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	}
 	const alertsTrashPanda = covers(runs, win) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
 
-	const firsts = [vSpan, hSpan, rSpan].filter(Boolean).map((x) => x.first);
+	const firsts = [vSpan, hSpan, rSpan, eSpan].filter(Boolean).map((x) => x.first);
 	const covered = spells.length > 0 || [virama, runs, removals, events].some((lines) => covers(lines, win));
-	return { from, to, covered, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+	return { from, to, covered, firstAt: firsts.length ? least(firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
 }
 
 export const UNKNOWN = "unknown";
