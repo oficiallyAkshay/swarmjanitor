@@ -187,6 +187,39 @@ fn walk(
     }
 }
 
+/// The linked worktrees of the repositories, as `linkedCopies` lists them: each folder named by a `gitdir` file in a
+/// repository's `.git/worktrees/*`, never the repository's own checkout, each once, and only a folder that still
+/// exists. Read from those files, so no git program runs. Sorted by repository, then by the worktree's name.
+pub fn linked_worktrees(repos: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for repo in repos {
+        let repo = repo.as_ref();
+        let main = fs::canonicalize(repo).ok();
+        let Ok(rd) = fs::read_dir(Path::new(repo).join(".git").join("worktrees")) else {
+            continue;
+        };
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for dir in names {
+            let Ok(text) = fs::read_to_string(dir.join("gitdir")) else {
+                continue;
+            };
+            let Some(wt) = text.trim_end().strip_suffix("/.git") else {
+                continue;
+            };
+            let Ok(real) = fs::canonicalize(wt) else {
+                continue;
+            };
+            if Some(&real) == main.as_ref() || !seen.insert(real) {
+                continue;
+            }
+            out.push(wt.to_string());
+        }
+    }
+    out
+}
+
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
 /// "none", else the absolute paths named.
 pub fn roots_of(mark: &str) -> Option<Vec<String>> {
