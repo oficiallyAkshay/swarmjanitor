@@ -230,7 +230,6 @@ fn look_spec(dir: &std::path::Path) -> run::LookSpec {
     let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
     run::LookSpec {
         print: swarmjanitor::lookprint::look_print_rules(false, true, &entries, 0, false),
-        rule: None,
         low: false,
     }
 }
