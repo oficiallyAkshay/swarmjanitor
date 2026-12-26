@@ -217,3 +217,7 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 - CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
 - Answers: 1,200 asks, 375 answered differently from "not mine".
 - The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
+
+### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
+
+Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.
