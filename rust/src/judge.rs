@@ -274,7 +274,7 @@ fn lock_inside(path: &str) -> Result<Option<&'static str>, ()> {
 }
 
 /// What keeps a folder in use: a process inside, a file open inside, a process naming it (`inUse`).
-fn in_use(path: &str, look: &Look) -> Option<&'static str> {
+pub(crate) fn in_use(path: &str, look: &Look) -> Option<&'static str> {
     if dir_has_live_cwd(look.cwds.as_deref(), path, look.unreadable_may_be_in) != Some(false) {
         return Some("a process is inside, or that could not be checked");
     }
