@@ -303,7 +303,7 @@ fn every_ported_process_case_gives_the_verdict_rule_and_reason_of_node() {
 #[test]
 fn a_rule_not_ported_keeps_every_process_it_is_given() {
     let names = not_ported();
-    assert!(names.contains(&"worktrees") && !names.contains(&"dead-test-runs"));
+    assert!(!names.contains(&"worktrees") && !names.contains(&"dead-test-runs"));
     for c in cases().iter().filter(|c| c.get("tree").is_none()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
         if PORTED.contains(&name) {
