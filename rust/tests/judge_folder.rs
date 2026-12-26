@@ -503,6 +503,17 @@ fn a_look_keep_under_another_look_is_asked_again_with_the_look_already_taken() {
     assert_eq!(calls.len(), 3, "{calls:?}");
 }
 
+struct Noting(Vec<String>);
+impl Judge for Noting {
+    fn begin(&mut self) {
+        self.0.push("begin".into());
+    }
+    fn ask(&mut self, path: &str) -> Verdict {
+        self.0.push(path.to_string());
+        Verdict::keep("test")
+    }
+}
+
 struct Ruled(Vec<Option<String>>);
 impl Judge for Ruled {
     fn begin(&mut self) {}
@@ -513,6 +524,38 @@ impl Judge for Ruled {
         self.0.push(rule.map(str::to_string));
         (Verdict::Remove("test".into()), 0)
     }
+}
+
+#[test]
+fn a_keep_is_reused_at_the_next_walk_and_takes_no_new_look() {
+    let root = home("reuse");
+    linked(&root, "g");
+    let mut fake = Noting(Vec::new());
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
+        every_turns: 1,
+        cache_file: None,
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut fake),
+        transcripts: None,
+        ask: None,
+        look_rules: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(2), Duration::ZERO, Some(job));
+    let out = String::from_utf8(log.into_inner()).unwrap();
+    assert_eq!(fake.0.len(), 2, "one look and one ask in all: {:?}", fake.0);
+    assert_eq!(out.matches("\"reused\":1").count(), 1, "{out}");
+    assert_eq!(out.matches("\"keptByJudge\":1").count(), 2, "{out}");
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -547,8 +590,16 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
 #[test]
 fn every_folder_rule_is_ported_so_a_removal_stands_and_an_unknown_rule_keeps() {
     use swarmjanitor::rulejudge::{gate_folder, not_ported, rules};
-    // Node's runaway-agent-command (memory-comes-back) is the one rule not ported yet: Rust keeps its items, saying so.
-    assert_eq!(not_ported(), vec!["runaway-agent-command"]);
+    let folder_names: Vec<&str> = rules()
+        .iter()
+        .filter(|r| r.folder)
+        .map(|r| r.name.as_str())
+        .collect();
+    let open: Vec<&str> = not_ported()
+        .into_iter()
+        .filter(|n| folder_names.contains(n))
+        .collect();
+    assert!(open.is_empty(), "{open:?}");
     for r in rules().iter().filter(|r| r.folder) {
         let v = gate_folder(&r.name, Verdict::Remove("x".into()));
         assert_eq!(v, Verdict::Remove("x".into()), "{}", r.name);
