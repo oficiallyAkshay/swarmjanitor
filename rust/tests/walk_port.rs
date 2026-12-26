@@ -392,18 +392,26 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
 }
 
 #[test]
-fn the_streamed_repositories_are_the_found_list_of_find_code_repos() {
-    let root = temp("streamed");
-    build_tree(&root);
-    let roots = [root.to_string_lossy().into_owned()];
-    let mut streamed: Vec<String> = found_repos(&roots).collect();
-    streamed.sort();
-    let mut listed = find_code_repos(&roots).found;
-    listed.sort();
-    assert!(!listed.is_empty());
-    assert_eq!(streamed, listed);
-    // A root that is missing or a file gives none.
-    let gone = root.join("nothing").to_string_lossy().into_owned();
-    assert_eq!(found_repos(&[gone]).count(), 0);
-    let _ = fs::remove_dir_all(&root);
+fn linked_worktrees_come_from_each_repositorys_worktree_folder_and_never_the_main_checkout() {
+    let root = temp("linked");
+    let repo = root.join("repo");
+    let wt = root.join("repo-wt");
+    let gone = root.join("gone-wt");
+    fs::create_dir_all(repo.join(".git/worktrees/a")).unwrap();
+    fs::create_dir_all(repo.join(".git/worktrees/b")).unwrap();
+    fs::create_dir_all(repo.join(".git/worktrees/main")).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    let put = |name: &str, target: &Path| {
+        fs::write(
+            repo.join(".git/worktrees").join(name).join("gitdir"),
+            format!("{}/.git\n", target.display()),
+        )
+        .unwrap()
+    };
+    put("a", &wt);
+    put("b", &gone);
+    put("main", &repo);
+    let repo_s = repo.to_string_lossy().into_owned();
+    let out = linked_worktrees(&[repo_s.clone(), repo_s]);
+    assert_eq!(out, vec![wt.to_string_lossy().into_owned()]);
 }

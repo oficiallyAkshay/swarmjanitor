@@ -10,6 +10,16 @@ pub const MUST_SCAN_SUB_DIRS: u32 = 0x01;
 pub const DROPPED: u32 = 0x02 | 0x04;
 /// The most folders the queue keeps between two turns.
 pub const MAX_DIRTY: usize = 10_000;
+/// The most transcript files the queue keeps between two turns.
+pub const MAX_DIRTY_FILES: usize = 100_000;
+/// File level flags (`kFSEventStreamEventFlagItem...`): the item is a file, and what happened to it.
+pub const ITEM_IS_FILE: u32 = 0x1_0000;
+const ITEM_CREATED: u32 = 0x100;
+const ITEM_REMOVED: u32 = 0x200;
+const ITEM_RENAMED: u32 = 0x800;
+/// The only files the queue names: a Claude transcript. A file level stream on a source tree would name every file a
+/// build wrote; the queue keeps no other file, and a file that came, went or was renamed counts for its folder.
+const TRANSCRIPT_SUFFIX: &str = ".jsonl";
 
 /// The roots as the stream names paths: with every symlink resolved (the stream says `/private/tmp`, never `/tmp`).
 /// A root that cannot be resolved stays as given.
@@ -32,28 +42,86 @@ pub struct Dirty {
     pub folders: Vec<String>,
     /// True when events were lost: the turn runs a full pass instead of `apply`.
     pub rescan: bool,
+    /// Transcript files (file level stream only) that were written, made, removed or renamed, sorted, each once.
+    pub files: Vec<String>,
+    /// True when too many files were named to keep: a reader of files must check each of them again.
+    pub files_lost: bool,
 }
 
 /// Folders named by the stream and not yet taken.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Queue {
     folders: BTreeSet<String>,
     rescan: bool,
+    limit: usize,
+    files: BTreeSet<String>,
+    files_lost: bool,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Queue::with_limit(MAX_DIRTY)
+    }
 }
 
 impl Queue {
+    /// A queue that asks for a full pass past `limit` folders.
+    pub fn with_limit(limit: usize) -> Queue {
+        Queue {
+            folders: BTreeSet::new(),
+            rescan: false,
+            limit,
+            files: BTreeSet::new(),
+            files_lost: false,
+        }
+    }
+
+    /// The queue the stream feeds: the limit is `MAX_DIRTY`, or the number in `SWARMJANITOR_MAX_DIRTY` (a measure
+    /// forces the rescan turn with a small flood, since the stream folds a big one into the parent folder).
+    pub fn from_env() -> Queue {
+        let limit = std::env::var("SWARMJANITOR_MAX_DIRTY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(MAX_DIRTY);
+        Queue::with_limit(limit)
+    }
+
     /// One event of the stream: a folder path and its flags.
     pub fn push(&mut self, path: &str, flags: u32) {
+        if flags & ITEM_IS_FILE != 0 {
+            self.push_file(path, flags);
+            return;
+        }
         if flags & (MUST_SCAN_SUB_DIRS | DROPPED) != 0 {
             self.rescan = true;
         }
         if self.rescan {
             self.folders.clear();
-        } else if self.folders.len() >= MAX_DIRTY {
+        } else if self.folders.len() >= self.limit {
             self.rescan = true;
             self.folders.clear();
         } else {
             self.folders.insert(path.trim_end_matches('/').to_string());
+        }
+    }
+
+    /// One file event of a file level stream. A transcript is kept by name; a file that was made, removed or renamed
+    /// also names its folder, as a folder level stream would have; a file only written names nothing else.
+    fn push_file(&mut self, path: &str, flags: u32) {
+        if flags & (ITEM_CREATED | ITEM_REMOVED | ITEM_RENAMED) != 0 {
+            if let Some((dir, _)) = path.rsplit_once('/') {
+                self.push(dir, 0);
+            }
+        }
+        if !path.ends_with(TRANSCRIPT_SUFFIX) {
+            return;
+        }
+        if self.files_lost || self.files.len() >= MAX_DIRTY_FILES {
+            self.files_lost = true;
+            self.files.clear();
+        } else {
+            self.files.insert(path.to_string());
         }
     }
 
@@ -62,6 +130,8 @@ impl Queue {
         Dirty {
             folders: std::mem::take(&mut self.folders).into_iter().collect(),
             rescan: std::mem::take(&mut self.rescan),
+            files: std::mem::take(&mut self.files).into_iter().collect(),
+            files_lost: std::mem::take(&mut self.files_lost),
         }
     }
 }
@@ -116,11 +186,50 @@ mod tests {
     }
 
     #[test]
+    fn a_file_level_event_names_the_transcript_and_a_new_file_names_its_folder() {
+        let mut q = Queue::default();
+        q.push("/h/a/s1.jsonl", ITEM_IS_FILE | 0x1000);
+        q.push("/h/a/notes.txt", ITEM_IS_FILE | 0x1000);
+        q.push("/h/b/s2.jsonl", ITEM_IS_FILE | ITEM_CREATED);
+        q.push("/h/c/out.bin", ITEM_IS_FILE | ITEM_CREATED);
+        let d = q.take();
+        assert_eq!(d.files, vec!["/h/a/s1.jsonl", "/h/b/s2.jsonl"]);
+        assert_eq!(d.folders, vec!["/h/b", "/h/c"]);
+        assert!(!d.rescan && !d.files_lost);
+    }
+
+    #[test]
+    fn a_flood_of_files_asks_the_file_reader_to_check_each_again_and_not_the_walk() {
+        let mut q = Queue::default();
+        for i in 0..=MAX_DIRTY_FILES {
+            q.push(&format!("/h/a/{i}.jsonl"), ITEM_IS_FILE | 0x1000);
+        }
+        let d = q.take();
+        assert!(d.files_lost && !d.rescan);
+        assert!(d.files.is_empty());
+    }
+
+    #[test]
     fn a_flood_past_the_bound_asks_for_a_full_pass() {
         let mut q = Queue::default();
         for i in 0..=MAX_DIRTY {
             q.push(&format!("/r/{i}"), 0);
         }
         assert!(q.take().rescan);
+    }
+
+    #[test]
+    fn a_smaller_limit_asks_for_the_full_pass_sooner() {
+        let mut q = Queue::with_limit(3);
+        for i in 0..3 {
+            q.push(&format!("/r/{i}"), 0);
+        }
+        assert!(!q.take().rescan);
+        for i in 0..4 {
+            q.push(&format!("/r/{i}"), 0);
+        }
+        let d = q.take();
+        assert!(d.rescan);
+        assert!(d.folders.is_empty());
     }
 }

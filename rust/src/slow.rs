@@ -62,24 +62,6 @@ pub fn slow_pass_with<'a>(
     pacer: &mut Pacer,
     look: Option<&Look>,
 ) -> SlowPass {
-    let mut asked = Vec::new();
-    let mut out = slow_pass_each(candidates, verdicts, now, pacer, look, &mut |p| {
-        asked.push(p)
-    });
-    out.asked = asked;
-    out
-}
-
-/// As `slow_pass_with`, but each path the cache did not answer goes to `on_ask` as it is found, and `SlowPass::asked`
-/// stays empty, so a caller that judges each one at once never holds the list.
-pub fn slow_pass_each<'a>(
-    candidates: impl IntoIterator<Item = Candidate<'a>>,
-    verdicts: &mut Verdicts,
-    now: i64,
-    pacer: &mut Pacer,
-    look: Option<&Look>,
-    on_ask: &mut dyn FnMut(String),
-) -> SlowPass {
     let mut fresh = Verdicts::default();
     let mut out = SlowPass::default();
     for c in candidates {
@@ -114,7 +96,7 @@ pub fn slow_pass_each<'a>(
             Reuse::Ask => {
                 out.checked += 1;
                 out.differs += usize::from(had_verdict);
-                on_ask(c.path);
+                out.asked.push(c.path);
             }
         }
     }
