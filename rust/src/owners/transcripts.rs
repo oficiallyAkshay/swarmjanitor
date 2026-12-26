@@ -800,6 +800,11 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// What the last logged look of the loop said (answers, folders trusted, folders opened), so a repeat that says
+    /// the same writes no line.
+    pub last_turn: Option<(usize, u64, u64)>,
+    /// The answer count of the loop's fixed question and the answer epoch it was given at.
+    asked: Option<(u64, usize)>,
     /// The looks that went over the chunks of the kept list one by one.
     pub kept_walks: u64,
     /// The chunks of the kept list a look went to (looked up by folder name, or walked), in all.
@@ -862,6 +867,8 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            last_turn: None,
+            asked: None,
             kept_walks: 0,
             chunks_visited: 0,
             chunks_walked: 0,
@@ -933,6 +940,19 @@ impl Transcripts {
     /// names a transcript that only grew; a reader with no such stream keeps nothing.
     pub fn keep_answers(&mut self) {
         self.keep_answers = self.file_level;
+    }
+
+    /// The loop asks one fixed question every turn. When answers are kept and neither a read nor a name from the file
+    /// stream has changed any answer since the question was last asked, the count is the same: no ask is needed.
+    pub fn repeat_answers(&self) -> Option<usize> {
+        self.asked
+            .filter(|(epoch, _)| self.keep_answers && *epoch == self.answer_epoch)
+            .map(|(_, n)| n)
+    }
+
+    /// Records the count the fixed question gave, at the answer epoch it was given at.
+    pub fn remember_answers(&mut self, answers: usize) {
+        self.asked = Some((self.answer_epoch, answers));
     }
 
     /// What a reader derived from the kept answers (under `key`, for the session list `sig`), when no session was named
