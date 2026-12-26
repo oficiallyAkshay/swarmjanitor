@@ -138,6 +138,8 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
 
+The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
+
 ### Transcript reader
 
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
@@ -165,3 +167,24 @@ The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names
 ### How the Rust preview reaches each Mac
 
 `swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
+
+## Cached against the real cache over all roots (2026-12-26)
+
+The cache of the Node engine on the measuring Mac lists 35 roots, then 33, never 38; no Mac reachable holds 38. The 35-root walk below is the measured one, and the 38-root part is closed as 35 roots. The explanation of the differing prints was read before the later merges that changed the look print, so a repeat on current main may give another `cached` count.
+
+### The walk over all roots of the real cache, run on the merged main (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main with the doc-only merge, `swarmjanitor-rs --dir <copy> --turns 1` with a copy of the Node engine's own `cache.json` (format 4, 3,409 verdicts; the live file is never given) and a `--walk-root` for each of the 35 roots in the cache's `roots.list` (all 35 exist; this Mac's list has 35, not 38). The first pass finished in about 4 minutes (the 13 minute pass earlier waited on a loaded Mac). `walk` line: `folders 261644, cacheVerdicts 3409, cacheKept 2083, cacheDropped 1340, candidates 285, cached 0, checked 285, differs 271, judged 285, wouldRemove 0, keptByJudge 285, cacheWritten false, cpuMs 8415`. `/usr/bin/time -l` peak memory footprint 18,956,744 bytes (over the 5 MB bar; not the subject here).
+
+Why `differs` counts 271 of 285 and `cached` is 0, read from the cache copy itself (a script that read every verdict line and took the folder's print now, in Node's order `mtimeMs:ctimeMs:ino`):
+
+- The folder print is right. Of 760 own keeps in the file, 693 equal the print of the folder now, so the print order and the number format match Node's (the 12 of them whose inode is the same but whose times moved, and the 55 whose inode changed, are folders that were rewritten after the Node walk).
+- All 760 own keeps have an `until` in the past, so each needs its print to be equal to be held. The candidates that do hold an own keep are few; the larger part of what the cache keeps for a repository is a look keep or a held keep (the two-element entries: 2,000 of them by kind in the file), and those are held only under the same look print.
+- The loop's look print is not Node's. The loop writes the rules part as the empty list and a boot minute of 0 (`look_spec` in `main.rs`), because the rule registry's switches and the boot time are not read, so `look_answer` never accepts a look keep Node wrote. That is the one reason a stored verdict is asked again with no folder change: 271 candidates had a verdict and were asked again. The 14 with none are candidates the Node engine never judged under their own path.
+- Cached went from 20 of 639 on the earlier copy to 0 of 285 here: the cache and the candidate set both moved (the Node engine walked again; the 285 candidates are a different set), and its own keeps' `until` times were all past before this run. This is a measurement of a different file, so the two do not compare as a trend.
+
+Not done: pass the registered rules' print and the boot minute into `look_spec` so a Node look keep is answered; until then `cached` stays near 0 on a cache the Node engine wrote. The count of own keeps against look keeps among the 285 candidates was not taken for each candidate (the loop logs no per-candidate kind); the split above is of the whole file.
+
+### A repeat of the all-roots walk on 33 roots (2026-12-26)
+
+The cache's `roots.list` on this Mac now holds 33 roots (all exist); no Mac reachable here has 38, so the 38-root count cannot be measured and the 35-root walk above stands as the measured one. A repeat pass (`swarmjanitor-rs --dir <copy> --turns 1`, a `--walk-root` per root, release build, copy of the Node `cache.json`) gave no `walk` line in about 20 minutes of wall time and was stopped at the run's time limit; the Mac was loaded (load average 9 to 11). So no new `cached` number is taken. The reason a stored verdict's print "differs" is the one found above: the loop's look print is not Node's (empty rules part, boot minute 0), not the folder print.
