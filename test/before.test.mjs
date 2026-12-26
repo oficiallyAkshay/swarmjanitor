@@ -82,7 +82,7 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 	assert.equal(n.paused, 5);
 	assert.deepEqual(n.removed, { total: 7, byKind: { chrome: 2, scratch: 5 } });
 	assert.deepEqual(n.alerts, { virama: 1, trashPanda: 1 });
-	assert.deepEqual(n.partial, []);
+	assert.deepEqual(n.partial.map((p) => p.log), ["Trash Panda's event log"]);
 	assert.equal(
 		formatBefore(n),
 		[
@@ -96,6 +96,11 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 			"Processes paused: 5",
 			"Items removed: 7 (scratch 5, chrome 2)",
 			"Alerts sent: 2 (Trash Panda run warnings 1, Virama 1; Trash Panda's low-disk alerts are not logged)",
+			"Virama's log covers: 0.2 of 7 days",
+			"Trash Panda's removal log covers: 0.1 of 7 days",
+			"Trash Panda's run history covers: 0.1 of 7 days",
+			"Trash Panda's event log covers: 0.1 of 7 days",
+			"Note: Trash Panda's event log starts 2026-12-17 03:00 UTC, so its numbers cover only that part of the window.",
 			"",
 		].join("\n"),
 	);
@@ -105,6 +110,10 @@ test("before-unknown: a number no log holds prints as unknown, never as zero", (
 	const none = formatBefore(beforeNumbers({ virama: [], runs: [], removals: [], events: [] }, WINDOW));
 	assert.doesNotMatch(none, /unknown/);
 	assert.match(none, /^No history exists yet: the old tools' logs have no entries\.$/m);
+	// Logs that end before the window hold entries, so they are not "no history".
+	const ended = formatBefore(beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(ended, /^The old tools' logs have no entries in this window; they began \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/m);
+	assert.doesNotMatch(ended, /No history exists yet/);
 	// A log that ends before the window holds nothing for it.
 	const old = beforeNumbers({ virama: VIRAMA.slice(0, 2), runs: RUNS.slice(0, 1), removals: REMOVALS.slice(0, 1), events: [] }, WINDOW);
 	assert.equal(old.memory, null);
@@ -112,8 +121,9 @@ test("before-unknown: a number no log holds prints as unknown, never as zero", (
 	// Trash Panda's log reaches the window but holds no free-space reading in it: that one number is unknown.
 	const quiet = beforeNumbers({ virama: [], runs: [run(at("13T00:00:00.000")), run(at("22T00:00:00.000"))], removals: [item("13T00:00:00.000", "uv", 1), item("22T00:00:00.000", "uv", 1)], events: [] }, WINDOW);
 	assert.equal(quiet.lowestFreeBytes, null);
-	assert.equal(quiet.freedBytes, 0);
-	assert.deepEqual(quiet.alerts.trashPanda, 0);
+	// Those logs hold no line inside the window, so the numbers they would give are unknown, not zero.
+	assert.equal(quiet.freedBytes, null);
+	assert.equal(quiet.alerts.trashPanda, null);
 	// The mark events reach back further than the run history: the run numbers stay unknown, the reading counts.
 	const eventsOnly = beforeNumbers({ virama: [], runs: [run(at("22T00:00:00.000"))], removals: [], events: EVENTS }, WINDOW);
 	assert.equal(eventsOnly.lowestFreeBytes, 74 * GIB);
@@ -127,6 +137,7 @@ test("before-partial: a log that starts inside the window is named with its star
 	assert.deepEqual(n.partial, [
 		{ log: "Virama's log", from: ms("16T09:00:00.000") },
 		{ log: "Trash Panda's run history", from: ms("18T00:00:00.000") },
+		{ log: "Trash Panda's event log", from: ms("17T03:00:00.000") },
 	]);
 	const text = formatBefore(n);
 	assert.match(text, /^Note: Virama's log starts 2026-12-16 09:00 UTC, so its numbers cover only that part of the window\.$/m);
@@ -181,4 +192,89 @@ test("before-full-log: span reads 200,000 lines, and a 300,000-line log of 150,0
 	const n = beforeNumbers({ virama: lines, runs: [], removals: [], events: [] }, { from: t0, to: t0 + 7 * 864e5 });
 	assert.equal(n.memory.count, 150_000);
 	assert.equal(n.memory.longestSec, 1);
+});
+
+test("before-gap: a log with lines before and after the window but none inside it does not cover it", () => {
+	const v = (t) => ({ at: at(t), action: "verdict", verdict: "cool", cause: null });
+	const gap = beforeNumbers(
+		{ virama: [v("01T00:00:00.000"), v("30T00:00:00.000")], runs: [run(at("01T00:00:00.000")), run(at("30T00:00:00.000"))], removals: [item("01T00:00:00.000", "uv", 1), item("30T00:00:00.000", "uv", 1)], events: [] },
+		WINDOW,
+	);
+	assert.equal(gap.memory, null);
+	assert.equal(gap.cpu, null);
+	assert.equal(gap.ended, null);
+	assert.equal(gap.freedBytes, null);
+	assert.equal(gap.removed, null);
+	assert.deepEqual(gap.alerts, { virama: null, trashPanda: null });
+	assert.deepEqual(gap.partial, []);
+});
+
+test("before-spanning-spell: a hot spell that spans the window is counted, the line counts stay unknown, and the sentence is true", () => {
+	const virama = [
+		{ at: at("01T00:00:00.000"), action: "verdict", verdict: "hot", cause: "memory" },
+		{ at: at("30T00:00:00.000"), action: "verdict", verdict: "cool", cause: null },
+	];
+	const n = beforeNumbers({ virama, runs: [], removals: [], events: [] }, WINDOW);
+	assert.deepEqual(n.memory, { count: 1, longestSec: 7 * 86400 });
+	assert.deepEqual(n.cpu, { count: 0, longestSec: null });
+	assert.equal(n.ended, null);
+	assert.equal(n.paused, null);
+	assert.equal(n.alerts.virama, null);
+	assert.match(formatBefore(n), /^Memory-hot spells: 1, longest 168 h 0 min$/m);
+	// No spell and no line in the window: the logs began before it, and the report says so.
+	const none = formatBefore(beforeNumbers({ virama: [{ ...virama[1], at: at("01T00:00:00.000") }, virama[1]], runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(none, /^The old tools' logs have no entries in this window; they began 2026-12-01 00:00 UTC\.$/m);
+	const after = formatBefore(beforeNumbers({ virama: [{ ...virama[1], at: at("25T00:00:00.000") }], runs: [], removals: [], events: [] }, WINDOW));
+	assert.match(after, /^No history exists yet: the old tools' logs began 2026-12-25 00:00 UTC\.$/m);
+});
+
+test("before-cli-json: `report --before --json` prints the numbers as JSON", () => {
+	const home = process.env.HOME;
+	mkdirSync(join(home, ".virama"), { recursive: true });
+	writeFileSync(join(home, ".virama", "log.jsonl"), `${JSON.stringify(VIRAMA[2])}\n${JSON.stringify(VIRAMA[8])}\n`);
+	try {
+		const r = spawnSync(process.execPath, [BIN, "report", "--before", "--json", "--to", at("21T00:00:00.000")], { encoding: "utf8", timeout: 30_000 });
+		assert.equal(r.status, 0, r.stderr);
+		const out = JSON.parse(r.stdout);
+		assert.equal(out.from, WINDOW.from);
+		assert.deepEqual(out.memory, { count: 1, longestSec: 250 });
+	} finally {
+		rmSync(join(home, ".virama"), { recursive: true, force: true });
+	}
+});
+
+test("the event log alone sets when the old tools' logs began", () => {
+	const from = Date.parse("2026-12-01T00:00:00Z");
+	const to = Date.parse("2026-12-08T00:00:00Z");
+	const ev = (at) => [{ at, freeBytes: 1e9 }];
+	const early = beforeNumbers({ virama: [], runs: [], removals: [], events: ev("2026-11-30T00:00:00Z") }, { from, to });
+	assert.equal(early.firstAt, Date.parse("2026-11-30T00:00:00Z"));
+	assert.match(formatBefore(early), /have no entries in this window; they began 2026-11-30 00:00 UTC\./);
+	const later = beforeNumbers({ virama: [], runs: [], removals: [{ at: "2026-12-10T00:00:00Z", kind: "cache", bytes: 1 }], events: ev("2026-11-20T00:00:00Z") }, { from, to });
+	assert.equal(later.firstAt, Date.parse("2026-11-20T00:00:00Z"));
+});
+
+test("an event log that starts inside the window is named as a late start", () => {
+	const from = Date.parse("2026-12-01T00:00:00Z");
+	const to = Date.parse("2026-12-08T00:00:00Z");
+	const n = beforeNumbers({ virama: [], runs: [], removals: [], events: [{ at: "2026-12-05T00:00:00Z", freeBytes: 1e9 }] }, { from, to });
+	assert.deepEqual(n.partial.map((p) => p.log), ["Trash Panda's event log"]);
+});
+
+test("before-coverage-stated: each old log's covered days are printed, also when a log ends early", () => {
+	const hourly = (from, hours, make) => Array.from({ length: hours }, (_, i) => make(new Date(Date.parse(from) + i * 3_600_000).toISOString()));
+	const window = { from: Date.parse("2026-12-01T00:00:00Z"), to: Date.parse("2026-12-08T00:00:00Z") };
+	const virama = hourly("2026-12-01T00:00:00Z", 24, (at) => ({ at, action: "verdict", verdict: "cool" }));
+	const removals = hourly("2026-12-01T00:00:00Z", 5, (at) => ({ at, kind: "cache", bytes: 1 }));
+	const n = beforeNumbers({ virama, runs: [], removals, events: [] }, window);
+	assert.deepEqual(n.logs, [
+		{ log: "Virama's log", coveredDays: 1, coveredHours: 24 },
+		{ log: "Trash Panda's removal log", coveredDays: 0.2, coveredHours: 5 },
+	]);
+	const text = formatBefore(n);
+	assert.match(text, /^Virama's log covers: 1 of 7 days$/m);
+	assert.match(text, /^Trash Panda's removal log covers: 0\.2 of 7 days$/m);
+	assert.doesNotMatch(text, /run history covers/);
+	const few = beforeNumbers({ virama: virama.slice(0, 1), runs: [], removals: [], events: [] }, window);
+	assert.match(formatBefore(few), /^Virama's log covers: 1 hour of 7 days$/m);
 });
