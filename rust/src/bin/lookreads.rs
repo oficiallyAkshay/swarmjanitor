@@ -29,7 +29,9 @@ use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache
 use swarmjanitor::json::Json;
 use swarmjanitor::judge::judge_with;
 use swarmjanitor::lookprint::look_print;
-use swarmjanitor::lookread::{flagged_in, git_of_folder, judge_folder, take_look, Kept, SessionPaths};
+use swarmjanitor::lookread::{
+    flagged_in, git_of_folder, judge_folder, take_look, Kept, SessionPaths,
+};
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
@@ -800,7 +802,10 @@ fn main() {
             }
             done(
                 "gitflags",
-                &format!("folders {} gitUnknown {unknown} flagged {flagged}", folders.len()),
+                &format!(
+                    "folders {} gitUnknown {unknown} flagged {flagged}",
+                    folders.len()
+                ),
             );
         }
         "board" => {
