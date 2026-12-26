@@ -609,40 +609,6 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
 
-## The two `ps` runs of one walk on a Mac (OSS-5809)
-
-The Node engine starts `ps` twice for each walk (`src/virama.mjs`): once for the session marks of every process (`/bin/ps -Eaxww -o pid=,lstart=,command=`, `readOwners`) and once for the foreground flag of the chosen processes (`/bin/ps -o pid=,stat= -p <pids>`, `readForeground`). The Rust crate has no live `ps` reader yet (`parse_owners` only parses text), so this measures the two programs the reader would start, as the Node engine starts them. Peak memory is the child's, read from outside by `/usr/bin/time -l`; CPU is its user plus system time.
-
-Measured on the dev Mac (Apple silicon, macOS 26.4, 755 processes running, 400 pids in the second run), five runs each:
-
-| Run | CPU | Wall | Peak resident size | Output |
-|---|---|---|---|---|
-| `ps -Eaxww` (owners of all processes) | 160 to 190 ms | 170 to 310 ms | 4.1 to 4.3 MB | about 670 KB of text |
-| `ps -o pid=,stat= -p` (400 pids) | 10 to 30 ms | 20 to 60 ms | 2.2 MB | 4.4 KB |
-| Both, one walk | about 170 to 220 ms | | | |
-
-Reading:
-
-- **CPU: the bar is not met.** One hundredth of Node's repeat pass (2,676 ms) is about 27 ms. The two `ps` runs cost about 170 to 220 ms, seven to eight times that, in a separate process the engine's own `getrusage` does not count. The owners run alone is the whole cost; the text it prints is 670 KB because it carries every environment. A walk that starts it on each pass cannot meet the CPU bar. Reading the owners only for the pids the judge asks about (`ps -Eww -p`, as `readOwners` already does when given pids) is the cheaper way, and it was not measured here.
-- **Memory: the peak footprint of `ps` itself could not be read.** `/bin/ps` is setuid root, so `/usr/bin/time -l` prints no "peak memory footprint" line for it, `footprint <pid>` finds no such process without root, and a copy of the program loses the rights it needs to read other processes. The maximum resident size is the only figure available: 4.1 to 4.3 MB for the owners run. That is an upper bound for the footprint, not the footprint. The engine would also hold the 670 KB of text while it parses (the whole `ps` output is in memory at once in `readOwners`; the `Process list and owners` budget of 0.9 MB holds only if the text is parsed as it is read, line by line).
-- **What this means for the 5 MB bar.** The bar is stated for the engine's process. The `ps` child is a second process, so its 4.3 MB does not add to the engine's footprint, but it is memory the Mac holds for that walk, and the bar was not tested against a sum. The way that keeps the bar plainly is the one the budget table already picked: read owners with `sysctl` and `proc_pid_rusage`, and start no `ps` ("Never start `ps` or `top`" in the table above). A live `ps` reader in the Rust run loop gives that up.
-
-Command: `sh .proof/psmeasure.sh`, which runs each of the two commands five times under `/usr/bin/time -l` (the script is the three-line loop shown by the commands above; it is not committed).
-
-### The cheaper owners read, and the footprint of `ps` (OSS-5809, second measure)
-
-Same Mac, 754 processes running, five runs each under `/usr/bin/time -l`, which reads CPU in 10 ms steps: `ps -Eww -p <pids> -o pid=,lstart=,command=`, the read `readOwners` makes when given pids.
-
-| Pids named | CPU (user plus system) | Wall | Peak resident size | Output |
-|---|---|---|---|---|
-| 20 (the judge's pids) | under 10 ms in every run | 10 to 20 ms | 2.3 MB | 1.6 KB |
-| 400 | 70 to 80 ms | 80 to 100 ms | 3.5 to 3.6 MB | 170 KB |
-| all (`-Eaxww`, the first table) | 160 to 190 ms | 170 to 310 ms | 4.1 to 4.3 MB | 670 KB |
-
-- **CPU: the cheaper read can meet the bar, only for a short list.** One hundredth of Node's repeat pass is about 27 ms. Naming the judge's 20 pids stays under the 10 ms the clock resolves, and the foreground run for 400 pids is also under 10 ms, so a walk with a short judge list is under the bar. Naming 400 pids costs 70 to 80 ms, about three times the bar: the cost follows the number of processes read, not the flag.
-- **Memory: the peak footprint of `ps` is still not readable.** `/bin/ps` is setuid root, `sudo` here asks for a password, and `/usr/bin/time -l` prints no "peak memory footprint" line for it. An ad-hoc signed copy without the setuid bit starts but prints nothing (0 bytes of output), so it cannot be measured on the same work. Maximum resident size stays the only figure: 2.3 MB for 20 pids, 3.5 to 3.6 MB for 400, an upper bound for the footprint. A footprint line needs a run as root, which this session cannot make.
-
-
 ## The walk at 30,000 repositories: the cache read and the judge (OSS-6066, 2026-12-25)
 
 The cache read and the judge's own copies are cut; the 5 MB bar is still **not met** at 30,000 repositories.
