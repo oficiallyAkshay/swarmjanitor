@@ -1226,12 +1226,8 @@ impl Transcripts {
 
     /// The transcripts of session `id`: in the folders of its working directories, or anywhere with its name.
     /// The second value is true when they were found in the folders of the working directories.
-    fn transcripts_of(
-        &mut self,
-        id: &str,
-        cwds: &[String],
-    ) -> (Vec<(String, Option<(f64, u64)>)>, bool) {
-        let mut direct: Vec<(String, Option<(f64, u64)>)> = Vec::new();
+    fn transcripts_of(&mut self, id: &str, cwds: &[String]) -> (Vec<Found>, bool) {
+        let mut direct: Vec<Found> = Vec::new();
         for c in cwds.iter().filter(|c| !c.is_empty()) {
             let f = format!(
                 "{}/{}/{id}.jsonl",
@@ -1442,6 +1438,9 @@ impl Transcripts {
         true
     }
 }
+
+/// A transcript path and the `(mtime in ms, size)` already read for it, when one was.
+type Found = (String, Option<(f64, u64)>);
 
 /// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
 fn stat_kept(
