@@ -7,7 +7,10 @@
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
-//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
+//! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
+//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
+//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`).
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -26,7 +29,9 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{command_lines_where, orphan_of, processes_where};
+use swarmjanitor::readings::{
+    command_lines_for, orphan_of, processes_where, read_command_line, CommandLines,
+};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -112,11 +117,14 @@ fn sh_yes() -> Vec<String> {
         .to_vec()
 }
 
+/// With `EVENTS=1` the reader runs as the loop's does: fed by the file event stream, which names nothing here.
 fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
-    Rc::new(RefCell::new(Transcripts::new(
-        &format!("{root}/history"),
-        None,
-    )))
+    let mut t = Transcripts::new(&format!("{root}/history"), None);
+    if std::env::var_os("EVENTS").is_some() {
+        t.attach_events();
+        t.look();
+    }
+    Rc::new(RefCell::new(t))
 }
 
 /// One look at every made-up session: the short scratch name of each, as the transcript reader answers it.
@@ -203,14 +211,23 @@ fn main() {
             done("procs", &format!("{} built {n}", args[2]));
         }
         "cmdlines" => {
+            let all = args.get(2).is_some_and(|a| a == "all");
+            let kept = args.get(2).is_some_and(|a| a == "kept");
             let uid = current_uid();
-            let (mut total, mut read) = (0, 0);
-            for _ in 0..arg(&args, 2) {
-                let mut list = processes_where(&|_| true);
-                total = list.len();
-                read = command_lines_where(&mut list, &|p| p.uid == uid);
+            let mut keep = CommandLines::default();
+            let mut n = 0;
+            for _ in 0..arg(&args, 3) {
+                let table = processes_where(&|_| true);
+                n = if all {
+                    command_lines_for(&table, &|_| true).len()
+                } else if kept {
+                    keep.lines_where(&table, &orphan_of(uid), &read_command_line)
+                        .len()
+                } else {
+                    command_lines_for(&table, &orphan_of(uid)).len()
+                };
             }
-            done("cmdlines", &format!("processes {total} lines {read}"));
+            done("cmdlines", &format!("{} read {n}", args[2]));
         }
         "reread" => {
             // The first read (every process new) and then `passes` steady re-reads, each timed on its own.
@@ -230,6 +247,20 @@ fn main() {
             done(
                 "reread",
                 &format!("processes {n} first_ms {first:.2} each_ms {each:.3}"),
+            );
+        }
+        "files" => {
+            let (mut cwds, mut open, mut unreadable) = (0, 0, false);
+            let mut reader = swarmjanitor::procread::LookReader::default();
+            for _ in 0..arg(&args, 2) {
+                let got = swarmjanitor::lookread::read_processes(current_uid(), &mut reader);
+                cwds = got.cwds.map_or(0, |c| c.len());
+                open = got.open_paths.map_or(0, |o| o.len());
+                unreadable = got.unreadable_may_be_in;
+            }
+            done(
+                "files",
+                &format!("cwds {cwds} open {open} unreadable {unreadable}"),
             );
         }
         "owners" => {
@@ -358,6 +389,7 @@ fn main() {
                 transcripts.borrow_mut().keep_answers();
             }
             let by_list = args.get(4).is_some_and(|a| a == "bylist");
+            transcripts.borrow_mut().expect_sessions(n);
             let mut answered = 0;
             for pass in 0..arg(&args, 3) {
                 let dirty = swarmjanitor::sys::take_dirty();
@@ -415,7 +447,22 @@ fn main() {
             let mut desktop_cache = DesktopCache::default();
             let mut seen = HashMap::new();
             let mut answered = 0;
-            for _ in 0..arg(&args, 3) {
+            // `keep`: file level answers are kept, so a repeat look over an idle history is one lookup for all sessions.
+            let keep = args.iter().any(|a| a == "keep");
+            if keep {
+                transcripts.borrow_mut().attach_file_events();
+                transcripts.borrow_mut().keep_answers();
+            }
+            // `limit`: the loop's own setting (`Transcripts::for_loop`): a path no transcript names is asked in full once in each gap.
+            if args.iter().any(|a| a == "limit") {
+                transcripts
+                    .borrow_mut()
+                    .limit_misses(std::time::Duration::from_secs(
+                        swarmjanitor::consts::FULL_MISS_GAP_S,
+                    ));
+            }
+            for pass in 0..arg(&args, 3) {
+                let pass_start = cpu_ms();
                 transcripts.borrow_mut().end_look();
                 match part {
                     "transcripts" => {
@@ -448,10 +495,20 @@ fn main() {
                             transcripts.clone(),
                         )
                         .expect("headless");
+                        if keep {
+                            println!("  built {:.3}", cpu_ms() - pass_start);
+                        }
                         answered += (0..n)
                             .filter(|&i| owner.ask(&item_of(i)).why().is_some())
                             .count();
                     }
+                }
+                if keep {
+                    println!(
+                        "pass {pass} look_cpu_ms {:.3} derived_kept {}",
+                        cpu_ms() - pass_start,
+                        transcripts.borrow().derived_kept
+                    );
                 }
             }
             done(part, &format!("sessions {n} answered {answered}"));
