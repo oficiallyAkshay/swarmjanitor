@@ -25,12 +25,12 @@
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ERROR_TICKETS_LABEL, ensureErrorTicketsJob, errorTicketsConfig } from "./error-tickets-job.mjs";
 import { SCRIPT_KEYS, hooksFile } from "./hooks.mjs";
 import { setMetrics } from "./metrics.mjs";
-import { APP_LABEL, LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
+import { APP_LABEL, LABEL, RUST_LABEL, UPDATE_LABEL, appDirs, appPlist, jobLoaded, jobPlist, labelPlistPath, readJob, rustJobPlist, settingsDir, startJob, stopJob } from "./platform/darwin.mjs";
 import { isAlive } from "./proc.mjs";
 import { settingsFile } from "./settings.mjs";
 
@@ -227,13 +227,74 @@ function buildProbe(root, swift) {
 	}
 }
 
+/** The Rust preview engine the Rust job starts. */
+export const rustBinary = (root) => join(root, "rust", "target", "release", "swarmjanitor-rs");
+/** Where a Mac keeps cargo; launchd's PATH holds none of them. */
+const cargoPaths = (home) => [join(home, ".cargo", "bin", "cargo"), "/opt/homebrew/bin/cargo", "/usr/local/bin/cargo"];
+/** The build command: at the lowest priority (nice 19), from the locked dependencies only. */
+export const rustBuildCommand = (cargo) => ({ file: "/usr/bin/nice", args: ["-n", "19", cargo, "build", "--release", "--locked"] });
+/** The real build; throws "cargo not found" (code ENOCARGO) when no cargo is installed. */
+function defaultCargo({ cwd, home = homedir() }) {
+	const cargo = cargoPaths(home).find((p) => existsSync(p));
+	if (!cargo) throw Object.assign(new Error("cargo not found"), { code: "ENOCARGO" });
+	const { file, args } = rustBuildCommand(cargo);
+	execFileSync(file, args, { cwd, stdio: "ignore", timeout: 30 * 60_000, env: { ...process.env, PATH: `${dirname(cargo)}:/usr/bin:/bin` } });
+}
+const rustStatusFile = (dir) => join(dir, "rust.json");
+/** What the last Rust build did: { state: "built" | "failed" | "no-cargo", why, tree } or null. */
+export const rustStatus = (dir) => readJson(rustStatusFile(dir)).value;
+
+/**
+ * Builds the Rust engine in the installed copy `root` with the locked dependencies, only when rust/ changed (its git
+ * tree differs from the one last built) or no binary exists. Never throws and never stops the Node engine: a missing
+ * cargo or a failed build leaves the last good binary where it is, and rust.json says why (the status). Gives
+ * `{ built, problem }`.
+ */
+function buildRust({ root, dir, git, cargo = defaultCargo, now = Date.now() }) {
+	if (!existsSync(join(root, "rust", "Cargo.toml"))) return {};
+	let tree = null;
+	try {
+		if (existsSync(join(root, ".git"))) tree = git(["-C", root, "rev-parse", "HEAD:rust"]).trim();
+	} catch {}
+	const last = rustStatus(dir);
+	if (existsSync(rustBinary(root)) && last?.state === "built" && last.tree === tree) return {};
+	if (last && last.state !== "built" && last.tree === tree && tree !== null) return {};
+	const record = (state, why) => writeIfChanged(rustStatusFile(dir), jsonText({ state, why, tree, at: new Date(now).toISOString() }));
+	try {
+		cargo({ cwd: join(root, "rust") });
+	} catch (e) {
+		const no = e?.code === "ENOCARGO";
+		const why = no ? "cargo not found: the Node engine goes on" : `the build failed: ${String(e.message).split("\n")[0]}; the last good binary stays`;
+		record(no ? "no-cargo" : "failed", why);
+		return { problem: `rust engine not built: ${why}` };
+	}
+	if (!existsSync(rustBinary(root))) {
+		record("failed", "the build made no binary");
+		return { problem: "rust engine not built: the build made no binary" };
+	}
+	record("built", "built from the locked dependencies");
+	return { built: true };
+}
+
+/**
+ * Writes and loads the Rust preview's own job when the binary exists. A job that fails to load is a problem line and
+ * nothing else: the Node engine's job is not touched.
+ */
+export async function ensureRustJob({ home, dir = settingsDir(home), root, auto = false, launchctl, uid, wait }) {
+	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
+	const binary = rustBinary(root);
+	if (!existsSync(binary)) return { changes: [], problems: [] };
+	const r = await ensureJob(home, RUST_LABEL, rustJobPlist({ binary, dir }), { launchctl, uid, wait });
+	return { changes: r.changed ? [`loaded the job ${RUST_LABEL}`] : [], problems: r.error ? [r.error] : [] };
+}
+
 /** The Mac app's bundle, or null when it is not installed. */
 const ourApp = (dirs) => dirs.map((d) => join(d, "Swarm Janitor.app")).find((a) => existsSync(join(a, "Contents/MacOS/Swarm Janitor"))) ?? null;
 
 /**
  * `swarmjanitor setup`. `nodePath` and `scriptPath` are the node and the swarmjanitor script the jobs and hook run.
  */
-export async function setup({ home, nodePath = process.execPath, scriptPath, launchctl, uid, apps = appDirs(home), swift = defaultSwift }) {
+export async function setup({ home, nodePath = process.execPath, scriptPath, launchctl, uid, apps = appDirs(home), swift = defaultSwift, cargo, git = defaultGit }) {
 	const dir = settingsDir(home);
 	const opts = { launchctl, uid };
 	const changes = keepOld(home, "settings").map((l) => l.replace(/^kept/, "moved"));
@@ -255,6 +316,11 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		else if (!built.skipped) changes.push("built the probe (mac/.build/release/swarmjanitor-probe)");
 	}
 
+	// The Rust preview is built beside the probe; it never holds back the Node engine.
+	const rust = buildRust({ root, dir, git, cargo });
+	if (rust.problem) problems.push(rust.problem);
+	else if (rust.built) changes.push("built the Rust engine (rust/target/release/swarmjanitor-rs)");
+
 	const jobs = [
 		[LABEL, jobPlist({ nodePath, scriptPath, dir })],
 		[UPDATE_LABEL, jobPlist({ nodePath, scriptPath, dir, update: true })],
@@ -266,6 +332,9 @@ export async function setup({ home, nodePath = process.execPath, scriptPath, lau
 		if (r.error) problems.push(r.error);
 		else if (r.changed) changes.push(`loaded the job ${label}`);
 	}
+	const rustJob = await ensureRustJob({ home, dir, root, ...opts });
+	changes.push(...rustJob.changes);
+	problems.push(...rustJob.problems);
 	const tickets = errorTicketsConfig(dir);
 	if (tickets) {
 		const r = await ensureErrorTicketsJob({ home, root: dirname(dirname(scriptPath)), config: tickets, nodePath, ...opts });
@@ -430,7 +499,7 @@ function defaultDry(root, commit) {
  * reported once. When the engine of the installed copy is down at FAILS_BEFORE_ROLLBACK runs in a row, the copy goes back to the
  * last commit whose engine ran (`good`), and the bad commit is not taken again. The record is update.json beside the lock.
  */
-export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry }) {
+export function update({ dir, root, auto = false, git = defaultGit, swift = defaultSwift, cargo, launchctl, uid, alive = isAlive, now = Date.now(), dry = defaultDry }) {
 	if (auto && readJson(settingsFile(dir)).value?.autoUpdate !== true) return { changes: [], problems: [] };
 	const stateFile = join(dir, "update.json");
 	const state = { ...readJson(stateFile).value };
@@ -468,9 +537,19 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 	} catch (e) {
 		return { changes: [], problems: [`update failed: ${e.message}`] };
 	}
-	const out = (r) => {
+	const out = (r, withRust = true) => {
 		save();
-		return { changes: r.changes, problems: [...early, ...r.problems] };
+		const rust = withRust ? buildRust({ root, dir, git, cargo, now }) : {};
+		const changes = [...r.changes];
+		if (rust.built) {
+			changes.push("built the Rust engine");
+			// Its own job, never the Node engine's: a new binary starts under the same label.
+			const loader = launchctl ?? ((args) => execFileSync("/bin/launchctl", args, { stdio: "ignore" }));
+			try {
+				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${RUST_LABEL}`]);
+			} catch {}
+		}
+		return { changes, problems: [...early, ...r.problems, ...(rust.problem ? [rust.problem] : [])] };
 	};
 	const running = engineCode(dir, alive);
 	if (running === installed) {
@@ -483,7 +562,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			try {
 				git(["-C", root, "checkout", "-q", "-B", "main", state.good]);
 			} catch (e) {
-				return out({ changes: [], problems: [`rollback to ${state.good} failed: ${e.message}`] });
+				return out({ changes: [], problems: [`rollback to ${state.good} failed: ${e.message}`] }, false);
 			}
 			state.bad = bad;
 			state.fails = 0;
@@ -491,7 +570,7 @@ export function update({ dir, root, auto = false, git = defaultGit, swift = defa
 			try {
 				loader(["kickstart", "-k", `gui/${uid ?? process.getuid()}/${LABEL}`]);
 			} catch {}
-			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] });
+			return out({ changes: [`went back to ${state.good}`], problems: [`the engine of ${bad} failed to start ${FAILS_BEFORE_ROLLBACK} times in a row; went back to ${state.good}`] }, false);
 		}
 	}
 	const stale = running !== undefined && running !== installed;

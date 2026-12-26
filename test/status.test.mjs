@@ -95,3 +95,14 @@ test("status-bytes: a row sums the bytes the walk measured, and counts the folde
 	assert.deepEqual(row.sized, { clearable: 2, backstop: 0, never: 0, kept: 0 });
 	assert.deepEqual(row.counts, { clearable: 3, backstop: 0, never: 0, kept: 1 });
 });
+
+test("status-why: each listed folder records the judge's own reason, and a bare flag records none", () => {
+	const s = statusRows();
+	s.seen({ path: "/a", rule: "worktrees" }, { remove: "its session is over" });
+	s.seen({ path: "/b", rule: "worktrees" }, { remove: true });
+	s.seen({ path: "/c", rule: "worktrees" }, { keep: "it holds unsaved work", question: 4 });
+	const [row] = s.rows();
+	assert.deepEqual(row.reasons, ["its session is over", "it holds unsaved work"]);
+	assert.deepEqual(row.why.clearable, [0, null]);
+	assert.deepEqual(row.why.kept, [1]);
+});

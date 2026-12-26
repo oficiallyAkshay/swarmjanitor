@@ -92,6 +92,26 @@ test("commands-print-plain: services restore prints one sentence, and --json pri
 	assert.equal(r.stdout, '{"restored":0}\n');
 });
 
+test("commands-print-plain: a record of system services is counted by services and services restore", () => {
+	const rec = { at: "2026-12-25T10:00:00Z", off: [], paused: [], slowed: [], system: ["com.example.y"] };
+	const put = (d) => writeFileSync(join(d, "services-acted.json"), JSON.stringify(rec));
+	let r = withHome(put, "services");
+	assert.equal(r.stdout, "The services guard has acted since 2026-12-25T10:00:00Z: 0 switched off, 0 paused, 0 slowed, 1 system service switched off through the helper.\n");
+	r = withHome(put, "services", "restore");
+	assert.equal(r.stdout, "1 system service went to the helper, which answered: not installed, so they may still be off.\n");
+	assert.equal(r.status, 1);
+});
+
+test("commands-print-plain: a services record whose system value is no list counts 0 system services", () => {
+	const put = (d) => writeFileSync(join(d, "services-acted.json"), JSON.stringify({ at: "x", system: "oops" }));
+	const r = withHome(put, "services");
+	assert.equal(r.stdout, "The services guard has acted since x: 0 switched off, 0 paused, 0 slowed.\n");
+});
+
+test("cli-help-zone: the report usage says what a date and a date-time without a zone mean", () => {
+	assert.match(runWith("help").stdout, /midnight UTC.*local time/s);
+});
+
 test("cli-help-flags: --help and -h list the commands and --version prints the version, all exit 0", () => {
 	const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	for (const flag of ["--help", "-h"]) {

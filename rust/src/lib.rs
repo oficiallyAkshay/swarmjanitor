@@ -10,37 +10,66 @@
 
 #![deny(unsafe_code)]
 
+pub mod bulk;
 pub mod cache;
 pub mod cachefile;
+pub mod canary;
 pub mod consts;
+pub mod copyrules;
+pub mod deadruns;
 pub mod events;
 pub mod find;
+pub mod foldrules;
+pub mod fseventsd;
+pub mod gitobj;
 pub mod gitq;
+pub mod guards;
+pub mod heat;
 pub mod json;
+pub mod jsonv;
 pub mod judge;
+pub mod kernel;
+pub mod launchd;
 pub mod listeners;
 pub mod liveness;
 pub mod lock;
 pub mod log;
 pub mod look;
 pub mod lookconf;
+pub mod lookloop;
 pub mod lookprint;
 pub mod lookread;
+pub mod names;
 pub mod owners;
 pub mod ownlook;
+pub mod packed;
+pub mod plaincopy;
+pub mod proc;
+pub mod procread;
+pub mod protect;
+pub mod protected;
 pub mod readings;
+pub mod registry;
+pub mod relief;
 pub mod report;
+pub mod rulejudge;
 pub mod rules;
 pub mod run;
+pub mod services;
 pub mod settings;
+pub mod shapes;
 pub mod slow;
 pub mod spell;
 pub mod spellfile;
+pub mod spells;
+pub mod spotlight;
 #[allow(unsafe_code)]
 pub mod sys;
+pub mod topnames;
 pub mod types;
 pub mod walk;
 
 pub use sys::{
-    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty,
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events,
+    start_events_with_files, start_history_events, take_dirty, take_history_dirty,
 };
