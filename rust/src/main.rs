@@ -72,12 +72,17 @@ fn main() {
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
     let mut read = || readings::processes_where(&rule);
-    let mut all = || readings::processes_where(&|_| true);
+    // Every process of the user with its full command line, which the protected entries read; another user's keep the short name.
+    let mut all = || {
+        let mut list = readings::processes_where(&|_| true);
+        readings::command_lines_where(&mut list, &|p| p.uid == uid);
+        list
+    };
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
         look: Some(run::LookJob {
-            source: swarmjanitor::lookloop::LookSource::new(facts, uid),
+            source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
             all: &mut all,
         }),
         owners: home
