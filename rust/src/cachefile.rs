@@ -124,24 +124,38 @@ impl Cache {
 
 /// Reads the cache file at `file`; see `read_verdicts` for what is left out.
 pub fn read_cache(file: &Path) -> Option<Cache> {
-    read_cache_with(file, Some(None))
+    read_cache_with(file, Some(None), None)
 }
 
 /// Only the first line: the look keeps and what Node keeps beside them, with no verdicts. A look needs no more, and
 /// the verdict lines (the bulk of a large file) are never read.
 pub fn read_head(file: &Path) -> Option<Cache> {
-    read_cache_with(file, None)
+    read_cache_with(file, None, None)
 }
 
 /// The first line and the verdicts of the parent folders `dirs` (as `cache.mjs` writes them). A line that does not
 /// name one of them is never parsed, and the others are read and dropped one at a time, so the file is never held
 /// whole.
 pub fn read_cache_for(file: &Path, dirs: &[String]) -> Option<Cache> {
-    read_cache_with(file, Some(Some(dirs)))
+    read_cache_with(file, Some(Some(dirs)), None)
+}
+
+/// The verdicts of the cache file at `file` for the paths in `found` only: a verdict of any other path is dropped as
+/// its line is read, so a cache of 90,000 verdicts never sits in memory whole.
+pub fn read_verdicts_of(file: &Path, found: &HashSet<String>) -> Option<Verdicts> {
+    let mut dirs: Vec<String> = found.iter().map(|p| split(p).0.to_string()).collect();
+    dirs.sort();
+    dirs.dedup();
+    read_cache_with(file, Some(Some(&dirs)), Some(found)).map(|c| c.verdicts)
 }
 
 /// `want`: `None` stops after the first line; `Some(None)` reads every verdict; `Some(Some(dirs))` only those of `dirs`.
-fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache> {
+/// `paths`, when given, keeps only the verdicts of those paths.
+fn read_cache_with(
+    file: &Path,
+    want: Option<Option<&[String]>>,
+    paths: Option<&HashSet<String>>,
+) -> Option<Cache> {
     let mut lines = BufReader::new(File::open(file).ok()?).lines();
     let Json::Obj(mut head) = parse(&lines.next()?.ok()?)? else {
         return None;
@@ -187,8 +201,12 @@ fn read_cache_with(file: &Path, want: Option<Option<&[String]>>) -> Option<Cache
                 return None;
             };
             for (name, v) in names {
+                let path = joined(&dir, &name);
+                if paths.is_some_and(|p| !p.contains(&path)) {
+                    continue;
+                }
                 if let Some(hit) = hit_of(&v) {
-                    out.put(&joined(&dir, &name), hit);
+                    out.put(&path, hit);
                 }
             }
         }

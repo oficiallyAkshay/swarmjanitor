@@ -7,7 +7,11 @@
 //!   command <passes> <asks>                  `asks` runs of `/bin/sh -c "echo no"`
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
-//!   transcripts <passes> <history dir> <list file> <since ms ago>
+//!   transcripts <passes> <history dir> <list file> <since ms ago>   (`LIMIT=1`: limit full misses to one in 900 s)
+//!   transcriptsmiss <passes> <history dir> <list file> <named>   file event mode, no gap: one full miss, then `passes`
+//!                                            repeat misses each with `named` transcripts named as written
+//!   transcriptsevents <passes> <history dir> <list file> <named>   event mode: one full look, then `passes`
+//!                                            repeat looks (`refresh`) each with `named` folders named as changed
 //!   all <passes> <history dir> <list file> <sessions dir> <registry file> <headless dir> <board file>
 //!       every reader above in one process, one pass after another, the peak footprint printed at the end
 
@@ -128,16 +132,27 @@ fn main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            if std::env::var("LIMIT").is_ok() {
+                t.limit_misses(Duration::from_secs(900));
+            }
             let roots = vec![(arg(3), 1usize)];
             let path = format!("{}/zz-no-such-folder/x", arg(3));
             for p in 0..passes {
                 let c0 = cpu_ms();
-                let named = t.mentioned(&roots, &|_| false, &path, now - ago);
+                let named = if ago < 0.0 {
+                    !t.short_scratches_of("nope", &[]).1.is_empty()
+                } else {
+                    t.mentioned(&roots, &|_| false, &path, now - ago)
+                };
                 let spent = cpu_ms() - c0;
                 ask_ms += spent;
                 asked += 1;
                 yes += named as usize;
-                extra += &format!(" pass{p}_cpu_ms {spent:.1} folders_read {}", t.folders_read);
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.1} folders_read {} footprint {}",
+                    t.folders_read,
+                    swarmjanitor::footprint_bytes().map_or(0, |f| f.0)
+                );
                 t.end_look();
             }
         }
@@ -200,9 +215,101 @@ fn main() {
                 extra += &format!(" pass{p}_cpu_ms {spent:.1} peak_footprint_mb {fp:.2}");
             }
         }
+        "transcriptsmiss" => {
+            let named: usize = arg(5).parse().unwrap_or(1);
+            let mut t = Transcripts::new(&arg(3), Some(&arg(4)));
+            t.attach_file_events();
+            t.limit_misses(Duration::ZERO);
+            let roots = vec![(arg(3), 1usize)];
+            let path = format!("{}/zz-no-such-folder/x", arg(3));
+            // The stream names the transcripts being written: take the newest ones.
+            let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
+            let mut todo = vec![std::path::PathBuf::from(arg(3))];
+            while let Some(d) = todo.pop() {
+                let Ok(rd) = std::fs::read_dir(&d) else {
+                    continue;
+                };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        todo.push(p);
+                    } else if p.extension().is_some_and(|x| x == "jsonl") {
+                        let at = e
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        found.push((at, p.to_string_lossy().to_string()));
+                    }
+                }
+            }
+            found.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let files: Vec<String> = found.into_iter().take(named).map(|f| f.1).collect();
+            let c0 = cpu_ms();
+            let first = t.mentioned(&roots, &|_| false, &path, 0.0);
+            extra += &format!(
+                " full_miss_cpu_ms {:.1} found {first} full_bytes {} ages_s {:?}",
+                cpu_ms() - c0,
+                t.name_bytes,
+                files
+                    .iter()
+                    .map(|f| std::fs::metadata(f)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .map_or(u64::MAX, |d| d.as_secs()))
+                    .collect::<Vec<_>>()
+            );
+            t.end_look();
+            for p in 0..passes {
+                t.note_dirty_files(&files);
+                let c1 = cpu_ms();
+                let found = t.mentioned(&roots, &|_| false, &path, 0.0);
+                let spent = cpu_ms() - c1;
+                ask_ms += spent;
+                asked += 1;
+                yes += found as usize;
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.2} bytes {} folders_read {} kept_walks {} chunks {}",
+                    t.name_bytes, t.folders_read, t.kept_walks, t.chunks_visited
+                );
+                t.end_look();
+            }
+            extra += &format!(
+                " named_looks {} files_trusted {} name_bytes {}",
+                t.named_looks, t.files_trusted, t.name_bytes
+            );
+        }
+        "transcriptsevents" => {
+            let named: usize = arg(5).parse().unwrap_or(1);
+            let mut t = Transcripts::new(&arg(3), Some(&arg(4)));
+            t.attach_events();
+            let c0 = cpu_ms();
+            let first = t.refresh();
+            extra += &format!(" full_look_cpu_ms {:.1} opened {first}", cpu_ms() - c0);
+            let folders: Vec<String> = std::fs::read_dir(arg(3))
+                .map(|d| {
+                    d.flatten()
+                        .map(|e| e.path().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for _ in 0..passes {
+                let named_now: Vec<String> = folders.iter().take(named).cloned().collect();
+                t.note_dirty(&named_now);
+                let c1 = cpu_ms();
+                let opened = t.refresh();
+                ask_ms += cpu_ms() - c1;
+                asked += 1;
+                yes += opened as usize;
+            }
+            extra += &format!(
+                " folders_read {} trusted {}",
+                t.folders_read, t.folders_trusted
+            );
+        }
         _ => {
             eprintln!(
-                "usage: ownersbench process|command|desktop|headless|transcripts|all <passes> ..."
+                "usage: ownersbench process|command|desktop|headless|transcripts|transcriptsmiss|transcriptsevents|all <passes> ..."
             );
             std::process::exit(2);
         }
