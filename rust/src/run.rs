@@ -52,11 +52,43 @@ pub struct WalkJob<'a> {
     /// are read in event mode (`attach_events`), so the caller attaches it before the loop.
     pub transcripts:
         Option<std::rc::Rc<std::cell::RefCell<crate::owners::transcripts::Transcripts>>>,
+    /// A question the loop asks that reader every so many turns; it needs `transcripts`.
+    pub ask: Option<TranscriptAsk<'a>>,
     /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
     /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
     pub look_rules: Option<&'a mut dyn FnMut() -> String>,
     /// The folder that holds the session scratch folders, which the walk judges beside the linked worktrees; `None` has none.
     pub scratch_root: Option<String>,
+}
+
+/// One question for the transcript reader, asked on a turn of the loop. `ask` gives how many answers it got.
+pub struct TranscriptAsk<'a> {
+    pub every_turns: u64,
+    pub ask: &'a mut dyn FnMut(&mut crate::owners::transcripts::Transcripts) -> usize,
+}
+
+/// One turn of the question: every `every_turns` turns the reader is asked, and one `transcripts` line says how many
+/// folders the look trusted with no `lstat`, how many it opened, and the CPU of the turn.
+fn transcript_turn<W: Write>(log: &mut Log<W>, job: &mut WalkJob, done: u64) {
+    let (Some(rc), Some(a)) = (job.transcripts.as_ref(), job.ask.as_mut()) else {
+        return;
+    };
+    if !done.is_multiple_of(a.every_turns.max(1)) {
+        return;
+    }
+    let mut t = rc.borrow_mut();
+    let cpu0 = crate::cpu_ms();
+    let (trusted0, read0) = (t.folders_trusted, t.folders_read);
+    let answers = (a.ask)(&mut t);
+    t.end_look();
+    log.write(&[
+        ("engine", Value::Str("rust")),
+        ("event", Value::Str("transcripts")),
+        ("answers", Value::Int(answers as i64)),
+        ("trusted", Value::Int((t.folders_trusted - trusted0) as i64)),
+        ("opened", Value::Int((t.folders_read - read0) as i64)),
+        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+    ]);
 }
 
 /// The look of a walk as the cache records it (see `cache::LookNote`).
@@ -94,9 +126,18 @@ pub trait Judge {
 pub struct ProcessJob<'a> {
     pub every_turns: u64,
     pub read: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
+    /// The look of the loop: with it, the candidates are put to the judge and one `look` line is logged.
+    pub look: Option<LookJob<'a>>,
     /// Where the session records live. With it, each process turn loads the desktop and headless readers and the
     /// `processes` line says how many loaded (`readers`), so a `not mine` of a board can become a firm answer.
     pub owners: Option<crate::owners::set::OwnerPaths>,
+}
+
+/// The loop's look as a job of the process turn. `all` gives the whole process list, read only when the turn has
+/// candidates; the judge's process question needs nothing more (no file is read, see `look`).
+pub struct LookJob<'a> {
+    pub source: crate::lookloop::LookSource,
+    pub all: &'a mut dyn FnMut() -> Vec<crate::types::Process>,
 }
 
 /// One owner reader as a job of the loop: every `every_turns` turns it runs `pass` (one look of the reader over its
@@ -709,6 +750,7 @@ fn run_inner<W: Write>(
             } else {
                 events_once(log, &mut walker, j);
             }
+            transcript_turn(log, j, done);
         }
         if let Some(t) = transcripts.as_mut() {
             transcripts_once(log, t, done == 0);
@@ -749,6 +791,21 @@ fn run_inner<W: Write>(
                     ("unknown", c(|c| c.3)),
                     ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
                 ]);
+                if let (Some(l), false) = (p.look.as_mut(), list.is_empty()) {
+                    let cpu0 = crate::cpu_ms();
+                    let all = (l.all)();
+                    let total = all.len();
+                    let judged = l.source.judge_processes(&list, all);
+                    log.write(&[
+                        ("engine", Value::Str("rust")),
+                        ("event", Value::Str("look")),
+                        ("asked", Value::Int(judged.asked as i64)),
+                        ("kept", Value::Int(judged.kept as i64)),
+                        ("processes", Value::Int(total as i64)),
+                        ("filesRead", Value::Int(l.source.files_read as i64)),
+                        ("cpuMs", Value::Int((crate::cpu_ms() - cpu0) as i64)),
+                    ]);
+                }
             }
         }
         for o in owners.iter_mut() {
@@ -805,6 +862,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 2,
             read: &mut read,
+            look: None,
             owners: None,
         };
         run_jobs(
@@ -820,6 +878,37 @@ mod tests {
         let text = String::from_utf8(log.into_inner()).unwrap();
         assert_eq!(text.matches("\"event\":\"processes\"").count(), 2);
         assert!(text.contains("\"candidates\":2"));
+    }
+
+    #[test]
+    fn the_look_job_puts_the_candidates_to_the_judge_and_reads_no_file() {
+        let mut log = Log::new(Vec::new());
+        let mut read = || vec![crate::types::Process::default(); 2];
+        let mut all = || vec![crate::types::Process::default(); 5];
+        let procs = ProcessJob {
+            every_turns: 1,
+            read: &mut read,
+            look: Some(LookJob {
+                source: crate::lookloop::LookSource::new(None, 501),
+                all: &mut all,
+            }),
+            owners: None,
+        };
+        run_jobs(
+            &mut log,
+            Some(2),
+            Duration::ZERO,
+            None,
+            Some(procs),
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let looks: Vec<&str> = text.lines().filter(|l| l.contains("\"look\"")).collect();
+        assert_eq!(looks.len(), 2, "{text}");
+        assert!(looks[0].contains("\"asked\":2") && looks[0].contains("\"kept\":2"));
+        assert!(looks[0].contains("\"processes\":5") && looks[0].contains("\"filesRead\":0"));
     }
 
     #[test]
@@ -915,6 +1004,7 @@ mod tests {
         let procs = ProcessJob {
             every_turns: 1,
             read: &mut read,
+            look: None,
             owners: Some(crate::owners::set::OwnerPaths {
                 headless_sessions: sessions.to_str().map(str::to_string),
                 history: history.to_str().map(str::to_string),
@@ -1011,6 +1101,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: None,
             scratch_root: None,
         };
@@ -1022,6 +1113,82 @@ mod tests {
         assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_loop_turn_asks_the_transcript_reader_and_trusts_the_folders_the_stream_did_not_name() {
+        use crate::owners::transcripts::Transcripts;
+        let root = std::env::temp_dir().join(format!("sj-run-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["a", "b"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("s1.jsonl"), "{}\n").unwrap();
+        }
+        let r = root.to_str().unwrap().to_string();
+        let mut t = Transcripts::new(&r, None);
+        t.attach_events();
+        let _ = t.short_scratches_of("s1", &[]);
+        t.end_look();
+        let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let rr = r.clone();
+        let mut turn = 0;
+        let mut events = move || {
+            turn += 1;
+            if turn == 1 {
+                std::thread::sleep(Duration::from_millis(30));
+                std::fs::write(std::path::Path::new(&rr).join("a/s2.jsonl"), "{}\n").unwrap();
+            }
+            Dirty {
+                folders: vec![format!("{rr}/a")],
+                rescan: false,
+                files: vec![],
+                files_lost: false,
+            }
+        };
+        let mut ask = |t: &mut Transcripts| t.short_scratches_of("s1", &[]).1.len() + 5;
+        let job = WalkJob {
+            roots: vec![r],
+            every_turns: 100,
+            cache_file: None,
+            owns_cache: false,
+            look: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: Some(&mut events),
+            judge: None,
+            transcripts: Some(t.clone()),
+            ask: Some(TranscriptAsk {
+                every_turns: 1,
+                ask: &mut ask,
+            }),
+            look_rules: None,
+            scratch_root: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(3), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"event\":\"transcripts\"") && l.contains("\"answers\""))
+            .collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        // Turn 0: no folder changed, so both folders are trusted with no look.
+        assert!(
+            lines[0].contains("\"answers\":5") && lines[0].contains("\"trusted\":2"),
+            "{}",
+            lines[0]
+        );
+        // Turn 1: the stream named `a`, which got a file: it is opened, `b` is trusted.
+        assert!(
+            lines[1].contains("\"opened\":1") && lines[1].contains("\"trusted\":1"),
+            "{}",
+            lines[1]
+        );
+        // Turn 2: `a` is named again but did not change: nothing is opened.
+        assert!(lines[2].contains("\"opened\":0"), "{}", lines[2]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1068,6 +1235,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: Some(t.clone()),
+            ask: None,
             look_rules: None,
             scratch_root: None,
         };
@@ -1107,6 +1275,7 @@ mod tests {
             events: Some(&mut events),
             judge: None,
             transcripts: Some(t.clone()),
+            ask: None,
             look_rules: None,
             scratch_root: None,
         };
@@ -1179,6 +1348,7 @@ mod tests {
             owns_cache: false,
             judge: Some(&mut judge),
             transcripts: None,
+            ask: None,
             look_rules: Some(&mut rules),
             scratch_root: None,
         };

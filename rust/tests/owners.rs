@@ -739,6 +739,43 @@ fn a_question_about_a_name_reads_only_the_transcripts_the_stream_named() {
 }
 
 #[test]
+fn owner_commands_run_in_the_look_and_a_named_command_decides_the_folder() {
+    use swarmjanitor::owners::command::owner_of_programs;
+    use swarmjanitor::types::OwnerAnswer;
+    // No command: nobody claims the folder.
+    assert_eq!(owner_of_programs(&[], "/x", None), OwnerAnswer::NotMine);
+    // A real program started: it gets the path last and the session id in its environment.
+    let echo_id =
+        sh(r#"[ "$1" = /w/f ] && [ "$SWARMJANITOR_SESSION_ID" = s1 ] && echo yes || echo no"#);
+    assert!(matches!(
+        owner_of_programs(&[echo_id], "/w/f", Some("s1")),
+        OwnerAnswer::Over { .. }
+    ));
+    // One `no` keeps (Mine) even when another says yes; a failure or a silent command is Unknown, which keeps.
+    let (yes, no, mine) = (sh("echo yes"), sh("echo no"), sh("echo 'not mine'"));
+    assert!(matches!(
+        owner_of_programs(&[yes.clone(), no], "/x", None),
+        OwnerAnswer::Mine { .. }
+    ));
+    assert_eq!(
+        owner_of_programs(&[mine.clone(), mine], "/x", None),
+        OwnerAnswer::NotMine
+    );
+    assert_eq!(
+        owner_of_programs(&[yes.clone(), sh("exit 3")], "/x", None),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owner_of_programs(&[sh("echo maybe")], "/x", None),
+        OwnerAnswer::Unknown
+    );
+    assert_eq!(
+        owner_of_programs(&[vec!["/no/such/program".into()]], "/x", None),
+        OwnerAnswer::Unknown
+    );
+}
+
+#[test]
 fn the_full_miss_gap_is_one_walk_pass() {
     assert_eq!(
         swarmjanitor::consts::FULL_MISS_GAP_S,
@@ -993,5 +1030,31 @@ fn the_order_of_the_roots_does_not_turn_a_named_look_into_a_full_look() {
     assert_eq!(
         t.named_looks, 1,
         "the same roots in another order made a full look"
+    );
+}
+
+#[test]
+fn kept_answers_stay_right_over_repeat_looks_and_a_grown_transcript_with_the_table_sized_first() {
+    let dir = temp("sized");
+    let hist = dir.join("history");
+    history(&hist);
+    let mut t = Transcripts::new(hist.to_str().unwrap(), None);
+    t.expect_sessions(4);
+    t.expect_sessions(4);
+    for _ in 0..3 {
+        t.end_look();
+        assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+        assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    }
+    // The transcript gains a line that names another number: the kept answer grows, in place.
+    let file = hist.join("a/c/s2.jsonl");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("{\"sessionId\":\"s2\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n");
+    fs::write(&file, text).unwrap();
+    t.end_look();
+    let (own, all) = t.short_scratches_of("s2", &[]);
+    assert_eq!(
+        (own.as_deref(), all),
+        (Some("7"), vec!["2".to_string(), "7".to_string()])
     );
 }
