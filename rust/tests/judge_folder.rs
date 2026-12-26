@@ -195,11 +195,28 @@ fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, 
 }
 
 #[test]
-fn a_named_owner_command_is_never_run_and_keeps_every_folder() {
-    let (mut taken, h) = look_with("cmd", Some(r#"{"ownerCommands":[["/bin/true"]]}"#), None);
-    assert!(!taken.look.owners_readable);
+fn a_named_owner_command_is_run_and_its_no_keeps_the_folder() {
+    let (mut taken, h) = look_with(
+        "cmd",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo no","owner"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(text(&v).contains("session records unreadable"), "{v:?}");
+    assert!(text(&v).contains("its owner is alive"), "{v:?}");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_failing_owner_command_keeps_only_the_folder_it_failed_on() {
+    let (mut taken, h) = look_with(
+        "cmdfail",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","exit 3","owner"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(matches!(v, swarmjanitor::types::Verdict::Keep(_)), "{v:?}");
     let _ = fs::remove_dir_all(&h);
 }
 
