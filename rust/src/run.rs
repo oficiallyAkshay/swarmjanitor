@@ -5,7 +5,7 @@
 //! the file (`owns_cache`, for the day it replaces Node) and has a look of its own to judge with. After each walk the
 //! file is rewritten a line at a time to keep the verdicts of the repositories the walk found and of any folder that still exists.
 
-use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdicts};
+use crate::cache::{record_judged, record_look_judged, KeepAt, LookKeeps, LookNote, Verdicts};
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
@@ -341,14 +341,30 @@ fn walk_once<W: Write>(
     };
     // The look keeps of the cache answer only under this walk's own look. The Rust loop that owns the file has its
     // look print in `job.look`; otherwise the print is taken (once) from the judge, and only when the cache holds keeps.
-    let keep_list = if owns {
-        cache.as_ref().map(|c| c.keeps()).unwrap_or_default()
+    let keep_list: Box<dyn KeepAt> = if owns {
+        Box::new(cache.as_ref().map(|c| c.keeps()).unwrap_or_default())
     } else {
-        job.cache_file
+        // Only the keeps the candidates' verdicts name are read: the first line may hold 90,000 of them.
+        let mut wanted = std::collections::HashSet::new();
+        if let Some(file) = job.cache_file.as_deref() {
+            each_chunk(file, |chunk| {
+                for (path, hit) in chunk.iter() {
+                    if cands.binary_search_by(|c| c.as_str().cmp(path)).is_ok() {
+                        match hit {
+                            crate::cache::Hit::Look(n) => wanted.insert(*n),
+                            crate::cache::Hit::Held(h) => wanted.insert(h.number),
+                            crate::cache::Hit::Own(_) => false,
+                        };
+                    }
+                }
+            });
+        }
+        let found = job
+            .cache_file
             .as_deref()
-            .and_then(crate::cachefile::read_head)
-            .map(|c| c.keeps())
-            .unwrap_or_default()
+            .and_then(|f| crate::cachefile::read_keeps_for(f, &wanted))
+            .unwrap_or_default();
+        Box::new(found)
     };
     // Unless the loop owns the file, its verdicts are read a line at a time below, never held together.
     let (head, mut verdicts) = match cache {
@@ -369,7 +385,7 @@ fn walk_once<W: Write>(
     let spec = job.look.as_ref().filter(|_| owns);
     let print = match spec {
         Some(l) => Some(l.print.clone()),
-        None if keep_list.is_empty() => None,
+        None if !keep_list.any() => None,
         None => match job.look_rules.as_deref_mut() {
             // The walk's look print from the rules print (the registered rules are not ported).
             Some(f) => Some(crate::lookprint::look_print(
@@ -384,7 +400,7 @@ fn walk_once<W: Write>(
     let rule_of = |_: &str| spec.and_then(|l| l.rule.clone());
     let look = print.as_deref().map(|p| SlowLook {
         look: p,
-        keeps: &keep_list,
+        keeps: &*keep_list,
         low: spec.is_some_and(|l| l.low),
         rule_of: &rule_of,
     });

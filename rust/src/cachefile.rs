@@ -6,9 +6,9 @@
 
 use crate::cache::{HeldKeep, Hit, LookKeep, OwnKeep, Verdicts};
 use crate::json::{self, parse, Json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 /// The format `cache.mjs` writes.
@@ -68,12 +68,15 @@ pub const BATCH: usize = 100;
 /// the lines before it were handed over, and so were the whole verdicts of that line before the fault; the caller asks
 /// about the rest again.
 pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let head = parse(&lines.next()?.ok()?)?;
-    if head.get("format")?.as_f64()? != FORMAT {
+    let mut r = BufReader::new(File::open(file).ok()?);
+    // The first line may hold 90,000 look keeps: it is checked for its format and skipped, never parsed.
+    let buf = r.fill_buf().ok()?;
+    let format = buf.starts_with(b"{\"format\":4,") || buf.starts_with(b"{\"format\":4}");
+    if !format {
         return None;
     }
-    for line in lines {
+    skip_line(&mut r)?;
+    for line in r.lines() {
         let mut out = Verdicts::default();
         let whole = line.ok().and_then(|l| {
             json::each_pair(&l, &mut |dir, name, _, v| {
@@ -93,6 +96,134 @@ pub fn each_chunk(file: &Path, mut each: impl FnMut(Verdicts)) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// The first line of Node's file starts with the format, as `cache.mjs` writes it.
+const HEAD_START: &[u8] = b"{\"format\":4,";
+
+/// The look keeps numbered in `wanted`, read from the first line. The line holds every keep (90,000 of them make a
+/// line of several MB), so it is read through a byte buffer and each wanted keep is parsed alone: no string or tree of
+/// the whole line is held. A file whose first line does not start as Node writes it is read the whole way.
+pub fn read_keeps_for(file: &Path, wanted: &HashSet<u32>) -> Option<HashMap<u32, LookKeep>> {
+    if wanted.is_empty() {
+        return Some(HashMap::new());
+    }
+    let mut start = [0u8; 12];
+    let plain = File::open(file)
+        .ok()
+        .is_some_and(|mut f| f.read_exact(&mut start).is_ok() && start == HEAD_START);
+    if !plain {
+        let whole = read_head(file)?.keeps();
+        return Some(
+            wanted
+                .iter()
+                .filter_map(|n| Some((*n, whole.get(*n as usize)?.clone()?)))
+                .collect(),
+        );
+    }
+    scan_keeps(file, wanted)
+}
+
+/// Streams the `keeps` array of the first line and parses the entries numbered in `wanted` (an entry that is not
+/// whole is left out, as `Cache::keeps` gives it `None`). One entry's text is held at a time.
+fn scan_keeps(file: &Path, wanted: &HashSet<u32>) -> Option<HashMap<u32, LookKeep>> {
+    let mut out = HashMap::new();
+    let mut r = BufReader::new(File::open(file).ok()?);
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    let (mut key, mut cur) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let (mut in_keeps, mut index, mut entry) = (false, 0u32, Vec::<u8>::new());
+    loop {
+        let buf = r.fill_buf().ok()?;
+        if buf.is_empty() {
+            return None;
+        }
+        let n = buf.len();
+        for &b in buf {
+            if b == b'\n' && !in_str {
+                return Some(out);
+            }
+            if in_keeps && depth >= 2 {
+                entry.push(b);
+            }
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if b == b'\\' {
+                    esc = true;
+                } else if b == b'"' {
+                    in_str = false;
+                    if depth == 1 {
+                        key = std::mem::take(&mut cur);
+                    }
+                } else if depth == 1 {
+                    cur.push(b);
+                }
+                continue;
+            }
+            match b {
+                b'"' => {
+                    in_str = true;
+                    cur.clear();
+                }
+                b'{' | b'[' => {
+                    depth += 1;
+                    if depth == 2 && b == b'[' && key == b"keeps" {
+                        in_keeps = true;
+                    } else if in_keeps && depth == 3 {
+                        entry.clear();
+                        entry.push(b);
+                    }
+                }
+                b'}' | b']' => {
+                    depth = depth.saturating_sub(1);
+                    if in_keeps && depth == 2 {
+                        if wanted.contains(&index) {
+                            if let Some(k) = std::str::from_utf8(&entry).ok().and_then(parse) {
+                                if let Some(k) = keep_of(&k) {
+                                    out.insert(index, k);
+                                }
+                            }
+                        }
+                        index += 1;
+                        entry.clear();
+                    } else if in_keeps && depth == 1 {
+                        return Some(out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        r.consume(n);
+    }
+}
+
+fn keep_of(k: &Json) -> Option<LookKeep> {
+    Some(LookKeep {
+        look: k.get("look")?.as_str()?.to_string(),
+        rule: k.get("rule").and_then(Json::as_str).map(String::from),
+        verdict: k.get("verdict")?.render(),
+        low: k.get("low").and_then(Json::as_bool).unwrap_or(false),
+    })
+}
+
+/// Reads past the end of the current line, holding none of it.
+fn skip_line<R: BufRead>(r: &mut R) -> Option<()> {
+    loop {
+        let buf = r.fill_buf().ok()?;
+        if buf.is_empty() {
+            return Some(());
+        }
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                r.consume(i + 1);
+                return Some(());
+            }
+            None => {
+                let n = buf.len();
+                r.consume(n);
+            }
+        }
+    }
 }
 
 /// The cache file whole: the first line without `format` (kept as it was, so a write leaves `walkedAt`, `roots` and
@@ -384,13 +515,13 @@ pub fn rewrite_keeping_with(
     keep: impl Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
-    let mut lines = BufReader::new(File::open(file).ok()?).lines();
-    let head_line = lines.next()?.ok()?;
-    if parse(&head_line)?.get("format")?.as_f64()? != FORMAT {
+    let mut r = BufReader::new(File::open(file).ok()?);
+    let buf = r.fill_buf().ok()?;
+    if !(buf.starts_with(b"{\"format\":4,") || buf.starts_with(b"{\"format\":4}")) {
         return None;
     }
     let tmp = file.with_extension(format!("json.tmp-{}", std::process::id()));
-    let done = write_kept(&tmp, &head_line, lines, &keep, added);
+    let done = write_kept(&tmp, r, &keep, added);
     match done {
         Some(r) if fs::rename(&tmp, file).is_ok() => Some(r),
         _ => {
@@ -402,8 +533,7 @@ pub fn rewrite_keeping_with(
 
 fn write_kept(
     tmp: &Path,
-    head_line: &str,
-    lines: impl Iterator<Item = std::io::Result<String>>,
+    mut src: BufReader<File>,
     keep: &dyn Fn(&str) -> bool,
     added: &Verdicts,
 ) -> Option<Rewrite> {
@@ -417,7 +547,26 @@ fn write_kept(
             .open(tmp)
             .ok()?,
     );
-    out.write_all(head_line.as_bytes()).ok()?;
+    // The first line may hold 90,000 look keeps: it is copied as it stands, a buffer at a time, never held or parsed.
+    loop {
+        let buf = src.fill_buf().ok()?;
+        if buf.is_empty() {
+            break;
+        }
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                out.write_all(&buf[..i]).ok()?;
+                src.consume(i + 1);
+                break;
+            }
+            None => {
+                out.write_all(buf).ok()?;
+                let n = buf.len();
+                src.consume(n);
+            }
+        }
+    }
+    let lines = src.lines();
     let mut part: Vec<(String, Vec<(String, Json)>)> = Vec::new();
     let (mut n, mut kept, mut dropped) = (0usize, 0usize, 0usize);
     let mut flush = |part: &mut Vec<(String, Vec<(String, Json)>)>, n: &mut usize| -> Option<()> {

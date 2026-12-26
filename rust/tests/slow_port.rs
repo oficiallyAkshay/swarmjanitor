@@ -900,3 +900,39 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn only_the_named_look_keeps_are_read_from_a_first_line_of_many() {
+    use swarmjanitor::cachefile::read_keeps_for;
+    use swarmjanitor::json::Json;
+    let dir = std::env::temp_dir().join(format!("sj-narrow-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.json");
+    let mut cache = swarmjanitor::cachefile::Cache::default();
+    let list = (0..3_000)
+        .map(|i| {
+            Json::Obj(vec![
+                // a look with a quote, a backslash, a brace and a bracket inside the text
+                ("look".into(), Json::Str(format!("l\"{i}\\}}]{{[x"))),
+                ("verdict".into(), Json::Str("keep".into())),
+                ("low".into(), Json::Bool(i % 2 == 0)),
+            ])
+        })
+        .collect();
+    cache.head.push(("keeps".into(), Json::Arr(list)));
+    cache.head.push(("walkedAt".into(), Json::Num(5.0)));
+    write_cache(&file, &cache).unwrap();
+    let whole = read_cache(&file).unwrap().keeps();
+    let wanted: std::collections::HashSet<u32> = [7, 2_999].into_iter().collect();
+    let got = read_keeps_for(&file, &wanted).unwrap();
+    assert_eq!(got.len(), 2);
+    for n in wanted {
+        assert_eq!(got[&n].look, whole[n as usize].as_ref().unwrap().look);
+        assert_eq!(got[&n].low, n % 2 == 0);
+    }
+    // a file that is no cache is no cache
+    fs::write(dir.join("bad.json"), "{\"format\":3}\n").unwrap();
+    let one: std::collections::HashSet<u32> = [1].into_iter().collect();
+    assert!(read_keeps_for(&dir.join("bad.json"), &one).is_none());
+    fs::remove_dir_all(&dir).unwrap();
+}
