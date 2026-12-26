@@ -485,13 +485,19 @@ pub fn folder_print(path: &str) -> Option<String> {
     if !m.is_dir() {
         return None;
     }
-    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
-    Some(format!(
-        "{}:{}:{}",
-        ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec()),
-        m.ino()
+    Some(print_text(
+        (m.mtime(), m.mtime_nsec()),
+        (m.ctime(), m.ctime_nsec()),
+        m.ino(),
     ))
+}
+
+/// The print as text, as JavaScript writes it: the times in milliseconds as a number with a fraction, and the inode as
+/// a number too, so one above 2^53 (an APFS volume's own folders) loses its last digits as Node's `st.ino` does, and
+/// no longer matches the print the cache holds.
+pub fn print_text(mtime: (i64, i64), ctime: (i64, i64), ino: u64) -> String {
+    let ms = |(s, ns): (i64, i64)| s as f64 * 1000.0 + ns as f64 / 1e6;
+    format!("{}:{}:{}", ms(mtime), ms(ctime), ino as f64)
 }
 
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
@@ -723,7 +729,19 @@ mod tests {
 
 #[cfg(test)]
 mod print_tests {
-    use super::folder_print;
+    use super::{folder_print, print_text};
+
+    #[test]
+    fn an_inode_above_two_to_the_53_is_written_as_javascript_writes_it() {
+        // Node: `${st.ino}` of an inode 1152921500312570904 is 1152921500312570900.
+        let p = print_text(
+            (1798279367, 116930511),
+            (1798279367, 0),
+            1152921500312570904,
+        );
+        assert_eq!(p, "1798279367116.9304:1798279367000:1152921500312570900");
+        assert_eq!(print_text((1, 0), (2, 500000), 18326), "1000:2000.5:18326");
+    }
 
     #[test]
     fn a_folder_has_a_print_and_a_file_or_a_missing_path_has_none() {
