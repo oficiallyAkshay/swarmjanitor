@@ -643,14 +643,59 @@ fn a_look_fed_by_file_events_sizes_only_the_files_the_stream_named() {
     let _ = t.short_scratches_of("s1", &[]);
     assert_eq!(t.files_trusted, 2);
 
-    // A reader fed by folders only never trusts a file, and ignores file names.
+    // A reader fed by folders only ignores file names.
     let mut f = Transcripts::new(h, None);
     f.attach_events();
     f.note_dirty_files(std::slice::from_ref(&s1));
     let _ = f.short_scratches_of("s1", &[]);
     f.end_look();
     let _ = f.short_scratches_of("s1", &[]);
-    assert_eq!(f.files_trusted, 0);
+    assert_eq!(
+        f.files_trusted, 1,
+        "the kept time and size of an unnamed folder"
+    );
+}
+
+#[test]
+fn a_folder_fed_look_reads_again_only_the_files_of_folders_the_stream_named() {
+    let dir = temp("folderstats");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.files_trusted, 0, "the first look sizes the file");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 1, "a repeat look keeps the size");
+
+    // The file grows in a folder nobody named: the kept size stands.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut body = fs::read_to_string(&s1).unwrap();
+    body.push_str(more);
+    fs::write(&s1, body).unwrap();
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1"]);
+    assert_eq!(t.files_trusted, 2);
+
+    // Once the stream names its folder the file is sized again, once.
+    t.note_dirty(&[format!("{h}/a/b/")]);
+    t.end_look();
+    assert_eq!(t.short_scratches_of("s1", &[]).1, ["1", "7"]);
+    assert_eq!(t.files_trusted, 2, "a named folder is read again");
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 3, "and trusted after that");
+
+    // Lost events: every file is sized again.
+    t.events_lost();
+    t.end_look();
+    let _ = t.short_scratches_of("s1", &[]);
+    assert_eq!(t.files_trusted, 3);
 }
 
 #[test]

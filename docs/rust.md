@@ -817,6 +817,14 @@ A repeat pass (nothing changed) costs (890.0 - 54.1) / 100 = 8.4 ms for all 500 
 - Bar read as the cost of one session's repeat lookup (0.15 ms): met, at about one ninth of it.
 - Bar read as the cost of a whole repeat look over every session: not met for 500 sessions (8.4 ms against 0.15 ms). The cost is mostly system time (0.67 s of 0.88 s): each repeat lookup still finds the session's transcript files and reads their size, it does not answer from a kept result alone. Not measured: Node's number on the same tree, so the "one hundredth of Node" ratio is not stated here; and a real session store.
 
+### Folder-fed repeat look keeps per-file times and sizes (OSS-6070)
+
+In folder level event mode (`attach_events`), `Transcripts` now keeps the `(mtime, size)` of each transcript between looks, keyed by the hash of its path mixed with a count of how often the stream named its folder (`dir_gen`). A repeat look makes no `stat` for a file whose folder the stream did not name; a named folder's files are sized again once. Lost events drop every kept value. Tests: `a_folder_fed_look_reads_again_only_the_files_of_folders_the_stream_named` (it fails on the old code with 0 trusted files instead of 1); `cargo test --locked --test owners` passes (31 tests, Linux), clippy and fmt are clean.
+
+Caveat, as for the folder level stream elsewhere in this file: a file that only grows does not change its folder, so a folder level stream never names it and its kept size stands; the file level stream (`attach_file_events`) is the one that names grown files.
+
+**Not measured:** the 0.15 ms and 5 MB bars. This change was built on Linux; no Mac number is claimed. The kept table costs 16 bytes for each transcript. Run `lookreads transcripts <root> <passes>` with events attached on a Mac to read the repeat CPU and `/usr/bin/time -l` for the footprint.
+
 ### Node on the same 500-session tree (2026-12-25)
 
 Same Mac, same tree (`lookreads gensessions <root> 500`), each run under `/usr/bin/time -l`. Node is `node ops/transcript-look-bench.mjs <root> <passes>`, which calls `shortScratchesOf` once for each session in each pass. Rust was run again beside it (`lookreads transcripts <root> <passes>`).

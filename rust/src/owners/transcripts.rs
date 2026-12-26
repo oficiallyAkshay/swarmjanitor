@@ -719,6 +719,10 @@ pub struct Transcripts {
     /// The `(mtime in ms, size)` last read for each transcript, keyed by the hash of its path (see `hash_of`).
     fstats: HashMap<u64, (f64, u64)>,
     dirty_files: HashSet<String>,
+    /// Folder level event mode: how many times the stream named each folder. The kept time and size of a transcript is
+    /// keyed by its path hash mixed with its folder's count, so a named folder's files are read again once and every
+    /// other file keeps what was read last, with no `stat`.
+    dir_gen: HashMap<String, u64>,
     /// The session ids whose transcript the file stream named since the session was last answered.
     named_ids: HashSet<String>,
     /// True once `keep_answers` asked for the last answer of each session to be kept.
@@ -767,6 +771,7 @@ impl Transcripts {
             file_level: false,
             fstats: HashMap::new(),
             dirty_files: HashSet::new(),
+            dir_gen: HashMap::new(),
             named_ids: HashSet::new(),
             keep_answers: false,
             answers: HashMap::new(),
@@ -815,7 +820,7 @@ impl Transcripts {
     /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
     pub fn expect_sessions(&mut self, n: usize) {
         self.short.reserve(n.saturating_sub(self.short.len()));
-        if self.file_level {
+        if self.events {
             // One transcript for each session: the kept time and size of each is keyed by the hash of its path.
             self.fstats.reserve(n.saturating_sub(self.fstats.len()));
         }
@@ -883,6 +888,9 @@ impl Transcripts {
     /// `(mtime in ms, size)` of `file`. In file event mode, a file the stream did not name keeps the time and size read
     /// last, with no `stat`.
     fn stat_path(&mut self, file: &str) -> Option<(f64, u64)> {
+        if self.events && !self.file_level {
+            return self.stat_folder_level(file);
+        }
         let Transcripts {
             file_level,
             fstats,
@@ -893,9 +901,36 @@ impl Transcripts {
         stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
     }
 
+    /// Folder level stream: the kept time and size of a file whose folder the stream did not name since it was read.
+    fn stat_folder_level(&mut self, file: &str) -> Option<(f64, u64)> {
+        let dir = file.rsplit_once('/').map_or("", |d| d.0);
+        let gen = self.dir_gen.get(dir).copied().unwrap_or(0);
+        let key = hash_of(file) ^ gen.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if let Some(st) = self.fstats.get(&key) {
+            self.files_trusted += 1;
+            return (st.0 != f64::NEG_INFINITY).then_some(*st);
+        }
+        let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
+        self.fstats
+            .insert(key, st.unwrap_or((f64::NEG_INFINITY, 0)));
+        st
+    }
+
     /// The stream named these folders as changed since the last call.
     pub fn note_dirty(&mut self, folders: &[String]) {
         if self.events {
+            if !self.file_level {
+                for f in folders {
+                    *self
+                        .dir_gen
+                        .entry(f.trim_end_matches('/').to_string())
+                        .or_insert(0) += 1;
+                }
+                if self.dir_gen.len() > MAX_NAMED {
+                    self.dir_gen.clear();
+                    self.fstats.clear();
+                }
+            }
             self.dirty
                 .extend(folders.iter().map(|f| f.trim_end_matches('/').to_string()));
         }
@@ -906,6 +941,7 @@ impl Transcripts {
         self.synced = false;
         self.dirty.clear();
         self.fstats.clear();
+        self.dir_gen.clear();
         self.dirty_files.clear();
         self.named_at.clear();
         self.missed.clear();
