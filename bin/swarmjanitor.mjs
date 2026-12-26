@@ -127,7 +127,13 @@ if (no) {
 	const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 	if (word === "restore") {
 		const done = await restoreAll(dir);
-		process.stdout.write(json ? `${JSON.stringify(done)}\n` : done.restored ? `Restored ${plural(done.restored, "service")}.\n` : "Nothing to restore.\n");
+		const sys = done.system ?? 0;
+		const failed = sys > 0 && done.helper !== "done";
+		if (failed) process.exitCode = 1;
+		const parts = [];
+		if (done.restored) parts.push(`Restored ${plural(done.restored, "service")}`);
+		if (sys) parts.push(`${plural(sys, "system service")} went to the helper, which answered: ${done.helper}${failed ? ", so they may still be off" : ""}`);
+		process.stdout.write(json ? `${JSON.stringify(done)}\n` : parts.length ? `${parts.join("; ")}.\n` : "Nothing to restore.\n");
 	} else if (word === undefined) {
 		const rec = readRecord(dir);
 		const n = (k) => rec?.[k]?.length ?? 0;
@@ -135,7 +141,7 @@ if (no) {
 			json
 				? `${JSON.stringify(rec ?? { acted: false })}\n`
 				: rec
-					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed.\n`
+					? `The services guard has acted since ${rec.at}: ${n("off")} switched off, ${n("paused")} paused, ${n("slowed")} slowed${n("system") ? `, ${plural(n("system"), "system service")} switched off through the helper` : ""}.\n`
 					: "The services guard has switched nothing off.\n",
 		);
 	} else {
@@ -151,7 +157,7 @@ if (no) {
 	process.stdout.write("serving the examples of docs/api/openapi.json\n");
 	for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => standin.close().then(() => process.exit(0)));
 } else if (command === "setup" || command === "retire" || command === "update") {
-	const { refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
+	const { ensureRustJob, refreshEngineJob, retire, setup, update } = await import("../src/setup.mjs");
 	const { platform } = await import("../src/platform/index.mjs");
 	const { homedir } = await import("node:os");
 	const { fileURLToPath } = await import("node:url");
@@ -166,7 +172,9 @@ if (no) {
 						const auto = args.includes("--auto");
 						const moved = update({ dir: platform.settingsDir(), root: fileURLToPath(new URL("..", import.meta.url)), auto });
 						const job = await refreshEngineJob({ home, dir: platform.settingsDir(), auto });
-						return { changes: [...moved.changes, ...job.changes], problems: [...moved.problems, ...job.problems] };
+						const root = fileURLToPath(new URL("..", import.meta.url));
+						const rust = await ensureRustJob({ home, dir: platform.settingsDir(), root, auto });
+						return { changes: [...moved.changes, ...job.changes, ...rust.changes], problems: [...moved.problems, ...job.problems, ...rust.problems] };
 					})();
 	process.stdout.write(changes.length ? `${changes.join("\n")}\n` : "Nothing to change.\n");
 	for (const p of problems) process.stderr.write(`swarmjanitor: ${p}\n`);

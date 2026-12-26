@@ -253,3 +253,28 @@ test("after-gap: an engine log with no line inside the window does not cover it"
 	assert.match(text, /^The engine log has no entries in this window; it began 2026-12-10 00:00 UTC\.$/m);
 	assert.doesNotMatch(text, /No history exists yet/);
 });
+
+test("after-spell-spans: a spell that spans the window with no line in it covers it", () => {
+	const lines = [{ at: "2026-12-10T00:00:00Z" }, { at: "2026-12-24T00:00:00Z", memorySpell: { start: "2026-12-15T00:00:00Z", end: "2026-12-24T00:00:00Z" } }];
+	const from = Date.parse("2026-12-19T00:00:00Z");
+	const to = Date.parse("2026-12-22T00:00:00Z");
+	const n = afterNumbers(lines, { from, to });
+	assert.equal(n.covered, true);
+	assert.equal(n.coveredDays, 3);
+	assert.equal(n.memory.count, 1);
+	assert.equal(n.memory.longestSec, 3 * 86400);
+	assert.match(formatAfter(n), /Engine log covers: 3 of 3 days/);
+});
+
+test("after-non-object-line: a log line that is not an object is skipped, not a crash", () => {
+	const home = join(fileURLToPath(new URL(".", import.meta.url)), `.tmp-nonobj-${process.pid}`);
+	mkdirSync(join(home, ".swarmjanitor"), { recursive: true });
+	try {
+		writeFileSync(join(home, ".swarmjanitor", "engine.log"), '{"at":"2026-12-24T00:00:00Z"}\nnull\n5\n[1]\n');
+		const r = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url)), "report", "--since", "2026-12-19"], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+		assert.equal(r.status, 0, r.stderr);
+		assert.doesNotMatch(r.stderr, /TypeError/);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+});
