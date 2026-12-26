@@ -49,6 +49,8 @@ pub struct Look {
     pub procs: Option<Vec<crate::types::ProcRef>>,
     /// The protected list: absolute paths and command names; `None` when it could not be read.
     pub protected: Option<Vec<String>>,
+    /// The user's home folder, read when the protected list was; `None` when it is not known.
+    pub home: Option<String>,
     /// Folders no rule reaches, as (name, root).
     pub never_reached: Vec<(String, String)>,
     /// Paths found under a file flag that forbids removal (read just before, by the part that may run `find`).
@@ -272,7 +274,7 @@ fn lock_inside(path: &str) -> Result<Option<&'static str>, ()> {
 }
 
 /// What keeps a folder in use: a process inside, a file open inside, a process naming it (`inUse`).
-fn in_use(path: &str, look: &Look) -> Option<&'static str> {
+pub(crate) fn in_use(path: &str, look: &Look) -> Option<&'static str> {
     if dir_has_live_cwd(look.cwds.as_deref(), path, look.unreadable_may_be_in) != Some(false) {
         return Some("a process is inside, or that could not be checked");
     }

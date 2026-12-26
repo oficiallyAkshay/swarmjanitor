@@ -1,16 +1,16 @@
 //! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
-//! owner. It only reads and starts no program; the verdict is logged, never acted on.
+//! owner. It only reads and starts nothing but the owner commands the user named; the verdict is logged, never acted on.
 //!
 //! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
-//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
-//! folder. Not read here: the scratch-folder number of an item. The git
+//! list. The owner commands of the settings are run for each folder judged (`owners::command`, the one place a program
+//! is started). Not read here: the scratch-folder number of an item. The git
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
 use crate::judge::{judge_asked, Look};
 use crate::lookconf::{read_conf, LookConf};
-use crate::owners::board::{Board, BoardOwner};
+use crate::owners::board::BoardOwner;
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
@@ -104,6 +104,8 @@ pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
     boards: BoardOwner,
+    /// The owner commands the user named; none starts nothing.
+    commands: Vec<Vec<String>>,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -120,20 +122,19 @@ pub struct Kept {
 
 impl Owners {
     /// `None` when a reader cannot read its records: the judge then keeps every folder. A board that cannot be read,
-    /// or an owner command that cannot be run, is such a reader.
+    /// is such a reader. An owner command that fails keeps only the folder it failed on.
     pub fn load(
         paths: &SessionPaths,
         kept: &mut Kept,
         alive: &dyn Fn(i32) -> bool,
         conf: &LookConf,
     ) -> Option<Owners> {
-        if conf.commands > 0 {
-            return None;
-        }
-        let mut boards = Vec::new();
-        for b in &conf.boards {
-            boards.push(Board::from_file(&b.db, &b.worktrees, b.work.as_deref()).ok()?);
-        }
+        let specs: Vec<(&str, &str, Option<&str>)> = conf
+            .boards
+            .iter()
+            .map(|b| (b.db.as_str(), b.worktrees.as_str(), b.work.as_deref()))
+            .collect();
+        let boards = BoardOwner::from_files(&specs).ok()?;
         let transcripts = match &kept.transcripts {
             Some(shared) => {
                 shared.borrow_mut().end_look();
@@ -156,7 +157,8 @@ impl Owners {
         Some(Owners {
             desktop,
             headless,
-            boards: BoardOwner::new(&boards),
+            boards,
+            commands: conf.commands.clone(),
         })
     }
 
@@ -178,6 +180,12 @@ impl Owners {
                 Answer::Yes(_) => over = true,
                 Answer::NotMine => {}
             }
+        }
+        // The user's commands come after the readers: a `no` or a failure keeps the folder, a `yes` makes it over.
+        match crate::owners::command::owner_of_programs(&self.commands, path, None) {
+            OwnerAnswer::Over { .. } => over = true,
+            OwnerAnswer::NotMine => {}
+            keep => return keep,
         }
         if over {
             OwnerAnswer::Over {
@@ -292,6 +300,7 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
                     ppid: p.ppid,
                     uid: p.uid,
                     command: p.command.clone(),
+                    started_ms: p.started_ms,
                 })
                 .collect(),
         ),
@@ -431,6 +440,21 @@ pub fn take_look_with(
     let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
+    let protected = match (&conf.protected, &p.procs) {
+        (Some(own), Some(procs)) => {
+            let mut all = own.clone();
+            for c in crate::protect::protected_commands(procs, &paths.home) {
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+            Some(all)
+        }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
+        _ => None,
+    };
     Taken {
         look: Look {
             read: true,
@@ -444,7 +468,8 @@ pub fn take_look_with(
             open_paths: p.open_paths,
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
-            protected: conf.protected.clone(),
+            protected,
+            home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
@@ -461,13 +486,19 @@ pub fn folder_print(path: &str) -> Option<String> {
     if !m.is_dir() {
         return None;
     }
-    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
-    Some(format!(
-        "{}:{}:{}",
-        ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec()),
-        m.ino()
+    Some(print_text(
+        (m.mtime(), m.mtime_nsec()),
+        (m.ctime(), m.ctime_nsec()),
+        m.ino(),
     ))
+}
+
+/// The print as text, as JavaScript writes it: the times in milliseconds as a number with a fraction, and the inode as
+/// a number too, so one above 2^53 (an APFS volume's own folders) loses its last digits as Node's `st.ino` does, and
+/// no longer matches the print the cache holds.
+pub fn print_text(mtime: (i64, i64), ctime: (i64, i64), ino: u64) -> String {
+    let ms = |(s, ns): (i64, i64)| s as f64 * 1000.0 + ns as f64 / 1e6;
+    format!("{}:{}:{}", ms(mtime), ms(ctime), ino as f64)
 }
 
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
@@ -539,10 +570,20 @@ impl crate::run::Judge for Judging {
         self.begin();
         self.fresh = true;
         let look = &self.taken.as_ref()?.look;
-        Some(crate::lookprint::look_print(
+        // The rules print of Node: the folder rules with the user's `rules.json`, and the boot minute.
+        let user = self.dir.as_deref().and_then(|d| {
+            crate::lookconf::read_json(&d.join("rules.json"))
+                .ok()
+                .flatten()
+        });
+        let boot =
+            crate::sys::boot_ms().map_or(0, |b| ((b as f64) / 600_000.0 + 0.5).floor() as i64);
+        let (entries, _) = crate::rules::folder_entries(user.as_ref());
+        Some(crate::lookprint::look_print_rules(
             look.owners_readable,
             look.procs.is_some(),
-            None,
+            &entries,
+            boot,
             look.low_space,
         ))
     }
@@ -676,11 +717,32 @@ mod tests {
         assert_eq!(p.history_dir, "/h/.claude/projects");
         assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
     }
+
+    #[test]
+    fn the_look_holds_the_home_and_a_protected_list_read_from_the_process_list() {
+        let paths = SessionPaths::under("/nonexistent-home");
+        let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
+        assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
+        // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
+        assert!(l.protected.is_some());
+    }
 }
 
 #[cfg(test)]
 mod print_tests {
-    use super::folder_print;
+    use super::{folder_print, print_text};
+
+    #[test]
+    fn an_inode_above_two_to_the_53_is_written_as_javascript_writes_it() {
+        // Node: `${st.ino}` of an inode 1152921500312570904 is 1152921500312570900.
+        let p = print_text(
+            (1798279367, 116930511),
+            (1798279367, 0),
+            1152921500312570904,
+        );
+        assert_eq!(p, "1798279367116.9304:1798279367000:1152921500312570900");
+        assert_eq!(print_text((1, 0), (2, 500000), 18326), "1000:2000.5:18326");
+    }
 
     #[test]
     fn a_folder_has_a_print_and_a_file_or_a_missing_path_has_none() {

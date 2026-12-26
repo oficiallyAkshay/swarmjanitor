@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 pub mod fsevents;
 pub mod mmap;
+#[cfg(target_os = "macos")]
+pub mod procfiles;
 pub mod sqlite;
 
 #[repr(C)]
@@ -62,8 +64,15 @@ pub fn try_lock_exclusive(fd: i32) -> bool {
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level, proc_table,
+    boot_ms, cpu_ticks, for_each_socket, pid_args, pid_cpu_footprint, pid_path, pressure_level,
+    proc_table,
 };
+
+/// When the machine started, in ms since the epoch, or `None`.
+#[cfg(not(target_os = "macos"))]
+pub fn boot_ms() -> Option<i64> {
+    None
+}
 
 /// The kernel's memory pressure level (1 normal, 2 warn, 4 critical), or `None` when it cannot be read.
 #[cfg(not(target_os = "macos"))]
@@ -246,18 +255,6 @@ mod bulk {
 }
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn sysctl(
-        name: *mut i32,
-        namelen: u32,
-        oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize,
-        newp: *mut std::ffi::c_void,
-        newlen: usize,
-    ) -> i32;
-    fn getuid() -> u32;
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
-    fn getpid() -> i32;
-    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
     fn proc_pidinfo(
         pid: i32,
         flavor: i32,
@@ -272,6 +269,121 @@ extern "C" {
         buffer: *mut std::ffi::c_void,
         size: i32,
     ) -> i32;
+    fn sysctl(
+        name: *mut i32,
+        namelen: u32,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+    fn getuid() -> u32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+    fn getpid() -> i32;
+    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+const PROC_PIDLISTFDS: i32 = 1;
+#[cfg(target_os = "macos")]
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+
+/// The raw descriptor list of a process (`proc_pidinfo`, `PROC_PIDLISTFDS`). `None` when the kernel refuses.
+#[cfg(target_os = "macos")]
+pub fn fd_list(pid: i32) -> Option<Vec<u8>> {
+    // SAFETY: a null buffer asks only for the byte count; no memory is written.
+    let need = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize + 64 * 8];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDLISTFDS,
+            0,
+            buf.as_mut_ptr().cast(),
+            buf.len() as i32,
+        )
+    };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw `socket_fdinfo` of one descriptor (`proc_pidfdinfo`, `PROC_PIDFDSOCKETINFO`).
+#[cfg(target_os = "macos")]
+pub fn socket_fdinfo(pid: i32, fd: i32) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe {
+        proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDSOCKETINFO,
+            buf.as_mut_ptr().cast(),
+            buf.len() as i32,
+        )
+    };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw arguments block of a process (`sysctl kern.procargs2`).
+#[cfg(target_os = "macos")]
+pub fn procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1i32, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len: usize = 0;
+    // SAFETY: `mib` has 3 entries as passed; a null buffer asks only for the size.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is live with `len` bytes, and `len` is its size.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fd_list(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn socket_fdinfo(_pid: i32, _fd: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
 }
 
 /// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
@@ -557,4 +669,33 @@ pub fn proc_fd_path_info(pid: i32, fd: i32, size: usize) -> Option<Vec<u8>> {
 #[cfg(not(target_os = "macos"))]
 pub fn proc_fd_path_info(_pid: i32, _fd: i32, _size: usize) -> Option<Vec<u8>> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn the_boot_time_is_in_the_past_and_not_after_the_first_process_started() {
+        let boot = super::boot_ms().expect("kern.boottime");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!(
+            boot > 946_684_800_000 && boot < now,
+            "boot {boot} now {now}"
+        );
+        let table = super::kern_proc_all().expect("process list");
+        let first = table
+            .as_chunks::<648>()
+            .0
+            .iter()
+            .filter(|e| u32::from_ne_bytes([e[40], e[41], e[42], e[43]]) == 1)
+            .map(|e| i64::from_ne_bytes(e[0..8].try_into().unwrap()) * 1000)
+            .next()
+            .expect("pid 1");
+        // Some macOS builds report a placeholder start (the year 1976) for pid 1: only a real start is compared.
+        if first > 946_684_800_000 {
+            assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
+        }
+    }
 }

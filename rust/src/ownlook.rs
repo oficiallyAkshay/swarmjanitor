@@ -41,10 +41,12 @@ pub fn take_look(r: Reading) -> Look {
                     ppid: p.ppid,
                     uid: p.uid,
                     command: p.command,
+                    started_ms: p.started_ms,
                 })
                 .collect(),
         ),
         protected: None,
+        home: None,
         never_reached: Vec::new(),
         system_flagged: Vec::new(),
     }
@@ -74,7 +76,7 @@ pub fn judge_folders<'a>(paths: impl IntoIterator<Item = &'a String>, look: &Loo
         };
         let item = Item::Folder(folder, OwnerAnswer::Unknown, GitAnswer::Unknown);
         match judge_asked(&item, look).0 {
-            Verdict::Keep(_) => out.keep += 1,
+            Verdict::Keep(_) | Verdict::Pause(_) => out.keep += 1,
             Verdict::Remove(_) => out.remove += 1,
         }
     }

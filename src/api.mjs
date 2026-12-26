@@ -16,14 +16,14 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { afterNumbers, readEngineLog, spellPoints } from "./after.mjs";
 import { readHistory } from "./history.mjs";
+import { HOUR_MS } from "./hourly.mjs";
 import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-export const API_VERSION = "1.3.0";
+export const API_VERSION = "1.4.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
-const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 // The scorecard's windows, each ending now.
 const WINDOWS = [["6h", 6 * HOUR_MS], ["1d", 24 * HOUR_MS], ["1w", 7 * 24 * HOUR_MS], ["1mo", 30 * 24 * HOUR_MS]];
@@ -187,7 +187,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			const list = [];
 			let omitted = 0;
 			for (const row of status?.rows ?? []) {
-				for (const path of row[group] ?? []) list.push({ path, agent: row.agent ?? null, session: row.session ?? null, kind: row.kind, reason: WHY[group] });
+				for (const [i, path] of (row[group] ?? []).entries()) list.push({ path, agent: row.agent ?? null, session: row.session ?? null, kind: row.kind, reason: (typeof row.reasons?.[row.why?.[group]?.[i]] === "string" && row.reasons[row.why[group][i]]) || WHY[group] });
 				omitted += Math.max(0, (row.counts?.[group] ?? 0) - (row[group]?.length ?? 0));
 			}
 			return { page: list, data: { group, omitted, walkedAt: status?.at ?? null } };

@@ -32,7 +32,7 @@ fn record(paths: &SessionPaths, name: &str, cwd: &str, archived: bool) {
 
 fn text(v: &Verdict) -> &str {
     match v {
-        Verdict::Keep(w) | Verdict::Remove(w) => w,
+        Verdict::Keep(w) | Verdict::Remove(w) | Verdict::Pause(w) => w,
     }
 }
 
@@ -108,6 +108,8 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -118,8 +120,8 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         events: None,
         judge: Some(&mut judging),
         transcripts: None,
+        ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -154,6 +156,8 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -164,8 +168,8 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         events: None,
         judge: Some(&mut fake),
         transcripts: None,
+        ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -193,11 +197,28 @@ fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, 
 }
 
 #[test]
-fn a_named_owner_command_is_never_run_and_keeps_every_folder() {
-    let (mut taken, h) = look_with("cmd", Some(r#"{"ownerCommands":[["/bin/true"]]}"#), None);
-    assert!(!taken.look.owners_readable);
+fn a_named_owner_command_is_run_and_its_no_keeps_the_folder() {
+    let (mut taken, h) = look_with(
+        "cmd",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo no","owner"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(text(&v).contains("session records unreadable"), "{v:?}");
+    assert!(text(&v).contains("its owner is alive"), "{v:?}");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_failing_owner_command_keeps_only_the_folder_it_failed_on() {
+    let (mut taken, h) = look_with(
+        "cmdfail",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","exit 3","owner"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(matches!(v, swarmjanitor::types::Verdict::Keep(_)), "{v:?}");
     let _ = fs::remove_dir_all(&h);
 }
 
@@ -260,6 +281,8 @@ fn own_cache_walk_with(
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: Some(file.to_path_buf()),
         owns_cache: owns,
@@ -270,8 +293,8 @@ fn own_cache_walk_with(
         events: None,
         judge: Some(judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -356,7 +379,6 @@ impl Judge for Saying {
 fn spec() -> Option<swarmjanitor::run::LookSpec> {
     Some(swarmjanitor::run::LookSpec {
         print: "lookprint123".into(),
-        rule: Some("a-rule".into()),
         low: false,
     })
 }
@@ -380,7 +402,7 @@ fn a_look_keep_is_written_as_a_number_with_its_entry_and_answers_the_next_walk()
     let (first, text, again) = keeps_walk("lk", "the process list is unknown", 0);
     assert!(first.contains("\"recorded\":1"), "{first}");
     assert!(
-        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"a-rule\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
+        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"worktrees\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
         "{text}"
     );
     assert!(text.lines().nth(1).unwrap().contains(":0}"), "{text}");
@@ -427,6 +449,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         "keeps".into(),
         Json::Arr(vec![Json::Obj(vec![
             ("look".into(), Json::Str(under.into())),
+            ("rule".into(), Json::Str("worktrees".into())),
             ("verdict".into(), Json::Str("keep".into())),
         ])]),
     ));
@@ -437,6 +460,8 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: Some(cache_file),
         owns_cache: false,
@@ -447,8 +472,8 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         events: None,
         judge: Some(&mut judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
