@@ -135,6 +135,40 @@ pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::P
     }
 }
 
+/// Reads the entries directly under `path` with their file flags, and hands each to `each` as (name bytes, is a
+/// folder, flags). A Mac reads many entries for each call with `getattrlistbulk` and no per-entry stat; any other
+/// system reads the folder and the file type of each entry (flags 0, as no flag is read there). `flags` false
+/// skips the flags (the callback gets 0), which the kernel reads more cheaply. A link is no folder. `false`
+/// when the folder cannot be opened, an entry cannot be read, or a record lacks its flags: the caller keeps.
+pub fn each_entry(
+    path: &std::path::Path,
+    flags: bool,
+    each: &mut dyn FnMut(&[u8], bool, u32),
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        bulk::each_entry(path, flags, each)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let _ = flags;
+        let Ok(rd) = std::fs::read_dir(path) else {
+            return false;
+        };
+        for e in rd {
+            let Ok(e) = e else {
+                return false;
+            };
+            let Ok(t) = e.file_type() else {
+                return false;
+            };
+            each(e.file_name().as_bytes(), t.is_dir(), 0);
+        }
+        true
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod bulk {
     use std::ffi::{c_char, c_int, c_void};
@@ -169,12 +203,100 @@ mod bulk {
     const ATTR_BIT_MAP_COUNT: u16 = 5;
     const ATTR_CMN_NAME: u32 = 0x1;
     const ATTR_CMN_OBJTYPE: u32 = 0x8;
+    const ATTR_CMN_FLAGS: u32 = 0x4_0000;
     const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
     const VDIR: u32 = 2;
     /// Record start: 4 bytes of length, then the 20 bytes of the returned attribute set.
     const NAME_REF_AT: usize = 24;
     /// After the name reference (8 bytes) comes the object type.
     const OBJTYPE_AT: usize = 32;
+    /// The flags follow the object type; the returned set's common bits are at byte 4 of the record.
+    const FLAGS_AT: usize = 36;
+    const RETURNED_COMMON_AT: usize = 4;
+
+    /// Each entry of the folder with its object type and file flags. `false` on any read error or a record that
+    /// does not carry the flags.
+    pub fn each_entry(
+        path: &std::path::Path,
+        flags: bool,
+        each: &mut dyn FnMut(&[u8], bool, u32),
+    ) -> bool {
+        let want = if flags { ATTR_CMN_FLAGS } else { 0 };
+        let mut c = path.as_os_str().as_bytes().to_vec();
+        c.push(0);
+        // SAFETY: `c` is NUL-ended and lives for the call.
+        let fd = unsafe { open(c.as_ptr().cast(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+        if fd < 0 {
+            return false;
+        }
+        let mut al = AttrList {
+            bitmapcount: ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | want,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: 0,
+        };
+        let mut buf = [0u64; 1024]; // 8 KB
+        let mut ok = true;
+        'read: loop {
+            // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
+            let n = unsafe {
+                getattrlistbulk(
+                    fd,
+                    &mut al,
+                    buf.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&buf),
+                    0,
+                )
+            };
+            if n < 0 {
+                ok = false;
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            // SAFETY: the buffer is live and holds `size_of_val` bytes; the kernel filled `n` records in it.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), std::mem::size_of_val(&buf))
+            };
+            let mut p = 0usize;
+            for _ in 0..n {
+                let rd = |at: usize| {
+                    bytes
+                        .get(p + at..p + at + 4)
+                        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                        .map_or(0, u32::from_ne_bytes)
+                };
+                let len = rd(0) as usize;
+                let rec_end = p + len;
+                let name_at = p + NAME_REF_AT + rd(NAME_REF_AT) as i32 as usize;
+                if len < OBJTYPE_AT + 4 + if flags { 4 } else { 0 }
+                    || rec_end > bytes.len()
+                    || rd(RETURNED_COMMON_AT) & want != want
+                    || name_at >= rec_end
+                {
+                    ok = false;
+                    break 'read;
+                }
+                let end = bytes[name_at..rec_end]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .map_or(rec_end, |z| name_at + z);
+                each(
+                    &bytes[name_at..end],
+                    rd(OBJTYPE_AT) == VDIR,
+                    if flags { rd(FLAGS_AT) } else { 0 },
+                );
+                p += len;
+            }
+        }
+        // SAFETY: `fd` was opened above and is closed once.
+        unsafe { close(fd) };
+        ok
+    }
 
     pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
         let mut c = path.as_os_str().as_bytes().to_vec();

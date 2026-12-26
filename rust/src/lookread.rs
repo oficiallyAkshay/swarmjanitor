@@ -19,6 +19,7 @@ use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::rc::Rc;
 
 /// Where the session records are (`platform.appSessionsDir`, `historyDir`, `headlessSessionsDir`, the registry).
@@ -319,24 +320,26 @@ pub fn git_of_folder(path: &str) -> GitAnswer {
     let mut seen = 0;
     let mut stack = vec![(std::path::PathBuf::from(path), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else {
-            return GitAnswer::Unknown;
-        };
-        for e in rd {
-            let Ok(e) = e else {
-                return GitAnswer::Unknown;
-            };
+        let mut found = false;
+        let mut subs: Vec<std::path::PathBuf> = Vec::new();
+        let mut too_deep = false;
+        let ok = crate::sys::each_entry(&dir, false, &mut |name, is_dir, _| {
             seen += 1;
-            if seen > SCAN_ENTRIES || e.file_name() == ".git" {
-                return GitAnswer::Unknown;
+            if seen > SCAN_ENTRIES || name == b".git" {
+                found = true;
             }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if is_dir {
                 if depth + 1 >= SCAN_DEPTH {
-                    return GitAnswer::Unknown;
+                    too_deep = true;
+                } else {
+                    subs.push(dir.join(std::ffi::OsStr::from_bytes(name)));
                 }
-                stack.push((e.path(), depth + 1));
             }
+        });
+        if !ok || found || too_deep {
+            return GitAnswer::Unknown;
         }
+        stack.extend(subs.into_iter().map(|d| (d, depth + 1)));
     }
     GitAnswer::NotARepo
 }
@@ -365,26 +368,35 @@ fn flags_of(_m: &fs::Metadata) -> u32 {
 /// `path` itself, which keeps the folder.
 pub fn flagged_in(path: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let Ok(m) = std::path::Path::new(path).symlink_metadata() else {
+        return vec![path.to_string()];
+    };
+    if forbids_removal(flags_of(&m)) {
+        out.push(path.to_string());
+    }
+    if !m.is_dir() {
+        return out;
+    }
     let mut seen = 0;
     let mut stack = vec![std::path::PathBuf::from(path)];
-    while let Some(p) = stack.pop() {
-        let Ok(m) = p.symlink_metadata() else {
-            return vec![path.to_string()];
-        };
-        if forbids_removal(flags_of(&m)) {
-            out.push(p.to_string_lossy().into_owned());
-        }
-        if m.is_dir() {
-            let Ok(rd) = fs::read_dir(&p) else {
-                return vec![path.to_string()];
-            };
-            for e in rd.flatten() {
-                seen += 1;
-                if seen > SCAN_ENTRIES {
-                    return vec![path.to_string()];
-                }
-                stack.push(e.path());
+    while let Some(dir) = stack.pop() {
+        let mut over = false;
+        let ok = crate::sys::each_entry(&dir, true, &mut |name, is_dir, flags| {
+            seen += 1;
+            over |= seen > SCAN_ENTRIES;
+            if !is_dir && !forbids_removal(flags) {
+                return;
             }
+            let child = dir.join(std::ffi::OsStr::from_bytes(name));
+            if forbids_removal(flags) {
+                out.push(child.to_string_lossy().into_owned());
+            }
+            if is_dir {
+                stack.push(child);
+            }
+        });
+        if !ok || over {
+            return vec![path.to_string()];
         }
     }
     out

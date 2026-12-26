@@ -646,6 +646,21 @@ With the real home folder the same 5-candidate walk cost 2,698 to 2,748 ms; that
 
 `lookprint::rules_json`, `look_print_rules` and `boot_minute` build the rules part of the look print from rule entries (`[name, on, owner, judge, marks]`) and the boot minute, as `rulesPrint` and `bootMinute` of `src/daemon.mjs` do; the test `the_rules_print_and_boot_minute_equal_what_node_prints` pins the values Node printed for the same input. Not done: the rule registry itself (the files of `src/rules/`, their switches and marks), the owner list, and the loop's own look keeps. No Rust toolchain was on the machine that wrote this change, so the test was not run there; CI runs it.
 
+### The git and flag scans read each folder in bulk (OSS-6141, 2026-12-25)
+
+`git_of_folder` and `flagged_in` read a candidate folder with `sys::each_entry` (`getattrlistbulk`, 8 KB buffer, name and object type, and the file flags for the flag scan) in place of `read_dir` plus one `lstat` for each entry. A read error, or a record that lacks the flags, keeps the folder, as before. Test: `rust/tests/flag_scan.rs` (sets `uchg` on a file two levels down and finds a `.git` entry two levels down); it passes on the old reader too, so it pins the behaviour and does not show a change.
+
+Measured on a Mac (2026-12-25, Apple M5, macOS 26.4, release build, `lookreads scans <folder> 200`, a made-up folder of 60 sub-folders and 600 files, 721 entries, no `.git`), CPU for each pass of one candidate:
+
+| Scan | Before (`read_dir`, `lstat` each) | After (bulk) |
+|---|---|---|
+| Flag scan | 11.0 to 11.6 ms | 5.8 to 6.6 ms |
+| Git scan (no `.git`, whole tree read) | 6.1 to 6.2 ms | 5.1 ms |
+
+`lookreads details 20` on the same Mac: the process read of the user's processes costs 49 ms for each pass, 16 ms of it the command lines (`KERN_PROCARGS2`).
+
+Not met: the 0.03 ms each second bar. A candidate with 700 entries still costs 5 to 6 ms for each scan, and the cost is the open and bulk read of each sub-folder (about 80 microseconds), not the flags (reading names and types alone costs the same). The libproc read of every process of the user (about 49 ms) is still taken once for each walk that has a candidate: the working folder and open files of any process can lie in a candidate, and libproc has no question "which process is in this folder" that costs less than a read of each process. Next cuts to try, not built: one traversal for the git scan and the flag scan together (saves one of the two reads); a kept scan answer for sub-folders the file event stream did not name; reading the command lines only when a protected entry or a root needs them.
+
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.

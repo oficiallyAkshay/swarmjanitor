@@ -187,6 +187,42 @@ fn main() {
     let part = args.get(1).map_or("", String::as_str);
     match part {
         "floor" => done("floor", ""),
+        "details" => {
+            // Each part of the process read, so the cost of the command lines, working folders and open files is split.
+            let uid = current_uid();
+            let t0 = cpu_ms();
+            for _ in 0..arg(&args, 2) {
+                let mut t = swarmjanitor::lookread::read_table();
+                swarmjanitor::readings::command_lines_where(&mut t, &|p| p.uid == uid);
+            }
+            let cmd = cpu_ms() - t0;
+            let t1 = cpu_ms();
+            for _ in 0..arg(&args, 2) {
+                swarmjanitor::lookread::read_details(swarmjanitor::lookread::read_table(), uid);
+            }
+            done(
+                "details",
+                &format!("commandLinesMs {cmd:.1} allDetailsMs {:.1}", cpu_ms() - t1),
+            );
+        }
+        "scans" => {
+            // The git scan and the flag scan of one folder, `passes` times each.
+            let dir = args.get(2).cloned().unwrap_or_default();
+            let t0 = cpu_ms();
+            for _ in 0..arg(&args, 3) {
+                swarmjanitor::lookread::git_of_folder(&dir);
+            }
+            let git = cpu_ms() - t0;
+            let t1 = cpu_ms();
+            let mut n = 0;
+            for _ in 0..arg(&args, 3) {
+                n = swarmjanitor::lookread::flagged_in(&dir).len();
+            }
+            done(
+                "scans",
+                &format!("gitMs {git:.1} flagsMs {:.1} flagged {n}", cpu_ms() - t1),
+            );
+        }
         "procs" => {
             let all = args.get(2).is_some_and(|a| a == "all");
             let uid = current_uid();
