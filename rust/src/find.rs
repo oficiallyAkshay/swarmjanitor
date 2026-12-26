@@ -53,7 +53,13 @@ pub fn find_plain(roots: &[String]) -> Vec<String> {
     let mut refused = Vec::new();
     let mut plain = Vec::new();
     for_each_root(roots, &mut refused, &mut |root, checkouts| {
-        walk(Path::new(root), 1, checkouts, &mut |_| {}, &mut Some(&mut plain));
+        walk(
+            Path::new(root),
+            1,
+            checkouts,
+            &mut |_| {},
+            &mut Some(&mut plain),
+        );
     });
     plain
 }
@@ -350,9 +356,9 @@ pub fn plain_copies_in(
             .flatten()
             .filter_map(|e| e.file_name().to_str().map(String::from))
             .collect();
-        let repo = (0..known.len()).map(|i| known.get(i)).find(|r| {
-            top(r).is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n)))
-        });
+        let repo = (0..known.len())
+            .map(|i| known.get(i))
+            .find(|r| top(r).is_some_and(|t| !t.is_empty() && t.iter().all(|n| names.contains(n))));
         if let Some(repo) = repo {
             out.push((real.to_string_lossy().into_owned(), repo));
         }
