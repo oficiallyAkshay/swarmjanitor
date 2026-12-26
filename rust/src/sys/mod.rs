@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 pub mod fsevents;
 pub mod mmap;
+#[cfg(target_os = "macos")]
+pub mod procfiles;
 pub mod sqlite;
 
 #[repr(C)]
@@ -109,6 +111,13 @@ pub fn pid_args(_pid: i32) -> Option<Vec<u8>> {
 /// 8 KB buffer, no per-entry stat) and with `read_dir` on any other system. A link is no folder. `None` when the
 /// folder cannot be opened.
 pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    let names = list_subfolders_packed(path)?;
+    Some((0..names.len()).map(|i| names.get(i).to_string()).collect())
+}
+
+/// As `list_subfolders`, kept in one packed list (in the order read) so a folder of 30,000 names holds no `String` for
+/// each.
+pub fn list_subfolders_packed(path: &std::path::Path) -> Option<crate::packed::Packed> {
     #[cfg(target_os = "macos")]
     {
         bulk::list_subfolders(path)
@@ -116,11 +125,11 @@ pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
     #[cfg(not(target_os = "macos"))]
     {
         let rd = std::fs::read_dir(path).ok()?;
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         for e in rd.flatten() {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 if let Some(n) = e.file_name().to_str() {
-                    out.push(n.to_string());
+                    out.push(n);
                 }
             }
         }
@@ -169,7 +178,7 @@ mod bulk {
     /// After the name reference (8 bytes) comes the object type.
     const OBJTYPE_AT: usize = 32;
 
-    pub fn list_subfolders(path: &std::path::Path) -> Option<Vec<String>> {
+    pub fn list_subfolders(path: &std::path::Path) -> Option<crate::packed::Packed> {
         let mut c = path.as_os_str().as_bytes().to_vec();
         c.push(0);
         // SAFETY: `c` is NUL-ended and lives for the call.
@@ -187,7 +196,7 @@ mod bulk {
             forkattr: 0,
         };
         let mut buf = [0u64; 1024]; // 8 KB
-        let mut out = Vec::new();
+        let mut out = crate::packed::Packed::default();
         loop {
             // SAFETY: `al` and `buf` are live; the size passed is the buffer's size in bytes.
             let n = unsafe {
@@ -226,7 +235,7 @@ mod bulk {
                         .position(|&b| b == 0)
                         .map_or(rec_end, |z| name_at + z);
                     if rd(OBJTYPE_AT) == VDIR {
-                        out.push(String::from_utf8_lossy(&bytes[name_at..end]).into_owned());
+                        out.push(&String::from_utf8_lossy(&bytes[name_at..end]));
                     }
                 }
                 p += len;
@@ -391,14 +400,30 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 
 /// What the file event stream has named since the last call; empty on a system with no stream.
 pub fn take_dirty() -> crate::events::Dirty {
-    stream::take()
+    stream::take(0)
+}
+
+/// What the stream over the transcript history has named since the last call; empty on a system with no stream.
+pub fn take_history_dirty() -> crate::events::Dirty {
+    stream::take(1)
+}
+
+/// Starts a second event stream over the transcript history folder, with its own queue. As `start_events`.
+pub fn start_history_events(dir: &str) -> bool {
+    stream::start(1, &[dir.to_string()], &[])
 }
 
 /// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
 pub fn start_events(roots: &[String]) -> bool {
-    stream::start(roots)
+    stream::start(0, roots, &[])
+}
+
+/// As `start_events`, and the streams of `file_roots` (each also one of `roots`) name every transcript file written,
+/// made or removed (`Dirty::files`), so a reader of those files size-checks only the ones named.
+pub fn start_events_with_files(roots: &[String], file_roots: &[String]) -> bool {
+    stream::start(0, roots, file_roots)
 }
 
 #[cfg(target_os = "macos")]
@@ -407,23 +432,24 @@ mod stream {
     use crate::events::{Dirty, Queue};
     use std::sync::{Mutex, OnceLock};
 
-    static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
-    static STARTED: OnceLock<bool> = OnceLock::new();
+    /// Queue 0 is the walk roots', queue 1 the transcript history's.
+    static QUEUES: [Mutex<Option<Queue>>; 2] = [Mutex::new(None), Mutex::new(None)];
+    static STARTED: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
     /// The running streams, one for each root; they live for the whole process.
     static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
 
     const LATENCY_SECONDS: f64 = 1.0;
 
-    pub fn take() -> Dirty {
-        QUEUE
+    pub fn take(which: usize) -> Dirty {
+        QUEUES[which]
             .lock()
             .ok()
             .and_then(|mut q| q.as_mut().map(Queue::take))
             .unwrap_or_default()
     }
 
-    pub fn start(roots: &[String]) -> bool {
-        *STARTED.get_or_init(|| {
+    pub fn start(which: usize, roots: &[String], file_roots: &[String]) -> bool {
+        *STARTED[which].get_or_init(|| {
             let streams: Vec<Stream> = roots
                 .iter()
                 .filter_map(|r| {
@@ -431,9 +457,10 @@ mod stream {
                         r,
                         SINCE_NOW,
                         LATENCY_SECONDS,
-                        Box::new(|events| {
-                            if let Ok(mut q) = QUEUE.lock() {
-                                let q = q.get_or_insert_with(Queue::default);
+                        file_roots.contains(r),
+                        Box::new(move |events| {
+                            if let Ok(mut q) = QUEUES[which].lock() {
+                                let q = q.get_or_insert_with(Queue::from_env);
                                 for e in events {
                                     q.push(e.path, e.flags);
                                 }
@@ -453,10 +480,10 @@ mod stream {
 
 #[cfg(not(target_os = "macos"))]
 mod stream {
-    pub fn take() -> crate::events::Dirty {
+    pub fn take(_which: usize) -> crate::events::Dirty {
         crate::events::Dirty::default()
     }
-    pub fn start(_roots: &[String]) -> bool {
+    pub fn start(_which: usize, _roots: &[String], _file_roots: &[String]) -> bool {
         false
     }
 }
