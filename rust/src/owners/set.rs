@@ -26,6 +26,24 @@ pub struct OwnerPaths {
     pub history: Option<String>,
     /// The file the transcript folder list is kept in.
     pub history_store: Option<String>,
+    /// The boards and owner commands `settings.json` names, asked after the session readers.
+    pub named: crate::settings::OwnerSettings,
+}
+
+impl OwnerPaths {
+    /// The places the desktop app and Claude keep their records on a Mac, under `home`.
+    pub fn for_home(home: &str) -> OwnerPaths {
+        let home = home.trim_end_matches('/');
+        let app = format!("{home}/Library/Application Support/Claude");
+        OwnerPaths {
+            desktop_sessions: Some(format!("{app}/claude-code-sessions")),
+            desktop_registry: Some(format!("{app}/git-worktrees.json")),
+            headless_sessions: Some(format!("{home}/.claude/sessions")),
+            history: Some(format!("{home}/.claude/projects")),
+            history_store: None,
+            named: Default::default(),
+        }
+    }
 }
 
 /// The loaded readers. Keep one for the life of the loop, so the caches live between looks.
@@ -36,12 +54,16 @@ pub struct OwnerSet {
     process: Option<ProcessOwner>,
     desktop_cache: DesktopCache,
     headless_seen: HashMap<String, Option<String>>,
+    named: super::NamedOwners,
 }
 
 impl OwnerSet {
     /// Loads the readers once per look. `procs` is the process list (also what says a headless session runs).
     pub fn load(paths: &OwnerPaths, procs: &[Process]) -> OwnerSet {
-        let mut set = OwnerSet::default();
+        let mut set = OwnerSet {
+            named: super::NamedOwners::new(&paths.named),
+            ..OwnerSet::default()
+        };
         let history = paths.history.as_deref().map(|dir| {
             Rc::new(RefCell::new(Transcripts::new(
                 dir,
@@ -71,6 +93,11 @@ impl OwnerSet {
         set
     }
 
+    /// Why a named board could not be read, when one could not.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.named.unreadable()
+    }
+
     /// How many readers loaded.
     pub fn loaded(&self) -> usize {
         usize::from(self.desktop.is_some())
@@ -92,10 +119,55 @@ impl OwnerSet {
             let r: NamedReader = ("a headless session", &mut h);
             readers.push(r);
         }
+        let failed = std::cell::Cell::new(false);
+        let named = &self.named;
+        let mut n = |i: &Item| named.answer(i, &super::start, &failed);
+        if named.has_readers() {
+            let r: NamedReader = ("a board or owner command", &mut n);
+            readers.push(r);
+        }
         for r in extra.iter_mut() {
             readers.push((r.0, &mut *r.1));
         }
-        ask_readers(&mut readers, item)
+        let answer = ask_readers(&mut readers, item);
+        drop(readers);
+        named.settle(answer, failed.get())
+    }
+
+    /// The owner of a process asked of every loaded reader in order: the desktop and headless session readers first,
+    /// then its parent process. A `not mine` of one reader no longer hides a firm answer of another.
+    pub fn of_process_all(&mut self, process: &Process) -> OwnerAnswer {
+        let item = Item {
+            path: process.command.clone(),
+            pid: Some(process.pid),
+            session_pid: Some(process.ppid),
+            ..Item::default()
+        };
+        let reader = self.process.take();
+        let mut ask = |i: &Item| reader.as_ref().map_or(Answer::NotMine, |r| r.ask(i));
+        let mut extra: Vec<NamedReader> = Vec::new();
+        if reader.is_some() {
+            let r: NamedReader = ("its parent process", &mut ask);
+            extra.push(r);
+        }
+        let answer = self.ask_with(&item, &mut extra);
+        drop(extra);
+        self.process = reader;
+        answer
+    }
+
+    /// Counts the answers for a process list: `(mine, over, not mine, unknown)`.
+    pub fn count_processes(&mut self, list: &[Process]) -> (usize, usize, usize, usize) {
+        let mut c = (0, 0, 0, 0);
+        for p in list {
+            match self.of_process_all(p) {
+                OwnerAnswer::Mine { .. } => c.0 += 1,
+                OwnerAnswer::Over { .. } => c.1 += 1,
+                OwnerAnswer::NotMine => c.2 += 1,
+                OwnerAnswer::Unknown => c.3 += 1,
+            }
+        }
+        c
     }
 
     pub fn of_folder(&mut self, folder: &Folder) -> OwnerAnswer {
@@ -158,7 +230,7 @@ mod tests {
         let dir = temp("headless");
         let sessions = dir.join("sessions");
         fs::create_dir_all(&sessions).unwrap();
-        // A real folder: an item whose path cannot be read counts as named by another transcript.
+        // A real folder: an item whose path cannot be read counts as named by another record.
         let work = dir.join("work").join("a");
         fs::create_dir_all(&work).unwrap();
         let work = work.to_str().unwrap().to_string();
@@ -177,7 +249,7 @@ mod tests {
         let mut set = OwnerSet::load(&paths, &[proc(1, 0)]);
         assert_eq!(set.loaded(), 2);
         let item = Item {
-            path: work,
+            path: work.clone(),
             ..Item::default()
         };
         let mut board = |_: &Item| Answer::NotMine;
@@ -198,11 +270,73 @@ mod tests {
     }
 
     #[test]
+    fn a_process_with_a_gone_parent_is_over_not_unknown_when_readers_load() {
+        let dir = temp("procs");
+        let history = dir.join("history");
+        fs::create_dir_all(&history).unwrap();
+        let paths = OwnerPaths {
+            history: history.to_str().map(str::to_string),
+            ..OwnerPaths::default()
+        };
+        // Pid 5's parent is gone (over); pid 6 hangs under pid 5, which runs (mine); pid 7 is not in the list (not mine).
+        let list = [proc(5, 77), proc(6, 5)];
+        let mut set = OwnerSet::load(&paths, &list);
+        let (mine, over, not_mine, unknown) = set.count_processes(&list);
+        assert_eq!((mine, over, not_mine, unknown), (1, 1, 0, 0));
+        assert_eq!(set.of_process_all(&proc(7, 5)), OwnerAnswer::NotMine);
+        let mut none = OwnerSet::load(&OwnerPaths::default(), &[]);
+        assert_eq!(none.count_processes(&list), (0, 0, 0, 2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_paths_of_a_home_name_the_four_record_places() {
+        let p = OwnerPaths::for_home("/Users/x/");
+        assert_eq!(
+            p.headless_sessions.as_deref(),
+            Some("/Users/x/.claude/sessions")
+        );
+        assert_eq!(p.history.as_deref(), Some("/Users/x/.claude/projects"));
+        assert!(p
+            .desktop_sessions
+            .unwrap()
+            .ends_with("Application Support/Claude/claude-code-sessions"));
+    }
+
+    #[test]
     fn the_process_reader_names_a_gone_parent() {
         let set = OwnerSet::load(&OwnerPaths::default(), &[proc(5, 77), proc(6, 1)]);
         assert!(matches!(
             set.of_process(&proc(5, 77)),
             OwnerAnswer::Over { .. }
         ));
+    }
+
+    #[test]
+    fn an_owner_command_named_in_settings_is_asked_by_the_loop_set() {
+        let folder = Folder {
+            path: "/x/folder".into(),
+            ..Folder::default()
+        };
+        let named = |script: &str| crate::settings::OwnerSettings {
+            owner_commands: vec![vec!["/bin/sh".into(), "-c".into(), script.into()]],
+            ..Default::default()
+        };
+        let load = |script: &str| {
+            let paths = OwnerPaths {
+                named: named(script),
+                ..OwnerPaths::default()
+            };
+            OwnerSet::load(&paths, &[])
+        };
+        assert!(matches!(
+            load("echo no").of_folder(&folder),
+            OwnerAnswer::Mine { .. }
+        ));
+        assert!(matches!(
+            load("echo yes").of_folder(&folder),
+            OwnerAnswer::Over { .. }
+        ));
+        assert_eq!(load("exit 3").of_folder(&folder), OwnerAnswer::Unknown);
     }
 }
