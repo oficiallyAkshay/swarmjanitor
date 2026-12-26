@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 use swarmjanitor::owners::board::{Board, BoardOwner};
+use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
@@ -153,69 +154,99 @@ fn kept(root: &Path) {
     done("transcripts-kept");
 }
 
-/// Makes `n` made-up desktop records and `n` made-up headless session files under `<root>/sessions`.
-fn gen_sessions(root: &Path, n: usize) {
-    let app = root.join("sessions").join("Claude").join("sessions");
-    let head = root.join("sessions").join("headless");
-    fs::create_dir_all(&app).unwrap();
-    fs::create_dir_all(&head).unwrap();
-    for i in 0..n {
-        let rec = format!(
-            "{{\"sessionId\":\"d{i}\",\"cliSessionId\":\"s{i}\",\"cwd\":\"/work/app{i}\",\"originCwd\":\"/work/app{i}\",\"isArchived\":{}}}",
-            i % 3 == 0
-        );
-        fs::write(app.join(format!("d{i}.json")), rec).unwrap();
-        let h = format!(
-            "{{\"pid\":{},\"sessionId\":\"h{i}\",\"cwd\":\"/work/job{i}\",\"entrypoint\":\"sdk-cli\"}}",
-            900_000 + i
-        );
-        fs::write(head.join(format!("{}.json", 900_000 + i)), h).unwrap();
-    }
+/// The command reader: each ask starts one made-up program (`sh`) that prints a word. Only this process is counted (a
+/// child's CPU is read by `/usr/bin/time -l` as a whole, in the lines it prints at the end).
+fn command(asks: usize) {
+    let argv: Vec<String> = ["/bin/sh", "-c", "echo no", "owner"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    let mut no = 0;
+    step("ask", || {
+        for i in 0..asks {
+            let item = format!("/var/made-up/folder-{i}");
+            if ask_program(&argv, &item, Some("s1")).is_ok_and(|a| a.word() == "no") {
+                no += 1;
+            }
+        }
+    });
+    println!("asked {asks} no {no}");
+    done("command");
 }
 
-/// `passes` looks of the desktop and headless readers over `n` sessions, `ASKED` items asked each look.
-fn sessions(root: &Path, n: usize, passes: usize) {
-    let app = root.join("sessions").join("Claude").join("sessions");
-    let head = root.join("sessions").join("headless");
+/// Made-up session files for the headless and desktop readers: `n` records in `<root>/sessions`.
+fn gen_sessions(root: &Path, n: usize) {
+    let dir = root.join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..n {
+        // Odd ones have a process that is gone (an unused pid above 4,000,000), even ones the pid of this process.
+        let pid = if i % 2 == 0 {
+            std::process::id()
+        } else {
+            4_000_000 + i as u32
+        };
+        let rec = format!(
+            "{{\"pid\":{pid},\"sessionId\":\"s{i}\",\"cwd\":\"/var/made-up/work/p{i}\",\"entrypoint\":\"sdk-cli\",\"worktreePath\":\"/var/made-up/wt/p{i}\",\"isArchived\":{}}}",
+            i % 3 == 0
+        );
+        fs::write(dir.join(format!("s{i}.json")), rec).unwrap();
+    }
+    let reg: Vec<String> = (0..n)
+        .map(|i| format!("\"w{i}\":{{\"path\":\"/var/made-up/wt/p{i}\"}}"))
+        .collect();
+    fs::write(
+        root.join("registry.json"),
+        format!(
+            "{{\"schemaVersion\":2,\"worktrees\":{{{}}}}}",
+            reg.join(",")
+        ),
+    )
+    .unwrap();
+}
+
+fn sessions_reader(root: &Path, desktop: bool, n: usize) {
     let hist = root.join("history");
     let store = root.join("kept.list");
     let t = Rc::new(RefCell::new(Transcripts::new(
         hist.to_str().unwrap(),
         Some(store.to_str().unwrap()),
     )));
-    let mut cache = DesktopCache::default();
-    let mut seen: HashMap<String, Option<String>> = HashMap::new();
-    let mut files = swarmjanitor::owners::headless::HeadlessFiles::default();
-    for pass in 0..passes {
-        let mut d = step(&format!("pass {pass} desktop read"), || {
-            DesktopOwner::new(app.to_str().unwrap(), None, &mut cache, t.clone()).expect("reads")
+    let sessions = root.join("sessions");
+    let s = sessions.to_str().unwrap();
+    let mut asked = Vec::new();
+    let mut ask: Box<dyn FnMut(&Item) -> &'static str> = if desktop {
+        let reg = root.join("registry.json");
+        let mut cache = DesktopCache::default();
+        let mut o = step("read and build", || {
+            DesktopOwner::new(s, Some(reg.to_str().unwrap()), &mut cache, t.clone())
+                .expect("the made-up records read")
         });
-        let mut h = step(&format!("pass {pass} headless read"), || {
-            HeadlessOwner::new(
-                head.to_str().unwrap(),
-                &mut seen,
-                &mut files,
-                &|_| false,
-                t.clone(),
-            )
-            .expect("reads")
+        Box::new(move |i| Box::leak(o.ask(i).word().to_string().into_boxed_str()))
+    } else {
+        let mut o = step("read and build", || {
+            HeadlessOwner::new(s, &mut HashMap::new(), &|pid| pid < 4_000_000, t.clone())
+                .expect("the made-up sessions read")
         });
-        step(&format!("pass {pass} ask {ASKED}"), || {
-            for i in 0..ASKED {
-                let item = Item {
-                    path: format!("/work/app{}", (i * 7) % n),
-                    ..Item::default()
-                };
-                d.ask(&item);
-                let item = Item {
-                    path: format!("/work/job{}", (i * 3) % n),
-                    ..Item::default()
-                };
-                h.ask(&item);
-            }
-        });
-    }
-    done("sessions");
+        Box::new(move |i| Box::leak(o.ask(i).word().to_string().into_boxed_str()))
+    };
+    step("ask400", || {
+        for i in 0..ASKED {
+            let item = Item {
+                path: format!("/var/made-up/work/p{}", (i * 5) % n),
+                id: Some(format!("s{}", (i * 5) % n)),
+                ..Item::default()
+            };
+            asked.push(ask(&item));
+        }
+    });
+    let words = |w: &str| asked.iter().filter(|a| **a == w).count();
+    println!(
+        "records {n} asked {ASKED} yes {} no {} not-mine {}",
+        words("yes"),
+        words("no"),
+        words("not mine")
+    );
+    done(if desktop { "desktop" } else { "headless" });
 }
 
 fn main() {
@@ -224,12 +255,14 @@ fn main() {
     let num = |i: usize, d: usize| a.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
     match arg(1) {
         "gen" => gen(&Path::new(arg(2)).join("history"), num(3, 20_000)),
+        "gen-sessions" => gen_sessions(Path::new(arg(2)), num(3, 400)),
+        "command" => command(num(2, 20)),
+        "headless" => sessions_reader(Path::new(arg(2)), false, num(3, 400)),
+        "desktop" => sessions_reader(Path::new(arg(2)), true, num(3, 400)),
         "process" => process(),
         "board" => board(Path::new(arg(2)), num(3, 5_000)),
-        "gensessions" => gen_sessions(Path::new(arg(2)), num(3, 500)),
-        "sessions" => sessions(Path::new(arg(2)), num(3, 500), num(4, 3)),
         "kept" => kept(Path::new(arg(2))),
         "transcripts" => transcripts(Path::new(arg(2))),
-        _ => eprintln!("usage: owners_pass gen <root> <folders> | process | board <root> <runs> | transcripts <root> | kept <root>"),
+        _ => eprintln!("usage: owners_pass gen <root> <folders> | gen-sessions <root> <n> | command <asks> | headless <root> <n> | desktop <root> <n> | process | board <root> <runs> | transcripts <root> | kept <root>"),
     }
 }
