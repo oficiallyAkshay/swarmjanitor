@@ -128,8 +128,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	// Trash Panda's three logs reach back different lengths, so each number asks the log it comes from.
 	const hSpan = span(runs);
 	const rSpan = span(removals);
-	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs]]) {
-		if (s && covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
+	const eSpan = span(events);
+	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs], ["Trash Panda's event log", eSpan, events]]) {
+		if (covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
 	}
 
 	let memory = null;
@@ -137,10 +138,12 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	let ended = null;
 	let paused = null;
 	let alertsVirama = null;
-	if (covers(virama, win)) {
-		const spells = hotSpells(virama)
-			.filter((s) => s.start < to && s.end >= from)
-			.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
+	// Virama writes a verdict line only when the verdict changes, so a hot spell that spans the window leaves no line in it.
+	const spells = hotSpells(virama)
+		.filter((s) => s.start < to && s.end >= from)
+		.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
+	const viramaCovers = covers(virama, win);
+	if (viramaCovers || spells.length) {
 		const of = (cause) => {
 			const these = spells.filter((s) => s.cause === cause);
 			// A loop, never a spread: a long log holds far more spells than a call can take as arguments.
@@ -150,6 +153,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 		};
 		memory = of("memory");
 		cpu = of("cpu");
+	}
+	// The other counts come from lines, so with no line in the window they stay unknown, never zero.
+	if (viramaCovers) {
 		({ ended, paused } = processCounts(virama.filter(inside)));
 		alertsVirama = virama.filter((l) => inside(l) && l.action === "safety-check" && l.alert === true).length;
 	}
@@ -170,9 +176,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	}
 	const alertsTrashPanda = covers(runs, win) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
 
-	const firsts = [vSpan, hSpan, rSpan].filter(Boolean).map((x) => x.first);
-	const covered = [virama, runs, removals, events].some((lines) => covers(lines, win));
-	return { from, to, covered, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+	const firsts = [vSpan, hSpan, rSpan, eSpan].filter(Boolean).map((x) => x.first);
+	const covered = spells.length > 0 || [virama, runs, removals, events].some((lines) => covers(lines, win));
+	return { from, to, covered, firstAt: firsts.length ? least(firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
 }
 
 export const UNKNOWN = "unknown";
