@@ -168,6 +168,13 @@ impl Owners {
             path: path.to_string(),
             ..OwnerItem::default()
         };
+        self.ask_item(&item)
+    }
+
+    /// `ask` for an item that carries its session id or short scratch number (a session scratch folder).
+    pub fn ask_item(&mut self, item: &OwnerItem) -> OwnerAnswer {
+        let path = item.path.as_str();
+        let item = item.clone();
         let mut over = false;
         let answers = [
             self.desktop.ask(&item),
@@ -526,6 +533,35 @@ pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     verdict
 }
 
+/// The verdict of the `session-scratch` rule for the folder at `path`: its owner is asked with the folder's name as the
+/// session id (and as the short scratch number inside the `s` group), as `scratchCandidates` names them.
+pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string());
+    let group = p
+        .parent()
+        .and_then(|g| g.file_name())
+        .map(|n| n.to_string_lossy().to_string());
+    let item = OwnerItem {
+        path: path.to_string(),
+        id: name.clone(),
+        short_scratch: if group.as_deref() == Some("s") {
+            name
+        } else {
+            None
+        },
+        ..OwnerItem::default()
+    };
+    let owner = taken
+        .owners
+        .as_mut()
+        .map_or(OwnerAnswer::Unknown, |o| o.ask_item(&item));
+    taken.look.system_flagged = flagged_in(path);
+    let out = crate::copyrules::judge_scratch(path, &owner, &taken.look);
+    taken.look.system_flagged = Vec::new();
+    out
+}
+
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
 pub struct Judging {
     paths: SessionPaths,
@@ -626,6 +662,11 @@ impl crate::run::Judge for Judging {
     }
 
     fn ask_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        if rule == Some("session-scratch") {
+            if let Some(t) = self.taken.as_mut() {
+                return judge_scratch_asked(t, path);
+            }
+        }
         let (verdict, question) = self.ask_asked(path);
         match rule {
             Some(r) => (crate::rulejudge::gate_folder(r, verdict), question),

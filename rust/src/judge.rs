@@ -143,7 +143,7 @@ fn idle_ms(look: &Look, low: bool) -> i64 {
 }
 
 /// What an item nothing proves or attributes must have been unchanged since.
-fn backstop(look: &Look) -> i64 {
+pub(crate) fn backstop(look: &Look) -> i64 {
     look.boot_ms
         .max(look.now_ms - idle_ms(look, look.low_space))
 }
@@ -213,7 +213,7 @@ fn in_or_equal(a: &str, b: &str) -> bool {
 }
 
 /// The name of the folder no rule reaches that `path` is in or holds (`neverReached`).
-fn never_reached(path: &str, roots: &[(String, String)]) -> Option<String> {
+pub(crate) fn never_reached(path: &str, roots: &[(String, String)]) -> Option<String> {
     let mut paths = vec![key(path)];
     if let Ok(real) = fs::canonicalize(path) {
         let r = key(&real.to_string_lossy());
@@ -329,7 +329,7 @@ fn protects(entry: &str, path: Option<&str>, command: &str) -> bool {
     }
 }
 
-fn protected_hit<'a>(
+pub(crate) fn protected_hit<'a>(
     look: &'a Look,
     path: Option<&str>,
     command: &str,
