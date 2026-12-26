@@ -64,5 +64,7 @@ fn owner_readers_pass_less_often_by_the_measured_miss() {
     assert_eq!(DESKTOP_PASS_EVERY_S, 6 * measured);
     assert_eq!(HEADLESS_PASS_EVERY_S, 36 * measured);
     assert_eq!(TRANSCRIPTS_PASS_EVERY_S, 3 * measured);
-    assert_eq!(BOARD_PASS_EVERY_S, 3 * measured);
+    assert_eq!(BOARD_PASS_EVERY_S, 6 * measured);
+    // The real board file costs 14 to 21 ms a pass on a Mac: at 12 minutes that is at most 0.029 ms each second.
+    assert!(21.0 / (BOARD_PASS_EVERY_S as f64) < 0.03);
 }
