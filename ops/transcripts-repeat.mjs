@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ops/transcripts-repeat.mjs — the Node side of `lookreads repeat`: CPU of the first transcript look and of the repeat
+ * ops/transcripts-repeat.mjs — the Node side of `lookreads transcripts-events` and `lookreads transcripts-kept`: CPU of the first transcript look and of the repeat
  * looks over a made-up tree (made by `lookreads gensessions <root> <n>`), read with `process.cpuUsage`.
  *
  *   node ops/transcripts-repeat.mjs <root> <passes> <cwd|listing>

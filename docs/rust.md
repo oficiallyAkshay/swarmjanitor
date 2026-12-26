@@ -208,3 +208,17 @@ Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; th
 - A walk over the six smaller worktree roots finds 2 candidates, 1 with a held keep and 1 with no verdict. So `cached` of 0 over 1 to 3 candidates is the candidates' own state (no own keep, or a keep whose folder changed), not a print fault.
 - The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
 - After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
+
+## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
+
+| Run | CPU a repeat look | Peak memory footprint | Meets 0.02 ms |
+|---|---|---|---|
+| Node, asked by working folder | 2.05 ms | 21.4 MB | reference |
+| Node, asked by listing | 1.84 ms | 32.3 MB | reference |
+| Rust, no stream (`transcripts-events <root> 20 off`) | 1.25 ms (folders read 501, trusted 0) | 2.2 MB | no |
+| Rust, folder stream (`transcripts-events <root> 20`) | 0.59 ms (folders read 0, trusted 10,000) | 2.0 MB | no |
+| Rust, file stream, answers kept (`transcripts-kept <root> 20`) | 0.007 ms (look only) | 2.2 MB | yes, about 1/290 of Node's |
+
+Only the file stream with the answers kept (no copy of an answer, no `stat` of an unnamed file) is under the bar; the stream alone, with answers copied each look, is not.
