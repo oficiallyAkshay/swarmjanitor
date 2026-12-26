@@ -18,6 +18,25 @@ pub struct CodeRepos {
     pub refused: Vec<String>,
 }
 
+/// What changes when a folder changes, as the print of a repository in the Node engine's `cache.json` is written
+/// (`folderPrint` of `src/rules.mjs`): `mtimeMs:ctimeMs:ino`, the times in milliseconds as a number with a fraction.
+/// `None` when it cannot be read or is no folder (never cached). The order differs from `folderPrint` of
+/// `src/act.mjs` (`ino:mtimeMs:ctimeMs`, `lookread::folder_print`), which keys the act check and not the cache.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    let ms = |s: i64, n: i64| s as f64 * 1000.0 + n as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
+    ))
+}
+
 /// Git repositories up to two levels under each root, and the folders there that hold no `.git` and are inside no
 /// checkout. A name that starts with a dot and `node_modules` are skipped.
 pub fn find_code_repos(roots: &[String]) -> CodeRepos {
@@ -166,6 +185,39 @@ fn walk(
             walk(&path, depth + 1, checkouts, on_found, plain);
         }
     }
+}
+
+/// The linked worktrees of the repositories, as `linkedCopies` lists them: each folder named by a `gitdir` file in a
+/// repository's `.git/worktrees/*`, never the repository's own checkout, each once, and only a folder that still
+/// exists. Read from those files, so no git program runs. Sorted by repository, then by the worktree's name.
+pub fn linked_worktrees(repos: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for repo in repos {
+        let repo = repo.as_ref();
+        let main = fs::canonicalize(repo).ok();
+        let Ok(rd) = fs::read_dir(Path::new(repo).join(".git").join("worktrees")) else {
+            continue;
+        };
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for dir in names {
+            let Ok(text) = fs::read_to_string(dir.join("gitdir")) else {
+                continue;
+            };
+            let Some(wt) = text.trim_end().strip_suffix("/.git") else {
+                continue;
+            };
+            let Ok(real) = fs::canonicalize(wt) else {
+                continue;
+            };
+            if Some(&real) == main.as_ref() || !seen.insert(real) {
+                continue;
+            }
+            out.push(wt.to_string());
+        }
+    }
+    out
 }
 
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for

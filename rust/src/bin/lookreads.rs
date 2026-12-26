@@ -1,11 +1,13 @@
 //! Measures the reads of the loop's look on a Mac, one part for each run so `/usr/bin/time -l` gives that part's peak:
 //! `lookreads floor`, `lookreads procs <all|orphan> <passes>`, `lookreads owners <passes>`,
+//! `lookreads cmdlines <passes>` (process list plus the command lines of this user's processes),
 //! `lookreads print <rules> <passes>`, `lookreads gen <file> <keeps> <verdicts>`, `lookreads keeps <file> <passes>`,
 //! `lookreads head <file> <passes>` (the first line only), `lookreads found <file> <folders> <passes>` (the first line
 //! and the verdicts of the first `folders` made-up folders), and the owner readers on a made-up tree made by
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
-//! the stream names), plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
+//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -24,7 +26,7 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{orphan_of, processes_where};
+use swarmjanitor::readings::{command_lines_where, orphan_of, processes_where};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -117,6 +119,27 @@ fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
     )))
 }
 
+/// One look at every made-up session: the short scratch name of each, as the transcript reader answers it.
+///
+/// With `by_name` no working directory is given, so the reader cannot find the folder at once and lists the history
+/// (the look the file event stream changes); with it off, the folder is found from the working directory.
+fn look_every_session(transcripts: &Rc<RefCell<Transcripts>>, n: usize, by_name: bool) -> usize {
+    let mut answered = 0;
+    transcripts.borrow_mut().end_look();
+    for i in 0..n {
+        let cwds = if by_name {
+            Vec::new()
+        } else {
+            vec![format!("/scratch/work/item-{i}")]
+        };
+        let (own, all) = transcripts
+            .borrow_mut()
+            .short_scratches_of(&format!("cli-{i:06}"), &cwds);
+        answered += usize::from(own.is_some()) + all.len();
+    }
+    answered
+}
+
 fn item_of(i: usize) -> Item {
     Item {
         path: format!("/scratch/work/item-{i}"),
@@ -177,6 +200,16 @@ fn main() {
                 };
             }
             done("procs", &format!("{} built {n}", args[2]));
+        }
+        "cmdlines" => {
+            let uid = current_uid();
+            let (mut total, mut read) = (0, 0);
+            for _ in 0..arg(&args, 2) {
+                let mut list = processes_where(&|_| true);
+                total = list.len();
+                read = command_lines_where(&mut list, &|p| p.uid == uid);
+            }
+            done("cmdlines", &format!("processes {total} lines {read}"));
         }
         "owners" => {
             let list = processes_where(&|_| true);
@@ -300,6 +333,9 @@ fn main() {
             } else {
                 transcripts.borrow_mut().attach_file_events();
             }
+            if args.iter().any(|a| a == "keep") {
+                transcripts.borrow_mut().keep_answers();
+            }
             let by_list = args.get(4).is_some_and(|a| a == "bylist");
             let mut answered = 0;
             for pass in 0..arg(&args, 3) {
@@ -311,7 +347,22 @@ fn main() {
                 transcripts.borrow_mut().note_dirty_files(&dirty.files);
                 transcripts.borrow_mut().end_look();
                 let before = (cpu_ms(), transcripts.borrow().folders_trusted);
+                let only = if pass > 0 && args.iter().any(|a| a == "named") {
+                    transcripts.borrow().named_sessions()
+                } else {
+                    None
+                };
+                if let Some(ids) = only {
+                    // The look holds the answer of every other session: ask only the sessions the stream named.
+                    for id in ids {
+                        let (own, all) = transcripts.borrow_mut().short_scratches_of(&id, &[]);
+                        answered += usize::from(own.is_some()) + all.len();
+                    }
+                }
                 for i in 0..n {
+                    if pass > 0 && args.iter().any(|a| a == "named") {
+                        break;
+                    }
                     // `bylist` gives no working folder, so the look reads the list of folders, not one named file.
                     let cwds = if by_list {
                         Vec::new()
@@ -324,9 +375,10 @@ fn main() {
                     answered += usize::from(own.is_some()) + all.len();
                 }
                 println!(
-                    "pass {pass} look_cpu_ms {:.2} trusted {}",
+                    "pass {pass} look_cpu_ms {:.2} trusted {} kept {}",
                     cpu_ms() - before.0,
-                    transcripts.borrow().folders_trusted - before.1
+                    transcripts.borrow().folders_trusted - before.1,
+                    transcripts.borrow().answers_kept
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
@@ -382,6 +434,43 @@ fn main() {
             }
             done(part, &format!("sessions {n} answered {answered}"));
         }
+        "transcripts-events" => {
+            // The repeat look in event mode: one full look, then looks with no folder named by the stream.
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcripts-events <root> <passes> [off]");
+                std::process::exit(2);
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let history = std::fs::canonicalize(format!("{root}/history"))
+                .expect("history folder")
+                .to_string_lossy()
+                .into_owned();
+            let transcripts = Rc::new(RefCell::new(Transcripts::new(
+                &history,
+                Some(&format!("{root}/transcripts.list")),
+            )));
+            let events = args.get(4).is_none_or(|a| a != "off");
+            if events {
+                transcripts.borrow_mut().attach_events();
+            }
+            let start = cpu_ms();
+            let mut answered = look_every_session(&transcripts, n, true);
+            let first = cpu_ms() - start;
+            let passes = arg(&args, 3);
+            let again = cpu_ms();
+            for _ in 0..passes {
+                answered += look_every_session(&transcripts, n, true);
+            }
+            let repeat = cpu_ms() - again;
+            let (read, trusted) = {
+                let t = transcripts.borrow();
+                (t.folders_read, t.folders_trusted)
+            };
+            done(
+                part,
+                &format!("sessions {n} answered {answered} first_look_cpu_ms {first:.2} repeat_looks {passes} repeat_cpu_ms {repeat:.2} folders_read {read} folders_trusted {trusted}"),
+            );
+        }
         "command" => {
             let argv = sh_yes();
             let mut yes = 0;
@@ -415,7 +504,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|transcripts-events|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }
@@ -434,6 +523,27 @@ mod tests {
         let back = read_cache(&file).unwrap();
         assert_eq!((back.keeps().len(), back.verdicts.len()), (30, 250));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_repeat_look_in_event_mode_opens_no_folder() {
+        let root = std::env::temp_dir().join(format!("lookreads-e-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let root = root.to_str().unwrap().to_string();
+        gen_sessions(&root, 6);
+        let transcripts = Rc::new(RefCell::new(Transcripts::new(
+            &format!("{root}/history"),
+            None,
+        )));
+        transcripts.borrow_mut().attach_events();
+        let first = look_every_session(&transcripts, 6, true);
+        let opened = transcripts.borrow().folders_read;
+        assert!(opened > 0);
+        assert_eq!(look_every_session(&transcripts, 6, true), first);
+        assert_eq!(transcripts.borrow().folders_read, opened);
+        assert!(transcripts.borrow().folders_trusted > 0);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

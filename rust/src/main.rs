@@ -102,6 +102,7 @@ fn main() {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::for_loop(h, list.to_str());
         t.attach_file_events();
+        t.keep_answers();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
@@ -131,6 +132,7 @@ fn main() {
         judge: Some(&mut judging),
         transcripts,
         look_rules: Some(&mut look_rules),
+        scratch_root: Some(run::scratch_root()),
     };
     // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
     let mut history_events = || swarmjanitor::take_history_dirty();
