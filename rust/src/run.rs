@@ -164,6 +164,52 @@ pub struct OwnerJob<'a> {
 /// starts no program and never writes the verdict or status file.
 pub struct WatchJob<'a> {
     pub source: &'a mut dyn Source,
+    /// The standing guards, ticked each second with the watch's reading. They only log what they would do.
+    pub guards: Option<GuardJob<'a>>,
+}
+
+/// The guards as a job of the watch. `dir` is the settings folder (the services record is looked for there), `mb`
+/// reads fseventsd's memory in MB and is asked only when a reading is due. Each act the guards name is logged as one
+/// preview line; no service, Spotlight setting, process or file is changed.
+pub struct GuardJob<'a> {
+    pub guards: crate::guards::Guards,
+    pub settings: crate::services::Settings,
+    pub dir: PathBuf,
+    pub app: bool,
+    pub verdict: crate::fseventsd::Verdict,
+    pub mb: &'a mut dyn FnMut() -> Option<f64>,
+}
+
+impl GuardJob<'_> {
+    /// One second: the lines of the acts the guards would take.
+    pub fn tick(
+        &mut self,
+        t: i64,
+        cpu_pct: Option<f64>,
+        pressure: Option<crate::readings::Pressure>,
+    ) -> Vec<String> {
+        use crate::readings::Pressure;
+        let name = match pressure {
+            Some(Pressure::Warn) => "warn",
+            Some(Pressure::Critical) => "critical",
+            _ => "normal",
+        };
+        let world = crate::guards::World {
+            reading: crate::services::Reading {
+                cpu_pct,
+                pressure: name,
+            },
+            settings: &self.settings,
+            record_present: self.dir.join("services-acted.json").exists(),
+            app: self.app,
+            verdict: self.verdict.clone(),
+        };
+        self.guards
+            .tick(t, &world, &mut *self.mb)
+            .iter()
+            .map(|a| crate::guards::preview_line(a))
+            .collect()
+    }
 }
 
 /// One fast pass: reads the process table and counts it (no list is built, to keep memory low); gives the line for the log. Starts no program.
@@ -790,6 +836,11 @@ fn run_inner<W: Write>(
                 pressure: w.source.pressure(),
                 cpu_pct: w.source.cpu_pct(),
             };
+            if let Some(g) = w.guards.as_mut() {
+                for line in g.tick(t, reading.cpu_pct, reading.pressure) {
+                    log.write_object(&line);
+                }
+            }
             let tick = watch.tick(t, &reading);
             for line in &tick.lines {
                 log.write_object(line);
