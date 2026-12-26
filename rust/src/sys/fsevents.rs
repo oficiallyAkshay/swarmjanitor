@@ -1,5 +1,5 @@
-//! The macOS file event stream (FSEvents), file level. The stream names the files that changed and their folders, so a
-//! repeat pass reads those folders, stats no other folder and checks only the transcripts named (`docs/rust.md`, "the file event stream").
+//! The macOS file event stream (FSEvents), folder level. The stream names the folders whose entries changed, so a
+//! repeat pass reads those and stats no other folder (`docs/rust.md`, "the file event stream").
 
 use std::ffi::{c_void, CString};
 use std::os::raw::c_char;
@@ -12,7 +12,7 @@ pub const SINCE_NOW: u64 = u64::MAX;
 
 const UTF8: u32 = 0x0800_0100;
 const NO_DEFER: u32 = 0x02;
-/// `kFSEventStreamCreateFlagFileEvents`: the stream names each file that changed, not only its folder.
+/// `kFSEventStreamCreateFlagFileEvents`: name each file that changed, not only its folder.
 const FILE_EVENTS: u32 = 0x10;
 
 /// One folder the stream named.
@@ -137,7 +137,14 @@ impl Stream {
     /// Listens to `root` and everything under it. `since` is `SINCE_NOW` or an event id kept from an earlier run
     /// (the stream replays what happened meanwhile). `latency` is the seconds the stream waits to batch events.
     /// `handler` runs on a private queue, one batch at a time. `None` when the stream cannot start.
-    pub fn start(root: &str, since: u64, latency: f64, handler: Handler) -> Option<Stream> {
+    /// With `files`, the stream also names each file that changed (flags with the file bit), at the cost of more events.
+    pub fn start(
+        root: &str,
+        since: u64,
+        latency: f64,
+        files: bool,
+        handler: Handler,
+    ) -> Option<Stream> {
         let c = CString::new(root).ok()?;
         let info = Arc::into_raw(Arc::new(Mutex::new(handler))) as *mut c_void;
         let mut ctx = StreamContext {
@@ -160,7 +167,7 @@ impl Stream {
                 arr,
                 since,
                 latency,
-                NO_DEFER | FILE_EVENTS,
+                NO_DEFER | if files { FILE_EVENTS } else { 0 },
             );
             CFRelease(arr);
             CFRelease(s);
