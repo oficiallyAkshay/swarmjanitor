@@ -1,0 +1,50 @@
+[
+	{
+		"id": "relief: waste goes largest first, then rebuildables under pressure",
+		"pressed": true,
+		"goes": [
+			{ "path": "/w/small", "bytes": 10 },
+			{ "path": "/w/big", "bytes": 900 },
+			{ "path": "/w/cache", "bytes": 5000, "waste": false },
+			{ "path": "/w/cache2", "bytes": 3000, "waste": false },
+			{ "command": "node /srv/a.mjs", "act": "end", "memMb": 1 },
+			{ "command": "node /srv/p.mjs", "act": "pause", "waste": false, "memMb": 2 }
+		],
+		"expect": { "acts": ["node /srv/p.mjs", "node /srv/a.mjs", "/w/big", "/w/small", "/w/cache", "/w/cache2"], "named": [], "left": [] }
+	},
+	{
+		"id": "relief: without pressure the rebuildables are left, and the waste still goes",
+		"pressed": false,
+		"goes": [
+			{ "path": "/w/cache", "bytes": 5000, "waste": false },
+			{ "path": "/w/gone", "bytes": 20 }
+		],
+		"expect": { "acts": ["/w/gone"], "named": [], "left": ["/w/cache"] }
+	},
+	{
+		"id": "relief: a name that came back in the last day, or was refused, is only named; an old one goes",
+		"pressed": true,
+		"state": {
+			"respawning": [["/w/back", 3600000], ["/w/old-back", 90000000]],
+			"denied": [["/w/refused", 60000]]
+		},
+		"goes": [
+			{ "path": "/w/back", "bytes": 1 },
+			{ "path": "/w/old-back", "bytes": 2 },
+			{ "path": "/w/refused", "bytes": 3 },
+			{ "path": "/w/fresh", "bytes": 4 }
+		],
+		"expect": { "acts": ["/w/fresh", "/w/old-back"], "named": ["/w/back", "/w/refused"], "left": [] }
+	},
+	{
+		"id": "relief: a command ended in the last day is named and not ended again; a folder of that name is not held by it",
+		"pressed": false,
+		"state": { "endedDay": [["node /srv/a.mjs", 600000], ["/w/x", 600000]] },
+		"goes": [
+			{ "command": "node /srv/a.mjs", "act": "end", "memMb": 5 },
+			{ "command": "node /srv/b.mjs", "act": "end", "memMb": 1 },
+			{ "path": "/w/x", "bytes": 7 }
+		],
+		"expect": { "acts": ["node /srv/b.mjs", "/w/x"], "named": ["node /srv/a.mjs"], "left": [] }
+	}
+]
