@@ -92,6 +92,16 @@ test("commands-print-plain: services restore prints one sentence, and --json pri
 	assert.equal(r.stdout, '{"restored":0}\n');
 });
 
+test("commands-print-plain: a record of system services is counted by services and services restore", () => {
+	const rec = { at: "2026-12-25T10:00:00Z", off: [], paused: [], slowed: [], system: ["com.example.y"] };
+	const put = (d) => writeFileSync(join(d, "services-acted.json"), JSON.stringify(rec));
+	let r = withHome(put, "services");
+	assert.equal(r.stdout, "The services guard has acted since 2026-12-25T10:00:00Z: 0 switched off, 0 paused, 0 slowed, 1 system service switched off through the helper.\n");
+	r = withHome(put, "services", "restore");
+	assert.equal(r.stdout, "1 system service went to the helper, which answered: not installed, so they may still be off.\n");
+	assert.equal(r.status, 1);
+});
+
 test("cli-help-flags: --help and -h list the commands and --version prints the version, all exit 0", () => {
 	const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	for (const flag of ["--help", "-h"]) {
@@ -109,4 +119,20 @@ test("cli-help-narrow: no help row passes 100 columns", () => {
 	const rows = r.stdout.split("\n").filter((l) => /^  [a-z]/.test(l));
 	assert.ok(rows.length >= 14, rows.join());
 	for (const row of rows) assert.ok(row.length <= 100, `${row.length} columns: ${row}`);
+});
+
+test("cli-help-aligned: every description starts in one column, a long usage puts it on the next line", () => {
+	const lines = runWith("help").stdout.split("\n").slice(2).filter(Boolean);
+	const col = 27;
+	for (const [i, line] of lines.entries()) {
+		if (/^ {27}\S/.test(line)) continue;
+		if (line[col - 1] === " " && line[col] !== " " && line.length > col) continue;
+		// A usage past the column has no description on its line; the next line holds it at the column.
+		assert.ok(/^ {27}\S/.test(lines[i + 1] ?? ""), `description of "${line}" is not at column ${col}`);
+	}
+	for (const name of ["report", "services"]) {
+		const at = lines.findIndex((l) => l.startsWith(`  ${name} `));
+		assert.match(lines[at + 1], /^ {27}\S/, name);
+	}
+	for (const name of ["run", "help", "metrics"]) assert.match(lines.find((l) => l.startsWith(`  ${name} `)), /^ {2}\S.{0,22} {1,}\S/, name);
 });
