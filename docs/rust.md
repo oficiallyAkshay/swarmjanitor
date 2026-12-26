@@ -535,6 +535,16 @@ Measured on the dev Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release profil
 - **Memory bar, 5 MB:** met. The two reads add 0.56 to 0.57 MB over the floor for one pass and 0.75 MB for 100 passes; it does not grow with the passes.
 - **CPU bar, one hundredth of Node's look (3 to 4 ms; Node's `lsof` look costs 0.31 to 0.40 s, measured in the OSS-5920 section on the loop's look):** the boot time is far inside it. The working folders of all processes (3.3 to 3.9 ms) alone are at the bar, so a look that also reads the list (0.4 to 1.0 ms) is just above it when it reads every process each pass. Reading a process's folder only when it is new or its reading is old cuts this; the loop's look does so now (next paragraph).
 
+Re-measured 2026-12-25 on a second Mac (Apple silicon, macOS 26.4, Rust 1.101.0, release, 787 to 801 processes; same program, `/usr/bin/time -l` peaks). The boot time read agrees with `sysctl -n kern.boottime` (1798124339 s). The tests `the_boot_time`, `this_process_gives` and `a_working_folder_is_read_only` pass on this Mac.
+
+| Run | Peak memory (floor 1.56 MB) | CPU of a pass |
+|---|---|---|
+| One pass | 2.41 MB | boot 0.003 ms; list 0.28 to 0.44 ms; folders 0.67 to 0.79 ms (787 calls) |
+| 100 passes, cache | 2.70 MB | boot 0.001 to 0.002 ms; list 0.09 ms; folders 0.14 ms (232 calls, the refused ones) |
+| 100 passes, `fresh` | 3.13 MB | folders 0.54 ms (787 calls) |
+
+The memory bar (5 MB) is met. The folder reads cost less on this Mac than in the table above (0.54 ms against 3.1 ms for every process), so the CPU bar is met on a repeat pass here by a wide margin; the first measurement stays the slower, dev-Mac number.
+
 Tests: `cargo test --locked --lib the_boot_time` (boot time is after 2000, before now and not after pid 1 started) and `cargo test --locked --lib this_process_gives` (a process's own working folder and a file it holds open). Both run on a Mac only.
 
 **Working folders read only when new or old (2026-12-25).** `lookread::CwdCache` keeps the working folder of each process by pid and start time, with the time of the reading (`Kept` holds it between looks). A process is read when it is new, or when its reading is older than `CWD_MAX_AGE_MS` (5 minutes: a process can change folder). A read that failed is never kept, so a process that cannot be read is tried again at each look and still sets `unreadable_may_be_in`. Open files are still read at each look.
