@@ -543,6 +543,7 @@ fn main() {
             let (mut hot, mut rest, mut level) = (|| false, || (), || None);
             let job = swarmjanitor::run::WalkJob {
                 roots: vec![],
+                top_names: None,
                 every_turns: u64::MAX,
                 cache_file: None,
                 owns_cache: false,
