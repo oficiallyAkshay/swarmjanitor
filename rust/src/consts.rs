@@ -9,14 +9,16 @@ pub const LOCK_FILE: &str = "rust.lock";
 pub const WATCH_MS: u64 = 1_000;
 /// The process list and the look at every process are read every 60 seconds.
 pub const PROCESS_LIST_EVERY_S: u64 = 60;
+/// The transcript reader is asked its question every 60 seconds (turns of one second).
+pub const TRANSCRIPT_EVERY_S: u64 = 60;
 /// The transcript history is looked at every 30 seconds; the file event stream says which folders to open.
 pub const TRANSCRIPT_LOOK_EVERY_S: u64 = 30;
 /// The disk walk runs every 15 minutes.
 pub const WALK_EVERY_S: u64 = 900;
 /// The owner readers' pass was measured on a 2 minute pass at 500 sessions (docs/rust.md, "Owner readers cadence").
 pub const OWNER_PASS_MEASURED_S: u64 = 120;
-/// Pass of the desktop reader: 6 times the measured pass, so its CPU each second falls to the bar of 0.03 ms.
-pub const DESKTOP_PASS_EVERY_S: u64 = 6 * OWNER_PASS_MEASURED_S;
+/// Pass of the desktop reader: 9 times the measured pass, so the four owner readers together stay under the bar of 0.03 ms each second.
+pub const DESKTOP_PASS_EVERY_S: u64 = 9 * OWNER_PASS_MEASURED_S;
 /// Pass of the headless reader: 36 times the measured pass.
 pub const HEADLESS_PASS_EVERY_S: u64 = 36 * OWNER_PASS_MEASURED_S;
 /// Pass of the transcript reader: 3 times the measured pass.

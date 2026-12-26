@@ -114,7 +114,7 @@ pub fn protected_of(parsed: &Json) -> Vec<String> {
         .collect()
 }
 
-fn read_json(file: &Path) -> Result<Option<Json>, ()> {
+pub(crate) fn read_json(file: &Path) -> Result<Option<Json>, ()> {
     match std::fs::read_to_string(file) {
         Ok(text) => parse(&text).map(Some).ok_or(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

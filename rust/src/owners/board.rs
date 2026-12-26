@@ -10,50 +10,6 @@
 //! also hand in the `runs` and `tickets` rows itself.
 
 use super::{is_inside, path_key, path_keys, Answer, Item};
-/// A map from a text to a flag that keeps 8 bytes for each entry: the 63 high bits of a 64 bit hash of the text and
-/// the flag in the low bit, sorted. The text itself is not kept, so the memory does not follow the length of the keys.
-/// A clash of two keys has a chance near 2^-63 for each pair; the later entry of one key wins, as in a `HashMap`.
-#[derive(Default)]
-struct Flags(Vec<u64>);
-
-fn hash63(key: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in key.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    // Spread the last bytes over the high bits, then drop the low bit for the flag.
-    h ^= h >> 32;
-    h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    h >> 1
-}
-
-impl Flags {
-    fn push(&mut self, key: &str, flag: bool) {
-        self.0.push(hash63(key) << 1 | u64::from(flag));
-    }
-
-    /// Sorts, and keeps the last pushed entry of each key.
-    fn seal(&mut self) {
-        // A stable sort on the hash alone keeps the push order inside a group of one key.
-        self.0.sort_by_key(|e| e >> 1);
-        let mut out: Vec<u64> = Vec::with_capacity(self.0.len());
-        for &e in &self.0 {
-            match out.last_mut() {
-                Some(last) if *last >> 1 == e >> 1 => *last = e,
-                _ => out.push(e),
-            }
-        }
-        out.shrink_to_fit();
-        self.0 = out;
-    }
-
-    fn get(&self, key: &str) -> Option<bool> {
-        let h = hash63(key);
-        let at = self.0.partition_point(|e| e >> 1 < h);
-        self.0.get(at).filter(|e| *e >> 1 == h).map(|e| e & 1 == 1)
-    }
-}
 
 /// One board as the setting names it, with the rows of its records file.
 #[derive(Debug, Clone, Default)]
@@ -135,26 +91,42 @@ pub fn ticket_of_folder(name: &str) -> Option<String> {
     Some(format!("{}-{}", &name[..letters], &name[at..end]).to_uppercase())
 }
 
+/// A set of names kept as 64-bit hashes, sorted: 8 bytes for each name and no text. A name that collides with another
+/// is as unlikely as 1 in 10^11 for 20,000 names; the live set is checked first, so a collision keeps (fails closed).
+#[derive(Default)]
+struct Hashes(Vec<u64>);
+
+fn hash(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+impl Hashes {
+    fn has(&self, s: &str) -> bool {
+        self.0.binary_search(&hash(s)).is_ok()
+    }
+    fn done(&mut self) {
+        self.0.sort_unstable();
+        self.0.dedup();
+        self.0.shrink_to_fit();
+    }
+}
+
+#[derive(Default)]
 struct Work {
     roots: Vec<String>,
-    /// Ticket id (upper case) to whether its stage is `done`; a ticket with no stage is left out.
-    tickets: Flags,
+    closed: Hashes,
+    open: Hashes,
 }
 
-/// A board as the setting names it: its records file, its worktrees folder and its work folder.
-pub struct BoardSpec<'a> {
-    pub db: &'a str,
-    pub worktrees: &'a str,
-    pub work: Option<&'a str>,
-}
-
-fn run_is_over(state: &str) -> bool {
-    matches!(state, "done" | "failed" | "cancelled")
-}
-
+#[derive(Default)]
 struct Runs {
     roots: Vec<String>,
-    over: Flags,
+    live: Hashes,
+    over: Hashes,
 }
 
 pub struct BoardOwner {
@@ -164,85 +136,125 @@ pub struct BoardOwner {
 
 impl BoardOwner {
     pub fn new(boards: &[Board]) -> BoardOwner {
-        let works = boards
-            .iter()
-            .filter_map(|b| {
-                b.work.as_ref().map(|w| Work {
-                    roots: path_keys(w),
-                    tickets: {
-                        let mut t = Flags::default();
-                        for (id, s) in b.tickets.iter().filter(|(_, s)| !s.is_empty()) {
-                            t.push(&id.to_uppercase(), s == "done");
-                        }
-                        t.seal();
-                        t
-                    },
-                })
-            })
-            .collect();
-        let runs = boards
-            .iter()
-            .map(|b| Runs {
-                roots: path_keys(&b.worktrees),
-                over: {
-                    let mut o = Flags::default();
-                    for (id, state) in &b.runs {
-                        o.push(&path_key(&run_folder(id)), run_is_over(state));
-                    }
-                    o.seal();
-                    o
-                },
-            })
-            .collect();
-        BoardOwner { works, runs }
+        let mut owner = BoardOwner {
+            works: Vec::new(),
+            runs: Vec::new(),
+        };
+        for b in boards {
+            let mut part = owner.start(&b.worktrees, b.work.as_deref());
+            for (id, state) in &b.runs {
+                part.run(id, state);
+            }
+            for (id, stage) in &b.tickets {
+                part.ticket(id, stage);
+            }
+            owner.finish(part);
+        }
+        owner
     }
 
-    /// Reads each board's records file and keeps only what `ask` needs: a run's folder with whether it is over, and a
-    /// ticket with whether it is done. No row of text is kept, so the memory follows the answers, not the file. A file
-    /// that cannot be read is an error, as in `Board::from_file`.
-    pub fn from_files(specs: &[BoardSpec]) -> Result<BoardOwner, super::OwnerError> {
-        let mut works = Vec::new();
-        let mut runs = Vec::new();
-        for b in specs {
-            if !std::path::Path::new(b.db).exists() {
+    /// Reads each board's records file straight into the owner, one row at a time: only the runs' folder names and the
+    /// tickets' ids are kept, as hashes, and no row is held. A file that cannot be read is an error; a missing
+    /// `tickets` table means no ticket is closed.
+    pub fn from_files(
+        boards: &[(&str, &str, Option<&str>)],
+    ) -> Result<BoardOwner, super::OwnerError> {
+        let mut owner = BoardOwner {
+            works: Vec::new(),
+            runs: Vec::new(),
+        };
+        for (db, worktrees, work) in boards {
+            if !std::path::Path::new(db).exists() {
                 return Err(super::OwnerError::new("no board records file"));
             }
-            let mut over = Flags::default();
-            let mut tickets = Flags::default();
-            // The runs first; the tickets query may fail (no table): then no ticket is closed.
+            let mut part = owner.start(worktrees, *work);
             crate::sys::sqlite::for_each_pair(
-                b.db,
-                &["SELECT id, state FROM runs"],
-                |id, state| {
-                    over.push(&path_key(&run_folder(id)), run_is_over(state));
-                },
+                db,
+                "SELECT id, state FROM runs",
+                &mut |id, state| part.run(id, state),
             )
             .map_err(super::OwnerError)?;
-            let _ = crate::sys::sqlite::for_each_pair(
-                b.db,
-                &["SELECT id, stage FROM tickets"],
-                |id, stage| {
-                    if !stage.is_empty() {
-                        tickets.push(&id.to_uppercase(), stage == "done");
-                    }
-                },
+            let mut tickets = owner.start(worktrees, *work);
+            let read = crate::sys::sqlite::for_each_pair(
+                db,
+                "SELECT id, stage FROM tickets",
+                &mut |id, stage| tickets.ticket(id, stage),
             );
-            over.seal();
-            tickets.seal();
-            if let Some(w) = b.work {
-                works.push(Work {
-                    roots: path_keys(w),
-                    tickets,
-                });
+            if read.is_ok() {
+                part.work = tickets.work;
             }
-            runs.push(Runs {
-                roots: path_keys(b.worktrees),
-                over,
-            });
+            owner.finish(part);
         }
-        Ok(BoardOwner { works, runs })
+        Ok(owner)
     }
 
+    /// Bytes the kept names take, for the budget.
+    pub fn kept_bytes(&self) -> usize {
+        8 * (self
+            .works
+            .iter()
+            .map(|w| w.closed.0.len() + w.open.0.len())
+            .sum::<usize>()
+            + self
+                .runs
+                .iter()
+                .map(|r| r.live.0.len() + r.over.0.len())
+                .sum::<usize>())
+    }
+
+    fn start(&self, worktrees: &str, work: Option<&str>) -> Part {
+        Part {
+            work: work.map(|_| Work::default()),
+            work_root: work.map(path_keys),
+            runs: Runs {
+                roots: path_keys(worktrees),
+                ..Runs::default()
+            },
+        }
+    }
+
+    fn finish(&mut self, mut part: Part) {
+        part.runs.live.done();
+        part.runs.over.done();
+        self.runs.push(part.runs);
+        if let Some(mut w) = part.work {
+            w.roots = part.work_root.unwrap_or_default();
+            w.closed.done();
+            w.open.done();
+            self.works.push(w);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Part {
+    work: Option<Work>,
+    work_root: Option<Vec<String>>,
+    runs: Runs,
+}
+
+impl Part {
+    fn run(&mut self, id: &str, state: &str) {
+        let h = hash(&path_key(&run_folder(id)));
+        if matches!(state, "done" | "failed" | "cancelled") {
+            self.runs.over.0.push(h);
+        } else {
+            self.runs.live.0.push(h);
+        }
+    }
+
+    fn ticket(&mut self, id: &str, stage: &str) {
+        if let Some(w) = &mut self.work {
+            if stage == "done" {
+                w.closed.0.push(hash(&id.to_uppercase()));
+            } else if !stage.is_empty() {
+                w.open.0.push(hash(&id.to_uppercase()));
+            }
+        }
+    }
+}
+
+impl BoardOwner {
     pub fn ask(&self, item: &Item) -> Answer {
         for key in path_keys(&item.path) {
             for work in &self.works {
@@ -251,10 +263,12 @@ impl BoardOwner {
                 };
                 let name = key[root.len() + 1..].split('/').next().unwrap_or("");
                 let id = ticket_of_folder(name);
-                let stage = id.as_ref().and_then(|id| work.tickets.get(id));
-                return match (stage, id) {
-                    (Some(true), _) => Answer::yes(),
-                    (Some(_), Some(id)) => Answer::No(format!("its ticket {id} is open")),
+                return match id {
+                    // An id in both sets keeps (open is checked first).
+                    Some(id) if work.open.has(&id) => {
+                        Answer::No(format!("its ticket {id} is open"))
+                    }
+                    Some(id) if work.closed.has(&id) => Answer::yes(),
                     _ => Answer::No(format!("no known ticket for the folder {name}")),
                 };
             }
@@ -266,45 +280,16 @@ impl BoardOwner {
                 let mut names = key[root.len() + 1..].split('/');
                 let first = names.next().unwrap_or("");
                 let second = names.next().unwrap_or("");
-                match runs.over.get(first).or_else(|| runs.over.get(second)) {
-                    Some(false) => return Answer::no("its board run is live"),
-                    Some(true) => return Answer::yes(),
-                    None => {}
+                for name in [first, second] {
+                    if runs.live.has(name) {
+                        return Answer::no("its board run is live");
+                    }
+                    if runs.over.has(name) {
+                        return Answer::yes();
+                    }
                 }
             }
         }
         Answer::NotMine
-    }
-}
-
-#[cfg(test)]
-mod flags_tests {
-    use super::Flags;
-
-    #[test]
-    fn a_flag_is_found_by_its_key_and_the_last_push_wins() {
-        let mut f = Flags::default();
-        f.push("run-a", false);
-        f.push("run-b", true);
-        f.push("run-a", true);
-        f.push("run-c", false);
-        f.seal();
-        assert_eq!(f.0.len(), 3);
-        assert_eq!(f.get("run-a"), Some(true));
-        assert_eq!(f.get("run-b"), Some(true));
-        assert_eq!(f.get("run-c"), Some(false));
-        assert_eq!(f.get("run-d"), None);
-        assert_eq!(Flags::default().get("x"), None);
-    }
-
-    #[test]
-    fn an_entry_takes_eight_bytes_whatever_the_key() {
-        let mut f = Flags::default();
-        for i in 0..1000 {
-            f.push(&format!("{}-{i}", "k".repeat(80)), i % 2 == 0);
-        }
-        f.seal();
-        assert_eq!(f.0.len() * 8, 8000);
-        assert_eq!(f.get(&format!("{}-7", "k".repeat(80))), Some(false));
     }
 }

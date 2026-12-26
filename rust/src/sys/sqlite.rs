@@ -59,26 +59,14 @@ impl Drop for Lib {
 /// Runs `sql` on the file and returns its rows as two text columns (a null column is empty).
 pub fn read_pairs(db: &str, sql: &str) -> Result<Vec<(String, String)>, String> {
     let mut rows = Vec::new();
-    for_each_pair(db, &[sql], |a, b| rows.push((a.to_string(), b.to_string())))?;
+    for_each_pair(db, sql, &mut |a, b| {
+        rows.push((a.to_string(), b.to_string()))
+    })?;
     Ok(rows)
 }
 
-/// Opens the file once and runs each query of `queries` in turn, handing each row's two text columns (a null column
-/// is empty) to `each` as borrowed text, so the caller keeps only what it needs. The query before the last one that
-/// fails stops the read with an error; `Err` carries which step failed. The connection keeps a page cache of about
-/// 64 KB and no memory map, so a large file is read through a small window.
-pub fn for_each_pair(
-    db: &str,
-    queries: &[&str],
-    mut each: impl FnMut(&str, &str),
-) -> Result<(), String> {
-    for sql in queries {
-        read_one(db, sql, &mut each)?;
-    }
-    Ok(())
-}
-
-fn read_one(db: &str, sql: &str, each: &mut dyn FnMut(&str, &str)) -> Result<(), String> {
+/// Runs `sql` on the file and hands each row's two text columns to `each`, keeping no row (a null column is empty).
+pub fn for_each_pair(db: &str, sql: &str, each: &mut dyn FnMut(&str, &str)) -> Result<(), String> {
     let lib_name = CString::new(LIB).map_err(|e| e.to_string())?;
     // SAFETY: a valid C string and a plain flag.
     let handle = unsafe { dlopen(lib_name.as_ptr(), RTLD_NOW) };
@@ -109,18 +97,6 @@ fn read_one(db: &str, sql: &str, each: &mut dyn FnMut(&str, &str)) -> Result<(),
         unsafe { close(conn) };
         return Err("the board records file cannot be opened".into());
     }
-    // A small page cache and no memory map: the default cache holds about 2 MB for a file this large.
-    for pragma in ["PRAGMA cache_size=-64", "PRAGMA mmap_size=0"] {
-        let c = CString::new(pragma).map_err(|e| e.to_string())?;
-        let mut p: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `conn` is open; `c` is a valid C string. A refused pragma is ignored: the defaults still read.
-        unsafe {
-            if prepare(conn, c.as_ptr(), -1, &mut p, std::ptr::null_mut()) == 0 {
-                step(p);
-                finalize(p);
-            }
-        }
-    }
     let mut stmt: *mut c_void = std::ptr::null_mut();
     // SAFETY: `conn` is open; `sql` is a valid C string; -1 means it is NUL ended.
     let rc = unsafe { prepare(conn, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };
@@ -130,17 +106,16 @@ fn read_one(db: &str, sql: &str, each: &mut dyn FnMut(&str, &str)) -> Result<(),
         return Err("the board records cannot be read".into());
     }
     let cell = |i: c_int| -> std::borrow::Cow<'static, str> {
-        // SAFETY: `stmt` holds a current row; the text pointer is valid until the next step.
+        // SAFETY: `stmt` holds a current row; the text pointer is valid until the next step and is copied here.
         let p = unsafe { text(stmt, i) };
         if p.is_null() {
-            return "".into();
-        }
-        // SAFETY: SQLite gives a NUL ended string, valid until the next step; the copy below lives no longer.
-        let bytes = unsafe { CStr::from_ptr(p) }.to_bytes();
-        match std::str::from_utf8(bytes) {
-            // SAFETY: the borrow is used inside this loop turn only, before the next step.
-            Ok(t) => std::borrow::Cow::Borrowed(unsafe { &*(t as *const str) }),
-            Err(_) => String::from_utf8_lossy(bytes).into_owned().into(),
+            "".into()
+        } else {
+            // SAFETY: SQLite gives a NUL ended string.
+            unsafe { CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+                .into()
         }
     };
     let mut result = Ok(());

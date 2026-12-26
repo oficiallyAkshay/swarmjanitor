@@ -10,7 +10,7 @@
 
 use crate::judge::{judge_asked, Look};
 use crate::lookconf::{read_conf, LookConf};
-use crate::owners::board::{BoardOwner, BoardSpec};
+use crate::owners::board::BoardOwner;
 use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
@@ -129,14 +129,10 @@ impl Owners {
         alive: &dyn Fn(i32) -> bool,
         conf: &LookConf,
     ) -> Option<Owners> {
-        let specs: Vec<BoardSpec> = conf
+        let specs: Vec<(&str, &str, Option<&str>)> = conf
             .boards
             .iter()
-            .map(|b| BoardSpec {
-                db: &b.db,
-                worktrees: &b.worktrees,
-                work: b.work.as_deref(),
-            })
+            .map(|b| (b.db.as_str(), b.worktrees.as_str(), b.work.as_deref()))
             .collect();
         let boards = BoardOwner::from_files(&specs).ok()?;
         let transcripts = match &kept.transcripts {
@@ -172,6 +168,13 @@ impl Owners {
             path: path.to_string(),
             ..OwnerItem::default()
         };
+        self.ask_item(&item)
+    }
+
+    /// `ask` for an item that carries its session id or short scratch number (a session scratch folder).
+    pub fn ask_item(&mut self, item: &OwnerItem) -> OwnerAnswer {
+        let path = item.path.as_str();
+        let item = item.clone();
         let mut over = false;
         let answers = [
             self.desktop.ask(&item),
@@ -304,6 +307,7 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
                     ppid: p.ppid,
                     uid: p.uid,
                     command: p.command.clone(),
+                    started_ms: p.started_ms,
                 })
                 .collect(),
         ),
@@ -443,6 +447,21 @@ pub fn take_look_with(
     let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
+    let protected = match (&conf.protected, &p.procs) {
+        (Some(own), Some(procs)) => {
+            let mut all = own.clone();
+            for c in crate::protect::protected_commands(procs, &paths.home) {
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+            Some(all)
+        }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
+        _ => None,
+    };
     Taken {
         look: Look {
             read: true,
@@ -456,7 +475,8 @@ pub fn take_look_with(
             open_paths: p.open_paths,
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
-            protected: conf.protected.clone(),
+            protected,
+            home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
@@ -473,13 +493,19 @@ pub fn folder_print(path: &str) -> Option<String> {
     if !m.is_dir() {
         return None;
     }
-    let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
-    Some(format!(
-        "{}:{}:{}",
-        ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec()),
-        m.ino()
+    Some(print_text(
+        (m.mtime(), m.mtime_nsec()),
+        (m.ctime(), m.ctime_nsec()),
+        m.ino(),
     ))
+}
+
+/// The print as text, as JavaScript writes it: the times in milliseconds as a number with a fraction, and the inode as
+/// a number too, so one above 2^53 (an APFS volume's own folders) loses its last digits as Node's `st.ino` does, and
+/// no longer matches the print the cache holds.
+pub fn print_text(mtime: (i64, i64), ctime: (i64, i64), ino: u64) -> String {
+    let ms = |(s, ns): (i64, i64)| s as f64 * 1000.0 + ns as f64 / 1e6;
+    format!("{}:{}:{}", ms(mtime), ms(ctime), ino as f64)
 }
 
 /// The verdict of the judge for the folder at `path`, with a real owner read from the session folders.
@@ -507,6 +533,52 @@ pub fn judge_folder_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
     verdict
 }
 
+/// The verdict of the `plain-copies` rule for the folder at `path`, a copy of the known repository `repo`: the owner is
+/// asked for the path, and the plain-copy judge asks that repository's git only when every cheaper question has passed.
+pub fn judge_plain_asked(
+    taken: &mut Taken,
+    path: &str,
+    git: &dyn crate::plaincopy::GitSource,
+) -> (Verdict, u8) {
+    let owner = taken
+        .owners
+        .as_mut()
+        .map_or(OwnerAnswer::Unknown, |o| o.ask(path));
+    taken.look.system_flagged = flagged_in(path);
+    let out = crate::plaincopy::judge_plain_copy(path, &owner, &taken.look, git);
+    taken.look.system_flagged = Vec::new();
+    (out.verdict, out.question)
+}
+
+/// The verdict of the `session-scratch` rule for the folder at `path`: its owner is asked with the folder's name as the
+/// session id (and as the short scratch number inside the `s` group), as `scratchCandidates` names them.
+pub fn judge_scratch_asked(taken: &mut Taken, path: &str) -> (Verdict, u8) {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string());
+    let group = p
+        .parent()
+        .and_then(|g| g.file_name())
+        .map(|n| n.to_string_lossy().to_string());
+    let item = OwnerItem {
+        path: path.to_string(),
+        id: name.clone(),
+        short_scratch: if group.as_deref() == Some("s") {
+            name
+        } else {
+            None
+        },
+        ..OwnerItem::default()
+    };
+    let owner = taken
+        .owners
+        .as_mut()
+        .map_or(OwnerAnswer::Unknown, |o| o.ask_item(&item));
+    taken.look.system_flagged = flagged_in(path);
+    let out = crate::copyrules::judge_scratch(path, &owner, &taken.look);
+    taken.look.system_flagged = Vec::new();
+    out
+}
+
 /// The judge of the loop: one look for each walk, then a verdict for each folder asked.
 pub struct Judging {
     paths: SessionPaths,
@@ -518,6 +590,8 @@ pub struct Judging {
     taken: Option<Taken>,
     /// The look was taken for its print: the next `begin` keeps it.
     fresh: bool,
+    /// The plain copies of this walk, by path, each with the known repository it copies.
+    plain: HashMap<String, String>,
 }
 
 impl Judging {
@@ -535,6 +609,7 @@ impl Judging {
             kept: Kept::default(),
             taken: None,
             fresh: false,
+            plain: HashMap::new(),
         }
     }
 
@@ -544,17 +619,46 @@ impl Judging {
         self.kept.transcripts = Some(transcripts);
         self
     }
+
+    /// Feeds the desktop records reader from the file event stream that watches `watched`: a look then reads a record
+    /// again only when the stream names it.
+    pub fn with_record_events(mut self, watched: Vec<String>) -> Judging {
+        self.kept.desktop.attach_events(watched);
+        self
+    }
 }
 
 impl crate::run::Judge for Judging {
+    fn note_events(&mut self, dirty: &crate::events::Dirty) {
+        if dirty.rescan || dirty.files_lost {
+            self.kept.desktop.events_lost();
+        } else {
+            self.kept.desktop.note_dirty_files(&dirty.records);
+        }
+    }
+
+    fn note_plain(&mut self, copies: Vec<(String, String)>) {
+        self.plain = copies.into_iter().collect();
+    }
+
     fn look_print(&mut self) -> Option<String> {
         self.begin();
         self.fresh = true;
         let look = &self.taken.as_ref()?.look;
-        Some(crate::lookprint::look_print(
+        // The rules print of Node: the folder rules with the user's `rules.json`, and the boot minute.
+        let user = self.dir.as_deref().and_then(|d| {
+            crate::lookconf::read_json(&d.join("rules.json"))
+                .ok()
+                .flatten()
+        });
+        let boot =
+            crate::sys::boot_ms().map_or(0, |b| ((b as f64) / 600_000.0 + 0.5).floor() as i64);
+        let (entries, _) = crate::rules::folder_entries(user.as_ref());
+        Some(crate::lookprint::look_print_rules(
             look.owners_readable,
             look.procs.is_some(),
-            None,
+            &entries,
+            boot,
             look.low_space,
         ))
     }
@@ -594,6 +698,26 @@ impl crate::run::Judge for Judging {
 
     fn ask(&mut self, path: &str) -> Verdict {
         self.ask_asked(path).0
+    }
+
+    fn ask_rule(&mut self, path: &str, rule: Option<&str>) -> (Verdict, u8) {
+        if rule == Some("session-scratch") {
+            if let Some(t) = self.taken.as_mut() {
+                return judge_scratch_asked(t, path);
+            }
+        }
+        if rule == Some("plain-copies") {
+            if let (Some(t), Some(repo)) = (self.taken.as_mut(), self.plain.get(path)) {
+                let git = crate::gitcli::GitCli::new(repo);
+                // The plain-copy judge is the whole rule: no other folder judge speaks for a copy.
+                return judge_plain_asked(t, path, &git);
+            }
+        }
+        let (verdict, question) = self.ask_asked(path);
+        match rule {
+            Some(r) => (crate::rulejudge::gate_folder(r, verdict), question),
+            None => (verdict, question),
+        }
     }
 
     fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
@@ -688,11 +812,32 @@ mod tests {
         assert_eq!(p.history_dir, "/h/.claude/projects");
         assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
     }
+
+    #[test]
+    fn the_look_holds_the_home_and_a_protected_list_read_from_the_process_list() {
+        let paths = SessionPaths::under("/nonexistent-home");
+        let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
+        assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
+        // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
+        assert!(l.protected.is_some());
+    }
 }
 
 #[cfg(test)]
 mod print_tests {
-    use super::folder_print;
+    use super::{folder_print, print_text};
+
+    #[test]
+    fn an_inode_above_two_to_the_53_is_written_as_javascript_writes_it() {
+        // Node: `${st.ino}` of an inode 1152921500312570904 is 1152921500312570900.
+        let p = print_text(
+            (1798279367, 116930511),
+            (1798279367, 0),
+            1152921500312570904,
+        );
+        assert_eq!(p, "1798279367116.9304:1798279367000:1152921500312570900");
+        assert_eq!(print_text((1, 0), (2, 500000), 18326), "1000:2000.5:18326");
+    }
 
     #[test]
     fn a_folder_has_a_print_and_a_file_or_a_missing_path_has_none() {

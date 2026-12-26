@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use swarmjanitor::json::{parse, Json};
-use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner, BoardSpec};
+use swarmjanitor::owners::board::{ticket_of_folder, Board, BoardOwner};
 use swarmjanitor::owners::command::{ask_command, ask_program, command_answer, run_command};
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
 use swarmjanitor::owners::headless::HeadlessOwner;
@@ -510,6 +510,22 @@ fn a_board_is_read_from_its_records_file() {
         o.ask(&item(format!("{root}/work/oss8"))),
         Answer::No("its ticket OSS-8 is open".into())
     );
+    // The streaming read gives the same answers and keeps only hashes.
+    let streamed = BoardOwner::from_files(&[(
+        db.to_str().unwrap(),
+        &format!("{root}/wt"),
+        Some(&format!("{root}/work")),
+    )])
+    .unwrap();
+    assert_eq!(streamed.kept_bytes(), 8 * 4);
+    assert_eq!(
+        streamed.ask(&item(format!("{root}/wt/OSS-2-1/x"))),
+        Answer::yes()
+    );
+    assert_eq!(
+        streamed.ask(&item(format!("{root}/work/oss7-job"))),
+        Answer::yes()
+    );
     // No tickets table: no ticket is closed. A missing file or runs table is an error.
     let db2 = dir.join("b2.db");
     make_db(&db2, "create table runs(id text, state text);");
@@ -707,6 +723,98 @@ fn a_look_answers_only_the_sessions_the_stream_named_and_keeps_the_other_answers
     let _ = f.short_scratches_of("s1", &[]);
     assert_eq!(f.answers_kept, 0);
     assert_eq!(f.named_sessions(), None);
+}
+
+#[test]
+fn a_kept_answer_is_given_back_only_for_the_same_session_and_the_same_folders() {
+    let dir = temp("keptkey");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    t.expect_sessions(4);
+    let ab = ["/a".to_string(), "/b".to_string()];
+    let ba = ["/b".to_string(), "/a".to_string()];
+    let joined = ["/a/b".to_string()];
+    let _ = t.short_scratches_of("s1", &ab);
+    let _ = t.short_scratches_of("s1", &ab);
+    assert_eq!(t.answers_kept, 1, "same session, same folders: kept");
+    let _ = t.short_scratches_of("s1", &ba);
+    let _ = t.short_scratches_of("s1", &joined);
+    let _ = t.short_scratches_of("s2", &joined);
+    assert_eq!(t.answers_kept, 1, "another order, split or session: asked");
+}
+
+#[test]
+fn a_repeat_look_is_one_lookup_for_all_sessions_until_a_session_is_named() {
+    let dir = temp("derivedkept");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "nothing kept yet");
+    let _ = t.short_scratches_of("s1", &[]);
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    assert_eq!(t.derived::<Vec<u8>>("k", 1).as_deref(), Some(&vec![1u8]));
+    assert_eq!(t.derived_kept, 1);
+    assert!(
+        t.derived::<Vec<u8>>("k", 2).is_none(),
+        "another session list"
+    );
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert!(
+        t.derived::<Vec<u8>>("k", 1).is_none(),
+        "a session was named"
+    );
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![2u8]));
+    t.events_lost();
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "events were lost");
+    let mut f = Transcripts::new(h, None);
+    f.attach_events();
+    f.keep_answers();
+    f.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    assert!(
+        f.derived::<Vec<u8>>("k", 1).is_none(),
+        "no file level stream: nothing kept"
+    );
+}
+
+#[test]
+fn a_kept_result_is_grown_by_asking_only_the_sessions_named_since() {
+    let dir = temp("derivedgrown");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "nothing kept");
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![1u8]));
+    let (value, named) = t.take_derived::<Vec<u8>>("k", 1).expect("kept");
+    assert_eq!(*value, vec![1u8]);
+    assert!(named.is_empty(), "no session named");
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "taken out");
+    t.keep_derived("k", 1, value);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    assert!(t.derived::<Vec<u8>>("k", 1).is_none(), "named: not whole");
+    assert!(
+        t.take_derived::<Vec<u8>>("k", 2).is_none(),
+        "another session list"
+    );
+    let (value, named) = t.take_derived::<Vec<u8>>("k", 1).expect("grown");
+    assert_eq!(named, ["s1".to_string()].into_iter().collect());
+    t.keep_derived("k", 1, value);
+    let (_, named) = t.take_derived::<Vec<u8>>("k", 1).expect("kept again");
+    assert!(named.is_empty(), "named sessions are asked once");
+    t.keep_derived("k", 1, std::rc::Rc::new(vec![2u8]));
+    t.events_lost();
+    assert!(t.take_derived::<Vec<u8>>("k", 1).is_none(), "events lost");
 }
 
 #[test]
@@ -933,6 +1041,42 @@ fn a_first_listing_that_cannot_spill_is_held_in_memory_and_still_right() {
 }
 
 #[test]
+fn a_quiet_event_look_over_many_folders_trusts_each_and_reads_only_the_named_one() {
+    let dir = temp("many");
+    let hist = dir.join("history");
+    fs::create_dir_all(&hist).unwrap();
+    for i in 0..2000 {
+        let p = hist.join(format!("p{i:05}"));
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join(format!("s{i}.jsonl")), "{}\n").unwrap();
+    }
+    let h = hist.to_str().unwrap();
+    let mut t = Transcripts::new(h, None);
+    t.attach_events();
+    let _ = t.short_scratches_of("s1", &[]);
+    let (read, trusted) = (t.folders_read, t.folders_trusted);
+
+    t.end_look();
+    let began = std::time::Instant::now();
+    let _ = t.short_scratches_of("s1", &[]);
+    let quiet = began.elapsed();
+    assert_eq!(t.folders_read, read, "a quiet look reads no folder");
+    assert_eq!(t.folders_trusted - trusted, 2000, "each folder is trusted");
+    eprintln!("quiet look over 2000 folders: {quiet:?}");
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(hist.join("p01000/s9.jsonl"), "{}\n").unwrap();
+    t.note_dirty(&[format!("{h}/p01000/")]);
+    t.end_look();
+    let before = t.folders_trusted;
+    let began = std::time::Instant::now();
+    assert_eq!(t.short_scratches_of("s9", &[]).1.len(), 0);
+    eprintln!("look with one folder changed: {:?}", began.elapsed());
+    assert_eq!(t.folders_read, read + 1, "only the named folder is read");
+    assert_eq!(t.folders_trusted - before, 1999);
+}
+
+#[test]
 fn a_question_that_names_only_a_session_id_walks_only_the_chunks_that_may_hold_it() {
     let dir = temp("nameindex");
     let hist = dir.join("history");
@@ -1011,58 +1155,282 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
 }
 
 #[test]
-fn a_board_read_without_keeping_rows_answers_as_the_row_reader_does() {
-    let dir = temp("sqlite-stream");
-    let db = dir.join("board.db");
-    make_db(
-        &db,
-        "create table runs(id text, state text, extra text); insert into runs values('OSS-1#9-2','running',null),('OSS-2#1','done','x'),('OSS-3#1','waiting','x');
-         create table tickets(id text, stage text); insert into tickets values('oss-7','done'),('oss-8','todo'),('oss-9','');",
+fn a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows() {
+    let runs: Vec<(String, String)> = (0..20_000)
+        .map(|i| {
+            (
+                format!("OSS-{i}#17000000{i}-1"),
+                (if i % 3 == 0 { "running" } else { "done" }).to_string(),
+            )
+        })
+        .collect();
+    let tickets: Vec<(String, String)> = (0..7_000)
+        .map(|i| {
+            (
+                format!("OSS-{i}"),
+                (if i % 2 == 0 { "done" } else { "todo" }).to_string(),
+            )
+        })
+        .collect();
+    let (n_runs, n_tickets) = (runs.len(), tickets.len());
+    let o = BoardOwner::new(&[Board {
+        worktrees: "/wt".into(),
+        work: Some("/work".into()),
+        runs,
+        tickets,
+    }]);
+    assert!(
+        o.kept_bytes() <= 8 * (n_runs + n_tickets),
+        "{}",
+        o.kept_bytes()
     );
-    let root = dir.to_str().unwrap();
-    let (wt, work) = (format!("{root}/wt"), format!("{root}/work"));
-    let spec = BoardSpec {
-        db: db.to_str().unwrap(),
-        worktrees: &wt,
-        work: Some(&work),
+    let item = |p: &str| Item {
+        path: p.to_string(),
+        ..Item::default()
     };
-    let o = match BoardOwner::from_files(&[spec]) {
-        Ok(o) => o,
-        Err(e) if e.0 == "no sqlite library" => {
-            eprintln!("SKIPPED: {}", e.0);
-            return;
-        }
-        Err(e) => panic!("{e:?}"),
-    };
-    let rows = Board::from_file(db.to_str().unwrap(), &wt, Some(&work)).unwrap();
-    let by_rows = BoardOwner::new(&[rows]);
-    for p in [
-        format!("{wt}/OSS-1-9-2"),
-        format!("{wt}/OSS-2-1/x"),
-        format!("{wt}/OSS-3-1"),
-        format!("{work}/oss7-job"),
-        format!("{work}/oss8"),
-        format!("{work}/oss9"),
-        format!("{root}/elsewhere"),
-    ] {
-        let item = Item {
-            path: p.clone(),
-            ..Item::default()
-        };
-        assert_eq!(o.ask(&item), by_rows.ask(&item), "{p}");
-    }
+    assert_eq!(o.ask(&item("/wt/OSS-3-17000000")), Answer::NotMine);
     assert_eq!(
-        o.ask(&Item {
-            path: format!("{wt}/OSS-1-9-2"),
-            ..Item::default()
-        }),
+        o.ask(&item("/wt/OSS-3-170000003-1")),
         Answer::no("its board run is live")
     );
-    let missing = BoardSpec {
-        db: "/nonexistent/none.db",
-        worktrees: "/w",
-        work: None,
+    assert_eq!(o.ask(&item("/wt/OSS-4-170000004-1")), Answer::yes());
+    assert_eq!(o.ask(&item("/work/oss6-x")), Answer::yes());
+}
+
+#[test]
+fn a_repeat_look_reads_a_session_file_again_only_when_its_size_or_time_changed() {
+    let dir = temp("sessionreread");
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("100.json");
+    let write = |cwd: &str| {
+        fs::write(
+            &file,
+            format!(r#"{{"pid":100,"sessionId":"s-one","entrypoint":"sdk-cli","cwd":"{cwd}"}}"#),
+        )
+        .unwrap();
     };
-    assert!(BoardOwner::from_files(&[missing]).is_err());
-    let _ = fs::remove_dir_all(&dir);
+    let look = || {
+        let history = Rc::new(RefCell::new(Transcripts::new(
+            dir.join("history").to_str().unwrap(),
+            None,
+        )));
+        HeadlessOwner::new(
+            sessions.to_str().unwrap(),
+            &mut HashMap::new(),
+            &|pid| pid == 100,
+            history,
+        )
+        .unwrap()
+    };
+    write("/work/first");
+    let item_at = |p: &str| Item {
+        path: p.to_string(),
+        id: None,
+        short_scratch: None,
+        pid: None,
+        session_pid: None,
+    };
+    assert!(look().ask(&item_at("/work/first")).why().is_some());
+    // the same file looked at again gives the same answer
+    assert!(look().ask(&item_at("/work/first")).why().is_some());
+    // a file of another size is read again
+    write("/work/second-folder");
+    let mut o = look();
+    assert!(o.ask(&item_at("/work/second-folder")).why().is_some());
+    assert!(o.ask(&item_at("/work/first")).why().is_none());
+    // a file that is gone is no session
+    fs::remove_file(&file).unwrap();
+    assert!(look().ask(&item_at("/work/second-folder")).why().is_none());
+}
+
+#[test]
+fn kept_answers_stay_right_over_repeat_looks_and_a_grown_transcript_with_the_table_sized_first() {
+    let dir = temp("sized");
+    let hist = dir.join("history");
+    history(&hist);
+    let mut t = Transcripts::new(hist.to_str().unwrap(), None);
+    t.expect_sessions(4);
+    t.expect_sessions(4);
+    for _ in 0..3 {
+        t.end_look();
+        assert_eq!(t.short_scratches_of("s2", &[]).1, ["2"]);
+        assert_eq!(t.short_scratches_of("s4", &[]).1, ["4"]);
+    }
+    // The transcript gains a line that names another number: the kept answer grows, in place.
+    let file = hist.join("a/c/s2.jsonl");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("{\"sessionId\":\"s2\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n");
+    fs::write(&file, text).unwrap();
+    t.end_look();
+    let (own, all) = t.short_scratches_of("s2", &[]);
+    assert_eq!(
+        (own.as_deref(), all),
+        (Some("7"), vec!["2".to_string(), "7".to_string()])
+    );
+}
+
+#[test]
+fn a_full_miss_after_its_gap_reads_a_named_file_once_for_all_the_paths_it_asks() {
+    let dir = temp("missreadonce");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let other = |n: usize| format!("{{\"cwd\":\"/elsewhere/{n}\"}}\n");
+    fs::write(&s1, other(0)).unwrap();
+    let paths: Vec<String> = (0..20).map(|i| format!("/work/proj/p{i}")).collect();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.limit_misses(std::time::Duration::ZERO);
+    for p in &paths {
+        assert!(!t.mentioned(&roots, &skip, p, 0.0));
+    }
+    t.end_look();
+    // The stream names one transcript that names nothing under the roots; every path asks again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&s1, format!("{}{}", other(0), other(1))).unwrap();
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    let before = t.name_reads;
+    for p in &paths {
+        assert!(!t.mentioned(&roots, &skip, p, 0.0));
+    }
+    assert_eq!(
+        t.name_reads - before,
+        1,
+        "each path read the named transcript again"
+    );
+}
+
+#[test]
+fn a_kept_answer_is_shared_not_copied_until_the_stream_names_the_session() {
+    let dir = temp("sharedanswer");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    let first = t.short_scratches_shared("s1", &[]);
+    let again = t.short_scratches_shared("s1", &[]);
+    assert!(
+        std::rc::Rc::ptr_eq(&first, &again),
+        "the same answer, no copy"
+    );
+    assert_eq!(t.answers_kept, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    let named = t.short_scratches_shared("s1", &[]);
+    assert!(!std::rc::Rc::ptr_eq(&first, &named), "named: read again");
+    assert_eq!(t.short_scratches_of("s1", &[]), *named);
+}
+
+fn record_text(cwd: &str, id: &str, archived: bool) -> String {
+    format!("{{\"cwd\":\"{cwd}\",\"sessionId\":\"{id}\",\"isArchived\":{archived}}}\n")
+}
+
+fn desk(sessions: &Path, cache: &mut DesktopCache, t: &Rc<RefCell<Transcripts>>) -> DesktopOwner {
+    DesktopOwner::new(sessions.to_str().unwrap(), None, cache, t.clone()).unwrap()
+}
+
+fn asked(d: &mut DesktopOwner, path: &str) -> Answer {
+    d.ask(&Item {
+        path: path.into(),
+        ..Item::default()
+    })
+}
+
+#[test]
+fn desktop_records_in_step_with_the_stream_cost_no_walk_and_follow_the_named_files() {
+    let dir = fs::canonicalize(temp("deskevents")).unwrap();
+    let sessions = dir.join("sessions");
+    let acct = sessions.join("acct");
+    fs::create_dir_all(&acct).unwrap();
+    let rec = |n: &str| acct.join(format!("{n}.json"));
+    fs::write(rec("local_1"), record_text("/work/a", "local_1", false)).unwrap();
+    fs::write(rec("local_2"), record_text("/work/b", "local_2", true)).unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    cache.attach_events(vec![sessions.to_str().unwrap().to_string()]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 0, "the first look is a full one");
+    assert_eq!(
+        asked(&mut d, "/work/a"),
+        Answer::no("an unarchived app session names it")
+    );
+    assert_eq!(asked(&mut d, "/work/b"), Answer::yes());
+
+    // A quiet look touches no folder: a record changed with no event is not seen, and nothing is read.
+    fs::write(rec("local_2"), record_text("/work/b", "local_2", false)).unwrap();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 1);
+    assert_eq!(asked(&mut d, "/work/b"), Answer::yes());
+
+    // The stream names it: the record is read again, and only it.
+    cache.note_dirty_files(&[rec("local_2").to_str().unwrap().to_string()]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 1);
+    assert_eq!(
+        asked(&mut d, "/work/b"),
+        Answer::no("an unarchived app session names it")
+    );
+
+    // A new record is found by its name, and a removed one is gone (one is not several, so the reader still answers).
+    fs::write(rec("local_3"), record_text("/work/c", "local_3", true)).unwrap();
+    fs::remove_file(rec("local_1")).unwrap();
+    cache.note_dirty_files(&[
+        rec("local_3").to_str().unwrap().to_string(),
+        rec("local_1").to_str().unwrap().to_string(),
+    ]);
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(asked(&mut d, "/work/c"), Answer::yes());
+    assert_eq!(asked(&mut d, "/work/a"), Answer::NotMine);
+
+    // Lost events: the next look walks again and finds a change that was never named.
+    fs::write(rec("local_3"), record_text("/work/c", "local_3", false)).unwrap();
+    cache.events_lost();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(
+        asked(&mut d, "/work/c"),
+        Answer::no("an unarchived app session names it")
+    );
+    let _ = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 2, "back in step after the full look");
+}
+
+#[test]
+fn desktop_records_outside_the_watched_folders_are_walked_on_every_look() {
+    let dir = fs::canonicalize(temp("deskunwatched")).unwrap();
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(sessions.join("acct")).unwrap();
+    fs::write(
+        sessions.join("acct/local_1.json"),
+        record_text("/work/a", "local_1", true),
+    )
+    .unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(
+        dir.join("none").to_str().unwrap(),
+        None,
+    )));
+    let mut cache = DesktopCache::default();
+    cache.attach_events(vec![dir.join("elsewhere").to_str().unwrap().to_string()]);
+    let _ = desk(&sessions, &mut cache, &t);
+    fs::write(
+        sessions.join("acct/local_1.json"),
+        record_text("/work/a", "local_1", false),
+    )
+    .unwrap();
+    let mut d = desk(&sessions, &mut cache, &t);
+    assert_eq!(cache.looks_trusted, 0);
+    assert_eq!(
+        asked(&mut d, "/work/a"),
+        Answer::no("an unarchived app session names it")
+    );
 }

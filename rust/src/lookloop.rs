@@ -32,6 +32,7 @@ pub struct Judged {
 pub struct LookSource {
     facts: Option<PathBuf>,
     uid: u32,
+    home: Option<String>,
     seen: HashMap<(i32, i64), (i64, ProcFiles)>,
     /// Processes whose files were read, in all.
     pub files_read: u64,
@@ -57,6 +58,7 @@ fn refs(all: &[Process]) -> Vec<ProcRef> {
             ppid: p.ppid,
             uid: p.uid,
             command: p.command.clone(),
+            started_ms: p.started_ms,
         })
         .collect()
 }
@@ -70,6 +72,7 @@ fn refs_owned(all: Vec<Process>) -> Vec<ProcRef> {
             ppid: p.ppid,
             uid: p.uid,
             command: p.command,
+            started_ms: p.started_ms,
         })
         .collect()
 }
@@ -80,34 +83,52 @@ impl LookSource {
         LookSource {
             facts,
             uid,
+            home: None,
             seen: HashMap::new(),
             files_read: 0,
         }
     }
 
-    fn protected(&self) -> Option<Vec<String>> {
+    /// The user's home folder, which the protected entries of an Applications folder need. With none, the protected
+    /// list stays unread and the judge keeps.
+    pub fn with_home(mut self, home: Option<String>) -> Self {
+        self.home = home.filter(|h| !h.is_empty());
+        self
+    }
+
+    /// The protected list: the command line of every process a shipped entry of `facts.json` covers (`protect`),
+    /// read from the process list the question already holds. `None` when `facts.json` or the home folder is not known.
+    fn protected(&self, procs: &[ProcRef]) -> Option<Vec<String>> {
         let text = std::fs::read_to_string(self.facts.as_ref()?).ok()?;
-        read_protected(&text)
+        read_protected(&text)?;
+        Some(crate::protect::protected_commands(
+            procs,
+            self.home.as_deref()?,
+        ))
     }
 
     /// The look for a process question: the process list and the protected list. No file is read.
     pub fn process_look(&self, all: &[Process]) -> Look {
+        let procs = refs(all);
         Look {
             read: true,
             user_id: self.uid,
-            procs: Some(refs(all)),
-            protected: self.protected(),
+            protected: self.protected(&procs),
+            home: self.home.clone(),
+            procs: Some(procs),
             ..Look::default()
         }
     }
 
     /// Asks the judge about each candidate process. The candidates are part of `all`, which the look takes over.
     pub fn judge_processes(&self, candidates: &[Process], all: Vec<Process>) -> Judged {
+        let procs = refs_owned(all);
         let look = Look {
             read: true,
             user_id: self.uid,
-            procs: Some(refs_owned(all)),
-            protected: self.protected(),
+            protected: self.protected(&procs),
+            home: self.home.clone(),
+            procs: Some(procs),
             ..Look::default()
         };
         let mut out = Judged::default();
@@ -213,6 +234,25 @@ mod tests {
         let j = src.judge_processes(&all, all.clone());
         assert_eq!(j, Judged { asked: 2, kept: 2 });
         assert_eq!(src.files_read, 0);
+    }
+
+    #[test]
+    fn the_look_holds_the_home_and_the_command_lines_a_shipped_entry_protects() {
+        let dir = std::env::temp_dir().join(format!("sj-lookloop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let facts = dir.join("facts.json");
+        std::fs::write(&facts, r#"{"protected":[{"name":"apps","app":"*"}]}"#).unwrap();
+        let src = LookSource::new(Some(facts), 501).with_home(Some("/h".into()));
+        let mut app = proc(10, 1);
+        app.command = "/Applications/Notes.app/Contents/MacOS/Notes".into();
+        let all = vec![app.clone(), proc(11, 1)];
+        let look = src.process_look(&all);
+        assert_eq!(look.home.as_deref(), Some("/h"));
+        assert_eq!(look.protected, Some(vec![app.command.clone()]));
+        // Without a home folder the list stays unread and the judge keeps.
+        let none = LookSource::new(src.facts.clone(), 501).process_look(&all);
+        assert_eq!(none.protected, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
