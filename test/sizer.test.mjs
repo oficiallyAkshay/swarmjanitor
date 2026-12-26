@@ -88,3 +88,14 @@ test("a bulk listing stops while hot and at the time budget", async () => {
 	assert.equal(await sizePass({ dir, sizes: new Map(), unsized: kids, keep: () => true, now: (() => { let t = 0; return () => (t += 100); })(), marks: { budgetMs: 50 }, measure: async () => 0, childSizes }), 0);
 	assert.equal(asked, 0);
 });
+
+test("childSizes lists loose files under the parent as well as folders, and keeps the lines of a cut listing", async () => {
+	const { childSizes } = await import("../src/platform/darwin.mjs");
+	let argv = [];
+	const execImpl = async (bin, args) => { argv = args; return { stdout: "8\t/t/f1\n16\t/t/d1\n24\t/t\n" }; };
+	const out = await childSizes("/t", { execImpl, lowPriority: true });
+	assert.ok(argv.includes("-a"), "du must list files at depth 1 too, or loose files are never sized");
+	assert.deepEqual(out.map((o) => o.path), ["/t/f1", "/t/d1", "/t"]);
+	const cut = async () => { const e = new Error("cut"); e.stdout = "8\t/t/f1\n"; throw e; };
+	assert.deepEqual((await childSizes("/t", { execImpl: cut })).map((o) => o.path), ["/t/f1"]);
+});
