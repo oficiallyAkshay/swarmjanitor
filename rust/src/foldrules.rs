@@ -13,7 +13,10 @@ use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 9] = [
+pub const FOLDER_PORTED: [&str; 12] = [
+    "temp-entries",
+    "private-tmp-folders",
+    "listed-run-folders",
     "finished-board-runs",
     "module-caches",
     "dev-caches",
@@ -103,14 +106,14 @@ fn unreadable_inside(look: &Look) -> Option<&'static str> {
         .then_some("a process that could not be read may be inside")
 }
 
-fn gone(rule_name: &str) -> Verdict {
+pub(crate) fn gone(rule_name: &str) -> Verdict {
     let about = rule(rule_name).map_or("", |r| r.about.as_str());
     Verdict::Remove(format!(
         "rule {rule_name}: {about}, its owner is gone or it is idle"
     ))
 }
 
-fn keep(why: &str) -> Verdict {
+pub(crate) fn keep(why: &str) -> Verdict {
     Verdict::keep(why)
 }
 

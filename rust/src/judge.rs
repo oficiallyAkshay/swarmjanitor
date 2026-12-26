@@ -143,7 +143,7 @@ fn idle_ms(look: &Look, low: bool) -> i64 {
 }
 
 /// What an item nothing proves or attributes must have been unchanged since.
-fn backstop(look: &Look) -> i64 {
+pub(crate) fn backstop(look: &Look) -> i64 {
     look.boot_ms
         .max(look.now_ms - idle_ms(look, look.low_space))
 }
