@@ -1,0 +1,18 @@
+{
+  "badge": "5 (7d) \u2022 5 (all-time)",
+  "last7": 5,
+  "last7_short": "5",
+  "metric": "views",
+  "repo": "outcome-factory/swarmjanitor",
+  "schema": 1,
+  "since": "2026-12-10",
+  "total": 5,
+  "total_short": "5",
+  "updated": "2026-12-26",
+  "window": {
+    "count": 5,
+    "days": 14,
+    "uniques": 4
+  },
+  "window_short": "5"
+}

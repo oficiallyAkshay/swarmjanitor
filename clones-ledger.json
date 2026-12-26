@@ -1,0 +1,72 @@
+{
+  "days": {
+    "2026-12-10": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-11": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-12": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-13": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-14": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-15": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-16": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-17": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-18": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-19": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-20": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-21": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-22": {
+      "count": 0,
+      "uniques": 0
+    },
+    "2026-12-23": {
+      "count": 32,
+      "uniques": 16
+    },
+    "2026-12-24": {
+      "count": 899,
+      "uniques": 285
+    },
+    "2026-12-25": {
+      "count": 7518,
+      "uniques": 947
+    }
+  },
+  "last_run": "2026-12-26T09:05:02Z",
+  "repo": "outcome-factory/swarmjanitor",
+  "schema": 1,
+  "since": "2026-12-10"
+}

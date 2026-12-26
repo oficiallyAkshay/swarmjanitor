@@ -1,0 +1,18 @@
+{
+  "badge": "8,449 (7d) \u2022 8,449 (all-time)",
+  "last7": 8449,
+  "last7_short": "8,449",
+  "metric": "clones",
+  "repo": "outcome-factory/swarmjanitor",
+  "schema": 1,
+  "since": "2026-12-10",
+  "total": 8449,
+  "total_short": "8,449",
+  "updated": "2026-12-26",
+  "window": {
+    "count": 8449,
+    "days": 14,
+    "uniques": 1038
+  },
+  "window_short": "8,449"
+}
