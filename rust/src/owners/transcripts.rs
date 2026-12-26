@@ -752,7 +752,9 @@ pub struct Transcripts {
     /// True once this look has walked the history.
     listed: bool,
     /// `(mtime in ms, size)` of each transcript of this look by its ordinal: NaN until read, minus infinity when gone.
-    stats: Vec<(f64, u64)>,
+    /// `(mtime in whole seconds rounded up, size)` of each transcript of one look, 8 bytes each; `(0, 0)` is not read yet
+    /// and a size over 4 GB is read again each time.
+    stats: Vec<(u32, u32)>,
     short: HashMap<u64, ShortHit>,
     mentions: Mentions,
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
@@ -1728,7 +1730,7 @@ impl Transcripts {
                 // sizing so it never grows by a move of the whole table.
                 fstats.reserve(kept.total());
             } else if stats.is_empty() {
-                *stats = vec![(f64::NAN, 0); kept.total()];
+                *stats = vec![(0, 0); kept.total()];
             }
             let recent = now_ms() as f64 - RECENT_EMPTY_MS;
             let reads_before = *name_reads;
@@ -1738,11 +1740,19 @@ impl Transcripts {
                     stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
                         .unwrap_or((f64::NEG_INFINITY, 0))
                 } else {
-                    if stats[i].0.is_nan() {
-                        stats[i] = stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
+                    if stats[i] == (0, 0) {
+                        let st = stat_kept(*file_level, fstats, dirty_files, files_trusted, file)
                             .unwrap_or((f64::NEG_INFINITY, 0));
+                        stats[i] = squeeze(st);
+                        if stats[i] == (0, 0) || st.1 >= u64::from(u32::MAX) {
+                            stats[i] = (0, 0);
+                            st
+                        } else {
+                            unsqueeze(stats[i])
+                        }
+                    } else {
+                        unsqueeze(stats[i])
                     }
-                    stats[i]
                 };
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
@@ -1843,6 +1853,23 @@ impl StatTable {
 
 /// A transcript path and the `(mtime in ms, size)` already read for it, when one was.
 type Found = (String, Option<(f64, u64)>);
+
+/// The 8 byte form of a stat: the time in whole seconds rounded up (a look then counts a transcript as written a
+/// moment later than it was, so it reads one more, never one less), a gone file as `u32::MAX`.
+fn squeeze((mtime, size): (f64, u64)) -> (u32, u32) {
+    if mtime == f64::NEG_INFINITY {
+        return (u32::MAX, 0);
+    }
+    let secs = (mtime / 1000.0).ceil().clamp(1.0, f64::from(u32::MAX - 1)) as u32;
+    (secs, u32::try_from(size).unwrap_or(0))
+}
+
+fn unsqueeze((secs, size): (u32, u32)) -> (f64, u64) {
+    if secs == u32::MAX {
+        return (f64::NEG_INFINITY, 0);
+    }
+    (f64::from(secs) * 1000.0, u64::from(size))
+}
 
 /// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
 fn stat_kept(
@@ -2457,5 +2484,23 @@ mod tests {
             &mut b,
         );
         assert_eq!(b.into_iter().collect::<Vec<_>>(), ["pr\u{e9}-c/d"]);
+    }
+}
+
+#[cfg(test)]
+mod squeeze_tests {
+    use super::{squeeze, unsqueeze};
+
+    #[test]
+    fn a_squeezed_stat_is_never_older_and_keeps_a_gone_file() {
+        let (m, s) = unsqueeze(squeeze((1_700_000_000_400.0, 1234)));
+        assert!((1_700_000_000_400.0..1_700_000_001_400.0).contains(&m));
+        assert_eq!(s, 1234);
+        assert_eq!(
+            unsqueeze(squeeze((f64::NEG_INFINITY, 0))).0,
+            f64::NEG_INFINITY
+        );
+        // A size past 4 GB is not held (size 0), so the caller reads it again each time.
+        assert_eq!(squeeze((5_000.0, 1 << 33)).1, 0);
     }
 }
