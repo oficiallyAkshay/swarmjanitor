@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs), `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -10,11 +10,12 @@ use swarmjanitor::consts::{
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
 use swarmjanitor::owners::transcripts::Transcripts;
+use swarmjanitor::readings::Kernel;
 use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots) = (None, None, Vec::new());
+    let (mut dir, mut turns, mut roots, mut own_cache) = (None, None, Vec::new(), false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -24,6 +25,7 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
+            ("--own-cache", Some(v)) if v == "yes" => own_cache = true,
             _ => return usage(&mut log, "unknown option"),
         }
     }
@@ -53,8 +55,15 @@ fn main() {
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
+        owners: home
+            .as_deref()
+            .map(swarmjanitor::owners::set::OwnerPaths::for_home),
     };
     let report = dir.join(REPORT_FILE);
+    let mut kernel = Kernel::default();
+    let watching = run::WatchJob {
+        source: &mut kernel,
+    };
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
         dir: dir.clone(),
@@ -69,7 +78,7 @@ fn main() {
             Some(procs),
             Some(spell),
             Some(&report),
-            None,
+            Some(watching),
         );
         return;
     }
@@ -87,15 +96,15 @@ fn main() {
         .and_then(|h| h.to_str().map(str::to_string));
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
-    let streaming = swarmjanitor::start_events(&watched);
+    let file_roots: Vec<String> = history.iter().cloned().collect();
+    let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
-        let mut t = Transcripts::new(h, list.to_str());
-        t.attach_events();
+        let mut t = Transcripts::for_loop(h, list.to_str());
+        t.attach_file_events();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
-    // One look for each walk, read from the machine: working folders, open files, processes, the protected list and the
-    // session folders. The folder turn judges each folder the walk asked about with its real owner and git answer.
+    // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
     let mut judging = swarmjanitor::lookread::Judging::new(
         swarmjanitor::lookread::SessionPaths::under(home.as_deref().unwrap_or_default()),
         std::env::var("CLAUDE_CONFIG_DIR").ok(),
@@ -105,46 +114,46 @@ fn main() {
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
     // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
     let mut look_rules = || "[[],0]".to_string();
+    let reader = transcripts.clone();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
     }
-    let judging = std::cell::RefCell::new(judging);
-    let mut look = || {
-        use swarmjanitor::run::Judge;
-        judging.borrow_mut().begin();
-        judging.borrow().look().unwrap_or_default()
-    };
-    let mut owner = |f: &swarmjanitor::types::Folder| judging.borrow_mut().owner_of(&f.path);
-    let mut git = |f: &swarmjanitor::types::Folder| swarmjanitor::lookread::git_of_folder(&f.path);
-    let folders = run::FolderJob {
-        look: &mut look,
-        owner: &mut owner,
-        git: &mut git,
-    };
-    let mut shared = Shared(&judging);
     let job = run::WalkJob {
         roots,
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
+        owns_cache: own_cache,
+        look: own_cache.then(|| look_spec(&dir)),
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: if streaming { Some(&mut events) } else { None },
-        look: None,
-        owns_cache: false,
-        judge: Some(&mut shared),
+        judge: Some(&mut judging),
         transcripts,
         look_rules: Some(&mut look_rules),
     };
-    run::run_jobs(
+    // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
+    let mut history_events = || swarmjanitor::take_history_dirty();
+    let mut refresh = || reader.as_ref().map_or(0, |t| t.borrow_mut().refresh());
+    let tjob = match history.as_deref() {
+        Some(h) if reader.is_some() && swarmjanitor::start_history_events(h) => {
+            Some(run::TranscriptJob {
+                events: &mut history_events,
+                refresh: &mut refresh,
+            })
+        }
+        _ => None,
+    };
+    run::run_all(
         &mut log,
         turns,
         wait,
         Some(job),
         Some(procs),
         Some(spell),
+        tjob,
         Some(&report),
-        Some(folders),
+        Some(watching),
     );
 }
 
@@ -153,20 +162,17 @@ fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     std::process::exit(2);
 }
 
-/// The one `Judging` of the loop, shared by the walk's judge and the folder turn's look and owner answers.
-struct Shared<'a>(&'a std::cell::RefCell<swarmjanitor::lookread::Judging>);
-
-impl swarmjanitor::run::Judge for Shared<'_> {
-    fn begin(&mut self) {
-        self.0.borrow_mut().begin();
-    }
-    fn ask(&mut self, path: &str) -> swarmjanitor::types::Verdict {
-        self.0.borrow_mut().ask(path)
-    }
-    fn look_print(&mut self) -> Option<String> {
-        self.0.borrow_mut().look_print()
-    }
-    fn print(&mut self, path: &str) -> Option<String> {
-        self.0.borrow_mut().print(path)
+/// The look of the loop's own judge as the cache records it: no owner list (the loop reads none as Node does), a
+/// process list, the rules as `rules.json` left them at start, and a boot time of 0 (the loop's look takes none). The
+/// print differs from Node's for the same machine, so each engine reuses only the look keeps it wrote itself.
+fn look_spec(dir: &std::path::Path) -> run::LookSpec {
+    let user = std::fs::read_to_string(dir.join("rules.json"))
+        .ok()
+        .and_then(|t| swarmjanitor::json::parse(&t));
+    let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
+    run::LookSpec {
+        print: swarmjanitor::lookprint::look_print_rules(false, true, &entries, 0, false),
+        rule: None,
+        low: false,
     }
 }
