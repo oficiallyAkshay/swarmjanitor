@@ -1,0 +1,9 @@
+{
+  "pathAllow": [
+    {
+      "glob": "rust/.cargo/**",
+      "rules": ["disallowed-dir", "disallowed-file"],
+      "reason": "Cargo build settings for the Linux test target; holds one linker line and no private data"
+    }
+  ]
+}
