@@ -234,7 +234,7 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 - Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
 - CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
 - Answers: 1,200 asks, 375 answered differently from "not mine".
-- The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
+- The first pass sets most of the peak: it is the transcripts full look over the whole history. These figures are from before the transcript reader cuts (flat stat table, reused buffers, pages given back); a later run of the reader alone on a real history is on the ticket, not here.
 
 ### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
 
