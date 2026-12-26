@@ -9,7 +9,8 @@
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
-//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
+//! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
+//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`).
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -246,6 +247,20 @@ fn main() {
             done(
                 "reread",
                 &format!("processes {n} first_ms {first:.2} each_ms {each:.3}"),
+            );
+        }
+        "files" => {
+            let (mut cwds, mut open, mut unreadable) = (0, 0, false);
+            let mut reader = swarmjanitor::procread::LookReader::default();
+            for _ in 0..arg(&args, 2) {
+                let got = swarmjanitor::lookread::read_processes(current_uid(), &mut reader);
+                cwds = got.cwds.map_or(0, |c| c.len());
+                open = got.open_paths.map_or(0, |o| o.len());
+                unreadable = got.unreadable_may_be_in;
+            }
+            done(
+                "files",
+                &format!("cwds {cwds} open {open} unreadable {unreadable}"),
             );
         }
         "owners" => {
