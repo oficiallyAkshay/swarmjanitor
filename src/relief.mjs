@@ -8,7 +8,7 @@
  *      crash resumes what the last engine left paused or slowed.
  *
  * Anything that comes back within 10 minutes of being ended (a process with the same command started after the end,
- * a removed folder that is there again), by any rule, is respawning: for a day after it is only named, kept in
+ * a removed folder that is there again), by any rule, is respawning: for a day after it is only named (a folder: until the owner takes its path out of `respawning.json`), kept in
  * `respawning.json`. A folder too small to be worth removing is skipped by its own rule (dev-caches, under 1 MB). An act the system refused for want of permission (EACCES,
  * EPERM) is only named for a day after, kept in `denied.json`, so a restart does not try either again.
  */
@@ -102,11 +102,13 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 	// A list written before slows were kept holds pauses only.
 	let paused = (files ? readList(files.paused) : []).map((p) => ({ ...p, was: Array.isArray(p.was) ? p.was : ["pause"] }));
 	/** key -> when it came back. A list written before the day's hold (bare names) is dropped: it held folders that were only made again empty. */
-	const respawning = new Map((files ? readList(files.respawning) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])));
+	const respawning = new Map((files ? readList(files.respawning) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1])).map((e) => [e[0], e[1]]));
+	/** Folders that came back: held with no end, until the owner takes the path out of `respawning.json`. */
+	const keptFolders = new Set((files ? readList(files.respawning) : []).filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1]) && e[2] === 1).map((e) => e[0]));
 	const isRespawning = (key) => {
 		const at = respawning.get(key);
 		if (at === undefined) return false;
-		if (now() - at < marks.respawnHoldMs) return true;
+		if (keptFolders.has(key) || now() - at < marks.respawnHoldMs) return true;
 		respawning.delete(key);
 		return false;
 	};
@@ -143,7 +145,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 	const save = () => {
 		if (!files) return;
 		writeList(files.paused, paused);
-		writeList(files.respawning, [...respawning]);
+		writeList(files.respawning, [...respawning].map(([k, at]) => (keptFolders.has(k) ? [k, at, 1] : [k, at])));
 		writeList(files.denied, [...denied]);
 		writeList(files.endedDay, [...endedDay]);
 	};
@@ -151,6 +153,7 @@ export function createRelief({ act, actMany = null, now = Date.now, dir = null, 
 		const folder = ended.get(key)?.folder ?? false;
 		ended.delete(key);
 		respawning.set(key, now());
+		if (folder) keptFolders.add(key);
 		log({ relief: "respawning", name: key });
 		onBack({ name: key, folder });
 		save();

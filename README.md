@@ -359,7 +359,7 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 the memory-hot and CPU-hot spells (how many, the longest), the lowest free disk, the space freed, the processes ended
 and paused, the items removed by kind and the alerts sent. `--to <date>` (or `--from <date>`) sets the window, so the
 week before the swap is read at the swap. A number no log holds prints as `unknown`, and a log that starts inside the
-window is named with its first time.
+window is named with its first time. `report --before` takes `--json` for the same numbers as JSON.
 
 ## The proof report
 

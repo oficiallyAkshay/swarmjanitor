@@ -3,7 +3,7 @@
 //! and only a copy of a board file. Read the peak from outside with `/usr/bin/time -l`.
 
 use swarmjanitor::cpu_ms;
-use swarmjanitor::owners::board::{Board, BoardOwner};
+use swarmjanitor::owners::board::BoardOwner;
 use swarmjanitor::owners::Item;
 
 fn main() {
@@ -14,12 +14,11 @@ fn main() {
     let (mut read_ms, mut ask_ms, mut mine) = (0.0, 0.0, 0usize);
     for _ in 0..passes {
         let c0 = cpu_ms();
-        let Ok(board) = Board::from_file(&db, "/wt", Some("/work")) else {
+        let Ok(owner) = BoardOwner::from_files(&[(db.as_str(), "/wt", Some("/work"))]) else {
             eprintln!("board file not read");
             std::process::exit(1);
         };
         let c1 = cpu_ms();
-        let owner = BoardOwner::new(&[board]);
         for i in 0..items {
             let item = Item {
                 path: format!("/wt/OSS-{i}-{}-{}", 1700000000000u64 + i as u64, i % 90),
