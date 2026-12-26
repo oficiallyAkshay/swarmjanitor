@@ -52,6 +52,7 @@ Limits, as peak physical footprint in MB. The basis of a row marked estimate is 
 | Owner reader: command (`ownerCommands`) | 0.5 | Measured |
 | Owner reader: board records file | 2.8 | Share given to it |
 | Owner readers: desktop records, transcripts | none yet | The whole-engine bar applies |
+| Git folder reader (`gitobj.rs`, plain-copy finder) | 1.0 | Measured |
 
 **The gap.** The owner readers do not all fit in the 2.1 MB that is left, so they run one after another and each drops its tables after its pass. The desktop and transcript readers have no share of their own yet; their tickets bring them under the whole-engine bar.
 
