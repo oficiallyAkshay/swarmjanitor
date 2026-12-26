@@ -10,7 +10,9 @@ use swarmjanitor::types::*;
 const DAY: i64 = 24 * 60 * 60_000;
 
 fn scratch(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("sj-judge-{}-{name}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("sj-judge-{}-{n}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p

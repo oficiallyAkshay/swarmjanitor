@@ -697,6 +697,8 @@ pub struct Transcripts {
     pub folders_read: u64,
     /// The full looks over every transcript that `mentioned` has made.
     pub full_looks: u64,
+    /// The transcripts `mentioned` read (from the start or from where an earlier read stopped), in all.
+    pub name_reads: u64,
     /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
     events: bool,
     /// True once one full look ran in event mode and no event has been lost since.
@@ -756,6 +758,7 @@ impl Transcripts {
             named_looks: 0,
             folders_read: 0,
             full_looks: 0,
+            name_reads: 0,
             events: false,
             synced: false,
             dirty: HashSet::new(),
@@ -1535,6 +1538,7 @@ impl Transcripts {
             fstats,
             dirty_files,
             files_trusted,
+            name_reads,
             ..
         } = &mut *self;
         let mut found = false;
@@ -1544,7 +1548,7 @@ impl Transcripts {
             if mtime == f64::NEG_INFINITY || mtime < since || skip(&file) {
                 continue;
             }
-            found = names_of(mentions, &file, size, key, roots, want);
+            found = names_of(mentions, name_reads, true, (&file, size), key, roots, want);
             if found {
                 break;
             }
@@ -1605,6 +1609,7 @@ impl Transcripts {
                 fstats,
                 dirty_files,
                 files_trusted,
+                name_reads,
                 ..
             } = &mut *self;
             if stats.is_empty() {
@@ -1620,7 +1625,15 @@ impl Transcripts {
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
-                found = names_of(mentions, file, size, &key, roots, &want);
+                found = names_of(
+                    mentions,
+                    name_reads,
+                    false,
+                    (file, size),
+                    &key,
+                    roots,
+                    &want,
+                );
                 found
             });
             if !found && self.miss_gap.is_some() {
@@ -1745,8 +1758,9 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
 /// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
 fn names_of(
     mentions: &mut HashMap<String, MentionHit>,
-    file: &str,
-    size: u64,
+    reads: &mut u64,
+    keep_empty: bool,
+    (file, size): (&str, u64),
     key: &str,
     roots: &[(String, usize)],
     want: &str,
@@ -1756,6 +1770,7 @@ fn names_of(
         .filter(|h| h.key == key && h.at <= size);
     if hit.as_ref().is_none_or(|h| h.at < size) {
         let (from, mut found) = hit.map(|h| (h.at, h.names)).unwrap_or((0, HashSet::new()));
+        *reads += 1;
         let at = read_lines(file, from, &mut |line| {
             for (dir, depth) in roots {
                 names_in(line, &short_root(dir), *depth, &mut found);
@@ -1770,11 +1785,14 @@ fn names_of(
     }
     let Some(hit) = hit else { return true };
     let named = hit.names.contains(want);
-    if !hit.names.is_empty() {
+    if !hit.names.is_empty() || (keep_empty && mentions.len() < KEPT_EMPTY_MAX) {
         mentions.insert(file.to_string(), hit);
     }
     named
 }
+
+/// Most entries `mentions` holds when a look of the files the stream named keeps one that names nothing.
+const KEPT_EMPTY_MAX: usize = 1024;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
