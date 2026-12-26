@@ -1183,7 +1183,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("sj-turn-cpu-{}.json", std::process::id()));
         let mut log = Log::new(Vec::new());
         let turns = 300;
-        let before = crate::cpu_ms();
+        let before = crate::thread_cpu_ms();
         run_jobs(
             &mut log,
             Some(turns),
@@ -1194,7 +1194,7 @@ mod tests {
             Some(&file),
             None,
         );
-        let spent = crate::cpu_ms() - before;
+        let spent = crate::thread_cpu_ms() - before;
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(spent < turns as f64, "{spent} ms of CPU for {turns} turns");
         assert!(text.contains("\"programsStarted\":0"), "{text}");

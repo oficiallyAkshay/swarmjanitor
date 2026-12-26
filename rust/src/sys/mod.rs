@@ -23,8 +23,29 @@ struct Rusage {
     rest: [i64; 13],
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Timespec {
+    sec: i64,
+    nsec: i64,
+}
+
+#[cfg(target_os = "macos")]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 16;
+#[cfg(not(target_os = "macos"))]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+
 extern "C" {
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    fn clock_gettime(clock: i32, ts: *mut Timespec) -> i32;
+}
+
+/// CPU time used by the calling thread so far, in milliseconds. A test that shares the process with others reads this.
+pub fn thread_cpu_ms() -> f64 {
+    let mut t = Timespec::default();
+    // SAFETY: Timespec matches struct timespec on 64-bit macOS and Linux.
+    unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.sec as f64 * 1000.0 + t.nsec as f64 / 1e6
 }
 
 /// CPU time used by this process so far, in milliseconds (user plus system).
