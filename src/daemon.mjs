@@ -70,7 +70,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, uptime } from "node:os";
+import { homedir, tmpdir, totalmem, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -79,6 +79,8 @@ import { openCache } from "./cache.mjs";
 import { MARKS, cpuSampler, createEngine, diskMeter, ownCpuMs, packHeap, selfMeter, selfSampler, selfWatch, systemCpu } from "./engine.mjs";
 import { folderPrint, realAct } from "./act.mjs";
 import { createCanary } from "./canary.mjs";
+import { createHeavyTrial } from "./heavy-trial.mjs";
+import { heavyCommands } from "./rules/runaway-agent-command.mjs";
 import { createErrorTicketsWatch } from "./error-tickets-job.mjs";
 import { createGuards } from "./guards.mjs";
 import { readTop, realMb, withRealMemory } from "./memreader.mjs";
@@ -305,6 +307,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	// The code the canary must test: the commit, or the package version when this is no checkout.
 	const tested = commit ?? VERSION;
 	canary ??= createCanary({ dir, commit: tested, log, notify, lastAt: cache.data.canaryAt, retest: cache.data.testedOn !== tested, phaseMs: HOUR_PHASES.canary });
+	// The heavy-command trial (heavy-trial.mjs): every 10 minutes, kept across restarts in the cache.
+	const heavyTrial = createHeavyTrial({ log, view: () => registry.current(), lastAt: cache.data.heavyAt, readProcesses });
 	// The maintainer's error-ticket job, only where settings.json holds errorTickets (error-tickets-job.mjs).
 	ticketsWatch ??= createErrorTicketsWatch({ dir, root: fileURLToPath(new URL("..", import.meta.url)), log });
 	const checkTickets = () => ticketsWatch.check().catch((e) => log({ errorTickets: "check", error: String(e?.message ?? e), class: errorClass("error-tickets", e) }));
@@ -418,6 +422,11 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			const look = { cpuHot: engine.state.cpuHot, memHot: memMark.pressed(), memSpell: memSpells.longerThan(0), memLong: memSpells.longerThan(SPELL.pauseAfterMs), criticalSince: memSpells.criticalSince(), launchdJobs: () => readJobPids(platform.launchctlList) };
 			const rules = await processPass(registry.current(), { processes, ctx: { ...look, boards: settings.current().boards, listening: known ? listening : null, skipPids: [process.pid, probe?.pid].filter(Boolean) }, look, log, onSeen });
 			report.sawFast(seen);
+			// A spell's line says whether one command of an agent held over the runaway share of the memory in any pass.
+			if (look.memSpell) {
+				const share = registry.current().rules.get("runaway-agent-command")?.marks.sharePercent;
+				memSpells.sawHeavy(Number.isFinite(share) && heavyCommands(processes, share, totalmem() / 2 ** 20).length > 0);
+			}
 			// Only the rules that found something are in the line: the rest are counts of zero.
 			const would = Object.fromEntries(Object.entries(rules).filter(([, r]) => r.candidates > 0).map(([name, r]) => [name, { candidates: r.candidates, goes: r.goes.length }]));
 			if (Object.keys(would).length) appendHistory(dir, { loop: "fast", rules: would });
@@ -798,6 +807,10 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 			guards.tick(engine.state.reading);
 			report.tick({ diskLow: engine.state.diskLow, hot: engine.state.verdict === "hot", freeBytes: engine.state.reading?.freeBytes, memStays: memLeft && memSpells.longerThan(SPELL.endWithinMs) });
 			metrics.tick();
+			if (!canary.halted() && heavyTrial.tick()) {
+				cache.data.heavyAt = Date.now();
+				job("heavy", () => heavyTrial.run()).catch(() => {});
+			}
 			if (canary.tick()) {
 				cache.data.canaryAt = Date.now();
 				job("canary", () => engine.runSlow("canary")).catch(() => {});
@@ -868,6 +881,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	await guards.stop?.();
 	await settle("report", reported.then(() => {}));
 	canary.stop();
+	heavyTrial.stop();
 	await api.close();
 	await settle("metrics", metrics.flush().then(() => {}));
 	clearTimeout(late);
