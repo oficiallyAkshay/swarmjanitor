@@ -649,6 +649,7 @@ pub fn run_all<W: Write>(
     job: Option<WalkJob>,
     procs: Option<ProcessJob>,
     spell: Option<SpellJob>,
+    owners: Vec<OwnerJob>,
     transcripts: Option<TranscriptJob>,
     report_file: Option<&Path>,
     watching: Option<WatchJob>,
@@ -660,7 +661,7 @@ pub fn run_all<W: Write>(
         job,
         procs,
         spell,
-        Vec::new(),
+        owners,
         transcripts,
         report_file,
         watching,
@@ -912,6 +913,31 @@ mod tests {
     }
 
     #[test]
+    fn run_all_runs_the_owner_readers_it_is_given() {
+        let mut log = Log::new(Vec::new());
+        let mut pass = || 4usize;
+        let owners = vec![OwnerJob {
+            name: "process",
+            every_turns: 1,
+            pass: &mut pass,
+        }];
+        run_all(
+            &mut log,
+            Some(2),
+            Duration::ZERO,
+            None,
+            None,
+            None,
+            owners,
+            None,
+            None,
+            None,
+        );
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert_eq!(text.matches("\"reader\":\"process\"").count(), 2, "{text}");
+    }
+
+    #[test]
     fn each_owner_reader_runs_at_its_own_pass() {
         let mut log = Log::new(Vec::new());
         let (mut fast, mut slow) = (|| 3usize, || 1usize);
@@ -977,6 +1003,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
             Some(job),
             None,
             None,

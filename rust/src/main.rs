@@ -185,6 +185,18 @@ fn main() {
         }
         _ => None,
     };
+    // The session marks of the user's own processes, read from the kernel (`owners::session_marks`; no `ps` starts).
+    // It asks how many processes carry a mark; the judge's owner answer is the next step.
+    let mut marks = || {
+        let mut list = readings::processes_where(&|_| true);
+        list.retain(|p| p.uid == uid);
+        swarmjanitor::owners::session_marks(&list).len()
+    };
+    let owner_jobs = vec![run::OwnerJob {
+        name: "process",
+        every_turns: swarmjanitor::consts::DESKTOP_PASS_EVERY_S,
+        pass: &mut marks,
+    }];
     run::run_all(
         &mut log,
         turns,
@@ -192,6 +204,7 @@ fn main() {
         Some(job),
         Some(procs),
         Some(spell),
+        owner_jobs,
         tjob,
         Some(&report),
         Some(watching),
