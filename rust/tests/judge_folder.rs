@@ -108,6 +108,8 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -120,7 +122,6 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -155,6 +156,8 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -167,7 +170,6 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -284,6 +286,8 @@ fn own_cache_walk_with(
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: Some(file.to_path_buf()),
         owns_cache: owns,
@@ -296,7 +300,6 @@ fn own_cache_walk_with(
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -462,6 +465,8 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: Some(cache_file),
         owns_cache: false,
@@ -474,7 +479,6 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
