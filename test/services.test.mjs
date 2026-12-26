@@ -262,3 +262,29 @@ test("the guards tick the services guard with the watch's reading, and wait for 
 	await g.stop();
 	assert.deepEqual(seen, [WARM, "settled", "stop"]);
 });
+
+test("a helper that fails to switch system services back on keeps the record with only what is still off", async () => {
+	const mac = fakeMac();
+	const r = rig({ mac });
+	await r.feed(31, WARM);
+	const run = mac.deps.run;
+	mac.deps.run = async (argv) => (argv.includes("--services-on") ? { code: 5, out: "" } : run(argv));
+	const out = await restoreAll(r.dir, mac.deps);
+	assert.equal(out.helper, "failed: 5");
+	const kept = readRecord(r.dir);
+	assert.deepEqual(kept.system, ["com.apple.SubmitDiagInfo", "com.apple.analyticsd", "com.apple.contextstored"]);
+	assert.deepEqual([kept.off, kept.paused, kept.slowed], [[], [], []], "the user services are restored and left out");
+	// The next restore tries again, and removes the record once the helper answers.
+	mac.deps.run = run;
+	assert.equal((await restoreAll(r.dir, mac.deps)).helper, "done");
+	assert.equal(existsSync(recordFile(r.dir)), false);
+});
+
+test("a missing helper does not keep the record", async () => {
+	const mac = fakeMac();
+	const r = rig({ mac });
+	await r.feed(31, WARM);
+	const out = await restoreAll(r.dir, { ...mac.deps, app: null });
+	assert.equal(out.helper, "not installed");
+	assert.equal(existsSync(recordFile(r.dir)), false);
+});

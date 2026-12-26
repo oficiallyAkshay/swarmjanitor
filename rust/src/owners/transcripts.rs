@@ -599,6 +599,9 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// A session's answer: the owner, if known, and the files that back it.
+type Answer = (Option<String>, Vec<String>);
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
@@ -629,6 +632,8 @@ pub struct Transcripts {
     dirty: HashSet<String>,
     /// The folders a look trusted with no `lstat`, in all.
     pub folders_trusted: u64,
+    /// The looks that went over the chunks of the kept list one by one.
+    pub kept_walks: u64,
     /// The chunks walked to find a session's transcripts by its id, in all.
     pub chunks_walked: u64,
     /// The chunks of a first listing that went to the spill file as they were made, in all.
@@ -638,8 +643,16 @@ pub struct Transcripts {
     file_level: bool,
     fstats: HashMap<String, Option<(f64, u64)>>,
     dirty_files: HashSet<String>,
+    /// The session ids whose transcript the file stream named since the session was last answered.
+    named_ids: HashSet<String>,
+    /// True once `keep_answers` asked for the last answer of each session to be kept.
+    keep_answers: bool,
+    /// The last answer for each session, by id, with the working folders it was asked with.
+    answers: HashMap<String, (Vec<String>, Answer)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
+    /// The questions answered from the kept answer, with no read of any file, in all.
+    pub answers_kept: u64,
 }
 
 impl Transcripts {
@@ -662,12 +675,17 @@ impl Transcripts {
             synced: false,
             dirty: HashSet::new(),
             folders_trusted: 0,
+            kept_walks: 0,
             chunks_walked: 0,
             chunks_spilled: 0,
             file_level: false,
             fstats: HashMap::new(),
             dirty_files: HashSet::new(),
+            named_ids: HashSet::new(),
+            keep_answers: false,
+            answers: HashMap::new(),
             files_trusted: 0,
+            answers_kept: 0,
         }
     }
 
@@ -704,10 +722,30 @@ impl Transcripts {
         self.file_level = true;
     }
 
+    /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
+    /// the kept answer for the rest, with no read. Needs a file level stream (`attach_file_events`), the only one that
+    /// names a transcript that only grew; a reader with no such stream keeps nothing.
+    pub fn keep_answers(&mut self) {
+        self.keep_answers = self.file_level;
+    }
+
+    /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
+    /// look that holds the answers of the other sessions asks only these; `None` when answers are not kept.
+    pub fn named_sessions(&self) -> Option<Vec<String>> {
+        self.keep_answers
+            .then(|| self.named_ids.iter().cloned().collect())
+    }
+
     /// The file level stream named these files as written, made, removed or renamed since the last call.
     pub fn note_dirty_files(&mut self, files: &[String]) {
         if self.file_level {
             self.dirty_files.extend(files.iter().cloned());
+            for f in files {
+                let name = f.rsplit('/').next().unwrap_or(f);
+                if let Some(id) = name.strip_suffix(".jsonl") {
+                    self.named_ids.insert(id.to_string());
+                }
+            }
         }
     }
 
@@ -738,6 +776,8 @@ impl Transcripts {
         self.dirty.clear();
         self.fstats.clear();
         self.dirty_files.clear();
+        self.named_ids.clear();
+        self.answers.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -753,6 +793,16 @@ impl Transcripts {
     pub fn end_look(&mut self) {
         self.listed = false;
         self.stats = Vec::new();
+    }
+
+    /// One turn of the engine loop after the history stream named something: lists again, which opens only the
+    /// folders whose print changed, and lets go of the listing. Gives the folders opened.
+    pub fn refresh(&mut self) -> u64 {
+        let before = self.folders_read;
+        self.end_look();
+        self.list(now_ms());
+        self.end_look();
+        self.folders_read - before
     }
 
     fn load_kept(&mut self) {
@@ -1124,7 +1174,11 @@ impl Transcripts {
         let mut kept = std::mem::take(&mut self.kept);
         let trusted = self.events && self.synced && kept.root == Some(print);
         let named = if trusted { self.named_projects() } else { None };
-        if kept.root == Some(print) && !(trusted && named.is_none()) {
+        if trusted && named.as_ref().is_some_and(|n| n.is_empty()) {
+            // The stream named no folder and the history folder itself is as it was: nothing to walk.
+            self.folders_trusted += kept.chunks.len() as u64;
+        } else if kept.root == Some(print) && !(trusted && named.is_none()) {
+            self.kept_walks += 1;
             let mut i = 0;
             while i < kept.chunks.len() {
                 let p = kept.project_of(i).to_string();
@@ -1183,11 +1237,33 @@ impl Transcripts {
 
     /// The short scratch numbers session `id` names, as `(own, all)`: `own` is the last number on a line that carries
     /// the session's own id, `all` every number any line of its transcripts names. Only what a file gained is read.
+    ///
+    /// In file event mode, a session whose transcript the stream did not name
+    /// since its last answer gets that answer back with no read (`answers_kept`): the look answers only the sessions
+    /// the stream named.
     pub fn short_scratches_of(
         &mut self,
         id: &str,
         cwds: &[String],
     ) -> (Option<String>, Vec<String>) {
+        if self.keep_answers && !self.named_ids.contains(id) {
+            if let Some((asked, answer)) = self.answers.get(id) {
+                if asked.as_slice() == cwds {
+                    self.answers_kept += 1;
+                    return answer.clone();
+                }
+            }
+        }
+        let answer = self.short_scratches_read(id, cwds);
+        if self.keep_answers {
+            self.named_ids.remove(id);
+            self.answers
+                .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+        }
+        answer
+    }
+
+    fn short_scratches_read(&mut self, id: &str, cwds: &[String]) -> (Option<String>, Vec<String>) {
         let mut all: Vec<String> = Vec::new();
         let mut last_own = None;
         for file in self.transcripts_of(id, cwds) {
@@ -1296,10 +1372,7 @@ impl Transcripts {
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
-                found = match names_of(mentions, file, size, &key, roots) {
-                    None => true,
-                    Some(names) => names.contains(&want),
-                };
+                found = names_of(mentions, file, size, &key, roots, &want);
                 found
             });
             if !found && self.miss_gap.is_some() {
@@ -1406,14 +1479,17 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
     (subs, files)
 }
 
-/// The names transcript `file`, of size `size`, holds under `roots`; `None` when it cannot be read.
-fn names_of<'a>(
-    mentions: &'a mut HashMap<String, MentionHit>,
+/// Whether transcript `file`, of size `size`, names `want` under `roots`; true when it cannot be read (unknown, so the
+/// name counts as taken). Only a transcript that named something is kept in `mentions`: one that named nothing is
+/// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
+fn names_of(
+    mentions: &mut HashMap<String, MentionHit>,
     file: &str,
     size: u64,
     key: &str,
     roots: &[(String, usize)],
-) -> Option<&'a HashSet<String>> {
+    want: &str,
+) -> bool {
     let mut hit = mentions
         .remove(file)
         .filter(|h| h.key == key && h.at <= size);
@@ -1424,16 +1500,19 @@ fn names_of<'a>(
                 names_in(line, &short_root(dir), *depth, &mut found);
             }
         });
-        // Unreadable: unknown, so every name counts as taken.
-        hit = at.map(|at| MentionHit {
+        let Some(at) = at else { return true };
+        hit = Some(MentionHit {
             key: key.to_string(),
             at,
             names: found,
         });
     }
-    let hit = hit?;
-    mentions.insert(file.to_string(), hit);
-    mentions.get(file).map(|h| &h.names)
+    let Some(hit) = hit else { return true };
+    let named = hit.names.contains(want);
+    if !hit.names.is_empty() {
+        mentions.insert(file.to_string(), hit);
+    }
+    named
 }
 
 fn now_ms() -> i64 {
