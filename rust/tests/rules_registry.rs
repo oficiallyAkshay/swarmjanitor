@@ -6,9 +6,9 @@ use swarmjanitor::lookprint::look_print_rules;
 use swarmjanitor::rules::{folder_entries, registry};
 
 #[test]
-fn the_registry_holds_the_thirty_rules_in_node_order() {
+fn the_registry_holds_the_thirty_one_rules_in_node_order() {
     let r = registry();
-    assert_eq!(r.len(), 30);
+    assert_eq!(r.len(), 31);
     assert_eq!(r[0].name, "chrome-copies");
     let names: Vec<&str> = r.iter().map(|x| x.name.as_str()).collect();
     let mut sorted = names.clone();

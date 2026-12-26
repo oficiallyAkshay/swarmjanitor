@@ -61,6 +61,8 @@ function whyNone(t) {
 export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks = SPELL } = {}) {
 	let cur = null;
 	let carried = null;
+	// When the pressure last turned critical and has stayed there, or null. An engine's start counts from its first reading.
+	let criticalSince = null;
 	if (dir) {
 		try {
 			carried = JSON.parse(readFileSync(spellFile(dir), "utf8"));
@@ -79,6 +81,7 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 			if (pressure == null) return;
 			const t = now();
 			const hot = pressure in LEVEL;
+			criticalSince = pressure === "critical" ? (criticalSince ?? t) : null;
 			if (carried) {
 				cur = { ...carried, tried: { ...newTried(), ...carried.tried }, apps: new Map() };
 				carried = null;
@@ -124,6 +127,8 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 		freed(mb) {
 			if (cur && Number.isFinite(mb)) cur.freedMb += mb;
 		},
+		/** When the pressure turned critical and has stayed critical since, or null (a reading that is not critical ends it). */
+		criticalSince: () => criticalSince,
 		// A spell carried from the last engine counts from its first start before this engine's first reading.
 		longerThan: (ms) => {
 			const open = cur ?? (carried && now() - carried.lastHot <= marks.carryMs ? carried : null);
