@@ -154,7 +154,14 @@ fn tree_with_repos(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("sj-rs-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     for g in 0..5 {
-        fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+        // The loop judges linked worktrees, never a repository's own checkout: each `g` is one, of the repository `m`.
+        let admin = root.join(format!("m{g}/.git/worktrees/w"));
+        fs::create_dir_all(&admin).unwrap();
+        fs::write(
+            admin.join("gitdir"),
+            format!("{}/g{g}/.git\n", root.display()),
+        )
+        .unwrap();
         fs::create_dir_all(root.join(format!("g{g}/sub/deep"))).unwrap();
     }
     root
@@ -184,7 +191,9 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -194,7 +203,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     assert_eq!(walks.len(), 3);
     // The first walk reads every folder; the repeats open nothing, as nothing changed.
     assert!(
-        walks[0].contains("\"folders\":21") && walks[0].contains("\"opened\":21"),
+        walks[0].contains("\"folders\":36") && walks[0].contains("\"opened\":36"),
         "{}",
         walks[0]
     );
@@ -244,7 +253,9 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             events: None,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: None,
+            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -363,7 +374,9 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -651,7 +664,9 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             owns_cache: false,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: if with_look { Some(&mut rules_of) } else { None },
+            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -804,7 +819,9 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
         owns_cache: false,
         judge: Some(&mut judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -859,7 +876,9 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));

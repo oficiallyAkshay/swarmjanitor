@@ -82,7 +82,7 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 	assert.equal(n.paused, 5);
 	assert.deepEqual(n.removed, { total: 7, byKind: { chrome: 2, scratch: 5 } });
 	assert.deepEqual(n.alerts, { virama: 1, trashPanda: 1 });
-	assert.deepEqual(n.partial, []);
+	assert.deepEqual(n.partial.map((p) => p.log), ["Trash Panda's event log"]);
 	assert.equal(
 		formatBefore(n),
 		[
@@ -96,6 +96,7 @@ test("before-numbers: every number for the window, from both tools' logs", () =>
 			"Processes paused: 5",
 			"Items removed: 7 (scratch 5, chrome 2)",
 			"Alerts sent: 2 (Trash Panda run warnings 1, Virama 1; Trash Panda's low-disk alerts are not logged)",
+			"Note: Trash Panda's event log starts 2026-12-17 03:00 UTC, so its numbers cover only that part of the window.",
 			"",
 		].join("\n"),
 	);
@@ -132,6 +133,7 @@ test("before-partial: a log that starts inside the window is named with its star
 	assert.deepEqual(n.partial, [
 		{ log: "Virama's log", from: ms("16T09:00:00.000") },
 		{ log: "Trash Panda's run history", from: ms("18T00:00:00.000") },
+		{ log: "Trash Panda's event log", from: ms("17T03:00:00.000") },
 	]);
 	const text = formatBefore(n);
 	assert.match(text, /^Note: Virama's log starts 2026-12-16 09:00 UTC, so its numbers cover only that part of the window\.$/m);
@@ -235,4 +237,22 @@ test("before-cli-json: `report --before --json` prints the numbers as JSON", () 
 	} finally {
 		rmSync(join(home, ".virama"), { recursive: true, force: true });
 	}
+});
+
+test("the event log alone sets when the old tools' logs began", () => {
+	const from = Date.parse("2026-12-01T00:00:00Z");
+	const to = Date.parse("2026-12-08T00:00:00Z");
+	const ev = (at) => [{ at, freeBytes: 1e9 }];
+	const early = beforeNumbers({ virama: [], runs: [], removals: [], events: ev("2026-11-30T00:00:00Z") }, { from, to });
+	assert.equal(early.firstAt, Date.parse("2026-11-30T00:00:00Z"));
+	assert.match(formatBefore(early), /have no entries in this window; they began 2026-11-30 00:00 UTC\./);
+	const later = beforeNumbers({ virama: [], runs: [], removals: [{ at: "2026-12-10T00:00:00Z", kind: "cache", bytes: 1 }], events: ev("2026-11-20T00:00:00Z") }, { from, to });
+	assert.equal(later.firstAt, Date.parse("2026-11-20T00:00:00Z"));
+});
+
+test("an event log that starts inside the window is named as a late start", () => {
+	const from = Date.parse("2026-12-01T00:00:00Z");
+	const to = Date.parse("2026-12-08T00:00:00Z");
+	const n = beforeNumbers({ virama: [], runs: [], removals: [], events: [{ at: "2026-12-05T00:00:00Z", freeBytes: 1e9 }] }, { from, to });
+	assert.deepEqual(n.partial.map((p) => p.log), ["Trash Panda's event log"]);
 });

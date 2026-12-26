@@ -1,8 +1,9 @@
-//! Measures the repeat look of the transcript reader: `transcpu <history> [events]` runs a first look and three repeat
-//! looks and prints the CPU time, the chunks trusted and the folders opened of each. With `events` a file event stream
-//! runs over the history and feeds each look, so a chunk no event named costs no stat (macOS only). With `changed`
-//! (after `events`) it then adds one new folder with a transcript under the history, waits for the stream and prints a
-//! look of a folder that really changed. Trial program: it reads only, except that `changed` adds that one folder.
+//! Measures the repeat look of the transcript reader: `transcpu <history> [events [changed]] [repeats]` runs a first
+//! look and the repeat looks (three unless told) and prints the CPU time, the chunks trusted and the folders opened of
+//! each. With `events` a file event stream runs over the history and feeds each look, so a chunk no event named costs
+//! no stat (macOS only). With `changed` (after `events`) it then adds one new folder with a transcript under the
+//! history, waits for the stream and prints a look of a folder that really changed. Trial program: it reads only,
+//! except that `changed` adds that one folder.
 
 use std::time::Instant;
 use swarmjanitor::cpu_ms;
@@ -11,12 +12,20 @@ use swarmjanitor::owners::transcripts::Transcripts;
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(root) = args.next() else {
-        eprintln!("usage: transcpu <history> [events]");
+        eprintln!("usage: transcpu <history> [events [changed]] [repeats]");
         std::process::exit(2);
     };
     let root = std::fs::canonicalize(&root).map_or(root, |p| p.to_string_lossy().into_owned());
     let events = args.next().as_deref() == Some("events");
-    let changed = events && args.next().as_deref() == Some("changed");
+    let mut changed = false;
+    let mut repeats: usize = 3;
+    for a in args {
+        if events && a == "changed" {
+            changed = true;
+        } else if let Ok(n) = a.parse() {
+            repeats = n;
+        }
+    }
     let mut t = Transcripts::new(&root, None);
     if events {
         if !swarmjanitor::sys::start_events(std::slice::from_ref(&root)) {
@@ -25,13 +34,13 @@ fn main() {
         }
         t.attach_events();
     }
-    let names: &[&str] = if changed {
-        &["first", "repeat", "repeat", "repeat", "changed", "after"]
-    } else {
-        &["first", "repeat", "repeat", "repeat"]
-    };
+    let mut names = vec!["first"];
+    names.extend(std::iter::repeat_n("repeat", repeats));
+    if changed {
+        names.extend(["changed", "after"]);
+    }
     let mut made = None;
-    for &name in names {
+    for name in names {
         if name == "changed" {
             let dir =
                 std::path::Path::new(&root).join(format!("trial-changed-{}", std::process::id()));
