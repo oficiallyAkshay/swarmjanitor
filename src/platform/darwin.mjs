@@ -286,9 +286,10 @@ export async function setPriority(pid, how, { execImpl = execFileP } = {}) {
 }
 
 /** The listed size of `path` in bytes; 0 when it cannot be read. */
-export async function duBytes(path, { execImpl = execFileP } = {}) {
+export async function duBytes(path, { execImpl = execFileP, lowPriority = false, signal } = {}) {
 	try {
-		const { stdout } = await execImpl(DU_BIN, ["-sk", path], { timeout: 120_000 });
+		const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-sk", path];
+		const { stdout } = await execImpl(bin, args, { timeout: 120_000, signal });
 		const kb = Number.parseInt(String(stdout).split(/\s/)[0], 10);
 		return Number.isFinite(kb) ? kb * 1024 : 0;
 	} catch {
@@ -296,10 +297,26 @@ export async function duBytes(path, { execImpl = execFileP } = {}) {
 	}
 }
 
-/** `{ path, bytes }` for `dir` and each folder directly under it, from one pass (partial output kept on timeout or when `signal` ends it). */
+/** `{ path, bytes }` for `dir` and each file or folder directly under it, from one pass (partial output kept on timeout or when `signal` ends it). */
 export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false, signal } = {}) {
 	let stdout = "";
-	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-k", "-d", "1", dir];
+	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-a", "-k", "-d", "1", dir];
+	try {
+		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }));
+	} catch (e) {
+		stdout = e?.stdout ?? "";
+	}
+	return String(stdout)
+		.split("\n")
+		.map((l) => l.match(/^(\d+)\s+(.+)$/))
+		.filter(Boolean)
+		.map((m) => ({ path: m[2], bytes: Number(m[1]) * 1024 }));
+}
+
+/** `{ path, bytes }` for each of `paths`, from one `du -sk` of the lot (lines printed before a cut by `signal` or the timeout are kept). */
+export async function sizeMany(paths, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false, signal } = {}) {
+	let stdout = "";
+	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-sk", "--", ...paths];
 	try {
 		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }));
 	} catch (e) {
@@ -385,6 +402,8 @@ export const LABEL = "io.github.swarmjanitor.engine";
 export const APP_LABEL = "io.github.swarmjanitor.app";
 // The update job: `swarmjanitor update --auto` every 5 minutes, which does nothing while `autoUpdate` is off.
 export const UPDATE_LABEL = "io.github.swarmjanitor.update";
+// The Rust preview engine: its own job, so a crash or hang of it never reaches the Node engine's job, lock or log.
+export const RUST_LABEL = "io.github.swarmjanitor.rust";
 const UPDATE_EVERY_SEC = 300;
 // Runs with $0 = node and $1 = script; when either is gone it logs one line to its log and stops.
 const jobScript = (command) => `m=; [ -x "$0" ] || m="$0"; [ -f "$1" ] || m="$1"; [ -z "$m" ] || { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) swarmjanitor job: $m is missing; run setup again from the installed copy" >&2; exit 0; }; exec "$0" "$1" ${command}`;
@@ -442,6 +461,44 @@ ${when}
 		<string>${JOB_PATH}</string>
 	</dict>
 ${update ? BACKGROUND : ENGINE_PRIORITY}
+	<key>StandardOutPath</key>
+	<string>${log}</string>
+	<key>StandardErrorPath</key>
+	<string>${log}</string>
+</dict>
+</plist>
+`;
+}
+
+/**
+ * The Rust preview's job plist: `binary --dir <settings folder>` started at login and again by launchd when it ends
+ * (KeepAlive), at most once every 10 seconds, at low priority (Background, nice 10). Its lock is rust.lock (held by the
+ * binary) and its output goes to rust.log: nothing here is the Node engine's engine.pid, engine.log or label.
+ */
+export function rustJobPlist({ binary, dir }) {
+	const args = [binary, "--dir", dir].map((a) => `\t\t<string>${xml(a)}</string>`).join("\n");
+	const log = xml(join(dir, "rust.log"));
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${RUST_LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+${args}
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+${BACKGROUND}
+	<key>Nice</key>
+	<integer>10</integer>
 	<key>StandardOutPath</key>
 	<string>${log}</string>
 	<key>StandardErrorPath</key>
