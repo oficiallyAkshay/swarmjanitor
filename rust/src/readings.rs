@@ -477,6 +477,17 @@ mod raw_tests {
     }
 
     #[test]
+    fn a_procargs_answer_reads_back_as_the_command_line() {
+        let mut raw = 3u32.to_le_bytes().to_vec();
+        raw.extend(b"/usr/bin/node\0\0\0node\0/tmp/a b.js\0--x\0HOME=/h\0");
+        assert_eq!(
+            parse_procargs(&raw).as_deref(),
+            Some("node /tmp/a b.js --x")
+        );
+        assert_eq!(parse_procargs(&[1, 0]), None);
+    }
+
+    #[test]
     fn the_kernel_list_holds_this_process_when_read_on_a_mac() {
         let me = std::process::id() as i32;
         let got = processes_where(&|p| p.pid == me);
