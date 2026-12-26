@@ -62,6 +62,14 @@ export const most = (xs) => xs.reduce((a, b) => (b > a ? b : a));
 /** Whether a log reaches into the window [from, to): at least one of its lines is inside it, so a gap in the log is not coverage. */
 export const covers = (lines, { from, to }, timeOf = timeOfLine) => lines.some((l) => timeOf(l) >= from && timeOf(l) < to);
 
+const HOUR_MS = 3_600_000;
+/** The hours of the window [from, to) that hold a line of the log: each counts as 1/24 of a day. */
+export const coveredHoursOf = (lines, { from, to }, timeOf = timeOfLine) => new Set(lines.map(timeOf).filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS))).size;
+/** Days (one decimal) for a count of covered hours. */
+export const coveredDaysOf = (hours) => Math.round((hours / 24) * 10) / 10;
+/** "3 of 7 days", or hours when the log covers under a day: the one wording of both reports. */
+export const coverageText = (days, hours, windowDays) => (days > 0 || !hours ? `${days} of ${windowDays} days` : `${hours} ${hours === 1 ? "hour" : "hours"} of ${windowDays} days`);
+
 /** The first and last time a log holds (`timeOf` reads a line's time), or null for an empty log. */
 export function span(lines, timeOf = timeOfLine) {
 	const ts = lines.map(timeOf).filter(Number.isFinite);
@@ -128,19 +136,29 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	// Trash Panda's three logs reach back different lengths, so each number asks the log it comes from.
 	const hSpan = span(runs);
 	const rSpan = span(removals);
-	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs]]) {
-		if (s && covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
+	const eSpan = span(events);
+	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs], ["Trash Panda's event log", eSpan, events]]) {
+		if (covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
 	}
+
+	const logs = [["Virama's log", virama], ["Trash Panda's removal log", removals], ["Trash Panda's run history", runs], ["Trash Panda's event log", events]]
+		.filter(([, lines]) => lines.length > 0)
+		.map(([log, lines]) => {
+			const coveredHours = coveredHoursOf(lines, win);
+			return { log, coveredDays: coveredDaysOf(coveredHours), coveredHours };
+		});
 
 	let memory = null;
 	let cpu = null;
 	let ended = null;
 	let paused = null;
 	let alertsVirama = null;
-	if (covers(virama, win)) {
-		const spells = hotSpells(virama)
-			.filter((s) => s.start < to && s.end >= from)
-			.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
+	// Virama writes a verdict line only when the verdict changes, so a hot spell that spans the window leaves no line in it.
+	const spells = hotSpells(virama)
+		.filter((s) => s.start < to && s.end >= from)
+		.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
+	const viramaCovers = covers(virama, win);
+	if (viramaCovers || spells.length) {
 		const of = (cause) => {
 			const these = spells.filter((s) => s.cause === cause);
 			// A loop, never a spread: a long log holds far more spells than a call can take as arguments.
@@ -150,6 +168,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 		};
 		memory = of("memory");
 		cpu = of("cpu");
+	}
+	// The other counts come from lines, so with no line in the window they stay unknown, never zero.
+	if (viramaCovers) {
 		({ ended, paused } = processCounts(virama.filter(inside)));
 		alertsVirama = virama.filter((l) => inside(l) && l.action === "safety-check" && l.alert === true).length;
 	}
@@ -170,9 +191,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	}
 	const alertsTrashPanda = covers(runs, win) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
 
-	const firsts = [vSpan, hSpan, rSpan].filter(Boolean).map((x) => x.first);
-	const covered = [virama, runs, removals, events].some((lines) => covers(lines, win));
-	return { from, to, covered, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+	const firsts = [vSpan, hSpan, rSpan, eSpan].filter(Boolean).map((x) => x.first);
+	const covered = spells.length > 0 || [virama, runs, removals, events].some((lines) => covers(lines, win));
+	return { from, to, covered, firstAt: firsts.length ? least(firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial, logs };
 }
 
 export const UNKNOWN = "unknown";
@@ -218,6 +239,7 @@ export function formatBefore(n) {
 		`Processes paused: ${known(n.paused)}`,
 		`Items removed: ${n.removed === null ? UNKNOWN : `${n.removed.total}${kinds.length ? ` (${kinds.join(", ")})` : ""}`}`,
 		`Alerts sent: ${alerts}`,
+		...n.logs.map((l) => `${l.log} covers: ${coverageText(l.coveredDays, l.coveredHours, days)}`),
 		...n.partial.map((p) => `Note: ${p.log} starts ${stamp(p.from)}, so its numbers cover only that part of the window.`),
 	];
 	return `${lines.join("\n")}\n`;
