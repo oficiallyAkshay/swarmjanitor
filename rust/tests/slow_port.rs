@@ -191,6 +191,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
         scratch_root: None,
     };
@@ -252,6 +253,7 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             events: None,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: None,
             scratch_root: None,
         };
@@ -372,6 +374,7 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
         scratch_root: None,
     };
@@ -661,6 +664,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             owns_cache: false,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: if with_look { Some(&mut rules_of) } else { None },
             scratch_root: None,
         };
@@ -815,6 +819,7 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
         owns_cache: false,
         judge: Some(&mut judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
         scratch_root: None,
     };
@@ -871,6 +876,7 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
         scratch_root: None,
     };
