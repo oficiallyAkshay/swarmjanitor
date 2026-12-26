@@ -959,21 +959,6 @@ Apple silicon, macOS 26.4, Rust 1.101.0, release build, `swarmjanitor-rs --dir <
 
 - Process look reads command lines for candidates and ancestors only (2026-12-25, Apple M5, macOS, `rust/src/bin/lookreads.rs cmdlines <all|orphan|kept> 20`, release build, one run): all processes 444 read, 321 ms CPU over 20 passes (16 ms a pass); orphans of launchd and their ancestors 373 read, 267 ms (13 ms a pass); the same with the kept `CommandLines` cache 373 read, 45.6 ms (2.3 ms a pass, nearly all of it the first pass). The loop's `read_processes` reads command lines through `LookReader::apply_commands`, which now takes the candidate rule (`args_wanted` with `orphan_of`) and keeps each line by `(pid, started)`, so a process outside the candidates is never asked. On this Mac 373 of 444 processes are orphans, so the candidate rule alone saves little; the cache is what cuts the repeat cost. The 60 s re-read of OSS-5937 (0.35 ms) is under the 1.8 ms bar; the figures above were taken before that merge and are not taken again here. A process outside the candidates keeps its short name, so the judge's "a live process names it" and protected-entry matches see full command lines only for orphans and their ancestors.
 
-### The walk with the recorded keeps, on a Mac (OSS-6042)
-
-Measured 2026-12-25 on an Apple silicon Mac, Rust 1.100.1, release build, with `/usr/bin/time -l` ("peak memory footprint"). `rust/src/bin/walkkeeps.rs gen <root> <repos> <folders> <cache.json> <keeps>` makes a tree of linked worktrees and a cache with one look keep for each, then `walkkeeps run <root> <cache.json> 4` runs four turns of the loop's own walk (`run_with` with a `WalkJob`, no judge, Node owns the file).
-
-| Tree | Recorded keeps | Folders | Peak footprint | CPU of pass 0 | CPU of passes 1 to 3 |
-|---|---|---|---|---|---|
-| 100 worktrees | 90,000 | 56,732 | 4.60 MB | 1.94 s | 0.19 to 0.21 s |
-| 600 worktrees | 36 | 200,432 | 8.36 MB | 7.5 s | 0.94 to 1.01 s |
-
-- Every candidate was answered from its recorded keep (`cached` equals `candidates`, nothing asked) in both runs.
-- What changed to get the first row under the 5 MB bar: with main's code as merged (the first line parsed whole by `read_head`) the same run peaked at 90.9 MB. Three cuts, each measured: read only the keeps the candidates' verdicts name (`read_keeps_for`, 90.9 to 68.7 MB); skip the first line in `each_chunk` instead of parsing it (to 41.5 MB); copy it as it stands in `rewrite_keeping_with` instead of holding and parsing it (to 4.60 MB).
-- Not met: the 200,432-folder tree holds 8.36 MB, above the 5 MB bar. The folder tree of the walk is the rest, as in the rows above (the walk's own memory is not the cache read).
-- Not met: a repeat pass costs 0.2 s on the 56,732-folder tree. The Node walk of a tree of this size costs about 2.7 s (the Mac table above), so about 7 percent, not one hundredth. The repeat pass opens no folder (`opened` 0); the time is the folder-times pass.
-- The harness keys each verdict by the worktree's parent folder, as the loop reads it; whether that is how Node keys it was checked only by the loop reading the made file back (`cached` equals `candidates`).
-
 ## Process marks in the loop
 
 The loop runs one owner reader named `process`: every `DESKTOP_PASS_EVERY_S` turns it lists the user's own processes and reads their session marks with `owners::session_marks` (`sysctl KERN_PROCARGS2`; no `ps` starts, so the `no_harm` rule stands). It logs one `owners` line with `reader":"process"`, the count of marked processes and the CPU of the pass. `parse_owners` stays the parser of `ps -E` text and is not called by the loop: the kernel read replaced the `ps` reader once main held it. Not measured on a Mac: the CPU and memory of this pass are still owed. Unit-tested on Linux only. The judge does not use these marks yet.
