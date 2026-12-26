@@ -3,7 +3,10 @@
 import "./_lib/hermetic-env.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareMeter, computeHour, countStarts, nodeSample } from "../src/compare.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compareMeter, computeHour, countStarts, nodeSample, readRustReport, rustSample } from "../src/compare.mjs";
 
 const at = "2026-12-25T10:00:00.000Z";
 const s = (own, prog) => ({ own: { mb: own[0], cpuMs: own[1] }, programs: { mb: prog[0], cpuMs: prog[1], started: prog[2] } });
@@ -13,12 +16,12 @@ const rust = [s([1.2, 5], [0, 0, 0]), s([1.25, 6.5], [0, 0, 0])];
 test("compare-form: the line has the keys the proofs read, memory is the highest of the hour", () => {
 	const { compare } = computeHour({ at, node, rust, differs: 2, rustActs: 7, floorMb: 1.2 });
 	assert.deepEqual(Object.keys(compare), ["at", "compare"]);
-	assert.deepEqual(Object.keys(compare.compare), ["differs", "rustActs", "node", "rust"]);
+	assert.deepEqual(Object.keys(compare.compare), ["differs", "rustActs", "node", "rust", "diffs"]);
 	assert.deepEqual(compare.compare.node, { memMb: 88.9, cpuMs: 430 });
 	assert.deepEqual(compare.compare.rust, { memMb: 1.25, cpuMs: 1.5 });
 	assert.equal(compare.compare.differs, 2);
 	assert.equal(compare.compare.rustActs, 7);
-	assert.match(JSON.stringify(compare), /^\{"at":"[^"]+","compare":\{"differs":\d+,"rustActs":\d+,"node":\{"memMb":[\d.]+,"cpuMs":[\d.]+\},"rust":\{"memMb":[\d.]+,"cpuMs":[\d.]+\}\}\}$/);
+	assert.match(JSON.stringify(compare), /^\{"at":"[^"]+","compare":\{"differs":\d+,"rustActs":\d+,"node":\{"memMb":[\d.]+,"cpuMs":[\d.]+\},"rust":\{"memMb":[\d.]+,"cpuMs":[\d.]+\},"diffs":\[\]\}\}$/);
 });
 
 test("compare-programs: the programs an engine starts count in its total and are given apart", () => {
@@ -81,4 +84,36 @@ test("compare-rust-feed: the preview's report file feeds the samples, and its ac
 	assert.equal(line.compare.compare.differs, 2);
 	m.sample("rust", rustSample(report), { acts: 20, differs: 5 });
 	assert.equal(m.line().compare.compare.rustActs, 3, "the next hour counts from where the last stopped");
+});
+
+const diff = (item) => ({ item, node: { verdict: "keep", reason: "protected branch" }, rust: { verdict: "remove", reason: "idle" } });
+
+test("compare-diffs: the line gives each verdict that differs, once, with both verdicts and reasons", () => {
+	const m = compareMeter({ now: () => at });
+	m.sample("node", node[0]);
+	m.sample("rust", rust[0], { acts: 0, differs: 0, diffs: [] });
+	assert.deepEqual(m.line().compare.compare.diffs, []);
+	m.sample("rust", rust[1], { acts: 0, differs: 2, diffs: [diff("/w/a"), diff("/w/b")] });
+	const first = m.line().compare.compare;
+	assert.equal(first.differs, 2);
+	assert.deepEqual(first.diffs, [diff("/w/a"), diff("/w/b")]);
+	m.sample("rust", rust[1], { acts: 0, differs: 3, diffs: [diff("/w/a"), diff("/w/b"), diff("/w/c")] });
+	const next = m.line().compare.compare;
+	assert.equal(next.differs, 1);
+	assert.deepEqual(next.diffs, [diff("/w/c")], "an hour lists only what is new");
+});
+
+test("compare-report: the Rust preview's own report is read as the rust sample, with its differences", () => {
+	const dir = mkdtempSync(join(tmpdir(), "sj-compare-"));
+	try {
+		const body = { engine: "rust", differs: 1, acts: 0, own: { mb: 1.25, cpuMs: 6.5 }, programs: { mb: 0, cpuMs: 0, started: 0 }, diffs: [diff("/w/a")] };
+		writeFileSync(join(dir, "rust-report.json"), `${JSON.stringify(body)}\n`);
+		const r = readRustReport(dir);
+		assert.deepEqual(rustSample(r), { own: { mb: 1.25, cpuMs: 6.5 }, programs: { mb: 0, cpuMs: 0, started: 0 } });
+		const m = compareMeter({ now: () => at });
+		m.sample("rust", rustSample(r), r);
+		assert.deepEqual(m.line().compare.compare.diffs, [diff("/w/a")]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

@@ -31,6 +31,9 @@ pub struct SlowPass {
     pub asked: Vec<String>,
     /// Candidates the Node engine's cache held a verdict for and this pass could not reproduce (so it asked again).
     pub differs: usize,
+    /// The Node keep (its reason and the print stored with it) of each asked candidate that had one of its own, by path:
+    /// what the loop compares its own answer with (`Report::compare`).
+    pub node_keeps: std::collections::HashMap<String, (String, String)>,
 }
 
 /// The walk's look and the cache's look keeps: a verdict that is the number of a look keep (or a keep held for a while)
@@ -75,7 +78,10 @@ pub fn slow_pass_with<'a>(
                     fresh.put(&c.path, Hit::Own(own));
                     Reuse::Hold
                 }
-                Reuse::Ask => Reuse::Ask,
+                Reuse::Ask => {
+                    out.node_keeps.insert(c.path.clone(), (own.keep, own.print));
+                    Reuse::Ask
+                }
             },
             Some(hit @ (Hit::Look(_) | Hit::Held(_))) => {
                 let rule = look.and_then(|l| (l.rule_of)(&c.path));
