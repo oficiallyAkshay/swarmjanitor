@@ -1,5 +1,5 @@
 // The Rust engine is in preview: the Node engine neither reads nor starts its binary, so it works the same with the
-// binary built or missing.
+// binary built or missing. Only src/setup.mjs (the build and its own launchd job) may name it.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,8 +12,9 @@ const binary = join(root, "rust/target/release/swarmjanitor-rs");
 
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
 
-test("no Node source names the Rust binary or its folder", () => {
+test("no Node source but the setup file names the Rust binary or its folder", () => {
 	for (const file of [...files(join(root, "src")), ...files(join(root, "bin"))]) {
+		if (file === join(root, "src/setup.mjs")) continue;
 		const text = readFileSync(file, "utf8");
 		assert.ok(!/swarmjanitor-rs|rust\/target/.test(text), `${file} names the Rust binary`);
 	}
