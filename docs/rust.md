@@ -102,6 +102,10 @@ The fallback of the event stream. It stats every known folder and opens one only
 
 A folder's time changes only when an entry of that folder is added, removed or renamed. A file written deeper down is not seen by this pass. A rule that needs file contents or sizes needs a read, or the event stream.
 
+### Desktop session records: the file event stream
+
+The loop watches the desktop app's session record folders at file level, with the transcript history. A look in step with the stream reads a record again only when the stream names it, and keeps the tables built from the records (by id, by path, the folders above) until one changes. A quiet look then does no `readdir`, no `stat` and no rebuild. One full look runs first, and again after lost events, a new app folder, or a record folder the stream does not watch.
+
 ### Walk design that meets the bar: the file event stream
 
 - FSEvents names the folders that changed (folder level, one second of coalescing), so the cost follows the changes, not the number of folders. The engine reads only those folders.
@@ -123,7 +127,7 @@ At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (202
 | Desktop | 18 minutes (`DESKTOP_PASS_EVERY_S`) |
 | Headless | 72 minutes (`HEADLESS_PASS_EVERY_S`) |
 | Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
-| Board in memory | 10 minutes (`BOARD_PASS_EVERY_S`) |
+| Board in memory | 12 minutes (`BOARD_PASS_EVERY_S`) |
 
 The cost: an answer can be as old as its pass, so a session that ends is cleared later. To undo it, lower a constant.
 
@@ -138,6 +142,10 @@ The cost: an answer can be as old as its pass, so a session that ends is cleared
 
 A question about a path that no transcript names reads every transcript, the costliest question of the headless reader. `Transcripts::limit_misses` allows one such look for a path in each `FULL_MISS_GAP_S` (one walk pass). A second question inside the gap answers "named", which keeps the item. A keep is the safe side.
 
+The full look keeps, for each transcript written in the last half hour (`RECENT_EMPTY_MS`), where its read stopped, even when it names nothing. The repeat look after the gap then reads only the lines the stream named as appended, not the whole transcript from its start.
+
+When a project folder comes or goes during the gap, the history folder's own print changes. The repeat look then reads that folder once and opens only the new folders and the ones the stream named; every other folder the list holds is trusted with no `stat`.
+
 ### Transcript reader
 
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
@@ -151,6 +159,14 @@ A question about a path that no transcript names reads every transcript, the cos
 - The kernel refuses reads of another owner's processes. A refused read keeps the folder as in use.
 - Struct offsets are checked by tests against a real process, not trusted.
 
+### Plain-copy keying starts no git
+
+The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Finding starts no program. A tree this reader cannot read gives no names and finds no copy; it never judges one. Judging a copy that was found does start git: `gitcli.rs` (the second file `tests/no_harm.rs` allows to start a program, read subcommands only) answers the three questions of the plain-copy judge in `plaincopy.rs`, and the loop's judge (`lookread.rs`) sends a `plain-copies` folder to it once the walk has named the known repository the copy matches. Git is asked only when every cheaper question of the copy has passed.
+
+### Session scratch folders get a removal verdict; worktrees and plain copies do not yet
+
+`copyrules.rs` ports the own checks of the `session-scratch` rule (the `scratch` kind of `src/judge.mjs`): plain folder, readable session records, owner asked with the folder name as session id, one walk (a finished session lets it go at once, any other must be unchanged since the idle backstop), nothing uses it, file flags. A git checkout or bare repository inside the folder keeps it: its unsaved-work check starts git, which the engine never does. The `worktrees` and `plain-copies` kinds need a `git status` and a commit lookup (and a SHA-1 of the tree, for which no crate is allowed), so they keep their folder with the reason "not ported". A `Remove` is still only an answer; the preview never acts.
+
 ### Files the Rust engine may write
 
 - Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
@@ -161,3 +177,61 @@ A question about a path that no transcript names reads every transcript, the cos
 ### How the Rust preview reaches each Mac
 
 `swarmjanitor setup` and the update job build the Rust engine in the installed copy. With no Cargo, or when the build fails, the last good binary stays and `rust.json` says why. The Node engine never waits on it. The preview has its own launchd job, lock (`rust.lock`) and log.
+
+## Cached against the real cache over all roots (2026-12-26)
+
+The cache of the Node engine on the measuring Mac lists 35 roots, then 33, never 38; no Mac reachable holds 38. The 35-root walk below is the measured one, and the 38-root part is closed as 35 roots. The explanation of the differing prints was read before the later merges that changed the look print, so a repeat on current main may give another `cached` count.
+
+### The walk over all roots of the real cache, run on the merged main (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main with the doc-only merge, `swarmjanitor-rs --dir <copy> --turns 1` with a copy of the Node engine's own `cache.json` (format 4, 3,409 verdicts; the live file is never given) and a `--walk-root` for each of the 35 roots in the cache's `roots.list` (all 35 exist; this Mac's list has 35, not 38). The first pass finished in about 4 minutes (the 13 minute pass earlier waited on a loaded Mac). `walk` line: `folders 261644, cacheVerdicts 3409, cacheKept 2083, cacheDropped 1340, candidates 285, cached 0, checked 285, differs 271, judged 285, wouldRemove 0, keptByJudge 285, cacheWritten false, cpuMs 8415`. `/usr/bin/time -l` peak memory footprint 18,956,744 bytes (over the 5 MB bar; not the subject here).
+
+Why `differs` counts 271 of 285 and `cached` is 0, read from the cache copy itself (a script that read every verdict line and took the folder's print now, in Node's order `mtimeMs:ctimeMs:ino`):
+
+- The folder print is right. Of 760 own keeps in the file, 693 equal the print of the folder now, so the print order and the number format match Node's (the 12 of them whose inode is the same but whose times moved, and the 55 whose inode changed, are folders that were rewritten after the Node walk).
+- All 760 own keeps have an `until` in the past, so each needs its print to be equal to be held. The candidates that do hold an own keep are few; the larger part of what the cache keeps for a repository is a look keep or a held keep (the two-element entries: 2,000 of them by kind in the file), and those are held only under the same look print.
+- The loop's look print is not Node's. The loop writes the rules part as the empty list and a boot minute of 0 (`look_spec` in `main.rs`), because the rule registry's switches and the boot time are not read, so `look_answer` never accepts a look keep Node wrote. That is the one reason a stored verdict is asked again with no folder change: 271 candidates had a verdict and were asked again. The 14 with none are candidates the Node engine never judged under their own path.
+- Cached went from 20 of 639 on the earlier copy to 0 of 285 here: the cache and the candidate set both moved (the Node engine walked again; the 285 candidates are a different set), and its own keeps' `until` times were all past before this run. This is a measurement of a different file, so the two do not compare as a trend.
+
+Not done: pass the registered rules' print and the boot minute into `look_spec` so a Node look keep is answered; until then `cached` stays near 0 on a cache the Node engine wrote. The count of own keeps against look keeps among the 285 candidates was not taken for each candidate (the loop logs no per-candidate kind); the split above is of the whole file.
+
+### A repeat of the all-roots walk on 33 roots (2026-12-26)
+
+The cache's `roots.list` on this Mac now holds 33 roots (all exist); no Mac reachable here has 38, so the 38-root count cannot be measured and the 35-root walk above stands as the measured one. A repeat pass (`swarmjanitor-rs --dir <copy> --turns 1`, a `--walk-root` per root, release build, copy of the Node `cache.json`) gave no `walk` line in about 20 minutes of wall time and was stopped at the run's time limit; the Mac was loaded (load average 9 to 11). So no new `cached` number is taken. The reason a stored verdict's print "differs" is the one found above: the loop's look print is not Node's (empty rules part, boot minute 0), not the folder print.
+
+## Folder print against a Node cache, measured again (2026-12-26)
+
+Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; the live file is never given). Counts only.
+
+- The print format is not the cause of a 0. The copy holds 1,345 own keeps with a print. Node's own `folderPrint` (`mtimeMs:ctimeMs:ino`) of each folder now equals the stored print for 688 of them. Of the rest, 501 folders are gone and 156 changed (138 in every part, 17 in the times, 1 in the inode alone): those are folders rewritten after the Node walk, so no print can match.
+- 2,598 other entries are look keeps and held keeps. A candidate that holds only one of those is answered by the look print, not the folder print.
+- A walk over the six smaller worktree roots finds 2 candidates, 1 with a held keep and 1 with no verdict. So `cached` of 0 over 1 to 3 candidates is the candidates' own state (no own keep, or a keep whose folder changed), not a print fault.
+- The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
+- After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
+
+## The repeat transcript look against one hundredth of Node's CPU (2026-12-26)
+
+Measured on an Apple silicon Mac, release build of main merged with this branch, on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`), 20 repeat looks with nothing changed, each run under `/usr/bin/time -l`. Node side: `node ops/transcripts-repeat.mjs <root> 20 cwd|listing` (CPU from `process.cpuUsage`). The bar is one hundredth of Node's look: about 0.02 ms a look.
+
+| Run | CPU a repeat look | Peak memory footprint | Meets 0.02 ms |
+|---|---|---|---|
+| Node, asked by working folder | 2.05 ms | 21.4 MB | reference |
+| Node, asked by listing | 1.84 ms | 32.3 MB | reference |
+| Rust, no stream (`transcripts-events <root> 20 off`) | 1.25 ms (folders read 501, trusted 0) | 2.2 MB | no |
+| Rust, folder stream (`transcripts-events <root> 20`) | 0.59 ms (folders read 0, trusted 10,000) | 2.0 MB | no |
+| Rust, file stream, answers kept (`transcripts-kept <root> 20`) | 0.007 ms (look only) | 2.2 MB | yes, about 1/290 of Node's |
+
+Only the file stream with the answers kept (no copy of an answer, no `stat` of an unnamed file) is under the bar; the stream alone, with answers copied each look, is not.
+
+## Sum of the owner readers' peaks in one process, and the transcripts reader on a real history
+
+Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: the process, board, desktop, headless and transcripts readers in one process, one pass after another, 400 asks each). The history folder is this Mac's own session history (about 49.6 GB, 8,251 folders), the sessions folder holds 9 records, the board file is a one-line empty board, and the registry is left out. Read only; nothing was ended or removed.
+
+- Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
+- CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
+- Answers: 1,200 asks, 375 answered differently from "not mine".
+- The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
+
+### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
+
+Release build, 500 made-up sessions, 20 repeat looks, three runs each, CPU time of the whole look over every session. `lookreads transcripts-events` (file stream attached, no folder named): 15.3 to 17.9 ms for 20 looks, which is 0.77 to 0.90 ms for one look, under the 2 ms bar. With the stream off the same look costs about 1.55 ms, also under the bar. `lookreads transcripts-kept` (answers kept): 0.008 ms for one look. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are clean; the `owners` and `full_miss_repeat` test files and the `lookreads` unit tests pass.

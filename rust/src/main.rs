@@ -17,7 +17,18 @@ fn main() {
     let mut log = Log::new(stdout());
     let (mut dir, mut turns, mut roots, mut facts, mut own_cache) =
         (None, None, Vec::new(), None, false);
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    // A first word that is no option is a command of `bin/swarmjanitor.mjs`; `run` goes on to the engine below.
+    if args
+        .peek()
+        .is_some_and(|a| !a.starts_with("--") || a == "--version" || a == "--help")
+    {
+        if args.peek().map(String::as_str) == Some("run") {
+            args.next();
+        } else {
+            std::process::exit(command(&args.collect::<Vec<_>>()));
+        }
+    }
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = Some(v),
@@ -94,8 +105,30 @@ fn main() {
     };
     let report = dir.join(REPORT_FILE);
     let mut kernel = Kernel::default();
+    let mut fseventsd_mb = readings::fseventsd_mb;
+    let guards = run::GuardJob {
+        guards: swarmjanitor::guards::Guards::new(
+            swarmjanitor::log::now_ms(),
+            swarmjanitor::guards::Marks::default(),
+            None,
+            dir.join("services-acted.json").exists(),
+            0,
+        ),
+        settings: swarmjanitor::services::settings(
+            std::fs::read_to_string(dir.join("services.json"))
+                .ok()
+                .as_deref(),
+            std::env::var("SWARMJANITOR_SERVICES").is_ok_and(|v| v == "off"),
+        ),
+        dir: dir.clone(),
+        app: false,
+        // The judge's answer about ending fseventsd is not read in preview: the guard keeps it.
+        verdict: swarmjanitor::fseventsd::Verdict::Keep,
+        mb: &mut fseventsd_mb,
+    };
     let watching = run::WatchJob {
         source: &mut kernel,
+        guards: Some(guards),
     };
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {
@@ -127,9 +160,21 @@ fn main() {
     let history = settings::history_dir(claude.as_deref(), home.as_deref())
         .and_then(|h| std::fs::canonicalize(h).ok())
         .and_then(|h| h.to_str().map(str::to_string));
+    // The desktop app's session records are watched at file level too, so a look reads one again only when it is named.
+    let record_dirs: Vec<String> = home
+        .as_deref()
+        .map(|h| swarmjanitor::lookread::SessionPaths::under(h).sessions_dir)
+        .map(|d| swarmjanitor::owners::desktop::app_folder_copies(&d))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .filter_map(|d| d.to_str().map(str::to_string))
+        .collect();
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
-    let file_roots: Vec<String> = history.iter().cloned().collect();
+    watched.extend(record_dirs.iter().cloned());
+    let mut file_roots: Vec<String> = history.iter().cloned().collect();
+    file_roots.extend(record_dirs.iter().cloned());
     let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
@@ -156,6 +201,9 @@ fn main() {
     let reader = transcripts.clone();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
+    }
+    if streaming {
+        judging = judging.with_record_events(record_dirs.clone());
     }
     let job = run::WalkJob {
         roots,
@@ -215,22 +263,48 @@ fn main() {
     );
 }
 
+/// One command of the table in `cli.rs`: prints its answer and gives its exit code. The settings folder is
+/// `$HOME/.swarmjanitor`, as for the Node build.
+fn command(args: &[String]) -> i32 {
+    let home = std::env::var("HOME").ok();
+    let Some(dir) = settings::settings_dir(None, home.as_deref()) else {
+        eprintln!("swarmjanitor: no settings folder: set HOME");
+        return 2;
+    };
+    let ctx = swarmjanitor::cli::Ctx {
+        dir: &dir,
+        now_ms: swarmjanitor::log::now_ms(),
+        metrics_env_off: std::env::var("SWARMJANITOR_METRICS").is_ok_and(|v| v == "off"),
+        ppid: swarmjanitor::parent_pid(),
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    let code = swarmjanitor::cli::dispatch(args, &ctx, &mut out, &mut err);
+    print!("{out}");
+    eprint!("{err}");
+    code
+}
+
 fn usage(log: &mut Log<std::io::Stdout>, why: &str) {
     log.write(&[("engine", Value::Str("rust")), ("error", Value::Str(why))]);
     std::process::exit(2);
 }
 
-/// The look of the loop's own judge as the cache records it: no owner list (the loop reads none as Node does), a
-/// process list, the rules as `rules.json` left them at start, and a boot time of 0 (the loop's look takes none). The
-/// print differs from Node's for the same machine, so each engine reuses only the look keeps it wrote itself.
+/// The look of the loop's own judge as the cache records it: an owner list and a process list, the rules as
+/// `rules.json` left them at start, and the boot minute of the machine, so the print equals the one the Node loop
+/// makes on the same machine and each engine reuses the look keeps of the other.
 fn look_spec(dir: &std::path::Path) -> run::LookSpec {
     let user = std::fs::read_to_string(dir.join("rules.json"))
         .ok()
         .and_then(|t| swarmjanitor::json::parse(&t));
     let (entries, _) = swarmjanitor::rules::folder_entries(user.as_ref());
     run::LookSpec {
-        print: swarmjanitor::lookprint::look_print_rules(false, true, &entries, 0, false),
-        rule: None,
+        print: swarmjanitor::lookprint::node_equal_print(
+            &entries,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            swarmjanitor::sys::boot_ms().map(|b| b / 1000),
+        ),
         low: false,
     }
 }

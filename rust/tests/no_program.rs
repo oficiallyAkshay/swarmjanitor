@@ -78,7 +78,8 @@ fn a_run_of_turns_over_400_processes_starts_no_program_and_reads_a_list_only_whe
             None,
             None,
             Some(WatchJob {
-                source: &mut source
+                source: &mut source,
+                guards: None
             })
         ),
         40

@@ -21,7 +21,7 @@ import { reportFile } from "./report.mjs";
 import { STATES, statusFile } from "./status.mjs";
 
 // Exported on purpose: the version of the written API contract (docs/api/openapi.json), a public value for clients and tests.
-export const API_VERSION = "1.3.0";
+export const API_VERSION = "1.4.0";
 export const apiSocket = (dir) => join(dir, "api.sock");
 
 const MINUTE_MS = 60_000;
@@ -187,7 +187,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			const list = [];
 			let omitted = 0;
 			for (const row of status?.rows ?? []) {
-				for (const path of row[group] ?? []) list.push({ path, agent: row.agent ?? null, session: row.session ?? null, kind: row.kind, reason: WHY[group] });
+				for (const [i, path] of (row[group] ?? []).entries()) list.push({ path, agent: row.agent ?? null, session: row.session ?? null, kind: row.kind, reason: (typeof row.reasons?.[row.why?.[group]?.[i]] === "string" && row.reasons[row.why[group][i]]) || WHY[group] });
 				omitted += Math.max(0, (row.counts?.[group] ?? 0) - (row[group]?.length ?? 0));
 			}
 			return { page: list, data: { group, omitted, walkedAt: status?.at ?? null } };
@@ -249,13 +249,23 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			}
 			const to = now();
 			const periods = PERIODS.map(([period, ms]) => ({ period, cleared: 0, steppedIn: 0, from: to - ms }));
-			for (const line of history()) {
+			// Real acts only (the engine log's done acts, as the scorecard reads them): a removal is a thing cleared, an ended
+			// process counts once however often the log says it ended, and every act is one step in.
+			const ended = new Set();
+			for (const line of engineLog()) {
+				const a = line.act;
+				if (!a?.done) continue;
 				const at = Date.parse(line.at);
-				const goes = Object.values(line.rules).reduce((n, v) => n + Math.max(0, Number(v?.goes) || 0), 0);
-				if (!(goes > 0)) continue;
+				const clears = a.act === "remove" || a.act === "end";
+				if (!clears && a.act !== "pause") continue;
 				for (const p of periods) {
 					if (at < p.from || at > to) continue;
-					p.cleared += goes;
+					if (a.act === "end") {
+						const k = `${p.period}|${a.target}`;
+						if (ended.has(k)) continue;
+						ended.add(k);
+					}
+					if (clears) p.cleared++;
 					p.steppedIn++;
 				}
 			}

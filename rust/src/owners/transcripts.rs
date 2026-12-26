@@ -125,6 +125,23 @@ fn encode(name: &str, n: &Node, out: &mut Vec<u8>) {
     }
 }
 
+/// A folder with no folders below it: the same bytes `encode` makes for a `Node` with those files and no kids.
+fn encode_head(name: &str, ms: u64, ino: u64, files: &Files, out: &mut Vec<u8>) {
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&ms.to_le_bytes());
+    out.extend_from_slice(&ino.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    files.each(|uuid, other| match uuid {
+        Some(u) => {
+            out.push(0);
+            out.extend_from_slice(u);
+        }
+        None => push_file(out, other),
+    });
+}
+
 fn push_file(out: &mut Vec<u8>, f: &str) {
     match uuid_of(f) {
         Some(u) => {
@@ -649,6 +666,16 @@ fn hash_of(s: &str) -> u64 {
     })
 }
 
+/// The hash of a list of strings, each cut off from the next.
+fn hash_of_all(list: &[String]) -> u64 {
+    list.iter().fold(0, |h, s| {
+        (h ^ hash_of(s))
+            .wrapping_mul(0x0100_0000_01b3)
+            .rotate_left(5)
+            ^ s.len() as u64
+    })
+}
+
 struct MentionHit {
     key: String,
     at: u64,
@@ -668,6 +695,13 @@ struct Miss {
 
 /// A session's answer: the owner, if known, and the files that back it.
 type Answer = (Option<String>, Vec<String>);
+
+/// The most sessions the stream names that are followed for a reader's grown result.
+const MAX_NAMED_LOG: usize = 4096;
+
+/// What a reader derived: the answer epoch and session list signature it holds for, the value, and the position in
+/// the named log when it was kept.
+type Derived = (u64, u64, Rc<dyn Any>, u64);
 
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
@@ -699,6 +733,8 @@ pub struct Transcripts {
     pub full_looks: u64,
     /// The transcripts `mentioned` read (from the start or from where an earlier read stopped), in all.
     pub name_reads: u64,
+    /// The bytes of transcripts `mentioned` read for those reads, in all.
+    pub name_bytes: u64,
     /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
     events: bool,
     /// True once one full look ran in event mode and no event has been lost since.
@@ -726,7 +762,8 @@ pub struct Transcripts {
     /// True once `keep_answers` asked for the last answer of each session to be kept.
     keep_answers: bool,
     /// The last answer for each session, by id, with the working folders it was asked with.
-    answers: HashMap<String, (Vec<String>, Rc<Answer>)>,
+    /// Keyed by the hash of the id and holding the hash of the working folders, so neither is kept as text.
+    answers: HashMap<u64, (u64, Rc<Answer>)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
@@ -734,7 +771,11 @@ pub struct Transcripts {
     /// Grows each time a kept answer may have changed: a session named, a read, lost events.
     answer_epoch: u64,
     /// What a reader worked out from the kept answers, by its key: the epoch and the list signature it holds for.
-    derived: HashMap<&'static str, (u64, u64, Rc<dyn Any>)>,
+    derived: HashMap<&'static str, Derived>,
+    /// The ids of the sessions the file stream named, in order, so a reader can ask again only those named since it
+    /// built its derived result. `log_base` is the position of its first entry in all.
+    named_log: Vec<String>,
+    log_base: u64,
     /// The looks a reader answered from its derived result, one lookup for all its sessions, in all.
     pub derived_kept: u64,
 }
@@ -759,6 +800,7 @@ impl Transcripts {
             folders_read: 0,
             full_looks: 0,
             name_reads: 0,
+            name_bytes: 0,
             events: false,
             synced: false,
             dirty: HashSet::new(),
@@ -777,6 +819,8 @@ impl Transcripts {
             answers_kept: 0,
             answer_epoch: 0,
             derived: HashMap::new(),
+            named_log: Vec::new(),
+            log_base: 0,
             derived_kept: 0,
         }
     }
@@ -818,6 +862,9 @@ impl Transcripts {
     /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
     pub fn expect_sessions(&mut self, n: usize) {
         self.short.reserve(n.saturating_sub(self.short.len()));
+        if self.keep_answers {
+            self.answers.reserve(n.saturating_sub(self.answers.len()));
+        }
         if self.file_level {
             // One transcript for each session: the kept time and size of each is keyed by the hash of its path.
             self.fstats.reserve(n.saturating_sub(self.fstats.len()));
@@ -837,7 +884,7 @@ impl Transcripts {
         if !self.keep_answers {
             return None;
         }
-        let (epoch, held, value) = self.derived.get(key)?;
+        let (epoch, held, value, _) = self.derived.get(key)?;
         if *epoch != self.answer_epoch || *held != sig {
             return None;
         }
@@ -849,8 +896,33 @@ impl Transcripts {
     /// Keeps what a reader derived under `key` for the session list `sig`, as of the answers now kept.
     pub fn keep_derived<T: 'static>(&mut self, key: &'static str, sig: u64, value: Rc<T>) {
         if self.keep_answers {
-            self.derived.insert(key, (self.answer_epoch, sig, value));
+            let pos = self.log_base + self.named_log.len() as u64;
+            self.derived
+                .insert(key, (self.answer_epoch, sig, value, pos));
         }
+    }
+
+    /// The result a reader kept under `key` for the session list `sig` even though sessions were named since, with the
+    /// ids named since it was kept. The reader asks again only those sessions and keeps the result grown (a
+    /// transcript only gains lines, so a removed one leaves a number behind, which keeps an item: the safe side).
+    /// The entry is taken out, so the reader holds the only copy and grows it in place. `None` when it must be
+    /// worked out: no entry, another session list, lost events or too many sessions named since.
+    pub fn take_derived<T: 'static>(
+        &mut self,
+        key: &'static str,
+        sig: u64,
+    ) -> Option<(Rc<T>, HashSet<String>)> {
+        if !self.keep_answers {
+            return None;
+        }
+        let (_, held, _, pos) = self.derived.get(key)?;
+        if *held != sig || *pos < self.log_base {
+            return None;
+        }
+        let from = (*pos - self.log_base) as usize;
+        let ids: HashSet<String> = self.named_log[from..].iter().cloned().collect();
+        let (_, _, value, _) = self.derived.remove(key)?;
+        Some((value.downcast::<T>().ok()?, ids))
     }
 
     /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
@@ -878,7 +950,13 @@ impl Transcripts {
                 let name = f.rsplit('/').next().unwrap_or(f);
                 if let Some(id) = name.strip_suffix(".jsonl") {
                     self.named_ids.insert(id.to_string());
+                    self.named_log.push(id.to_string());
                 }
+            }
+            if self.named_log.len() > MAX_NAMED_LOG {
+                // Too many to follow: a reader worked out before this works its result out again.
+                self.log_base += self.named_log.len() as u64;
+                self.named_log.clear();
             }
         }
     }
@@ -916,6 +994,8 @@ impl Transcripts {
         self.answers.clear();
         self.answer_epoch += 1;
         self.derived.clear();
+        self.log_base += self.named_log.len() as u64;
+        self.named_log.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1185,16 +1265,9 @@ impl Transcripts {
             *changed = true;
             let (names, files) = packed_entries(ents);
             let (ms, ino) = print_of(&md);
-            let node = Node {
-                ms,
-                ino,
-                subs: Vec::new(),
-                kids: Vec::new(),
-                files,
-            };
             let mut data = Vec::new();
-            encode(p, &node, &mut data);
-            kept.put(*i, head_known, &data, count_files(&node));
+            encode_head(p, ms, ino, &files, &mut data);
+            kept.put(*i, head_known, &data, files.len() as u32);
             subs = Some(names);
         }
         *i += 1;
@@ -1247,11 +1320,12 @@ impl Transcripts {
         }
     }
 
-    /// The folders below the history folder that the stream named, as their first path part; `None` when it named the
+    /// The folders below the history folder that the stream named, as their first path part, and whether it named the
     /// history folder itself (a folder may have come or gone).
-    fn named_projects(&self) -> Option<HashSet<String>> {
+    fn named_projects(&self) -> (HashSet<String>, bool) {
         let root = self.history_dir.trim_end_matches('/');
         let mut out = HashSet::new();
+        let mut root_named = false;
         for d in &self.dirty {
             let Some(rest) = d.strip_prefix(root) else {
                 continue;
@@ -1261,11 +1335,12 @@ impl Transcripts {
             }
             let rest = rest.trim_start_matches('/');
             if rest.is_empty() {
-                return None;
+                root_named = true;
+                continue;
             }
             out.insert(rest.split('/').next().unwrap_or("").to_string());
         }
-        Some(out)
+        (out, root_named)
     }
 
     /// Lists the history folder from `kept` (empty, or stale after a folder came or went). With `spill` and nothing
@@ -1276,7 +1351,7 @@ impl Transcripts {
         kept: &mut Kept,
         changed: &mut bool,
         print: (u64, u64),
-        spill: bool,
+        (spill, trust): (bool, Option<&HashSet<String>>),
     ) -> bool {
         let Ok(ents) = fs::read_dir(root) else {
             return false;
@@ -1294,13 +1369,24 @@ impl Transcripts {
             while i < kept.chunks.len() && kept.project_of(i) < p {
                 kept.remove(i);
             }
+            if trust.is_some_and(|n| !n.contains(p))
+                && i < kept.chunks.len()
+                && kept.project_of(i) == p
+            {
+                // The stream did not name this folder, and the list holds it: it is as it was, with no `stat`.
+                self.folders_trusted += 1;
+                while i < kept.chunks.len() && kept.project_of(i) == p {
+                    i += 1;
+                }
+                continue;
+            }
             self.project(root, p, kept, &mut i, changed);
         }
         while i < kept.chunks.len() {
             kept.remove(i);
         }
         kept.root = Some(print);
-        kept.root_files = files;
+        kept.root_files = files.names();
         true
     }
 
@@ -1320,8 +1406,15 @@ impl Transcripts {
         };
         let print = print_of(&md);
         let mut kept = std::mem::take(&mut self.kept);
-        let trusted = self.events && self.synced && kept.root == Some(print);
-        let named = if trusted { self.named_projects() } else { None };
+        // The list is whole as of the last look and the stream has been heard since: a folder it did not name is as it was.
+        let heard = self.events && self.synced && kept.root.is_some();
+        let trusted = heard && kept.root == Some(print);
+        let (named_set, root_named) = if heard {
+            self.named_projects()
+        } else {
+            (HashSet::new(), false)
+        };
+        let named = (trusted && !root_named).then_some(named_set.clone());
         if trusted && named.as_ref().is_some_and(|n| n.is_empty()) {
             // The stream named no folder and the history folder itself is as it was: nothing to walk.
             self.folders_trusted += kept.chunks.len() as u64;
@@ -1352,10 +1445,16 @@ impl Transcripts {
                     self.chunks_visited += kept.chunks.len() as u64;
                 }
             }
-        } else if self.rebuild(root, &mut kept, &mut changed, print, true) {
+        } else if self.rebuild(
+            root,
+            &mut kept,
+            &mut changed,
+            print,
+            (true, heard.then_some(&named_set)),
+        ) {
             if !kept.finish_spill() {
                 kept = Kept::default();
-                self.rebuild(root, &mut kept, &mut changed, print, false);
+                self.rebuild(root, &mut kept, &mut changed, print, (false, None));
             } else if kept.spill.is_some() {
                 self.chunks_spilled += kept.spill.as_ref().map_or(0, |s| s.count) as u64;
             }
@@ -1413,8 +1512,8 @@ impl Transcripts {
     /// `short_scratches_of` with the answer shared: a kept answer is one lookup by the borrowed id and no copy.
     pub fn short_scratches_shared(&mut self, id: &str, cwds: &[String]) -> Rc<Answer> {
         if self.keep_answers && !self.named_ids.contains(id) {
-            if let Some((asked, answer)) = self.answers.get(id) {
-                if asked.as_slice() == cwds {
+            if let Some((asked, answer)) = self.answers.get(&hash_of(id)) {
+                if *asked == hash_of_all(cwds) {
                     self.answers_kept += 1;
                     return answer.clone();
                 }
@@ -1425,7 +1524,7 @@ impl Transcripts {
             self.answer_epoch += 1;
             self.named_ids.remove(id);
             self.answers
-                .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
+                .insert(hash_of(id), (hash_of_all(cwds), answer.clone()));
         }
         answer
     }
@@ -1540,6 +1639,7 @@ impl Transcripts {
             dirty_files,
             files_trusted,
             name_reads,
+            name_bytes,
             ..
         } = &mut *self;
         let mut found = false;
@@ -1549,7 +1649,15 @@ impl Transcripts {
             if mtime == f64::NEG_INFINITY || mtime < since || skip(&file) {
                 continue;
             }
-            found = names_of(mentions, name_reads, true, (&file, size), key, roots, want);
+            found = names_of(
+                mentions,
+                (name_reads, name_bytes),
+                true,
+                (&file, size),
+                key,
+                roots,
+                want,
+            );
             if found {
                 break;
             }
@@ -1611,11 +1719,13 @@ impl Transcripts {
                 dirty_files,
                 files_trusted,
                 name_reads,
+                name_bytes,
                 ..
             } = &mut *self;
             if stats.is_empty() {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
+            let recent = now_ms() as f64 - RECENT_EMPTY_MS;
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
                 if stats[i].0.is_nan() {
@@ -1626,10 +1736,12 @@ impl Transcripts {
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
+                // A transcript written lately is the likely next one to be named: keep its empty answer and where the
+                // read stopped, so the repeat look after the gap reads only what was appended.
                 found = names_of(
                     mentions,
-                    name_reads,
-                    false,
+                    (name_reads, name_bytes),
+                    mtime >= recent,
                     (file, size),
                     &key,
                     roots,
@@ -1708,14 +1820,63 @@ impl Packed {
     }
 }
 
-/// Like `entries` with folders, but the folder names are packed.
-fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
+/// The `.jsonl` names in a folder (tens of thousands in a large one): a name `<uuid>.jsonl` is held as its 16 bytes and
+/// any other name as a string. Both lists are sorted, and `each` and `names` give the names in string order.
+#[derive(Default)]
+struct Files {
+    uuids: Vec<[u8; 16]>,
+    others: Vec<String>,
+}
+
+impl Files {
+    fn len(&self) -> usize {
+        self.uuids.len() + self.others.len()
+    }
+
+    /// Calls `f(Some(uuid), "")` for a uuid name and `f(None, name)` for another, in the order of the names. A canonical
+    /// lower case uuid sorts as its name does, so the two lists merge by comparing the name of the next uuid.
+    fn each(&self, mut f: impl FnMut(Option<&[u8; 16]>, &str)) {
+        let (mut u, mut o) = (0, 0);
+        let mut text = String::new();
+        while u < self.uuids.len() || o < self.others.len() {
+            let take_uuid = u < self.uuids.len() && {
+                text.clear();
+                push_uuid(&mut text, &self.uuids[u]);
+                o == self.others.len() || text < self.others[o]
+            };
+            if take_uuid {
+                f(Some(&self.uuids[u]), "");
+                u += 1;
+            } else {
+                f(None, &self.others[o]);
+                o += 1;
+            }
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.len());
+        let mut text = String::new();
+        self.each(|u, other| match u {
+            Some(u) => {
+                text.clear();
+                push_uuid(&mut text, u);
+                out.push(text.clone());
+            }
+            None => out.push(other.to_string()),
+        });
+        out
+    }
+}
+
+/// Like `entries` with folders, but the folder names are packed and the transcript names are `Files`.
+fn packed_entries(ents: fs::ReadDir) -> (Packed, Files) {
     let mut subs = Packed {
         bytes: Vec::new(),
         ends: Vec::new(),
         order: Vec::new(),
     };
-    let mut files = Vec::new();
+    let mut files = Files::default();
     for e in ents.flatten() {
         let (Ok(ft), Ok(name)) = (e.file_type(), e.file_name().into_string()) else {
             continue;
@@ -1724,10 +1885,14 @@ fn packed_entries(ents: fs::ReadDir) -> (Packed, Vec<String>) {
             subs.bytes.extend_from_slice(name.as_bytes());
             subs.ends.push(subs.bytes.len() as u32);
         } else if ft.is_file() && name.ends_with(".jsonl") {
-            files.push(name);
+            match uuid_of(&name) {
+                Some(u) => files.uuids.push(u),
+                None => files.others.push(name),
+            }
         }
     }
-    files.sort();
+    files.uuids.sort_unstable();
+    files.others.sort();
     subs.bytes.shrink_to_fit();
     subs.ends.shrink_to_fit();
     subs.sort();
@@ -1759,7 +1924,7 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
 /// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
 fn names_of(
     mentions: &mut HashMap<String, MentionHit>,
-    reads: &mut u64,
+    (reads, bytes): (&mut u64, &mut u64),
     keep_empty: bool,
     (file, size): (&str, u64),
     key: &str,
@@ -1778,6 +1943,7 @@ fn names_of(
             }
         });
         let Some(at) = at else { return true };
+        *bytes += at.saturating_sub(from);
         hit = Some(MentionHit {
             key: key.to_string(),
             at,
@@ -1791,6 +1957,10 @@ fn names_of(
     }
     named
 }
+
+/// A full look keeps the empty answer of a transcript written within this many ms (half an hour): the ones being
+/// written are the ones the stream names next, and few enough to fit `KEPT_EMPTY_MAX`.
+const RECENT_EMPTY_MS: f64 = 1_800_000.0;
 
 /// Most entries `mentions` holds when a look of the files the stream named keeps one that names nothing.
 const KEPT_EMPTY_MAX: usize = 1024;
@@ -1974,4 +2144,48 @@ fn scratch_numbers(line: &[u8]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_folder_encodes_as_the_node_of_the_same_names_does() {
+        let uuids = [
+            "ffffffff-0000-4000-8000-000000000001.jsonl",
+            "00000000-0000-4000-8000-000000000002.jsonl",
+            "7b2c0e51-9a4d-4f10-b3aa-5d6e7f809102.jsonl",
+        ];
+        let others = [
+            "agent-x.jsonl",
+            "7b2c0e51-9a4d-4f10-b3aa-5d6e7f809102.JSONL.jsonl",
+            "zz.jsonl",
+        ];
+        let mut files = Files::default();
+        let mut want: Vec<String> = Vec::new();
+        for n in uuids.iter().chain(&others) {
+            match uuid_of(n) {
+                Some(u) => files.uuids.push(u),
+                None => files.others.push(n.to_string()),
+            }
+            want.push(n.to_string());
+        }
+        files.uuids.sort_unstable();
+        files.others.sort();
+        want.sort();
+        assert_eq!(files.names(), want);
+        let node = Node {
+            ms: 7,
+            ino: 9,
+            subs: Vec::new(),
+            kids: Vec::new(),
+            files: want,
+        };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        encode("p", &node, &mut a);
+        encode_head("p", 7, 9, &files, &mut b);
+        assert_eq!(a, b);
+        assert_eq!(files.len(), 6);
+    }
 }

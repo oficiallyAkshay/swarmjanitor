@@ -297,10 +297,26 @@ export async function duBytes(path, { execImpl = execFileP, lowPriority = false,
 	}
 }
 
-/** `{ path, bytes }` for `dir` and each folder directly under it, from one pass (partial output kept on timeout or when `signal` ends it). */
+/** `{ path, bytes }` for `dir` and each file or folder directly under it, from one pass (partial output kept on timeout or when `signal` ends it). */
 export async function childSizes(dir, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false, signal } = {}) {
 	let stdout = "";
-	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-k", "-d", "1", dir];
+	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-a", "-k", "-d", "1", dir];
+	try {
+		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }));
+	} catch (e) {
+		stdout = e?.stdout ?? "";
+	}
+	return String(stdout)
+		.split("\n")
+		.map((l) => l.match(/^(\d+)\s+(.+)$/))
+		.filter(Boolean)
+		.map((m) => ({ path: m[2], bytes: Number(m[1]) * 1024 }));
+}
+
+/** `{ path, bytes }` for each of `paths`, from one `du -sk` of the lot (lines printed before a cut by `signal` or the timeout are kept). */
+export async function sizeMany(paths, { execImpl = execFileP, timeoutMs = 120_000, lowPriority = false, signal } = {}) {
+	let stdout = "";
+	const [bin, ...args] = [...(lowPriority ? [NICE_BIN, "-n", "19"] : []), DU_BIN, "-sk", "--", ...paths];
 	try {
 		({ stdout } = await execImpl(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }));
 	} catch (e) {

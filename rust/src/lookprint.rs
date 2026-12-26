@@ -153,3 +153,12 @@ pub fn look_print_rules(
         low,
     )
 }
+
+/// The look print the Rust loop writes into its look keeps, made to equal the print the Node loop makes on the same
+/// machine: Node's look holds an owner list and a process list, and its rules part carries the boot minute from
+/// `os.uptime()` (whole seconds since `kern.boottime`). `boot_secs` is the machine's start; `None` leaves the boot
+/// minute at 0, which no Node print equals, so Node's keeps are then asked again, never trusted.
+pub fn node_equal_print(entries: &[RuleEntry], now_ms: i64, boot_secs: Option<i64>) -> String {
+    let minute = boot_secs.map_or(0, |b| boot_minute(now_ms, (now_ms / 1000 - b) as f64));
+    look_print_rules(true, true, entries, minute, false)
+}
