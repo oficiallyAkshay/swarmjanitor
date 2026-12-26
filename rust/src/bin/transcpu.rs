@@ -1,8 +1,9 @@
-//! Measures the repeat look of the transcript reader: `transcpu <history> [events] [ask]` runs a first look and three repeat
-//! looks and prints the CPU time, the chunks trusted and the folders opened of each. With `events` a file event stream
-//! runs over the history and feeds each look, so a chunk no event named costs no stat (macOS only). Trial program: it
-//! reads only (it is not the engine). With `ask` each look also asks `mentioned` over a path no transcript names, which
-//! checks the size of every transcript the stream did not name (`files_stat` counts the checks).
+//! Measures the repeat look of the transcript reader: `transcpu <history> [events [changed]] [repeats]` runs a first
+//! look and the repeat looks (three unless told) and prints the CPU time, the chunks trusted and the folders opened of
+//! each. With `events` a file event stream runs over the history and feeds each look, so a chunk no event named costs
+//! no stat (macOS only). With `changed` (after `events`) it then adds one new folder with a transcript under the
+//! history, waits for the stream and prints a look of a folder that really changed. Trial program: it reads only,
+//! except that `changed` adds that one folder.
 
 use std::time::Instant;
 use swarmjanitor::cpu_ms;
@@ -11,13 +12,20 @@ use swarmjanitor::owners::transcripts::Transcripts;
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(root) = args.next() else {
-        eprintln!("usage: transcpu <history> [events] [ask]");
+        eprintln!("usage: transcpu <history> [events [changed]] [repeats]");
         std::process::exit(2);
     };
     let root = std::fs::canonicalize(&root).map_or(root, |p| p.to_string_lossy().into_owned());
-    let rest: Vec<String> = args.collect();
-    let events = rest.iter().any(|a| a == "events");
-    let ask = rest.iter().any(|a| a == "ask");
+    let events = args.next().as_deref() == Some("events");
+    let mut changed = false;
+    let mut repeats: usize = 3;
+    for a in args {
+        if events && a == "changed" {
+            changed = true;
+        } else if let Ok(n) = a.parse() {
+            repeats = n;
+        }
+    }
     let mut t = Transcripts::new(&root, None);
     if events {
         if !swarmjanitor::sys::start_events(std::slice::from_ref(&root)) {
@@ -26,7 +34,24 @@ fn main() {
         }
         t.attach_events();
     }
-    for name in ["first", "repeat", "repeat", "repeat"] {
+    let mut names = vec!["first"];
+    names.extend(std::iter::repeat_n("repeat", repeats));
+    if changed {
+        names.extend(["changed", "after"]);
+    }
+    let mut made = None;
+    for name in names {
+        if name == "changed" {
+            let dir =
+                std::path::Path::new(&root).join(format!("trial-changed-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(
+                dir.join("11111111-2222-3333-4444-555555555555.jsonl"),
+                "{}\n",
+            );
+            made = Some(dir);
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        }
         let (c0, t0) = (cpu_ms(), Instant::now());
         if events {
             let d = swarmjanitor::sys::take_dirty();
@@ -34,23 +59,19 @@ fn main() {
                 t.events_lost();
             } else {
                 t.note_dirty(&d.folders);
-                t.note_files(&d.files, d.files_lost);
             }
         }
-        if ask {
-            let roots = vec![("/work/root".to_string(), 1usize)];
-            let _ = t.mentioned(&roots, &|_| false, "/work/root/zeta", 0.0);
-        } else {
-            let _ = t.short_scratches_of("none", &[]);
-        }
+        let _ = t.short_scratches_of("none", &[]);
         t.end_look();
         println!(
-            "{name}: files_stat {} folders_trusted {} folders_read {} cpu_ms {:.1} wall_ms {:.1}",
-            t.files_stat,
+            "{name}: folders_trusted {} folders_read {} cpu_ms {:.1} wall_ms {:.1}",
             t.folders_trusted,
             t.folders_read,
             cpu_ms() - c0,
             t0.elapsed().as_secs_f64() * 1000.0
         );
+    }
+    if let Some(dir) = made {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -77,6 +77,84 @@ pub fn line_at(at_ms: i64, fields: &[(&str, Value)]) -> String {
     out
 }
 
+/// One JSON object under construction: the fields of a log line, in the order they are added.
+#[derive(Default)]
+pub struct Obj {
+    body: String,
+}
+
+impl Obj {
+    pub fn new() -> Self {
+        Obj::default()
+    }
+
+    fn key(&mut self, key: &str) {
+        if !self.body.is_empty() {
+            self.body.push(',');
+        }
+        json_string(key, &mut self.body);
+        self.body.push(':');
+    }
+
+    pub fn str(mut self, key: &str, v: &str) -> Self {
+        self.key(key);
+        json_string(v, &mut self.body);
+        self
+    }
+
+    /// A string, or `null`.
+    pub fn opt_str(mut self, key: &str, v: Option<&str>) -> Self {
+        match v {
+            Some(v) => return self.str(key, v),
+            None => {
+                self.key(key);
+                self.body.push_str("null");
+            }
+        }
+        self
+    }
+
+    pub fn int(mut self, key: &str, v: i64) -> Self {
+        self.key(key);
+        self.body.push_str(&v.to_string());
+        self
+    }
+
+    /// A number, or `null`: a whole number prints without a point, as JSON from Node does.
+    pub fn opt_num(mut self, key: &str, v: Option<f64>) -> Self {
+        self.key(key);
+        match v {
+            Some(v) if v.is_finite() => self.body.push_str(&v.to_string()),
+            _ => self.body.push_str("null"),
+        }
+        self
+    }
+
+    /// A value already in JSON form (an object or an array).
+    pub fn raw(mut self, key: &str, json: &str) -> Self {
+        self.key(key);
+        self.body.push_str(json);
+        self
+    }
+
+    pub fn strs(self, key: &str, list: &[String]) -> Self {
+        let mut out = String::from("[");
+        for (i, s) in list.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json_string(s, &mut out);
+        }
+        out.push(']');
+        self.raw(key, &out)
+    }
+
+    /// The object, braces included.
+    pub fn build(self) -> String {
+        format!("{{{}}}", self.body)
+    }
+}
+
 pub struct Log<W: Write> {
     out: W,
 }
@@ -89,6 +167,19 @@ impl<W: Write> Log<W> {
     /// Writes one line. A write that fails is dropped: the log must never stop the engine.
     pub fn write(&mut self, fields: &[(&str, Value)]) {
         let _ = self.out.write_all(line_at(now_ms(), fields).as_bytes());
+        let _ = self.out.flush();
+    }
+
+    /// Writes one line whose fields are `object` (a JSON object, from `Obj::build`), with the time first.
+    pub fn write_object(&mut self, object: &str) {
+        let mut line = String::from("{\"at\":");
+        json_string(&iso(now_ms()), &mut line);
+        if object.len() > 2 {
+            line.push(',');
+        }
+        line.push_str(&object[1..]);
+        line.push('\n');
+        let _ = self.out.write_all(line.as_bytes());
         let _ = self.out.flush();
     }
 
@@ -119,6 +210,28 @@ mod tests {
             ],
         );
         assert_eq!(line, "{\"at\":\"1970-01-01T00:00:00.000Z\",\"a\":\"q\\\"\\\\\\n\\u0001\",\"n\":-3,\"b\":true}\n");
+    }
+
+    #[test]
+    fn an_object_keeps_its_order_and_prints_numbers_as_json_from_node_does() {
+        let o = Obj::new()
+            .str("a", "x")
+            .opt_str("b", None)
+            .opt_num("c", Some(95.0))
+            .opt_num("d", Some(12.5))
+            .opt_num("e", None)
+            .int("f", -1)
+            .strs("g", &["p".to_string(), "q\"".to_string()])
+            .build();
+        assert_eq!(o, "{\"a\":\"x\",\"b\":null,\"c\":95,\"d\":12.5,\"e\":null,\"f\":-1,\"g\":[\"p\",\"q\\\"\"]}");
+        let mut log = Log::new(Vec::new());
+        log.write_object(&o);
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        assert!(
+            text.starts_with("{\"at\":\"")
+                && text.contains("\",\"a\":\"x\"")
+                && text.ends_with("}\n")
+        );
     }
 
     #[test]
