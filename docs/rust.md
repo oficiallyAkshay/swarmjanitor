@@ -544,57 +544,8 @@ A repeat pass over 500 sessions costs, from the 1 and 101 pass runs: Rust 7.1 ms
 
 Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release build, the `swarmjanitor-rs` loop itself with an empty home folder so no transcript reader runs, one turn, `--walk-root` on a synthetic tree of 30,000 repositories each with a `.git` folder: 60,031 folders, no cache file). `/usr/bin/time -l` "peak memory footprint": 10,371,480 bytes (the engine with the real history folder: 17,416,624 bytes). This is the loop with its judge, not the `cacherw` trial program, and it does not meet the 5 MB bar. Peak resident size after each step of `walk_once` (a temporary print, taken out again): after the walk pass 7.44 MB, after `find_code_repos` 9.86 MB (+2.4 MB for the 30,000 found paths), after the slow pass 11.89 MB (+2.0 MB: the verdicts and the asked list), after the judge and the freed paths 12.98 MB, after the rewrite 12.98 MB (the rewrite adds nothing; the floor is 1.57 MB). So the hash set of found paths (the cut built in b46a78e) is not where the memory is: the walk tree and its pass hold about 6 MB over the floor, and the path strings of `find_code_repos` and the slow pass 4.4 MB more, all alive at once. Next cuts to try: walk the folders for repositories in the same pass as the tree, instead of a second walk that keeps a path string for each repository; hand each found path to the slow pass and the judge one at a time and keep none; find out why the pass alone holds 6 MB for a tree of 1.1 MB of columns. The bar stays open.
 
-
-## Owner and process reads on a Mac (OSS-5950)
-
-Program: `rust/src/bin/owners_pass.rs`, release profile. `owners_pass gen <root> 20000` makes a made-up transcript history of 20,000 folders (one line each, 20,201 folders with the levels above them); a made-up board records file of 5,000 runs and 600 tickets was made with `sqlite3`. `owners_pass process`, `board <root> 5000`, `transcripts <root>` and `kept <root>` each run one reader. Peak memory is read from outside by `/usr/bin/time -l` ("peak memory footprint"), CPU inside by `getrusage`. Apple silicon, macOS 26.4, 753 processes running, three runs each; the floor (a start that reads nothing) is 1.57 MB.
-
-| Reader | Peak memory | CPU |
-|---|---|---|
-| Process list (`processes_where`) and `ProcessOwner`, 400 asked | 2.33 MB (0.8 MB over the floor) | list 0.6 to 0.8 ms for every process, 1.2 to 1.4 ms for the candidate rule (the first call, cold); build 0.03 to 0.07 ms; 400 asks 0.05 to 0.11 ms |
-| Board reader: records file read through `libsqlite3`, `BoardOwner`, 400 asked | 3.51 to 3.54 MB (2.0 MB over the floor) | read 5.1 to 6.1 ms; build 2.9 to 3.1 ms; 400 asks 12.3 to 14.2 ms |
-| Transcripts, first look with nothing kept (20,201 folders) | 17.1 to 17.3 MB | 1,446 to 1,512 ms |
-| Transcripts, second look by the same engine (no folder opened) | same engine, no growth | 133 to 191 ms |
-| Transcripts, a new engine that loads the kept list (`kept`, alone) | 20.2 MB | 217 to 248 ms |
-
-Reading:
-
-- The process and board readers meet the 5 MB memory bar. The process reader is inside the 0.9 MB budget of "Process list and owners". The board reader's 2.0 MB is for 5,000 runs; the memory grows with the number of runs the board holds.
-- The transcripts reader does **not** meet the 5 MB bar: 17 MB with the list in memory and 20 MB when a new engine loads the kept list, for 20,000 folders (about 0.85 KB for each folder). Its repeat look costs 133 to 191 ms of CPU, which is not one hundredth of the Node engine's. The reader is not wired into the loop; it must hold fewer bytes for each folder (a print per folder and no names, as the walk cache does), or look only when a candidate asks, before the engine wires it.
-- The board reader costs about 32 ms of CPU for a look at 400 items, mostly the 400 asks (about 0.03 ms each, from `path_keys` and the folder name). Run once a minute that is 0.05 percent of a core, above the one-hundredth bar; it must run when the board file changes, or only for the candidates.
-- No rule registry is ported to Rust yet (the print of a walk's look takes the rules as JSON text), so no registry read exists to measure. The judge's own cost is the estimate in the budget table.
-- The command, headless and desktop readers start programs or read records that this machine's made-up data does not hold; they are not measured here.
-
-### The desktop and headless readers at 500 sessions on a Mac (OSS-5966)
-
-`owners_pass gensessions <root> 500` makes 500 made-up desktop records and 500 made-up headless session files; `owners_pass sessions <root> 500 3` runs three looks of both readers (read, then 400 asks of each) in one process, read from outside with `/usr/bin/time -l`. Apple silicon, macOS 26.4, release build, three runs. The bar is 0.03 ms each second, so 3.6 ms of CPU for a look every 2 minutes.
-
-| Part of a repeat look | Before | After | Against the 3.6 ms bar |
-|---|---|---|---|
-| Headless: 400 asks | 264 to 297 ms | 3.0 to 3.8 ms | about 1 time |
-| Headless: read 500 session files | 21 to 27 ms | 8.1 to 8.9 ms | about 2.3 times |
-| Desktop: read 500 records (cached by time and size) | 7.8 to 11.4 ms | 9.0 to 11.2 ms | about 3 times |
-| Both readers, peak memory | 3.42 MB | 3.80 MB | inside 5 MB |
-
-What changed: `HeadlessOwner` worked out the folders to look in again for every ask (a stat of each of the 500 working directories, 400 times); it does it once for each look. It also keeps each session file's time, size and cut fields in `HeadlessFiles`, so a repeat look stats the file and does not open it. The bar is **not met**: the headless read is 2.3 times and the desktop read 3 times the bar, and the transcripts reader (133 to 191 ms) and the board reader (about 32 ms for 400 asks) above are unchanged, so they are 37 and 9 times. The desktop read is dominated by one `canonicalize` for each path of each record and the rebuilt sets; the next cut is to keep the keys in `DesktopCache`.
-
-Second cut (this pass, Mac, release build, three runs of `owners_pass sessions <root> 500 3`): `DesktopCache` now keeps each record's path keys (the `canonicalize` of each path) with the record, so a repeat look does not resolve paths again. Repeat desktop read 6.4 to 8.9 ms (was 9.0 to 11.2), repeat headless read 7.8 to 8.7 ms, 400 asks of each 3.4 to 3.7 ms, peak memory 3.97 MB, whole three-look process 127 to 133 ms CPU by `/usr/bin/time -l`. The 3.6 ms bar is **still not met**: the desktop read is about 2 times and the headless read about 2.3 times the bar, the transcripts repeat look (133 to 191 ms) and the board look (about 32 ms for 400 asks) are unchanged. What is left is the cost of a `stat` for each of 500 files on every look (about 8 to 9 ms); no cut inside the reader gets under 3.6 ms, so the next step is to look only when the app's folder changes (a file event), not a faster look. A kept key is stale if a symlink is retargeted without its record changing, until the record's time or size changes.
-
 `lookprint::rules_json`, `look_print_rules` and `boot_minute` build the rules part of the look print from rule entries (`[name, on, owner, judge, marks]`) and the boot minute, as `rulesPrint` and `bootMinute` of `src/daemon.mjs` do; the test `the_rules_print_and_boot_minute_equal_what_node_prints` pins the values Node printed for the same input. Not done: the rule registry itself (the files of `src/rules/`, their switches and marks), the owner list, and the loop's own look keeps. No Rust toolchain was on the machine that wrote this change, so the test was not run there; CI runs it.
 
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
-
-### The four readers from main against the 0.03 ms bar, measured each second on a Mac (OSS-5966)
-
-Measured 2026-12-25 on a dev Mac (Apple M5, macOS 26.4, Rust 1.101.0, `cargo build --release --locked --bin lookreads`, current main). Each row is `/usr/bin/time -l target/release/lookreads <part> <root> <passes>` run for 1 and for 21 passes (the board row: 1 and 101) on a made-up tree of 500 sessions (`lookreads gensessions <root> 500`; the board row is 3,000 runs and 3,000 tickets in memory). One pass is one new owner built and 500 asks (board: 3,000). CPU for one pass is the difference of the two runs (inside CPU from `getrusage`; the `time -l` user plus sys agrees: desktop 0.47 s for 21 passes, 0.08 s for 1), divided by the passes between them, so the start cost is taken out. Each ms of a pass at a 120 s pass is 1/120 ms each second.
-
-| Reader | 1 pass | N passes | One repeat pass | Each second at 120 s | Against 0.03 ms | Peak footprint |
-|---|---|---|---|---|---|---|
-| Desktop records | 86.9 ms | 480.8 ms (21) | 19.7 ms | 0.164 ms | 5.5 times over | 3.08 to 3.34 MB |
-| Headless files | 67.4 ms | 323.0 ms (21) | 12.8 ms | 0.107 ms | 3.6 times over | 2.79 to 3.18 MB |
-| Transcript look | 55.4 ms | 213.8 ms (21) | 7.9 ms | 0.066 ms | 2.2 times over | 2.05 to 2.11 MB |
-| Board, rows in memory | 29.0 ms | 1,167.2 ms (101) | 11.4 ms | 0.095 ms | 3.2 times over | 2.74 to 2.87 MB |
-
-Result: **the bar is not met by any of the four**. Memory is inside the 5 MB bar for each, one at a time. Against the earlier reading (desktop 6 times, headless 36 times, transcripts 3 times, board 3 times) the headless reader fell from 130 to 12.8 ms for a pass because a session file whose time and size are unchanged is no longer read again; the others did not move. What is left in each repeat pass is the listing and a `stat` for each of 500 files or folders, and the 500 asks. The way to the bar is the one already named: do not run the pass when the app's folder is unchanged (one `stat` of the folder and its event, about 0.001 ms), so an idle second costs a `stat` and a changed folder pays one pass. Not built here; not measured: a real session store, and the four readers in one process.
