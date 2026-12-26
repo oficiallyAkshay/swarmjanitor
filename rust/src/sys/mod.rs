@@ -471,6 +471,22 @@ pub fn kern_proc_all() -> Option<Vec<u8>> {
     None
 }
 
+/// True when no process has this pid any more (`proc_pidinfo` answers `ESRCH`, error 3). A process that exists but is not
+/// ours answers another error, so it is not gone. Always false off the Mac.
+#[cfg(target_os = "macos")]
+pub fn process_gone(pid: i32) -> bool {
+    const ESRCH: i32 = 3;
+    const PROC_PIDTBSDINFO: i32 = 3;
+    // SAFETY: a null buffer of size 0 asks only for the size of the answer; the kernel writes nothing.
+    let r = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, std::ptr::null_mut(), 0) };
+    r <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_gone(_pid: i32) -> bool {
+    false
+}
+
 /// The user id of this process.
 #[cfg(target_os = "macos")]
 pub fn current_uid() -> u32 {
