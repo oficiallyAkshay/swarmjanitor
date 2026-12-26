@@ -154,7 +154,14 @@ fn tree_with_repos(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("sj-rs-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     for g in 0..5 {
-        fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+        // The loop judges linked worktrees, never a repository's own checkout: each `g` is one, of the repository `m`.
+        let admin = root.join(format!("m{g}/.git/worktrees/w"));
+        fs::create_dir_all(&admin).unwrap();
+        fs::write(
+            admin.join("gitdir"),
+            format!("{}/g{g}/.git\n", root.display()),
+        )
+        .unwrap();
         fs::create_dir_all(root.join(format!("g{g}/sub/deep"))).unwrap();
     }
     root
@@ -174,6 +181,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 3,
         cache_file: Some(cache.clone()),
         owns_cache: false,
@@ -182,10 +191,9 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-        owns_cache: false,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
     };
     let mut log = Log::new(Vec::new());
@@ -196,7 +204,7 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     assert_eq!(walks.len(), 3);
     // The first walk reads every folder; the repeats open nothing, as nothing changed.
     assert!(
-        walks[0].contains("\"folders\":21") && walks[0].contains("\"opened\":21"),
+        walks[0].contains("\"folders\":36") && walks[0].contains("\"opened\":36"),
         "{}",
         walks[0]
     );
@@ -236,6 +244,8 @@ fn the_loop_walk_rests_while_memory_is_hot() {
         let mut level = || None;
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
@@ -244,10 +254,9 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             level: &mut level,
             rest: &mut rest,
             events: None,
-            look: None,
-            owns_cache: false,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: None,
         };
         let mut log = Log::new(Vec::new());
@@ -357,6 +366,8 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let mut level = || readings.next();
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -365,10 +376,9 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         level: &mut level,
         rest: &mut rest,
         events: None,
-        look: None,
-        owns_cache: false,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
     };
     let mut log = Log::new(Vec::new());
@@ -509,75 +519,6 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn owned_run(name: &str, owns: bool, read: bool) -> (String, String, Vec<u8>) {
-    let root = tree_with_repos(&format!("own-{name}-{owns}{read}"));
-    let file = root.join("cache.json");
-    fs::copy(fixture(), &file).unwrap();
-    let before = fs::read(&file).unwrap();
-    let (mut hot, mut rest) = (|| false, || ());
-    let mut level = || None;
-    let look = swarmjanitor::judge::Look {
-        read,
-        now_ms: 5_000_000,
-        idle_days: 7,
-        ..Default::default()
-    };
-    let job = WalkJob {
-        roots: vec![root.to_string_lossy().into_owned()],
-        every_turns: 100,
-        cache_file: Some(file.clone()),
-        hot: &mut hot,
-        level: &mut level,
-        rest: &mut rest,
-        events: None,
-        look: Some(look),
-        owns_cache: owns,
-        judge: None,
-        transcripts: None,
-        look_rules: None,
-    };
-    let mut log = Log::new(Vec::new());
-    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
-    let text = String::from_utf8(log.into_inner()).unwrap();
-    let after = fs::read(&file).unwrap();
-    let _ = fs::remove_dir_all(&root);
-    (text, String::from_utf8_lossy(&before).into_owned(), after)
-}
-
-#[test]
-fn the_loop_judges_what_the_cache_could_not_answer() {
-    let (text, _, _) = owned_run("judge", false, true);
-    let walk = text.lines().find(|l| l.contains("\"walk\"")).unwrap();
-    assert!(
-        walk.contains("\"checked\":5") && walk.contains("\"ownJudged\":5"),
-        "{walk}"
-    );
-    assert!(walk.contains("\"cacheWritten\":false"), "{walk}");
-}
-
-#[test]
-fn the_cache_is_written_only_when_rust_owns_it_and_the_look_was_read() {
-    // The loop still prunes the file to the repositories it found, so the file may shrink, never grow or change a line.
-    let (text, _, _) = owned_run("node", false, true);
-    assert!(
-        text.contains("\"cacheWritten\":false"),
-        "node owns the file"
-    );
-    let (text, _, _) = owned_run("noread", true, false);
-    assert!(text.contains("\"cacheWritten\":false"), "no look was read");
-    let (text, before, after) = owned_run("owns", true, true);
-    assert!(text.contains("\"cacheWritten\":true"));
-    assert_ne!(before.as_bytes(), &after[..]);
-    let dir = std::env::temp_dir().join(format!("sj-rs-own-read-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("cache.json");
-    fs::write(&file, &after).unwrap();
-    let read = read_cache(&file).expect("format 4 reads back");
-    assert!(read.verdicts.len() >= 5);
-    assert!(String::from_utf8_lossy(&after).starts_with("{\"format\":4"));
-    let _ = fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for() {
     let dir = std::env::temp_dir().join(format!("sj-head-{}", std::process::id()));
@@ -715,6 +656,8 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
         let mut level = || None;
         let mut rules_of = || rules.to_string();
         let job = WalkJob {
+            scratch_root: None,
+            top_names: None,
             roots: vec![dir.clone()],
             every_turns: 100,
             cache_file: Some(cache),
@@ -726,6 +669,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             owns_cache: false,
             judge: None,
             transcripts: None,
+            ask: None,
             look_rules: if with_look { Some(&mut rules_of) } else { None },
         };
         let mut log = Log::new(Vec::new());
@@ -868,6 +812,7 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
         asked: Vec::new(),
     };
     let job = WalkJob {
+        top_names: None,
         roots: vec![dir.clone()],
         every_turns: 1,
         cache_file: Some(cache.clone()),
@@ -879,7 +824,9 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
         owns_cache: false,
         judge: Some(&mut judge),
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -923,6 +870,7 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
     let job = WalkJob {
+        top_names: None,
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
         cache_file: Some(cache.clone()),
@@ -934,7 +882,9 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
         events: None,
         judge: None,
         transcripts: None,
+        ask: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));

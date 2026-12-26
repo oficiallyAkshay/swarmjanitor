@@ -1,11 +1,11 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs), `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
 use std::io::stdout;
 use std::time::Duration;
 use swarmjanitor::consts::{
-    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+    PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
@@ -15,7 +15,8 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots, mut own_cache) = (None, None, Vec::new(), false);
+    let (mut dir, mut turns, mut roots, mut facts, mut own_cache) =
+        (None, None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -25,6 +26,7 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
+            ("--facts", Some(v)) => facts = Some(std::path::PathBuf::from(v)),
             ("--own-cache", Some(v)) if v == "yes" => own_cache = true,
             _ => return usage(&mut log, "unknown option"),
         }
@@ -47,17 +49,48 @@ fn main() {
         }
         Err(LockError::Io(e)) => return usage(&mut log, &format!("the lock cannot be taken: {e}")),
     };
+    let mut owners = settings::OwnerSettingsReader::default();
+    let named_settings = owners.current(&dir).clone();
+    let named = &named_settings;
+    for why in &named.refused {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("settings", Value::Str("settings.json")),
+            ("refused", Value::Str(why)),
+        ]);
+    }
+    let named_owners = swarmjanitor::owners::NamedOwners::new(named);
+    if let Some(why) = named_owners.unreadable() {
+        log.write(&[
+            ("engine", Value::Str("rust")),
+            ("owners", Value::Str("board")),
+            ("unreadable", Value::Str(why)),
+        ]);
+    }
     let roots = swarmjanitor::events::real_roots(roots);
     let wait = Duration::from_millis(WATCH_MS);
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
     let mut read = || readings::processes_where(&rule);
+    // Every process of the user with its full command line, which the protected entries read; another user's keep the short name.
+    let mut all = || {
+        let mut list = readings::processes_where(&|_| true);
+        readings::command_lines_where(&mut list, &|p| p.uid == uid);
+        list
+    };
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
+        look: Some(run::LookJob {
+            source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
+            all: &mut all,
+        }),
         owners: home
             .as_deref()
-            .map(swarmjanitor::owners::set::OwnerPaths::for_home),
+            .map(|h| swarmjanitor::owners::set::OwnerPaths {
+                named: named_settings.clone(),
+                ..swarmjanitor::owners::set::OwnerPaths::for_home(h)
+            }),
     };
     let report = dir.join(REPORT_FILE);
     let mut kernel = Kernel::default();
@@ -102,6 +135,7 @@ fn main() {
         let list = dir.join("transcripts.list");
         let mut t = Transcripts::for_loop(h, list.to_str());
         t.attach_file_events();
+        t.keep_answers();
         std::rc::Rc::new(std::cell::RefCell::new(t))
     });
     // The judge asks the session folders for the owner of each folder the cache did not answer, one look a walk.
@@ -111,6 +145,11 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
+    // The plain-copy finder reads each repository's remote default branch from its .git folder; no program starts.
+    let mut memo = swarmjanitor::gitobj::TopMemo::default();
+    let mut top = |repo: &str| memo.names(repo);
+    // The preview's question to the transcript reader: how many transcripts name a probe session.
+    let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
     // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
     let mut look_rules = || "[[],0]".to_string();
@@ -120,6 +159,7 @@ fn main() {
     }
     let job = run::WalkJob {
         roots,
+        top_names: Some(&mut top),
         every_turns: WALK_EVERY_S,
         cache_file: Some(dir.join("cache.json")),
         owns_cache: own_cache,
@@ -130,7 +170,12 @@ fn main() {
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
         transcripts,
+        ask: Some(run::TranscriptAsk {
+            every_turns: TRANSCRIPT_EVERY_S,
+            ask: &mut ask,
+        }),
         look_rules: Some(&mut look_rules),
+        scratch_root: Some(run::scratch_root()),
     };
     // The transcript owner pass takes the history stream each turn and refreshes the reader when it named something.
     let mut history_events = || swarmjanitor::take_history_dirty();
@@ -144,6 +189,18 @@ fn main() {
         }
         _ => None,
     };
+    // The session marks of the user's own processes, read from the kernel (`owners::session_marks`; no `ps` starts).
+    // It asks how many processes carry a mark; the judge's owner answer is the next step.
+    let mut marks = || {
+        let mut list = readings::processes_where(&|_| true);
+        list.retain(|p| p.uid == uid);
+        swarmjanitor::owners::session_marks(&list).len()
+    };
+    let owner_jobs = vec![run::OwnerJob {
+        name: "process",
+        every_turns: swarmjanitor::consts::DESKTOP_PASS_EVERY_S,
+        pass: &mut marks,
+    }];
     run::run_all(
         &mut log,
         turns,
@@ -151,6 +208,7 @@ fn main() {
         Some(job),
         Some(procs),
         Some(spell),
+        owner_jobs,
         tjob,
         Some(&report),
         Some(watching),

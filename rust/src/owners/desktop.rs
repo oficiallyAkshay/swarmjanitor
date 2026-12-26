@@ -333,13 +333,16 @@ fn with_parents(path: &str) -> Vec<String> {
     out
 }
 
+/// The key the short numbers of the app sessions are kept under between looks.
+const KEY: &str = "desktop-short";
+
 pub struct DesktopOwner {
     all: Vec<Record>,
     listed: HashSet<String>,
     by_id: HashMap<String, bool>,
     by_path: HashMap<String, bool>,
     above: HashSet<String>,
-    short: Option<HashMap<String, bool>>,
+    short: Option<Rc<HashMap<String, bool>>>,
     transcripts: Rc<RefCell<Transcripts>>,
 }
 
@@ -395,26 +398,41 @@ impl DesktopOwner {
 
     fn by_short(&mut self, n: &str) -> Option<bool> {
         if self.short.is_none() {
-            let mut short = HashMap::new();
-            for r in &self.all {
-                let Some(cli) = &r.cli else { continue };
-                if r.archived && r.side {
-                    continue;
+            let sig = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for r in &self.all {
+                    (&r.cli, &r.cwds, r.archived, r.side).hash(&mut h);
                 }
-                let answer = self
-                    .transcripts
-                    .borrow_mut()
-                    .short_scratches_shared(cli, &r.cwds);
-                let (own, every) = (&answer.0, &answer.1);
-                // Every number a session names keeps; only its own, last one can say it is over.
-                if !r.archived {
-                    for number in every {
-                        note(&mut short, number.clone(), true);
+                h.finish()
+            };
+            let kept = self.transcripts.borrow_mut().derived(KEY, sig);
+            let short = kept.unwrap_or_else(|| {
+                let mut short = HashMap::new();
+                for r in &self.all {
+                    let Some(cli) = &r.cli else { continue };
+                    if r.archived && r.side {
+                        continue;
                     }
-                } else if let Some(own) = own {
-                    note(&mut short, own.clone(), false);
+                    let (own, every) = self
+                        .transcripts
+                        .borrow_mut()
+                        .short_scratches_of(cli, &r.cwds);
+                    // Every number a session names keeps; only its own, last one can say it is over.
+                    if !r.archived {
+                        for number in every {
+                            note(&mut short, number, true);
+                        }
+                    } else if let Some(own) = own {
+                        note(&mut short, own, false);
+                    }
                 }
-            }
+                let short = Rc::new(short);
+                self.transcripts
+                    .borrow_mut()
+                    .keep_derived(KEY, sig, Rc::clone(&short));
+                short
+            });
             self.short = Some(short);
         }
         self.short.as_ref().and_then(|m| m.get(n).copied())
