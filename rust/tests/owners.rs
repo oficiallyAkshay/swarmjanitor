@@ -1457,3 +1457,28 @@ fn desktop_records_outside_the_watched_folders_are_walked_on_every_look() {
         Answer::no("an unarchived app session names it")
     );
 }
+
+#[test]
+fn the_board_reader_opens_the_file_with_a_small_page_cache_and_no_memory_map() {
+    let dir = temp("sqlite-small");
+    let db = dir.join("board.db");
+    make_db(
+        &db,
+        "create table runs(id text, state text); insert into runs values('a','done');",
+    );
+    let ask = |sql: &str| {
+        let mut got = Vec::new();
+        let read =
+            swarmjanitor::sys::sqlite::for_each_pair(db.to_str().unwrap(), sql, &mut |v, _| {
+                got.push(v.to_string())
+            });
+        read.map(|()| got)
+    };
+    let (cache, map) = match ask("PRAGMA cache_size") {
+        Err(e) if e == "no sqlite library" => return,
+        other => (other.unwrap(), ask("PRAGMA mmap_size").unwrap()),
+    };
+    // The default cache is -2000 (2000 KiB); the default map size is not 0 on every build.
+    assert_eq!(cache, ["-64"]);
+    assert_eq!(map, ["0"]);
+}
