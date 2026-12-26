@@ -16,7 +16,7 @@ use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
 use crate::owners::{Answer, Item as OwnerItem};
 use crate::procread::LookReader;
-use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Process, Verdict};
+use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -270,20 +270,6 @@ fn read_open_files(pid: i32) -> Option<Vec<String>> {
     )
 }
 
-/// The processes as the judge sees them. The command of each is taken as it stands in `table`: `apply_commands` put the
-/// full line there once, so the kernel is not asked again for each process at each re-read.
-fn proc_refs(table: &[Process]) -> Vec<ProcRef> {
-    table
-        .iter()
-        .map(|p| ProcRef {
-            pid: p.pid,
-            ppid: p.ppid,
-            uid: p.uid,
-            command: p.command.clone(),
-        })
-        .collect()
-}
-
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
 /// user: only the ones of `uid` count as unreadable when they fail. `reader` keeps what each process showed: a process
 /// it has not met is read at once, a known one only in its turn in the rotation (`procread::ROTATE`), so a steady
@@ -304,7 +290,17 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
     reader.ensure_files(&read_open_files);
     let got = reader.gathered();
     Processes {
-        procs: Some(proc_refs(&table)),
+        procs: Some(
+            table
+                .iter()
+                .map(|p| ProcRef {
+                    pid: p.pid,
+                    ppid: p.ppid,
+                    uid: p.uid,
+                    command: p.command.clone(),
+                })
+                .collect(),
+        ),
         cwds: Some(got.cwds),
         open_paths: Some(got.open_paths),
         unreadable_may_be_in: got.unreadable,
@@ -441,6 +437,21 @@ pub fn take_look_with(
     let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
+    // The shipped entries read from the real process list, beside the user's own; the user's own alone when the list cannot be read.
+    let protected = match (&conf.protected, &p.procs) {
+        (Some(own), Some(procs)) => {
+            let mut all = own.clone();
+            for c in crate::protect::protected_commands(procs, &paths.home) {
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+            Some(all)
+        }
+        // With no process list the judge keeps every item anyway, so the user's own entries stand alone.
+        (own, None) => own.clone(),
+        _ => None,
+    };
     Taken {
         look: Look {
             read: true,
@@ -454,9 +465,8 @@ pub fn take_look_with(
             open_paths: p.open_paths,
             unreadable_may_be_in: p.unreadable_may_be_in,
             procs: p.procs,
-            protected: conf.protected.clone(),
-            protected_entries: Some(crate::protected::default_entries()),
-            home: paths.home.clone(),
+            protected,
+            home: Some(paths.home.clone()),
             never_reached: never_reached_roots(&paths.home, claude_config),
             system_flagged: Vec::new(),
         },
@@ -626,22 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn the_judge_gets_the_command_the_table_holds_and_the_kernel_is_not_asked_again() {
-        // The own pid is a live process: a kernel read would give this test's own line, not the marker.
-        let table = [Process {
-            pid: std::process::id() as i32,
-            ppid: 1,
-            uid: 7,
-            command: "marker full line".into(),
-            ..Process::default()
-        }];
-        let refs = proc_refs(&table);
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].command, "marker full line");
-        assert_eq!((refs[0].ppid, refs[0].uid), (1, 7));
-    }
-
-    #[test]
     fn a_working_folder_is_read_after_the_vnode_info_and_stops_at_the_nul() {
         let mut b = vec![0u8; VNODEPATHINFO_SIZE];
         b[CWD_AT..CWD_AT + 6].copy_from_slice(b"/a/b/c");
@@ -703,6 +697,15 @@ mod tests {
         let p = SessionPaths::under("/h");
         assert_eq!(p.history_dir, "/h/.claude/projects");
         assert!(p.sessions_dir.ends_with("Claude/claude-code-sessions"));
+    }
+
+    #[test]
+    fn the_look_holds_the_home_and_a_protected_list_read_from_the_process_list() {
+        let paths = SessionPaths::under("/nonexistent-home");
+        let l = take_look(&paths, &mut Kept::default(), 0, 0, 0, None).look;
+        assert_eq!(l.home.as_deref(), Some("/nonexistent-home"));
+        // Both a read list and an unreadable one leave a protected list: the user's own alone when no process list.
+        assert!(l.protected.is_some());
     }
 }
 

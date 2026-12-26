@@ -35,11 +35,7 @@ fn main() {
         .map(String::as_str)
         .unwrap_or("../src/facts.json");
     let passes: usize = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(1);
-    let mut source = LookSource::new(
-        Some(facts.into()),
-        swarmjanitor::current_uid(),
-        &std::env::var("HOME").unwrap_or_default(),
-    );
+    let mut source = LookSource::new(Some(facts.into()), swarmjanitor::current_uid());
     let mut read = read_proc_files;
     for pass in 0..passes {
         let now = std::time::SystemTime::now()

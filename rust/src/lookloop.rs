@@ -32,11 +32,8 @@ pub struct Judged {
 pub struct LookSource {
     facts: Option<PathBuf>,
     uid: u32,
+    home: Option<String>,
     seen: HashMap<(i32, i64), (i64, ProcFiles)>,
-    home: String,
-    /// The full command lines already read, by process (pid and start time name one process for good). A command
-    /// line does not change while a process lives, so the kernel is asked once for each process that matters.
-    lines: HashMap<(i32, i64), String>,
     /// Processes whose files were read, in all.
     pub files_read: u64,
 }
@@ -65,115 +62,77 @@ fn refs(all: &[Process]) -> Vec<ProcRef> {
         .collect()
 }
 
+/// As `refs`, but takes the list: each program path moves into its entry, so the look holds one copy of the paths and
+/// not two (the peak of a turn with 650 processes).
+fn refs_owned(all: Vec<Process>) -> Vec<ProcRef> {
+    all.into_iter()
+        .map(|p| ProcRef {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            command: p.command,
+        })
+        .collect()
+}
+
 impl LookSource {
     /// `facts` is the `facts.json` that holds the protected list; with none, the list is unread and the judge keeps.
-    pub fn new(facts: Option<PathBuf>, uid: u32, home: &str) -> Self {
+    pub fn new(facts: Option<PathBuf>, uid: u32) -> Self {
         LookSource {
             facts,
             uid,
-            home: home.to_string(),
-            lines: HashMap::new(),
+            home: None,
             seen: HashMap::new(),
             files_read: 0,
         }
     }
 
-    fn protected(&self) -> Option<Vec<String>> {
+    /// The user's home folder, which the protected entries of an Applications folder need. With none, the protected
+    /// list stays unread and the judge keeps.
+    pub fn with_home(mut self, home: Option<String>) -> Self {
+        self.home = home.filter(|h| !h.is_empty());
+        self
+    }
+
+    /// The protected list: the command line of every process a shipped entry of `facts.json` covers (`protect`),
+    /// read from the process list the question already holds. `None` when `facts.json` or the home folder is not known.
+    fn protected(&self, procs: &[ProcRef]) -> Option<Vec<String>> {
         let text = std::fs::read_to_string(self.facts.as_ref()?).ok()?;
-        read_protected(&text)
+        read_protected(&text)?;
+        Some(crate::protect::protected_commands(
+            procs,
+            self.home.as_deref()?,
+        ))
     }
 
     /// The look for a process question: the process list and the protected list. No file is read.
     pub fn process_look(&self, all: &[Process]) -> Look {
+        let procs = refs(all);
         Look {
             read: true,
             user_id: self.uid,
-            procs: Some(refs(all)),
-            protected: self.protected(),
-            protected_entries: Some(crate::protected::default_entries()),
+            protected: self.protected(&procs),
             home: self.home.clone(),
+            procs: Some(procs),
             ..Look::default()
         }
     }
 
-    /// The process list for the judge. A full command line is read (once, then kept) only for the candidates and the
-    /// processes above them, the only ones the judge matches against the protected entries; every other process keeps
-    /// its short name. A process that is gone is let go.
-    fn with_lines(
-        &mut self,
-        candidates: &[Process],
-        all: Vec<Process>,
-        read: &mut dyn FnMut(i32, &str) -> String,
-    ) -> Vec<ProcRef> {
-        let by_pid: HashMap<i32, i32> = all.iter().map(|p| (p.pid, p.ppid)).collect();
-        let mut wanted = std::collections::HashSet::new();
-        for c in candidates {
-            let mut pid = c.pid;
-            while pid > 1 && wanted.insert(pid) {
-                match by_pid.get(&pid) {
-                    Some(&up) => pid = up,
-                    None => break,
-                }
-            }
-        }
-        let mut kept = HashMap::new();
-        let list = all
-            .into_iter()
-            .map(|p| {
-                let command = if wanted.contains(&p.pid) {
-                    let key = (p.pid, p.started_ms);
-                    let line = self
-                        .lines
-                        .remove(&key)
-                        .unwrap_or_else(|| read(p.pid, &p.command));
-                    kept.insert(key, line.clone());
-                    line
-                } else {
-                    p.command
-                };
-                ProcRef {
-                    pid: p.pid,
-                    ppid: p.ppid,
-                    uid: p.uid,
-                    command,
-                }
-            })
-            .collect();
-        self.lines = kept;
-        list
-    }
-
     /// Asks the judge about each candidate process. The candidates are part of `all`, which the look takes over.
-    pub fn judge_processes(&mut self, candidates: &[Process], all: Vec<Process>) -> Judged {
-        self.judge_processes_with(candidates, all, &mut crate::readings::command_line)
-    }
-
-    /// As `judge_processes`, with `read` giving the full command line of a process (its pid and short name).
-    pub fn judge_processes_with(
-        &mut self,
-        candidates: &[Process],
-        all: Vec<Process>,
-        read: &mut dyn FnMut(i32, &str) -> String,
-    ) -> Judged {
-        let procs = self.with_lines(candidates, all, read);
+    pub fn judge_processes(&self, candidates: &[Process], all: Vec<Process>) -> Judged {
+        let procs = refs_owned(all);
         let look = Look {
+            read: true,
+            user_id: self.uid,
+            protected: self.protected(&procs),
+            home: self.home.clone(),
             procs: Some(procs),
-            ..self.process_look(&[])
+            ..Look::default()
         };
-        let by_pid: HashMap<i32, &str> = look
-            .procs
-            .iter()
-            .flatten()
-            .map(|r| (r.pid, r.command.as_str()))
-            .collect();
         let mut out = Judged::default();
-        for c in candidates {
+        for p in candidates {
             out.asked += 1;
-            let mut p = c.clone();
-            if let Some(line) = by_pid.get(&p.pid) {
-                p.command = (*line).to_string();
-            }
-            if judge_with(&Item::Process(p, OwnerAnswer::Unknown), &look).is_keep() {
+            if judge_with(&Item::Process(p.clone(), OwnerAnswer::Unknown), &look).is_keep() {
                 out.kept += 1;
             }
         }
@@ -268,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_process_question_reads_no_file_and_keeps_when_the_protected_list_is_unread() {
-        let mut src = LookSource::new(None, 501, "/Users/x");
+        let src = LookSource::new(None, 501);
         let all = vec![proc(10, 1), proc(11, 1)];
         let j = src.judge_processes(&all, all.clone());
         assert_eq!(j, Judged { asked: 2, kept: 2 });
@@ -276,50 +235,27 @@ mod tests {
     }
 
     #[test]
-    fn the_judge_reads_full_command_lines_of_candidates_and_their_parents_only() {
-        let mut src = LookSource::new(None, 501, "/Users/x");
-        let p = |pid, ppid, comm: &str| Process {
-            pid,
-            ppid,
-            uid: 501,
-            started_ms: 1,
-            command: comm.to_string(),
-            ..Process::default()
-        };
-        // 10 is a session, 11 runs under it, 12 is an app, 13 is a stray, 14 is an unrelated process.
-        let all = vec![
-            p(10, 1, "claude"),
-            p(11, 10, "node"),
-            p(12, 1, "Notes"),
-            p(13, 1, "node"),
-            p(14, 1, "other"),
-        ];
-        let cands = vec![all[1].clone(), all[2].clone(), all[3].clone()];
-        let mut asked = Vec::new();
-        let mut read = |pid: i32, comm: &str| {
-            asked.push(pid);
-            match pid {
-                10 => "claude --resume".to_string(),
-                12 => "/Users/x/Applications/Notes.app/Contents/MacOS/Notes".to_string(),
-                _ => comm.to_string(),
-            }
-        };
-        // Without the protected list file the judge keeps all three; the lines are still read for them alone.
-        let j = src.judge_processes_with(&cands, all.clone(), &mut read);
-        assert_eq!(j, Judged { asked: 3, kept: 3 });
-        asked.sort();
-        assert_eq!(asked, vec![10, 11, 12, 13]);
-        // A second turn takes the lines from the cache and asks the kernel for no process again.
-        let mut again = |_: i32, _: &str| panic!("read twice");
-        src.judge_processes_with(&cands, all.clone(), &mut again);
-        // A turn with no candidate lets the cache go.
-        src.judge_processes_with(&[], all, &mut again);
-        assert!(src.lines.is_empty());
+    fn the_look_holds_the_home_and_the_command_lines_a_shipped_entry_protects() {
+        let dir = std::env::temp_dir().join(format!("sj-lookloop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let facts = dir.join("facts.json");
+        std::fs::write(&facts, r#"{"protected":[{"name":"apps","app":"*"}]}"#).unwrap();
+        let src = LookSource::new(Some(facts), 501).with_home(Some("/h".into()));
+        let mut app = proc(10, 1);
+        app.command = "/Applications/Notes.app/Contents/MacOS/Notes".into();
+        let all = vec![app.clone(), proc(11, 1)];
+        let look = src.process_look(&all);
+        assert_eq!(look.home.as_deref(), Some("/h"));
+        assert_eq!(look.protected, Some(vec![app.command.clone()]));
+        // Without a home folder the list stays unread and the judge keeps.
+        let none = LookSource::new(src.facts.clone(), 501).process_look(&all);
+        assert_eq!(none.protected, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_folder_question_reads_only_new_or_old_processes() {
-        let mut src = LookSource::new(None, 501, "/Users/x");
+        let mut src = LookSource::new(None, 501);
         let mut asked = Vec::new();
         let mut read = |pid: i32| {
             asked.push(pid);
@@ -348,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_part_that_cannot_be_read_marks_the_look_unreadable() {
-        let mut src = LookSource::new(None, 501, "/Users/x");
+        let mut src = LookSource::new(None, 501);
         let mut read = |pid: i32| {
             if pid == 10 {
                 ProcFiles::default()

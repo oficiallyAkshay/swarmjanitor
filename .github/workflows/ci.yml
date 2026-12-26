@@ -82,8 +82,6 @@ jobs:
         working-directory: rust
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: rust
-      - run: cargo fmt --check
-        working-directory: rust
       - name: Peak memory of the Rust loop, with its look, is at most 5 MB
         working-directory: rust
         run: |

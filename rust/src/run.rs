@@ -856,7 +856,7 @@ mod tests {
             every_turns: 1,
             read: &mut read,
             look: Some(LookJob {
-                source: crate::lookloop::LookSource::new(None, 501, "/Users/x"),
+                source: crate::lookloop::LookSource::new(None, 501),
                 all: &mut all,
             }),
             owners: None,

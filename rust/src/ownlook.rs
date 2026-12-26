@@ -14,7 +14,6 @@ pub struct Reading {
     pub user_id: u32,
     pub low_space: bool,
     pub processes: Vec<Process>,
-    pub home: String,
 }
 
 /// The look for one walk. Everything the loop does not read yet is left unread, so the judge keeps what needs it.
@@ -46,8 +45,7 @@ pub fn take_look(r: Reading) -> Look {
                 .collect(),
         ),
         protected: None,
-        protected_entries: Some(crate::protected::default_entries()),
-        home: r.home,
+        home: None,
         never_reached: Vec::new(),
         system_flagged: Vec::new(),
     }
@@ -94,7 +92,6 @@ mod tests {
             boot_ms: 900_000_000_000,
             user_id: 501,
             low_space: low,
-            home: "/Users/me".into(),
             processes: vec![Process {
                 pid: 7,
                 ppid: 1,

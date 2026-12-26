@@ -35,7 +35,7 @@ pub mod ownlook;
 pub mod packed;
 pub mod proc;
 pub mod procread;
-pub mod protected;
+pub mod protect;
 pub mod readings;
 pub mod report;
 pub mod rules;
