@@ -26,6 +26,8 @@ pub struct OwnerPaths {
     pub history: Option<String>,
     /// The file the transcript folder list is kept in.
     pub history_store: Option<String>,
+    /// The boards and owner commands `settings.json` names, asked after the session readers.
+    pub named: crate::settings::OwnerSettings,
 }
 
 impl OwnerPaths {
@@ -39,6 +41,7 @@ impl OwnerPaths {
             headless_sessions: Some(format!("{home}/.claude/sessions")),
             history: Some(format!("{home}/.claude/projects")),
             history_store: None,
+            named: Default::default(),
         }
     }
 }
@@ -51,12 +54,16 @@ pub struct OwnerSet {
     process: Option<ProcessOwner>,
     desktop_cache: DesktopCache,
     headless_seen: HashMap<String, Option<String>>,
+    named: super::NamedOwners,
 }
 
 impl OwnerSet {
     /// Loads the readers once per look. `procs` is the process list (also what says a headless session runs).
     pub fn load(paths: &OwnerPaths, procs: &[Process]) -> OwnerSet {
-        let mut set = OwnerSet::default();
+        let mut set = OwnerSet {
+            named: super::NamedOwners::new(&paths.named),
+            ..OwnerSet::default()
+        };
         let history = paths.history.as_deref().map(|dir| {
             Rc::new(RefCell::new(Transcripts::new(
                 dir,
@@ -86,6 +93,11 @@ impl OwnerSet {
         set
     }
 
+    /// Why a named board could not be read, when one could not.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.named.unreadable()
+    }
+
     /// How many readers loaded.
     pub fn loaded(&self) -> usize {
         usize::from(self.desktop.is_some())
@@ -107,10 +119,19 @@ impl OwnerSet {
             let r: NamedReader = ("a headless session", &mut h);
             readers.push(r);
         }
+        let failed = std::cell::Cell::new(false);
+        let named = &self.named;
+        let mut n = |i: &Item| named.answer(i, &super::start, &failed);
+        if named.has_readers() {
+            let r: NamedReader = ("a board or owner command", &mut n);
+            readers.push(r);
+        }
         for r in extra.iter_mut() {
             readers.push((r.0, &mut *r.1));
         }
-        ask_readers(&mut readers, item)
+        let answer = ask_readers(&mut readers, item);
+        drop(readers);
+        named.settle(answer, failed.get())
     }
 
     /// The owner of a process asked of every loaded reader in order: the desktop and headless session readers first,
@@ -289,5 +310,33 @@ mod tests {
             set.of_process(&proc(5, 77)),
             OwnerAnswer::Over { .. }
         ));
+    }
+
+    #[test]
+    fn an_owner_command_named_in_settings_is_asked_by_the_loop_set() {
+        let folder = Folder {
+            path: "/x/folder".into(),
+            ..Folder::default()
+        };
+        let named = |script: &str| crate::settings::OwnerSettings {
+            owner_commands: vec![vec!["/bin/sh".into(), "-c".into(), script.into()]],
+            ..Default::default()
+        };
+        let load = |script: &str| {
+            let paths = OwnerPaths {
+                named: named(script),
+                ..OwnerPaths::default()
+            };
+            OwnerSet::load(&paths, &[])
+        };
+        assert!(matches!(
+            load("echo no").of_folder(&folder),
+            OwnerAnswer::Mine { .. }
+        ));
+        assert!(matches!(
+            load("echo yes").of_folder(&folder),
+            OwnerAnswer::Over { .. }
+        ));
+        assert_eq!(load("exit 3").of_folder(&folder), OwnerAnswer::Unknown);
     }
 }
