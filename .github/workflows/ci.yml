@@ -75,7 +75,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB.
+      # The Rust engine (rust/): the checks AGENTS.md lists, on the system it runs on, then the memory bar of 5 MB (docs/rust.md) on a loop that takes its look.
       - run: cargo build --release --locked
         working-directory: rust
       - run: cargo test --locked
@@ -84,13 +84,13 @@ jobs:
         working-directory: rust
       - run: cargo fmt --check
         working-directory: rust
-      - name: Peak memory of the Rust binary over 3 turns is at most 5 MB
+      - name: Peak memory of the Rust loop, with its look, is at most 5 MB
         working-directory: rust
         run: |
           mkdir -p "$RUNNER_TEMP/sj-rs"
           /usr/bin/time -l target/release/swarmjanitor-rs --dir "$RUNNER_TEMP/sj-rs" --turns 3 2> "$RUNNER_TEMP/time.txt"
           peak=$(awk '/peak memory footprint/ {print $1}' "$RUNNER_TEMP/time.txt")
-          echo "Rust peak memory footprint over 3 turns on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Rust loop peak memory footprint on the macOS runner: $peak bytes (bar 5242880)" | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$peak" && test "$peak" -le 5242880
       # The Swift step builds swarmjanitor-probe, which the Node engine tests start.
       - if: needs.linux.outputs.mac == 'all'

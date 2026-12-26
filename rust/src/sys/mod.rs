@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 pub mod fsevents;
 pub mod mmap;
+#[cfg(target_os = "macos")]
+pub mod procfiles;
 pub mod sqlite;
 
 #[repr(C)]

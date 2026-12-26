@@ -1,4 +1,4 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs), `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
@@ -15,7 +15,8 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots, mut own_cache) = (None, None, Vec::new(), false);
+    let (mut dir, mut turns, mut roots, mut facts, mut own_cache) =
+        (None, None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -25,6 +26,7 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
+            ("--facts", Some(v)) => facts = Some(std::path::PathBuf::from(v)),
             ("--own-cache", Some(v)) if v == "yes" => own_cache = true,
             _ => return usage(&mut log, "unknown option"),
         }
@@ -70,18 +72,18 @@ fn main() {
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
     let mut read = || readings::processes_where(&rule);
-    let home_dir = home.clone().unwrap_or_default();
-    let mut cache = readings::CommandCache::default();
-    let mut look = |cands: &[swarmjanitor::types::Process]| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        readings::process_look(uid, now, &home_dir, cands, &mut cache)
-    };
+    let mut all = || readings::processes_where(&|_| true);
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
-        look: Some(&mut look),
+        look: Some(run::LookJob {
+            source: swarmjanitor::lookloop::LookSource::new(
+                facts,
+                uid,
+                home.as_deref().unwrap_or_default(),
+            ),
+            all: &mut all,
+        }),
         owners: home
             .as_deref()
             .map(|h| swarmjanitor::owners::set::OwnerPaths {

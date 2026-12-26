@@ -26,6 +26,7 @@ pub mod lock;
 pub mod log;
 pub mod look;
 pub mod lookconf;
+pub mod lookloop;
 pub mod lookprint;
 pub mod lookread;
 pub mod names;
