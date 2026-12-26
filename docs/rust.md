@@ -151,6 +151,10 @@ A question about a path that no transcript names reads every transcript, the cos
 - The kernel refuses reads of another owner's processes. A refused read keeps the folder as in use.
 - Struct offsets are checked by tests against a real process, not trusted.
 
+### Plain-copy keying starts no git
+
+The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Decision: `git` is not started, so `tests/no_harm.rs` keeps `owners/command.rs` as the one file that starts a program. A start of git for each repository would add a process start for work the reader does with no program. A tree this reader cannot read gives no names and finds no copy; it never judges one.
+
 ### Files the Rust engine may write
 
 - Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
