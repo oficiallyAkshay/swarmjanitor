@@ -100,6 +100,7 @@ import { REPORT_MARKS, biggestHeld, createReport, procHolder } from "./report.mj
 import { createSettings } from "./settings.mjs";
 import { lookPrint, slowPass } from "./slow.mjs";
 import { SPELL, memorySpells } from "./spells.mjs";
+import { SIZER_MARKS, loadSizes, sizePass } from "./sizer.mjs";
 import { statusRows, writeStatus } from "./status.mjs";
 import { createApi } from "./api.mjs";
 import { RUN_REASON, createRunNow } from "./run-now.mjs";
@@ -293,6 +294,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		list.forEach((o) => metrics.see(o));
 	};
 	const cache = openCache(dir);
+	const keptSizes = loadSizes(dir);
+	let sizing = null;
+	let sizedAt = Date.now();
 	// When the last Spotlight check began is kept in the cache, as the last walk and the last plant are.
 	// Each hourly job logs its own CPU and time (hourly.mjs), and has its own minute of the hour.
 	const job = jobMeter({ log });
@@ -621,7 +625,7 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const realFinders = async () =>
 			folderFinders(registry.current(), { ctx: { backstopRoots: scope || memory ? [] : await timed("roots", walkRoots), boards: settings.current().boards, gitMemo: (cache.data.git ??= {}), processes: seen.procs }, look: () => seen, log, only: scope ? (rule) => rule.owner === "session" : memory ? (rule) => rule.rebuildable === true : null });
 		const finders = alone ? [canaryFinder] : [...(judging ? [canaryFinder] : []), ...(await realFinders())];
-		const status = statusRows();
+		const status = statusRows({ sizes: keptSizes });
 		const held = { kept: [], unmatched: [] };
 		// The report's holders are the first REPORT_MARKS.heldMax of each list, never every folder the walk saw.
 		const hold = (list, o) => list.length < REPORT_MARKS.heldMax && list.push(typeof o === "function" ? o() : o);
@@ -720,6 +724,17 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		if (!walked.left && !walked.rest && !scope) {
 			report.sawSlow(held);
 			await timed("status", () => writeStatus(dir, status.rows()));
+			// What the walk left alone and never measured is sized a little each pass, at low priority, and not while hot.
+			// It runs beside the walk, never inside it: the walk's time and its stages stay what they were, and one sizing runs at a time.
+			if (!sizing && Date.now() - sizedAt >= SIZER_MARKS.gapMs) {
+				const wanted = new Set(status.leftPaths());
+				sizing = sizePass({ dir, sizes: keptSizes, unsized: status.unsized(), keep: (p) => wanted.has(p), hot: () => engine.state.verdict === "hot" })
+					.catch(() => 0)
+					.finally(() => {
+						sizing = null;
+						sizedAt = Date.now();
+					});
+			}
 		}
 		// One history line for the pass: counts and rule names only, over the whole walk, hand-over or not.
 		appendHistory(dir, { loop: "slow", rules: Object.fromEntries(Object.entries(asked).map(([name, candidates]) => [name, { candidates, goes: byRule[name] ?? 0 }])) });
@@ -747,8 +762,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
-	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
+	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
 	helperTimer.unref();
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();

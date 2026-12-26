@@ -3,7 +3,7 @@
 //! `Remove` here: the tests show the owner answer, the unreadable-records answer and the loop's counts.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use swarmjanitor::log::Log;
 use swarmjanitor::lookconf::{read_conf, LookConf};
@@ -84,11 +84,24 @@ fn an_unreadable_session_record_keeps_every_folder() {
     let _ = fs::remove_dir_all(&h);
 }
 
+/// A folder `name` under `root` that a repository next to it lists as a linked worktree: the loop judges such folders,
+/// never the repository's own checkout.
+fn linked(root: &Path, name: &str) {
+    let admin = root.join(format!("main-{name}/.git/worktrees/w"));
+    fs::create_dir_all(&admin).unwrap();
+    fs::create_dir_all(root.join(name)).unwrap();
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}/{name}/.git\n", root.display()),
+    )
+    .unwrap();
+}
+
 #[test]
 fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let root = home("loop-tree");
     for g in 0..3 {
-        fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+        linked(&root, &format!("g{g}"));
     }
     let state = home("loop-state");
     let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0, None);
@@ -97,12 +110,17 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
         judge: Some(&mut judging),
         transcripts: None,
+        ask: None,
+        look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -132,19 +150,24 @@ impl Judge for Fake {
 #[test]
 fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let root = home("fake");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let mut fake = Fake(Vec::new());
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 100,
         cache_file: None,
+        owns_cache: false,
+        look: None,
         hot: &mut hot,
         level: &mut level,
         rest: &mut rest,
         events: None,
         judge: Some(&mut fake),
         transcripts: None,
+        ask: None,
+        look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -172,11 +195,28 @@ fn look_with(tag: &str, settings: Option<&str>, rules: Option<&str>) -> (Taken, 
 }
 
 #[test]
-fn a_named_owner_command_is_never_run_and_keeps_every_folder() {
-    let (mut taken, h) = look_with("cmd", Some(r#"{"ownerCommands":[["/bin/true"]]}"#), None);
-    assert!(!taken.look.owners_readable);
+fn a_named_owner_command_is_run_and_its_no_keeps_the_folder() {
+    let (mut taken, h) = look_with(
+        "cmd",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","echo no","owner"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
     let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
-    assert!(text(&v).contains("session records unreadable"), "{v:?}");
+    assert!(text(&v).contains("its owner is alive"), "{v:?}");
+    let _ = fs::remove_dir_all(&h);
+}
+
+#[test]
+fn a_failing_owner_command_keeps_only_the_folder_it_failed_on() {
+    let (mut taken, h) = look_with(
+        "cmdfail",
+        Some(r#"{"ownerCommands":[["/bin/sh","-c","exit 3","owner"]]}"#),
+        None,
+    );
+    assert!(taken.look.owners_readable);
+    let v = judge_folder(&mut taken, h.join("w").to_str().unwrap());
+    assert!(matches!(v, swarmjanitor::types::Verdict::Keep(_)), "{v:?}");
     let _ = fs::remove_dir_all(&h);
 }
 
@@ -217,6 +257,87 @@ fn no_settings_make_the_plain_look_of_before() {
     let _ = fs::remove_dir_all(&h);
 }
 
+struct Keeper;
+impl Judge for Keeper {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::keep("protected branch")
+    }
+}
+
+fn own_cache_walk(root: &Path, file: &Path, owns: bool) -> String {
+    own_cache_walk_with(root, file, owns, None, &mut Keeper)
+}
+
+fn own_cache_walk_with(
+    root: &Path,
+    file: &Path,
+    owns: bool,
+    spec: Option<swarmjanitor::run::LookSpec>,
+    judge: &mut dyn Judge,
+) -> String {
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: Some(file.to_path_buf()),
+        owns_cache: owns,
+        look: spec,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(judge),
+        transcripts: None,
+        ask: None,
+        look_rules: None,
+        scratch_root: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    String::from_utf8(log.into_inner()).unwrap()
+}
+
+#[test]
+fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk_asks_nothing() {
+    let root = home("own-tree");
+    linked(&root, "g");
+    let state = home("own-state");
+    let file = state.join("cache.json");
+    let out = own_cache_walk(&root, &file, true);
+    assert!(
+        out.contains("\"recorded\":1") && out.contains("\"cacheWritten\":true"),
+        "{out}"
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("{\"format\":4"), "{text}");
+    assert!(text.contains("\"keep\":\"protected branch\""), "{text}");
+    // The keep holds on its own until its time: the second walk asks the judge about nothing.
+    let again = own_cache_walk(&root, &file, true);
+    assert!(
+        again.contains("\"checked\":0") && again.contains("\"cached\":1"),
+        "{again}"
+    );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
+    let root = home("not-own-tree");
+    linked(&root, "g");
+    let state = home("not-own-state");
+    let file = state.join("cache.json");
+    let out = own_cache_walk(&root, &file, false);
+    assert!(
+        out.contains("\"recorded\":0") && out.contains("\"cacheWritten\":false"),
+        "{out}"
+    );
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+}
+
 #[test]
 fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
     use std::cell::RefCell;
@@ -239,4 +360,141 @@ fn a_look_of_the_loop_asks_the_loops_own_transcript_reader() {
         "the session readers of the look hold the loop's reader"
     );
     let _ = fs::remove_dir_all(&state);
+}
+
+struct Saying(&'static str, u8);
+impl Judge for Saying {
+    fn begin(&mut self) {}
+    fn ask(&mut self, _path: &str) -> Verdict {
+        Verdict::keep(self.0)
+    }
+    fn ask_asked(&mut self, path: &str) -> (Verdict, u8) {
+        (self.ask(path), self.1)
+    }
+}
+
+fn spec() -> Option<swarmjanitor::run::LookSpec> {
+    Some(swarmjanitor::run::LookSpec {
+        print: "lookprint123".into(),
+        rule: Some("a-rule".into()),
+        low: false,
+    })
+}
+
+fn keeps_walk(tag: &str, why: &'static str, question: u8) -> (String, String, String) {
+    let root = home(&format!("{tag}-tree"));
+    linked(&root, "g");
+    let state = home(&format!("{tag}-state"));
+    let file = state.join("cache.json");
+    let first = own_cache_walk_with(&root, &file, true, spec(), &mut Saying(why, question));
+    let text = fs::read_to_string(&file).unwrap();
+    // A second walk under the same look is answered by the cached keep: the judge would remove, and is never asked.
+    let again = own_cache_walk_with(&root, &file, true, spec(), &mut Saying("x", 0));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&state);
+    (first, text, again)
+}
+
+#[test]
+fn a_look_keep_is_written_as_a_number_with_its_entry_and_answers_the_next_walk() {
+    let (first, text, again) = keeps_walk("lk", "the process list is unknown", 0);
+    assert!(first.contains("\"recorded\":1"), "{first}");
+    assert!(
+        text.contains("\"keeps\":[{\"look\":\"lookprint123\",\"rule\":\"a-rule\",\"verdict\":{\"keep\":\"the process list is unknown\"}}]"),
+        "{text}"
+    );
+    assert!(text.lines().nth(1).unwrap().contains(":0}"), "{text}");
+    assert!(
+        again.contains("\"checked\":0") && again.contains("\"cached\":1"),
+        "{again}"
+    );
+}
+
+#[test]
+fn a_keep_that_ends_is_written_held_with_its_time() {
+    let (first, text, again) = keeps_walk("hk", "changed too recently", 7);
+    assert!(first.contains("\"recorded\":1"), "{first}");
+    assert!(text.contains("\"question\":7"), "{text}");
+    assert!(text.lines().nth(1).unwrap().contains(":[0,"), "{text}");
+    assert!(again.contains("\"cached\":1"), "{again}");
+}
+
+/// A judge with a look print of its own: it records what the loop asks of it.
+struct Printed(Vec<String>);
+impl Judge for Printed {
+    fn begin(&mut self) {
+        self.0.push("begin".into());
+    }
+    fn ask(&mut self, path: &str) -> Verdict {
+        self.0.push(path.to_string());
+        Verdict::keep("test")
+    }
+    fn look_print(&mut self) -> Option<String> {
+        self.0.push("print".into());
+        Some("print-one".into())
+    }
+}
+
+fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<String>) {
+    use swarmjanitor::cache::Hit;
+    use swarmjanitor::cachefile::{write_cache, Cache};
+    use swarmjanitor::json::Json;
+    let root = home(tag);
+    linked(&root, "g");
+    let cache_file = root.join("cache.json");
+    let mut cache = Cache::default();
+    cache.head.push((
+        "keeps".into(),
+        Json::Arr(vec![Json::Obj(vec![
+            ("look".into(), Json::Str(under.into())),
+            ("verdict".into(), Json::Str("keep".into())),
+        ])]),
+    ));
+    cache
+        .verdicts
+        .put(root.join("g").to_str().unwrap(), Hit::Look(0));
+    write_cache(&cache_file, &cache).unwrap();
+    let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+    let job = WalkJob {
+        roots: vec![root.to_string_lossy().into_owned()],
+        every_turns: 100,
+        cache_file: Some(cache_file),
+        owns_cache: false,
+        look: None,
+        hot: &mut hot,
+        level: &mut level,
+        rest: &mut rest,
+        events: None,
+        judge: Some(&mut judge),
+        transcripts: None,
+        ask: None,
+        look_rules: None,
+        scratch_root: None,
+    };
+    let mut log = Log::new(Vec::new());
+    run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+    let out = String::from_utf8(log.into_inner()).unwrap();
+    let _ = fs::remove_dir_all(&root);
+    (out, judge.0)
+}
+
+#[test]
+fn a_look_keep_under_the_loops_own_look_answers_and_the_folder_is_not_asked() {
+    let (out, calls) = walk_with_keep("lk-same", "print-one", Printed(Vec::new()));
+    assert!(
+        out.contains("\"cached\":1") && out.contains("\"checked\":0"),
+        "{out}"
+    );
+    assert_eq!(calls, vec!["print"], "no folder is asked");
+}
+
+#[test]
+fn a_look_keep_under_another_look_is_asked_again_with_the_look_already_taken() {
+    let (out, calls) = walk_with_keep("lk-other", "print-two", Printed(Vec::new()));
+    assert!(
+        out.contains("\"checked\":1") && out.contains("\"cached\":0"),
+        "{out}"
+    );
+    assert_eq!(calls.first().map(String::as_str), Some("print"));
+    assert_eq!(calls.len(), 3, "{calls:?}");
 }
