@@ -1,0 +1,5 @@
+# Linux machines with no C compiler: link the musl target with the linker that ships with Rust.
+# Run tests there with: cargo test --locked --target x86_64-unknown-linux-musl <name>
+# The setting applies to that target only, so a Mac build is unchanged.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

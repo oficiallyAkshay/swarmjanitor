@@ -27,6 +27,7 @@ final class Model: ObservableObject {
 struct DashboardView: View {
     @ObservedObject var model: Model
     @ObservedObject var groups: GroupsModel
+    @ObservedObject var space: SpaceModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,14 +36,17 @@ struct DashboardView: View {
             Divider()
             ItemGroupsView(model: groups)
             Divider()
+            SpaceSection(model: space)
+            Divider()
             ScorecardSection(card: model.card, window: $model.window)
             Divider()
+            Button("Open the dashboard") { DashboardWindow.shared.show() }.buttonStyle(.link)
             Button("Quit Swarm Janitor") { NSApp.terminate(nil) }.buttonStyle(.link)
         }
         .padding(14)
         .frame(width: 320, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .onAppear { model.refresh(); groups.refresh() }
+        .onAppear { model.refresh(); groups.refresh(); space.refresh() }
     }
 }
 
@@ -113,15 +117,17 @@ final class MenuBar: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private let model: Model
     private let groups: GroupsModel
+    private let space: SpaceModel
     private var timer: Timer?
 
     init(get: @escaping ApiTransport) {
         model = Model(get: get)
         groups = GroupsModel(get: get)
+        space = SpaceModel(get: get)
         super.init()
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: DashboardView(model: model, groups: groups))
+        popover.contentViewController = NSHostingController(rootView: DashboardView(model: model, groups: groups, space: space))
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "wind", accessibilityDescription: "Swarm Janitor")
             button.target = self
@@ -134,8 +140,9 @@ final class MenuBar: NSObject, NSPopoverDelegate {
         if popover.isShown { popover.performClose(nil); return }
         model.refresh()
         groups.refresh()
+        space.refresh()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [model, groups] _ in Task { @MainActor in model.refresh(); groups.refresh() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [model, groups, space] _ in Task { @MainActor in model.refresh(); groups.refresh(); space.refresh() } }
     }
 
     func popoverDidClose(_ notification: Notification) {

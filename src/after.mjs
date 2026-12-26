@@ -13,7 +13,7 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
+import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, covers, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
 
 const HOUR_MS = 3_600_000;
 const MB = 1048576;
@@ -75,12 +75,11 @@ export function cameBack(lines) {
  */
 export function afterNumbers(lines, { from, to }) {
 	const logSpan = span(lines, timeOf);
-	const { first, last } = logSpan ?? { first: Infinity, last: -Infinity };
-	// A line inside the window can only exist when the span reaches into it, so the span alone decides.
-	const covers = first < to && last >= from && lines.some((l) => timeOf(l) >= from && timeOf(l) < to);
-	const partial = covers && startsLate(first, from) ? first : null;
+	const first = logSpan ? logSpan.first : Infinity;
+	const covered = covers(lines, { from, to }, timeOf);
+	const partial = startsLate(first, from) ? first : null;
 	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
-	if (!covers) return none;
+	if (!covered) return none;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
 	const hours = new Set(lines.map(timeOf).filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
 	const coveredDays = Math.round((hours.size / 24) * 10) / 10;
@@ -146,8 +145,6 @@ export function afterNumbers(lines, { from, to }) {
 	};
 }
 
-const noHistory = (what, firstAt, to) => (firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : noHistoryLine(what, firstAt));
-
 /** The after numbers as text, one number a line, in the order of the before report. */
 export function formatAfter(n, { mac = null } = {}) {
 	const days = Math.round(((n.to - n.from) / DAY_MS) * 10) / 10;
@@ -158,7 +155,7 @@ export function formatAfter(n, { mac = null } = {}) {
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
 		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
 	];
-	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt, n.to)].join("\n")}\n`;
+	if (!n.covered) return `${[...head, noHistoryLine("the engine log", n.firstAt, n.to)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
