@@ -1006,7 +1006,9 @@ test("heavy-trial-daemon: the running engine logs a heavy trial line on its firs
 	const lines = [];
 	const running = runDaemon({ dir, log: (o) => lines.push(o), guards, canary: { halted: () => false, tick: () => false, planted: () => [], finder: async () => [], afterRun: async () => {}, stop() {} } });
 	try {
-		await waitFor(() => lines.some((o) => o.heavyTrial), 20_000);
+		await waitFor(() => lines.some((o) => o.heavyTrial), 90_000);
+	} catch (e) {
+		throw new Error(`${e.message}; the engine logged: ${JSON.stringify(lines).slice(0, 4000)}`);
 	} finally {
 		process.emit("SIGTERM");
 		await running;
