@@ -714,7 +714,8 @@ pub struct Transcripts {
     /// File event mode: the stream names each transcript that was written, so a look trusts the kept time and size of
     /// every other file with no `stat`.
     file_level: bool,
-    fstats: HashMap<String, Option<(f64, u64)>>,
+    /// The `(mtime in ms, size)` last read for each transcript, keyed by the hash of its path (see `hash_of`).
+    fstats: HashMap<u64, (f64, u64)>,
     dirty_files: HashSet<String>,
     /// The session ids whose transcript the file stream named since the session was last answered.
     named_ids: HashSet<String>,
@@ -803,6 +804,10 @@ impl Transcripts {
     /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
     pub fn expect_sessions(&mut self, n: usize) {
         self.short.reserve(n.saturating_sub(self.short.len()));
+        if self.file_level {
+            // One transcript for each session: the kept time and size of each is keyed by the hash of its path.
+            self.fstats.reserve(n.saturating_sub(self.fstats.len()));
+        }
     }
 
     /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
@@ -1605,7 +1610,7 @@ type Found = (String, Option<(f64, u64)>);
 /// `(mtime in ms, size)` of `file`; with a file level stream, a file the stream did not name keeps what was read last.
 fn stat_kept(
     file_level: bool,
-    fstats: &mut HashMap<String, Option<(f64, u64)>>,
+    fstats: &mut HashMap<u64, (f64, u64)>,
     dirty_files: &mut HashSet<String>,
     trusted: &mut u64,
     file: &str,
@@ -1614,14 +1619,15 @@ fn stat_kept(
         return fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
     }
     if !dirty_files.contains(file) {
-        if let Some(st) = fstats.get(file) {
+        if let Some(st) = fstats.get(&hash_of(file)) {
             *trusted += 1;
-            return *st;
+            // A file that was gone is kept as minus infinity, so the table holds 16 bytes a value, not 24.
+            return (st.0 != f64::NEG_INFINITY).then_some(*st);
         }
     }
     dirty_files.remove(file);
     let st = fs::metadata(file).ok().map(|m| (mtime_ms(&m), m.len()));
-    fstats.insert(file.to_string(), st);
+    fstats.insert(hash_of(file), st.unwrap_or((f64::NEG_INFINITY, 0)));
     st
 }
 

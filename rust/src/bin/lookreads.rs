@@ -374,6 +374,7 @@ fn main() {
                 transcripts.borrow_mut().keep_answers();
             }
             let by_list = args.get(4).is_some_and(|a| a == "bylist");
+            transcripts.borrow_mut().expect_sessions(n);
             let mut answered = 0;
             for pass in 0..arg(&args, 3) {
                 let dirty = swarmjanitor::sys::take_dirty();
