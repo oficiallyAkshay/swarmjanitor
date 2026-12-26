@@ -591,6 +591,37 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
+
+## The transcript reader's memory on a Mac (OSS-6049)
+
+Note (after merging the packed kept list, a later design): the figures in the tables below were measured on the earlier reader. On the merged reader only the cache cut applies: `names_of` keeps an entry only for a transcript that named something. `transcripts_memory.rs` held 1.91 MB at its highest for 6,000 folders before that cut and passes its 0.9 MB budget after it (a count of allocated bytes on Linux or Mac, not a Mac footprint; no Mac footprint was measured for the merged reader).
+
+Method: `ownersbench transcripts <passes> <history> <list file> <ago>` (`rust/src/bin/ownersbench.rs`; an `<ago>` of -1 only lists the folders and asks one name, any other value runs `mentioned` and reads each changed transcript), release build, `/usr/bin/time -l` "peak memory footprint", Apple silicon Mac, 2026-12-25, a made-up history of 21,169 folders three levels deep with one transcript in each leaf (27 by 27 by 28), the list file already kept (1.2 MB). The empty program holds 1.57 MB.
+
+| Run | Before | After |
+|---|---|---|
+| Load the list, list the folders, ask one name | 16.4 to 16.5 MB | 5.9 MB |
+| Load the list, then `mentioned` reading all 21,169 transcripts | 22.4 MB (21.5 MB with a smaller per-file cache) | 8.4 MB |
+
+What changed in `rust/src/owners/transcripts.rs`: the list is read a line at a time and each folder joins its parent as the rows arrive (the rows are written folder before the folders below it), where it read every row into a table and then joined them through a map of path strings; a folder holds its folder names and transcript names as one text each, not a string each; the listing of a look holds names and folders end to end in two texts, with a table of hashes for finding a name, not a map of strings; the per-transcript cache is keyed by a 64-bit hash of the path, holds the key of the question once and holds each name list as a boxed slice. Test: `rust/tests/transcripts_memory.rs` counts the bytes live at their highest while a new reader loads the kept list of 6,000 folders (1.52 MB after, 3.47 MB before, bar 2 MB). That figure is a count of bytes asked of the allocator, not a Mac footprint.
+
+That was the first cut; the second cut is in the next section. What remains is the folder tree (about 64 bytes for each folder in its parent plus its transcript names) and the copy of the names the listing makes. Next: let the listing read names and folders from the tree instead of holding a copy, and keep only the transcripts that named something in the cache. The hash key makes a cache entry belong to the wrong transcript only if two paths share a 64-bit hash (about 1 in 10^11 for 21,000 files).
+
+### Second cut: the tree is the list, and only a transcript that named something is cached
+
+Same method and the same made-up history of 21,169 folders, on a Mac, 2026-12-25, two passes in one program, the list file already kept.
+
+| Run | Before this cut | After |
+|---|---|---|
+| Load the list, list the folders, ask one name | 8.18 MB | 4.59 to 4.60 MB |
+| Load the list, then `mentioned` reading all 21,169 transcripts | 11.98 MB | 4.88 to 4.95 MB |
+
+Both are under the 5 MB bar (read as 5,000,000 bytes), with 0.05 to 0.12 MB to spare for the reader alone; the other parts of the engine are not counted in these rows.
+
+What changed in `rust/src/owners/transcripts.rs`: the listing no longer copies names, folders or a table of hashes. A question walks the folder tree (`each_file`) and builds each path in one text it reuses; a transcript is told by its place in that walk, and its time and size are held in two plain arrays made when a question reads them (12 bytes for each transcript). The cache of what a transcript named keeps an entry only when the transcript named a path under a listed folder; one that named nothing is read again from its start when it is asked about again, and only the transcripts that changed since the asked time are asked about. The kept list is written a row at a time to a side file and moved over the list, so a write no longer holds the whole list (1.2 MB here) in memory. A transcript over four gigabytes is held as four gigabytes less one, so it is read again from the start each look.
+
+Test: `reading_every_transcript_of_6000_folders_keeps_nothing_for_those_that_named_nothing` in `rust/tests/transcripts_memory.rs` counts the bytes asked of the allocator: 0.63 MB at its highest and 0.57 MB kept after, against 3.23 MB and 3.09 MB on the code before this cut (the test fails there). That figure is a count of allocated bytes, not a Mac footprint; the table above is the Mac footprint.
+
 ### The loop's own look, first part (OSS-5900)
 
 `ownlook.rs` builds the judge's `Look` from the process list (`readings::processes`) and `judge_folders` counts keeps and removals for asked paths. The walk job no longer calls it: after merging the fuller look of `lookread.rs` (the `Judge` job of `run.rs`), the loop judges through that one, and `ownlook` stays as a tested library with no caller in the loop. `judge_asked` (the verdict with the number of the question that kept the item) and `record_judged` (the cache rule for an own keep) are the parts this change adds for writing `cache.json` later; nothing is cached by the loop yet and `cache.json` is still written by Node alone. Tests: `ownlook` unit tests and the `judge_port` and `slow_port` tests; Linux (musl) run only, no Mac number.
