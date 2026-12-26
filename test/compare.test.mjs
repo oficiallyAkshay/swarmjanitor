@@ -117,3 +117,34 @@ test("compare-report: the Rust preview's own report is read as the rust sample, 
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("compare-no-rust: an hour with no Rust reading gives null counts and says why, never 0 differences", async () => {
+	const { rustReportRead } = await import("../src/compare.mjs");
+	const { mkdtempSync, writeFileSync } = await import("node:fs");
+	const { join } = await import("node:path");
+	const { tmpdir } = await import("node:os");
+	const dir = mkdtempSync(join(tmpdir(), "sj-rust-"));
+	const now = Date.parse("2026-12-26T12:00:00.000Z");
+	assert.equal(rustReportRead(dir, now).why, "absent");
+	writeFileSync(join(dir, "rust-report.json"), "not json");
+	assert.equal(rustReportRead(dir, now).why, "unreadable");
+	// The shape an older Rust build wrote: no own and programs parts.
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify({ at: "2026-12-26T11:59:00.000Z", differs: 0, acts: 0 }));
+	assert.equal(rustReportRead(dir, now).why, "unreadable");
+	const body = { own: { mb: 1, cpuMs: 1 }, programs: { mb: 0, cpuMs: 0, started: 0 } };
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify({ ...body, at: "2026-12-26T11:50:00.000Z" }));
+	assert.equal(rustReportRead(dir, now).why, "stale");
+	writeFileSync(join(dir, "rust-report.json"), JSON.stringify({ ...body, at: "2026-12-26T11:59:30.000Z" }));
+	assert.equal(rustReportRead(dir, now).why, null);
+
+	const m = compareMeter({ now: () => at });
+	m.sample("node", s([5, 10], [0, 0, 0]));
+	m.missed("absent");
+	m.missed("absent");
+	m.missed("stale");
+	const { compare, parts } = m.line({ floorMb: 1.2 });
+	assert.equal(compare.compare.differs, null);
+	assert.equal(compare.compare.rustActs, null);
+	assert.deepEqual(compare.compare.rust, { memMb: null, cpuMs: null });
+	assert.deepEqual(parts.compareParts.rustReport, { read: 0, absent: 2, stale: 1 });
+});

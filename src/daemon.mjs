@@ -107,7 +107,7 @@ import { RUN_REASON, createRunNow } from "./run-now.mjs";
 import { codeFolders, spotlightCheck } from "./spotlight.mjs";
 import { rotateLog } from "./history.mjs";
 import { claimMeter } from "./claims.mjs";
-import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, readRustReport, rustSample } from "./compare.mjs";
+import { EMPTY_PROGRAM_MB, compareMeter, countStarts, nodeSample, rustReportRead, rustSample } from "./compare.mjs";
 import { HOUR_PHASES, inPhase, jobMeter } from "./hourly.mjs";
 
 /**
@@ -772,8 +772,9 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 		const total = (await probe?.cpuMs()) ?? null;
 		const own = ownCpuMs();
 		compare.sample("node", nodeSample({ footprint: probe?.footprint?.() ?? null, rssMb: process.memoryUsage.rss() / 1048576, ownCpuMs: own, totalCpuMs: total, started: starts.started() }));
-		const preview = readRustReport(dir);
+		const { report: preview, why } = rustReportRead(dir);
 		if (preview) compare.sample("rust", rustSample(preview), preview);
+		else compare.missed(why);
 	};
 	self.tick();
 	if (!stopped)

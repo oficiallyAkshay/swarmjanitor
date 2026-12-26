@@ -43,17 +43,20 @@ const outPart = (p) => ({ memMb: round(p.memMb, MB_DECIMALS), cpuMs: round(p.cpu
  * `{ at, compare: { differs, rustActs, node: { memMb, cpuMs }, rust: { memMb, cpuMs }, diffs } }`, `diffs` being each verdict that differs ({ item, node: { verdict, reason }, rust: { verdict, reason } }); `compareParts` counts each
  * engine's own process and the programs it started apart, with the empty program's footprint (`floorMb`).
  */
-export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb = null, diffs = [] }) {
+export function computeHour({ at, node, rust, differs = 0, rustActs = 0, floorMb = null, diffs = [], missed = null }) {
 	const n = engineHour(node);
 	const r = engineHour(rust);
 	return {
-		compare: { at, compare: { differs, rustActs, node: out(n), rust: out(r), diffs } },
+		// With no Rust reading the hour counts no difference: a null never stands for "0 differences".
+		compare: { at, compare: { differs: r ? differs : null, rustActs: r ? rustActs : null, node: out(n), rust: out(r), diffs } },
 		parts: {
 			at,
 			compareParts: {
 				floorMb: floorMb == null ? null : round(floorMb, MB_DECIMALS),
 				node: n && { own: outPart(n.own), programs: outPart(n.programs) },
 				rust: r && { own: outPart(r.own), programs: outPart(r.programs) },
+				// Why the Rust side is empty: how many reads of the preview's report found it absent, stale or unreadable.
+				rustReport: { read: rust.length, ...missed },
 			},
 		},
 	};
@@ -69,7 +72,12 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 	// The differing verdicts the preview lists, from its start, and how many the last line already gave.
 	let list = [];
 	let listed = 0;
+	let missed = {};
 	return {
+		/** A read of the preview's report that gave none: `why` is "absent", "stale" or "unreadable". */
+		missed(why) {
+			missed[why] = (missed[why] ?? 0) + 1;
+		},
 		sample(engine, s, c) {
 			(engine === "rust" ? rust : node).push(s);
 			if (engine === "rust" && c) {
@@ -88,11 +96,12 @@ export function compareMeter({ now = () => new Date().toISOString() } = {}) {
 			const a = rustActs ?? Math.max(0, (counts?.acts ?? 0) - (base?.acts ?? 0));
 			// Each difference: the item, and each engine's verdict and reason; only the strings are kept.
 			const diffs = list.slice(listed).map((x) => ({ item: String(x?.item), node: { verdict: String(x?.node?.verdict), reason: String(x?.node?.reason) }, rust: { verdict: String(x?.rust?.verdict), reason: String(x?.rust?.reason) } }));
-			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb, diffs });
+			const hour = computeHour({ at: now(), node, rust, differs: d, rustActs: a, floorMb, diffs, missed });
 			listed = list.length;
 			if (counts) base = counts;
 			node = [];
 			rust = [];
+			missed = {};
 			return hour;
 		},
 	};
@@ -105,12 +114,29 @@ const REPORT = "rust-report.json";
  * memory as physical footprint in MB, CPU in ms, and `acts` (what the preview would have done) and `differs` (its
  * verdicts that differ from the Node engine's) counted from its start. Null when it is absent or unreadable.
  */
-export function readRustReport(dir) {
+export function readRustReport(dir, now = Date.now()) {
+	return rustReportRead(dir, now).report;
+}
+
+/** A report this old (ms) is from a preview that stopped: it is no reading of the hour. */
+export const REPORT_STALE_MS = 5 * 60_000;
+
+/** As `readRustReport`, with why there is none: `{ report, why }`, `why` being "absent", "unreadable" or "stale". */
+export function rustReportRead(dir, now = Date.now()) {
+	let text;
 	try {
-		const r = JSON.parse(readFileSync(join(dir, REPORT), "utf8"));
-		return r && typeof r === "object" && r.own && r.programs ? r : null;
+		text = readFileSync(join(dir, REPORT), "utf8");
 	} catch {
-		return null;
+		return { report: null, why: "absent" };
+	}
+	try {
+		const r = JSON.parse(text);
+		if (!r || typeof r !== "object" || !r.own || !r.programs) return { report: null, why: "unreadable" };
+		const at = Date.parse(r.at);
+		if (Number.isFinite(at) && now - at > REPORT_STALE_MS) return { report: null, why: "stale" };
+		return { report: r, why: null };
+	} catch {
+		return { report: null, why: "unreadable" };
 	}
 }
 
