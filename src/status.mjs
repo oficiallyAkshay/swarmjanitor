@@ -19,10 +19,10 @@
  * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
  * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
- * `why` maps each listed path to the judge's reason for its verdict (added field; a row without it is still read).
+ * `why` maps each listed path to an index of `reasons`, the judge's distinct reasons for the row's verdicts, so a reason several folders share is written once (added fields; a row without them is still read).
  *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "alive", "bytes", "sized", "clearable": [paths],
- * "backstop", "never", "kept", "why": { path: reason } }] }`
+ * "backstop", "never", "kept", "reasons": [text], "why": { path: index } }] }`
  */
 
 import { renameSync, writeFileSync } from "node:fs";
@@ -82,7 +82,7 @@ export function statusRows({ sizes = new Map() } = {}) {
 			const session = verdict.session ?? item.id ?? null;
 			const key = JSON.stringify([agent, session, item.rule]);
 			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])), why: {} }));
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])), reasons: [], why: {} }));
 			const state = stateOf(verdict);
 			if (state === "kept" && verdict.question === 2) row.alive++;
 			if (state === "clearable") {
@@ -98,7 +98,11 @@ export function statusRows({ sizes = new Map() } = {}) {
 			if (row.counts[state]++ < STATUS_LIST_MAX) {
 				row[state].push(item.path);
 				const why = reasonOf(verdict);
-				if (why) row.why[item.path] = why;
+				if (why) {
+					let at = row.reasons.indexOf(why);
+					if (at < 0) at = row.reasons.push(why) - 1;
+					row.why[item.path] = at;
+				}
 			}
 		},
 		leftPaths: () => [...left.keys()],

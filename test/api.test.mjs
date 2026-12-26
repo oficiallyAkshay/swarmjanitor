@@ -37,7 +37,7 @@ function planted() {
 
 test("api: two items of one group with different causes give different reasons, and an item with none falls back to the group text", () => {
 	const dir = folder();
-	const row = { agent: "desktop", session: "s-1", kind: "worktrees", counts: { clearable: 3, backstop: 0, never: 0, kept: 0 }, clearable: ["/p/a", "/p/b", "/p/c"], backstop: [], never: [], kept: [], why: { "/p/a": "its session is over", "/p/b": "nothing in it changed for the idle days" } };
+	const row = { agent: "desktop", session: "s-1", kind: "worktrees", counts: { clearable: 3, backstop: 0, never: 0, kept: 0 }, clearable: ["/p/a", "/p/b", "/p/c"], backstop: [], never: [], kept: [], reasons: ["its session is over", "nothing in it changed for the idle days"], why: { "/p/a": 0, "/p/b": 1 } };
 	writeStatus(dir, [row]);
 	const api = createApi({ dir, state: live });
 	const items = api.answer("/v1/items", new URLSearchParams({ group: "clearable" })).body.items;

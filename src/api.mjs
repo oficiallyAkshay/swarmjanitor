@@ -187,7 +187,7 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			const list = [];
 			let omitted = 0;
 			for (const row of status?.rows ?? []) {
-				for (const path of row[group] ?? []) list.push({ path, agent: row.agent ?? null, session: row.session ?? null, kind: row.kind, reason: (typeof row.why?.[path] === "string" && row.why[path]) || WHY[group] });
+				for (const path of row[group] ?? []) list.push({ path, agent: row.agent ?? null, session: row.session ?? null, kind: row.kind, reason: (typeof row.reasons?.[row.why?.[path]] === "string" && row.reasons[row.why[path]]) || WHY[group] });
 				omitted += Math.max(0, (row.counts?.[group] ?? 0) - (row[group]?.length ?? 0));
 			}
 			return { page: list, data: { group, omitted, walkedAt: status?.at ?? null } };
