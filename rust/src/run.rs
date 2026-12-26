@@ -97,7 +97,6 @@ fn transcript_turn<W: Write>(log: &mut Log<W>, job: &mut WalkJob, done: u64) {
 /// The look of a walk as the cache records it (see `cache::LookNote`).
 pub struct LookSpec {
     pub print: String,
-    pub rule: Option<String>,
     pub low: bool,
 }
 
@@ -240,6 +239,16 @@ pub fn scratch_root() -> String {
     format!("{base}/claude-{}", crate::sys::current_uid())
 }
 
+/// The name of the rule that found a candidate (its tag in the walk): Node's registry names, which the cache's keeps
+/// record beside a look keep.
+fn rule_name(tag: u8) -> &'static str {
+    match tag {
+        0 => "plain-copies",
+        1 => "session-scratch",
+        _ => "worktrees",
+    }
+}
+
 /// The judge, the memory check and the rest of a walk job, lent to `Tally::take`.
 type Parts<'p, 'a> = (
     &'p mut Option<&'a mut dyn Judge>,
@@ -319,20 +328,31 @@ fn walk_once<W: Write>(
     // repositories are packed and read once; only the candidates are kept, sorted, and asked by search.
     let found = find_found(&job.roots);
     let any_found = !found.is_empty();
-    let mut cands = crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i)));
+    // Each candidate keeps the rule that found it, as Node's `item.rule` does: the rules load by file name, so a folder
+    // two rules find is asked under the first (plain copies, then session scratch, then worktrees).
+    let mut tagged: Vec<(String, u8)> =
+        crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i)))
+            .into_iter()
+            .map(|p| (p, 2))
+            .collect();
     // A plain copy (a folder with no .git) is a candidate when its top-level names match a repository's remote default
     // branch; the names are read from each repository's .git folder, so no program starts. Only a loop given the
     // names reader looks, and it lists the folders once more, because the packed set above keeps no plain copy.
     if let Some(top) = job.top_names.as_deref_mut() {
         let repos = find_code_repos(&job.roots);
-        cands.extend(plain_copies(&repos.plain, &repos.found, top));
+        tagged.extend(
+            plain_copies(&repos.plain, &repos.found, top)
+                .into_iter()
+                .map(|p| (p, 0)),
+        );
     }
     drop(found);
     if let Some(root) = job.scratch_root.as_deref() {
-        cands.extend(scratch_candidates(root));
+        tagged.extend(scratch_candidates(root).into_iter().map(|p| (p, 1)));
     }
-    cands.sort_unstable();
-    cands.dedup();
+    tagged.sort_unstable();
+    tagged.dedup_by(|b, a| a.0 == b.0);
+    let (cands, rule_tags): (Vec<String>, Vec<u8>) = tagged.into_iter().unzip();
     let owns = job.owns_cache;
     let cache = if owns {
         job.cache_file.as_deref().and_then(read_cache)
@@ -374,7 +394,6 @@ fn walk_once<W: Write>(
             .as_deref_mut()
             .and_then(|j| j.look_print())
             .unwrap_or_else(|| l.print.clone()),
-        rule: l.rule.clone(),
         low: l.low,
     });
     let spec = spec_owned.as_ref();
@@ -392,7 +411,12 @@ fn walk_once<W: Write>(
             None => job.judge.as_deref_mut().and_then(|j| j.look_print()),
         },
     };
-    let rule_of = |_: &str| spec.and_then(|l| l.rule.clone());
+    let rule_of = |p: &str| {
+        cands
+            .binary_search_by(|c| c.as_str().cmp(p))
+            .ok()
+            .map(|i| rule_name(rule_tags[i]).to_string())
+    };
     let look = print.as_deref().map(|p| SlowLook {
         look: p,
         keeps: &keep_list,
@@ -505,7 +529,10 @@ fn walk_once<W: Write>(
                         && spec.is_some_and(|l| {
                             let note = LookNote {
                                 look: &l.print,
-                                rule: l.rule.as_deref(),
+                                rule: cands
+                                    .binary_search_by(|c| c.as_str().cmp(path))
+                                    .ok()
+                                    .map(|i| rule_name(rule_tags[i])),
                                 low: l.low,
                             };
                             record_look_judged(&mut verdicts, &mut keeps, path, &answer, &note, now)
@@ -1422,7 +1449,7 @@ mod tests {
         std::fs::write(
             &cache,
             format!(
-                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"w1\":0}}}}",
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{kept_under}\",\"rule\":\"worktrees\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"w1\":0}}}}",
                 crate::json::Json::Str(r.clone()).render()
             ),
         )
@@ -1457,6 +1484,70 @@ mod tests {
             .to_string()
     }
 
+    /// One walk over a root with one repository (no worktree) and a scratch folder `s/7`, whose cache entry is a look
+    /// keep recorded under `rule`; the rules print of the walk is `[[],0]`. Gives the `walk` line.
+    fn walk_with_scratch_keep(tag: &str, rule: &str) -> String {
+        let root = std::env::temp_dir().join(format!("sj-run-sk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("code/r1/.git")).unwrap();
+        std::fs::create_dir_all(root.join("scratch/s/7")).unwrap();
+        let code = root.join("code").to_string_lossy().into_owned();
+        let scratch = root.join("scratch");
+        let real = std::fs::canonicalize(&scratch).unwrap();
+        let cache = root.join("cache.json");
+        let own = crate::lookprint::look_print(true, true, Some("[[],0]"), false);
+        std::fs::write(
+            &cache,
+            format!(
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"{own}\",\"rule\":\"{rule}\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"s/7\":0}}}}",
+                crate::json::Json::Str(real.to_string_lossy().into_owned()).render()
+            ),
+        )
+        .unwrap();
+        let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+        let mut rules = || "[[],0]".to_string();
+        let mut judge = NoAsk;
+        let job = WalkJob {
+            roots: vec![code],
+            scratch_root: Some(scratch.to_string_lossy().into_owned()),
+            top_names: None,
+            every_turns: 100,
+            cache_file: Some(cache),
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: None,
+            owns_cache: false,
+            judge: Some(&mut judge),
+            transcripts: None,
+            ask: None,
+            look_rules: Some(&mut rules),
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        text.lines()
+            .find(|l| l.contains("\"event\":\"walk\""))
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn a_look_keep_answers_only_under_the_rule_that_found_the_folder() {
+        let same = walk_with_scratch_keep("same", "session-scratch");
+        assert!(
+            same.contains("\"cached\":1") && same.contains("\"checked\":0"),
+            "{same}"
+        );
+        let other = walk_with_scratch_keep("other", "worktrees");
+        assert!(
+            other.contains("\"cached\":0") && other.contains("\"checked\":1"),
+            "{other}"
+        );
+    }
+
     struct PrintJudge(String);
     impl Judge for PrintJudge {
         fn begin(&mut self) {}
@@ -1484,7 +1575,7 @@ mod tests {
         std::fs::write(
             &cache,
             format!(
-                "{{\"format\":4,\"keeps\":[{{\"look\":\"judge-print\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"w1\":0}}}}",
+                "{{\"format\":4,\"keeps\":[{{\"look\":\"judge-print\",\"rule\":\"worktrees\",\"verdict\":\"keep\"}}]}}\n{{{}:{{\"w1\":0}}}}",
                 crate::json::Json::Str(r.clone()).render()
             ),
         )
@@ -1501,7 +1592,6 @@ mod tests {
             events: None,
             look: Some(LookSpec {
                 print: "spec-made-without-a-look".into(),
-                rule: None,
                 low: false,
             }),
             owns_cache: true,

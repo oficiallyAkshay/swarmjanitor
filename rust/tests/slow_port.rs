@@ -665,7 +665,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
     let names: Vec<String> = (0..5).map(|g| format!("\"g{g}\":0")).collect();
     let cache_text = |look: &str| {
         format!(
-            "{{\"format\":4,\"keeps\":[{{\"look\":\"{look}\",\"rule\":null,\"verdict\":{{\"keep\":\"space is not low\"}}}}]}}\n{{\"{dir}\":{{{}}}}}",
+            "{{\"format\":4,\"keeps\":[{{\"look\":\"{look}\",\"rule\":\"worktrees\",\"verdict\":{{\"keep\":\"space is not low\"}}}}]}}\n{{\"{dir}\":{{{}}}}}",
             names.join(",")
         )
     };
