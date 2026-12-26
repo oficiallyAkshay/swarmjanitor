@@ -7,6 +7,8 @@
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
+//! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
+//! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
 //! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
@@ -26,7 +28,9 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{command_lines_where, orphan_of, processes_where};
+use swarmjanitor::readings::{
+    command_lines_for, orphan_of, processes_where, read_command_line, CommandLines,
+};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -112,11 +116,14 @@ fn sh_yes() -> Vec<String> {
         .to_vec()
 }
 
+/// With `EVENTS=1` the reader runs as the loop's does: fed by the file event stream, which names nothing here.
 fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
-    Rc::new(RefCell::new(Transcripts::new(
-        &format!("{root}/history"),
-        None,
-    )))
+    let mut t = Transcripts::new(&format!("{root}/history"), None);
+    if std::env::var_os("EVENTS").is_some() {
+        t.attach_events();
+        t.look();
+    }
+    Rc::new(RefCell::new(t))
 }
 
 /// One look at every made-up session: the short scratch name of each, as the transcript reader answers it.
@@ -203,14 +210,23 @@ fn main() {
             done("procs", &format!("{} built {n}", args[2]));
         }
         "cmdlines" => {
+            let all = args.get(2).is_some_and(|a| a == "all");
+            let kept = args.get(2).is_some_and(|a| a == "kept");
             let uid = current_uid();
-            let (mut total, mut read) = (0, 0);
-            for _ in 0..arg(&args, 2) {
-                let mut list = processes_where(&|_| true);
-                total = list.len();
-                read = command_lines_where(&mut list, &|p| p.uid == uid);
+            let mut keep = CommandLines::default();
+            let mut n = 0;
+            for _ in 0..arg(&args, 3) {
+                let table = processes_where(&|_| true);
+                n = if all {
+                    command_lines_for(&table, &|_| true).len()
+                } else if kept {
+                    keep.lines_where(&table, &orphan_of(uid), &read_command_line)
+                        .len()
+                } else {
+                    command_lines_for(&table, &orphan_of(uid)).len()
+                };
             }
-            done("cmdlines", &format!("processes {total} lines {read}"));
+            done("cmdlines", &format!("{} read {n}", args[2]));
         }
         "reread" => {
             // The first read (every process new) and then `passes` steady re-reads, each timed on its own.
