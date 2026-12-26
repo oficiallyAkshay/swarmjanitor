@@ -599,6 +599,17 @@ struct MentionHit {
     names: HashSet<String>,
 }
 
+/// The most files the stream's names are kept for; past it every path gets a full look again.
+const MAX_NAMED: usize = 100_000;
+
+/// A full look that found no transcript naming a path.
+struct Miss {
+    at: std::time::Instant,
+    epoch: u64,
+    since: f64,
+    key: String,
+}
+
 /// The transcripts under one history folder, with what is kept between looks.
 pub struct Transcripts {
     history_dir: String,
@@ -616,7 +627,13 @@ pub struct Transcripts {
     /// The least time between two full looks that find nothing for one path; `None` asks every time.
     miss_gap: Option<std::time::Duration>,
     /// When each path last had a full look that found no transcript naming it.
-    missed: HashMap<String, std::time::Instant>,
+    missed: HashMap<String, Miss>,
+    /// File event mode: a counter that grows each time the stream names files, and the count at which each file was
+    /// last named. A question that missed earlier looks only at the files named after its own count.
+    epoch: u64,
+    named_at: HashMap<String, u64>,
+    /// The full looks that read only the files named since the last miss for their path, in all.
+    pub named_looks: u64,
     /// The folders opened to be listed, in all.
     pub folders_read: u64,
     /// The full looks over every transcript that `mentioned` has made.
@@ -658,6 +675,9 @@ impl Transcripts {
             mentions: HashMap::new(),
             miss_gap: None,
             missed: HashMap::new(),
+            epoch: 0,
+            named_at: HashMap::new(),
+            named_looks: 0,
             folders_read: 0,
             full_looks: 0,
             events: false,
@@ -709,7 +729,16 @@ impl Transcripts {
 
     /// The file level stream named these files as written, made, removed or renamed since the last call.
     pub fn note_dirty_files(&mut self, files: &[String]) {
-        if self.file_level {
+        if self.file_level && !files.is_empty() {
+            self.epoch += 1;
+            for f in files {
+                self.named_at.insert(f.clone(), self.epoch);
+            }
+            if self.named_at.len() > MAX_NAMED {
+                // Too many to keep: the next question for each path looks at every transcript again.
+                self.named_at.clear();
+                self.missed.clear();
+            }
             self.dirty_files.extend(files.iter().cloned());
         }
     }
@@ -741,6 +770,8 @@ impl Transcripts {
         self.dirty.clear();
         self.fstats.clear();
         self.dirty_files.clear();
+        self.named_at.clear();
+        self.missed.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1256,6 +1287,67 @@ impl Transcripts {
         (last_own, all)
     }
 
+    /// The look that follows an earlier miss for `path`: every transcript the stream did not name since then still
+    /// holds what it held, so only the files named after the miss are read. `None` when that cannot be said (no file
+    /// level stream, no earlier miss for this path and these roots, or an earlier cut-off that was later), and the
+    /// caller makes a full look. The set of skipped files only grows between two looks (sessions that are over stay over).
+    fn look_at_named(
+        &mut self,
+        path: &str,
+        key: &str,
+        roots: &[(String, usize)],
+        skip: &dyn Fn(&str) -> bool,
+        want: &str,
+        since: f64,
+    ) -> Option<bool> {
+        let epoch = {
+            let miss = self.missed.get(path)?;
+            if !self.file_level || !self.synced || miss.key != key || since < miss.since {
+                return None;
+            }
+            miss.epoch
+        };
+        let prefix = under(&self.history_dir);
+        let files: Vec<String> = self
+            .named_at
+            .iter()
+            .filter(|(f, at)| **at > epoch && f.starts_with(&prefix))
+            .map(|(f, _)| f.clone())
+            .collect();
+        self.named_looks += 1;
+        let Transcripts {
+            mentions,
+            file_level,
+            fstats,
+            dirty_files,
+            files_trusted,
+            ..
+        } = &mut *self;
+        let mut found = false;
+        for file in files {
+            let (mtime, size) = stat_kept(*file_level, fstats, dirty_files, files_trusted, &file)
+                .unwrap_or((f64::NEG_INFINITY, 0));
+            if mtime == f64::NEG_INFINITY || mtime < since || skip(&file) {
+                continue;
+            }
+            found = match names_of(mentions, &file, size, key, roots) {
+                None => true,
+                Some(names) => names.contains(want),
+            };
+            if found {
+                break;
+            }
+        }
+        let now_epoch = self.epoch;
+        if found {
+            self.missed.remove(path);
+        } else if let Some(miss) = self.missed.get_mut(path) {
+            miss.at = std::time::Instant::now();
+            miss.epoch = now_epoch;
+        }
+        Some(found)
+    }
+
     /// True when a transcript changed at or after `since` (ms) names `path` by its full name, or a path inside it.
     /// `roots` are the `(dir, depth)` folders whose children are asked about; `skip` says which files to leave out.
     pub fn mentioned(
@@ -1265,8 +1357,8 @@ impl Transcripts {
         path: &str,
         since: f64,
     ) -> bool {
-        if let (Some(gap), Some(at)) = (self.miss_gap, self.missed.get(path)) {
-            if at.elapsed() < gap {
+        if let (Some(gap), Some(miss)) = (self.miss_gap, self.missed.get(path)) {
+            if miss.at.elapsed() < gap {
                 return true;
             }
         }
@@ -1289,6 +1381,10 @@ impl Transcripts {
                 .join("/");
             self.list(now_ms());
             self.full_looks += 1;
+            if let Some(found) = self.look_at_named(path, &key, roots, skip, &want, since) {
+                return found;
+            }
+            let epoch = self.epoch;
             let base = under(&self.history_dir);
             let Transcripts {
                 kept,
@@ -1320,8 +1416,15 @@ impl Transcripts {
                 found
             });
             if !found && self.miss_gap.is_some() {
-                self.missed
-                    .insert(path.to_string(), std::time::Instant::now());
+                self.missed.insert(
+                    path.to_string(),
+                    Miss {
+                        at: std::time::Instant::now(),
+                        epoch,
+                        since,
+                        key,
+                    },
+                );
             }
             return found;
         }

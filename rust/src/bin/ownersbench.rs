@@ -8,6 +8,8 @@
 //!   desktop <passes> <sessions dir> <registry file>
 //!   headless <passes> <sessions dir> <history dir>
 //!   transcripts <passes> <history dir> <list file> <since ms ago>   (`LIMIT=1`: limit full misses to one in 900 s)
+//!   transcriptsmiss <passes> <history dir> <list file> <named>   file event mode, no gap: one full miss, then `passes`
+//!                                            repeat misses each with `named` transcripts named as written
 //!   transcriptsevents <passes> <history dir> <list file> <named>   event mode: one full look, then `passes`
 //!                                            repeat looks (`refresh`) each with `named` folders named as changed
 
@@ -142,6 +144,48 @@ fn main() {
                 extra += &format!(" pass{p}_cpu_ms {spent:.1} folders_read {}", t.folders_read);
                 t.end_look();
             }
+        }
+        "transcriptsmiss" => {
+            let named: usize = arg(5).parse().unwrap_or(1);
+            let mut t = Transcripts::new(&arg(3), Some(&arg(4)));
+            t.attach_file_events();
+            t.limit_misses(Duration::ZERO);
+            let roots = vec![(arg(3), 1usize)];
+            let path = format!("{}/zz-no-such-folder/x", arg(3));
+            let mut files: Vec<String> = Vec::new();
+            let mut todo = vec![std::path::PathBuf::from(arg(3))];
+            while let Some(d) = todo.pop() {
+                let Ok(rd) = std::fs::read_dir(&d) else {
+                    continue;
+                };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        todo.push(p);
+                    } else if files.len() < named && p.extension().is_some_and(|x| x == "jsonl") {
+                        files.push(p.to_string_lossy().to_string());
+                    }
+                }
+            }
+            let c0 = cpu_ms();
+            let first = t.mentioned(&roots, &|_| false, &path, 0.0);
+            extra += &format!(" full_miss_cpu_ms {:.1} found {first}", cpu_ms() - c0);
+            t.end_look();
+            for p in 0..passes {
+                t.note_dirty_files(&files);
+                let c1 = cpu_ms();
+                let found = t.mentioned(&roots, &|_| false, &path, 0.0);
+                let spent = cpu_ms() - c1;
+                ask_ms += spent;
+                asked += 1;
+                yes += found as usize;
+                extra += &format!(" pass{p}_cpu_ms {spent:.2}");
+                t.end_look();
+            }
+            extra += &format!(
+                " named_looks {} files_trusted {}",
+                t.named_looks, t.files_trusted
+            );
         }
         "transcriptsevents" => {
             let named: usize = arg(5).parse().unwrap_or(1);
