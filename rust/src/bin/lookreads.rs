@@ -10,7 +10,9 @@
 //! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
 //! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
 //! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`, and `files <passes>`: the working
-//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`).
+//! folders and open files of this user's processes through `proc_pidinfo` (`read_processes`), and the judging of each
+//! candidate: `lookreads judge <folders> <passes>` takes one look (real processes, an empty home) and asks the judge about
+//! `folders` made-up folders (each with a `.git` entry) and about every process the candidate rule `orphan_of` picks.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
 
@@ -21,7 +23,9 @@ use std::rc::Rc;
 use swarmjanitor::cache::{Hit, OwnKeep};
 use swarmjanitor::cachefile::{read_cache, read_cache_for, read_head, write_cache, Cache};
 use swarmjanitor::json::Json;
+use swarmjanitor::judge::judge_with;
 use swarmjanitor::lookprint::look_print;
+use swarmjanitor::lookread::{judge_folder, take_look, Kept, SessionPaths};
 use swarmjanitor::owners::board::{Board, BoardOwner};
 use swarmjanitor::owners::command::ask_program;
 use swarmjanitor::owners::desktop::{DesktopCache, DesktopOwner};
@@ -32,6 +36,7 @@ use swarmjanitor::owners::Item;
 use swarmjanitor::readings::{
     command_lines_for, orphan_of, processes_where, read_command_line, CommandLines,
 };
+use swarmjanitor::types::{Item as JudgeItem, OwnerAnswer};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -642,6 +647,48 @@ fn main() {
                 runs = b.runs.len();
             }
             done("boardfile", &format!("runs {runs}"));
+        }
+        "judge" => {
+            let folders = arg(&args, 2);
+            let root = std::env::temp_dir().join(format!("lookreads-judge-{}", std::process::id()));
+            let home = root.join("home");
+            std::fs::create_dir_all(&home).expect("home");
+            let paths: Vec<String> = (0..folders)
+                .map(|i| {
+                    let d = root.join(format!("repo-{i}"));
+                    std::fs::create_dir_all(d.join(".git")).expect("folder");
+                    d.to_string_lossy().into_owned()
+                })
+                .collect();
+            let uid = current_uid();
+            let sp = SessionPaths::under(&home.to_string_lossy());
+            let mut verdicts = 0;
+            let mut procs = 0;
+            let t = std::time::Instant::now();
+            let mut taken = take_look(&sp, &mut Kept::default(), 0, 0, uid, None);
+            let look_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let cpu_start = cpu_ms();
+            for _ in 0..arg(&args, 3) {
+                for p in &paths {
+                    let _ = judge_folder(&mut taken, p);
+                    verdicts += 1;
+                }
+                let list = processes_where(&orphan_of(uid));
+                procs = list.len();
+                for p in list {
+                    let item = JudgeItem::Process(p, OwnerAnswer::Unknown);
+                    let _ = judge_with(&item, &taken.look);
+                    verdicts += 1;
+                }
+            }
+            let judge_cpu = cpu_ms() - cpu_start;
+            let _ = std::fs::remove_dir_all(&root);
+            done(
+                "judge",
+                &format!(
+                    "folders {folders} processes {procs} verdicts {verdicts} look_wall_ms {look_ms:.2} judging_cpu_ms {judge_cpu:.2}"
+                ),
+            );
         }
         _ => {
             eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|transcripts-events|transcriptloop|desktop|headless|command|board|boardfile");
