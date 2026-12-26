@@ -61,6 +61,19 @@ fn refs(all: &[Process]) -> Vec<ProcRef> {
         .collect()
 }
 
+/// As `refs`, but takes the list: each program path moves into its entry, so the look holds one copy of the paths and
+/// not two (the peak of a turn with 650 processes).
+fn refs_owned(all: Vec<Process>) -> Vec<ProcRef> {
+    all.into_iter()
+        .map(|p| ProcRef {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            command: p.command,
+        })
+        .collect()
+}
+
 impl LookSource {
     /// `facts` is the `facts.json` that holds the protected list; with none, the list is unread and the judge keeps.
     pub fn new(facts: Option<PathBuf>, uid: u32) -> Self {
@@ -88,9 +101,15 @@ impl LookSource {
         }
     }
 
-    /// Asks the judge about each candidate process. The candidates are part of `all`.
-    pub fn judge_processes(&self, candidates: &[Process], all: &[Process]) -> Judged {
-        let look = self.process_look(all);
+    /// Asks the judge about each candidate process. The candidates are part of `all`, which the look takes over.
+    pub fn judge_processes(&self, candidates: &[Process], all: Vec<Process>) -> Judged {
+        let look = Look {
+            read: true,
+            user_id: self.uid,
+            procs: Some(refs_owned(all)),
+            protected: self.protected(),
+            ..Look::default()
+        };
         let mut out = Judged::default();
         for p in candidates {
             out.asked += 1;
@@ -191,7 +210,7 @@ mod tests {
     fn a_process_question_reads_no_file_and_keeps_when_the_protected_list_is_unread() {
         let src = LookSource::new(None, 501);
         let all = vec![proc(10, 1), proc(11, 1)];
-        let j = src.judge_processes(&all, &all);
+        let j = src.judge_processes(&all, all.clone());
         assert_eq!(j, Judged { asked: 2, kept: 2 });
         assert_eq!(src.files_read, 0);
     }

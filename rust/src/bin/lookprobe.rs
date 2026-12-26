@@ -44,7 +44,7 @@ fn main() {
         let c0 = cpu_ms();
         let procs = swarmjanitor::readings::processes_where(&|_| true);
         let c1 = cpu_ms();
-        let judged = source.judge_processes(&procs, &procs);
+        let judged = source.judge_processes(&procs, procs.clone());
         let c2 = cpu_ms();
         let before = source.files_read;
         let look = source.folder_look(&procs, now, &mut read);
