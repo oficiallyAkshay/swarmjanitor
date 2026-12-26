@@ -161,7 +161,7 @@ When a project folder comes or goes during the gap, the history folder's own pri
 
 ### Plain-copy keying starts no git
 
-The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Decision: `git` is not started, so `tests/no_harm.rs` keeps `owners/command.rs` as the one file that starts a program. A start of git for each repository would add a process start for work the reader does with no program. A tree this reader cannot read gives no names and finds no copy; it never judges one.
+The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Finding starts no program. A tree this reader cannot read gives no names and finds no copy; it never judges one. Judging a copy that was found does start git: `gitcli.rs` (the second file `tests/no_harm.rs` allows to start a program, read subcommands only) answers the three questions of the plain-copy judge in `plaincopy.rs`, and the loop's judge (`lookread.rs`) sends a `plain-copies` folder to it once the walk has named the known repository the copy matches. Git is asked only when every cheaper question of the copy has passed.
 
 ### Session scratch folders get a removal verdict; worktrees and plain copies do not yet
 
