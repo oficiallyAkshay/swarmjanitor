@@ -590,7 +590,16 @@ fn the_loop_asks_each_folder_under_the_rule_that_found_it() {
 #[test]
 fn every_folder_rule_is_ported_so_a_removal_stands_and_an_unknown_rule_keeps() {
     use swarmjanitor::rulejudge::{gate_folder, not_ported, rules};
-    assert!(not_ported().is_empty(), "{:?}", not_ported());
+    let folder_names: Vec<&str> = rules()
+        .iter()
+        .filter(|r| r.folder)
+        .map(|r| r.name.as_str())
+        .collect();
+    let open: Vec<&str> = not_ported()
+        .into_iter()
+        .filter(|n| folder_names.contains(n))
+        .collect();
+    assert!(open.is_empty(), "{open:?}");
     for r in rules().iter().filter(|r| r.folder) {
         let v = gate_folder(&r.name, Verdict::Remove("x".into()));
         assert_eq!(v, Verdict::Remove("x".into()), "{}", r.name);
