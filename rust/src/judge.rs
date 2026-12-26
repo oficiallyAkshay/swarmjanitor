@@ -24,6 +24,8 @@ pub const LOW_SPACE_IDLE_DAYS: i64 = 1;
 /// The keep of a folder no owner is known for that changed lately (`BACKSTOP_KEEP`).
 pub const BACKSTOP_KEEP: &str =
     "no owner is known, and it changed since the last restart and within the idle days";
+/// The keep of a folder asked while the open files of the processes were not read (`in_use`).
+pub const OPEN_FILES_UNREAD: &str = "open files could not be checked";
 const SYSTEM_PROTECTS: &str = "the system protects it from removal";
 
 /// What the judge is told about the machine in this look. `read` is false for a look nobody took: the judge then keeps.
@@ -279,7 +281,7 @@ fn in_use(path: &str, look: &Look) -> Option<&'static str> {
         return Some("a process is inside, or that could not be checked");
     }
     let Some(open) = look.open_paths.as_ref() else {
-        return Some("open files could not be checked");
+        return Some(OPEN_FILES_UNREAD);
     };
     let mut roots = vec![path.to_string()];
     match fs::canonicalize(path) {

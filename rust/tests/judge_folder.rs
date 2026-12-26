@@ -84,11 +84,24 @@ fn an_unreadable_session_record_keeps_every_folder() {
     let _ = fs::remove_dir_all(&h);
 }
 
+/// A folder `name` under `root` that a repository next to it lists as a linked worktree: the loop judges such folders,
+/// never the repository's own checkout.
+fn linked(root: &Path, name: &str) {
+    let admin = root.join(format!("main-{name}/.git/worktrees/w"));
+    fs::create_dir_all(&admin).unwrap();
+    fs::create_dir_all(root.join(name)).unwrap();
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}/{name}/.git\n", root.display()),
+    )
+    .unwrap();
+}
+
 #[test]
 fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
     let root = home("loop-tree");
     for g in 0..3 {
-        fs::create_dir_all(root.join(format!("g{g}/.git"))).unwrap();
+        linked(&root, &format!("g{g}"));
     }
     let state = home("loop-state");
     let mut judging = Judging::new(SessionPaths::under(state.to_str().unwrap()), None, 0, None);
@@ -106,6 +119,7 @@ fn the_loop_judges_each_folder_the_cache_did_not_answer_and_logs_the_counts() {
         judge: Some(&mut judging),
         transcripts: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -135,7 +149,7 @@ impl Judge for Fake {
 #[test]
 fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
     let root = home("fake");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let mut fake = Fake(Vec::new());
     let (mut hot, mut rest, mut level) = (|| false, || (), || None);
     let job = WalkJob {
@@ -151,6 +165,7 @@ fn a_walk_with_nothing_asked_takes_no_look_and_a_remove_is_only_counted() {
         judge: Some(&mut fake),
         transcripts: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -256,6 +271,7 @@ fn own_cache_walk_with(
         judge: Some(judge),
         transcripts: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -265,7 +281,7 @@ fn own_cache_walk_with(
 #[test]
 fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk_asks_nothing() {
     let root = home("own-tree");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let state = home("own-state");
     let file = state.join("cache.json");
     let out = own_cache_walk(&root, &file, true);
@@ -289,7 +305,7 @@ fn a_loop_that_owns_the_cache_writes_each_own_keep_in_format_4_and_a_second_walk
 #[test]
 fn a_loop_that_does_not_own_the_cache_leaves_a_missing_file_missing() {
     let root = home("not-own-tree");
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let state = home("not-own-state");
     let file = state.join("cache.json");
     let out = own_cache_walk(&root, &file, false);
@@ -347,7 +363,7 @@ fn spec() -> Option<swarmjanitor::run::LookSpec> {
 
 fn keeps_walk(tag: &str, why: &'static str, question: u8) -> (String, String, String) {
     let root = home(&format!("{tag}-tree"));
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let state = home(&format!("{tag}-state"));
     let file = state.join("cache.json");
     let first = own_cache_walk_with(&root, &file, true, spec(), &mut Saying(why, question));
@@ -404,7 +420,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
     use swarmjanitor::cachefile::{write_cache, Cache};
     use swarmjanitor::json::Json;
     let root = home(tag);
-    fs::create_dir_all(root.join("g/.git")).unwrap();
+    linked(&root, "g");
     let cache_file = root.join("cache.json");
     let mut cache = Cache::default();
     cache.head.push((
@@ -432,6 +448,7 @@ fn walk_with_keep(tag: &str, under: &str, mut judge: Printed) -> (String, Vec<St
         judge: Some(&mut judge),
         transcripts: None,
         look_rules: None,
+        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(1), Duration::ZERO, Some(job));
