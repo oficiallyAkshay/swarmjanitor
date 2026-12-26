@@ -15,7 +15,7 @@ use crate::sys::mmap::Mapped;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -294,8 +294,11 @@ struct Chunk {
     at: u32,
     len: u32,
     files: u32,
-    own: Option<Box<[u8]>>,
+    /// Index into `Kept::owned`, or `NOT_OWN`: 4 bytes, not the 16 of an optional box, for 24,000 chunks.
+    own: u32,
 }
+
+const NOT_OWN: u32 = u32::MAX;
 
 fn chunk_name(data: &[u8]) -> &str {
     let n = u16::from_le_bytes([data[0], data[1]]) as usize;
@@ -309,6 +312,8 @@ struct Kept {
     root: Option<(u64, u64)>,
     root_files: Vec<String>,
     chunks: Vec<Chunk>,
+    /// The bytes of the chunks that were read again after the list was mapped, by `Chunk::own`.
+    owned: Vec<Box<[u8]>>,
     map: Option<Mapped>,
     spill: Option<Spill>,
     /// True when a chunk could not be spilled: the spilled chunks are lost and the walk is made again in memory.
@@ -353,8 +358,8 @@ impl Kept {
 
     fn bytes(&self, i: usize) -> &[u8] {
         let c = &self.chunks[i];
-        if let Some(own) = &c.own {
-            return own;
+        if c.own != NOT_OWN {
+            return &self.owned[c.own as usize];
         }
         let map = self.map.as_ref().map_or(&[][..], Mapped::bytes);
         &map[c.at as usize..(c.at + c.len) as usize]
@@ -399,11 +404,19 @@ impl Kept {
             self.spill = None;
             self.spill_failed = true;
         }
+        let old = if replace { self.chunks[i].own } else { NOT_OWN };
+        let own = if old == NOT_OWN {
+            self.owned.push(new.into());
+            (self.owned.len() - 1) as u32
+        } else {
+            self.owned[old as usize] = new.into();
+            old
+        };
         let rec = Chunk {
             at: 0,
             len: new.len() as u32,
             files,
-            own: Some(new.into()),
+            own,
         };
         if replace {
             self.chunks[i] = rec;
@@ -483,12 +496,15 @@ impl Kept {
             let len = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
             let files = u32::from_le_bytes([row[4], row[5], row[6], row[7]]);
             match all.get(from..from + len as usize) {
-                Some(b) => self.chunks.push(Chunk {
-                    at: 0,
-                    len,
-                    files,
-                    own: Some(b.into()),
-                }),
+                Some(b) => {
+                    self.owned.push(b.into());
+                    self.chunks.push(Chunk {
+                        at: 0,
+                        len,
+                        files,
+                        own: (self.owned.len() - 1) as u32,
+                    });
+                }
                 None => {
                     self.chunks.clear();
                     self.root = None;
@@ -501,7 +517,10 @@ impl Kept {
 
     fn remove(&mut self, i: usize) {
         self.index = None;
-        self.chunks.remove(i);
+        let own = self.chunks.remove(i).own;
+        if own != NOT_OWN {
+            self.owned[own as usize] = Box::default();
+        }
     }
 
     /// The paths of every transcript called `target` (`<id>.jsonl`): one binary search and a walk of the chunks that
@@ -616,7 +635,7 @@ fn parse_list(map: Mapped, history_dir: &str) -> Option<(Kept, i64)> {
             at: u32::try_from(start).ok()?,
             len,
             files,
-            own: None,
+            own: NOT_OWN,
         });
         start += u64::from(len);
     }
@@ -987,6 +1006,7 @@ impl Transcripts {
     pub fn end_look(&mut self) {
         self.listed = false;
         self.stats = Vec::new();
+        crate::give_back_memory();
     }
 
     /// One turn of the engine loop after the history stream named something: lists again, which opens only the
@@ -1989,9 +2009,10 @@ fn names_of(
     if hit.as_ref().is_none_or(|h| h.at < size) {
         let (from, mut found) = hit.map(|h| (h.at, h.names)).unwrap_or((0, HashSet::new()));
         *reads += 1;
+        let shorts: Vec<(String, usize)> = roots.iter().map(|(d, n)| (short_root(d), *n)).collect();
         let at = read_lines(file, from, &mut |line| {
-            for (dir, depth) in roots {
-                names_in(line, &short_root(dir), *depth, &mut found);
+            for (dir, depth) in &shorts {
+                names_in(line, dir, *depth, &mut found);
             }
         });
         let Some(at) = at else { return true };
@@ -2050,42 +2071,123 @@ const LINE_OVERLAP: usize = 4096;
 fn read_lines(file: &str, from: u64, on_line: &mut dyn FnMut(&[u8])) -> Option<u64> {
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    let mut r = BufReader::with_capacity(64 * 1024, Read::by_ref(&mut f));
+    let mut r = Reader::new(f);
     let mut at = from;
-    let mut buf = Vec::new();
+    let mut buf = std::mem::take(&mut r.line);
+    let out = read_lines_in(&mut r, &mut at, &mut buf, on_line);
+    buf.clear();
+    buf.shrink_to(READ_BUF);
+    r.line = buf;
+    out
+}
+
+fn read_lines_in(
+    r: &mut Reader,
+    at: &mut u64,
+    buf: &mut Vec<u8>,
+    on_line: &mut dyn FnMut(&[u8]),
+) -> Option<u64> {
     loop {
         buf.clear();
-        let n = r.by_ref().take(LINE_CAP).read_until(b'\n', &mut buf).ok()?;
+        let n = r.by_ref().take(LINE_CAP).read_until(b'\n', buf).ok()?;
         if n == 0 {
-            return Some(at);
+            return Some(*at);
         }
         if buf.last() == Some(&b'\n') {
-            at += n as u64;
-            on_line(&buf);
+            *at += n as u64;
+            on_line(buf);
             continue;
         }
         if (n as u64) < LINE_CAP {
-            return Some(at);
+            return Some(*at);
         }
         let mut length = n as u64;
-        on_line(&buf);
+        on_line(buf);
         loop {
             let keep = buf.len() - LINE_OVERLAP;
             buf.drain(..keep);
-            let m = r.by_ref().take(LINE_CAP).read_until(b'\n', &mut buf).ok()?;
+            let m = r.by_ref().take(LINE_CAP).read_until(b'\n', buf).ok()?;
             if m == 0 {
-                return Some(at);
+                return Some(*at);
             }
             length += m as u64;
-            on_line(&buf);
+            on_line(buf);
             if buf.last() == Some(&b'\n') {
-                at += length;
+                *at += length;
                 break;
             }
             if (m as u64) < LINE_CAP {
-                return Some(at);
+                return Some(*at);
             }
         }
+    }
+}
+
+const READ_BUF: usize = 64 * 1024;
+
+thread_local! {
+    /// The read buffer and the line buffer of `read_lines`, kept for the next transcript: a buffer made and dropped for
+    /// each of tens of thousands of transcripts leaves holes between the blocks the reader keeps.
+    static SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<u8>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// A buffered reader over one transcript whose buffers come from `SCRATCH` and go back to it.
+struct Reader {
+    f: fs::File,
+    block: Vec<u8>,
+    pos: usize,
+    end: usize,
+    line: Vec<u8>,
+}
+
+impl Reader {
+    fn new(f: fs::File) -> Reader {
+        let (mut block, line) = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        block.resize(READ_BUF, 0);
+        Reader {
+            f,
+            block,
+            pos: 0,
+            end: 0,
+            line,
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let (block, line) = (
+            std::mem::take(&mut self.block),
+            std::mem::take(&mut self.line),
+        );
+        SCRATCH.with(|s| *s.borrow_mut() = (block, line));
+    }
+}
+
+impl Read for Reader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = {
+            let avail = self.fill_buf()?;
+            let n = avail.len().min(out.len());
+            out[..n].copy_from_slice(&avail[..n]);
+            n
+        };
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for Reader {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos >= self.end {
+            self.end = self.f.read(&mut self.block)?;
+            self.pos = 0;
+        }
+        Ok(&self.block[self.pos..self.end])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos = (self.pos + n).min(self.end);
     }
 }
 
