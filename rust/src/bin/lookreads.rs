@@ -808,6 +808,18 @@ fn main() {
                 ),
             );
         }
+        "registry" => {
+            // the rule registry read from the manifest the program carries, with and without a user rules.json
+            let manifest = include_str!("../rules-registry.json");
+            let user = args.get(3).and_then(|f| std::fs::read_to_string(f).ok());
+            let mut rules = 0;
+            for _ in 0..arg(&args, 2) {
+                let reg = swarmjanitor::registry::Registry::read(manifest, user.as_deref());
+                rules = reg.rules.len();
+                std::hint::black_box(reg.rules_print());
+            }
+            done("registry", &format!("rules {rules}"));
+        }
         "board" => {
             let runs = arg(&args, 2);
             let board = board_rows(runs);
