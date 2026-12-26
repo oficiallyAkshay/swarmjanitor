@@ -20,6 +20,17 @@ use swarmjanitor::rulejudge::rule;
 use swarmjanitor::types::Verdict;
 use swarmjanitor::types::{GitAnswer, OwnerAnswer};
 
+const REPO_RULES: [&str; 8] = [
+    "temp-entries",
+    "private-tmp-folders",
+    "listed-run-folders",
+    "idle-node-modules",
+    "rebuildable-folders",
+    "session-scratch",
+    "worktrees",
+    "plain-copies",
+];
+
 fn cases() -> Vec<Value> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases");
     let mut files: Vec<_> = fs::read_dir(dir)
@@ -157,7 +168,8 @@ fn the_ported_folder_cases_give_the_verdict_and_reason_of_node() {
     let mut ran = 0;
     for c in cases().iter().filter(|c| c.get("tree").is_some()) {
         let name = c.get("rule").and_then(Value::str).unwrap();
-        if !FOLDER_PORTED.contains(&name) {
+        // The five repository rules need real git repositories to plant (`repo_folders.rs` holds their cases); the three temp rules have `temp_rules.rs`.
+        if !FOLDER_PORTED.contains(&name) || REPO_RULES.contains(&name) {
             continue;
         }
         let id = c.get("id").and_then(Value::str).unwrap();

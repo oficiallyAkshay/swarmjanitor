@@ -13,7 +13,12 @@ use crate::types::Verdict;
 use crate::types::{GitAnswer, OwnerAnswer, ProcRef};
 
 /// The folder rules whose finding code and checks are ported here.
-pub const FOLDER_PORTED: [&str; 12] = [
+pub const FOLDER_PORTED: [&str; 17] = [
+    "idle-node-modules",
+    "rebuildable-folders",
+    "session-scratch",
+    "worktrees",
+    "plain-copies",
     "temp-entries",
     "private-tmp-folders",
     "listed-run-folders",
@@ -273,11 +278,11 @@ pub fn judge_uv_entry(e: &UvEntry, look: &Look) -> Verdict {
 }
 
 /// The failure texts of a list that could not be read (`OPEN_FILES_FAILED`, `PROCESSES_FAILED` of the Mac platform).
-const OPEN_FILES_FAILED: &str = "lsof failed";
+pub(crate) const OPEN_FILES_FAILED: &str = "lsof failed";
 const PROCESSES_FAILED: &str = "ps failed";
 
 /// `notPlainFolder` of `src/rebuildables.mjs`: why a path that must be a plain folder is not one.
-fn not_plain_folder(path: &str) -> Option<&'static str> {
+pub(crate) fn not_plain_folder(path: &str) -> Option<&'static str> {
     match fs::symlink_metadata(path) {
         Err(_) => Some("gone"),
         Ok(m) if m.file_type().is_symlink() => Some("a link"),
@@ -708,7 +713,7 @@ pub fn judge_playwright_build(b: &PlaywrightBuild, look: &Look) -> Verdict {
 }
 
 /// The lockfiles whose hash may name a module cache (`LOCKFILES` of `src/judge.mjs`).
-const LOCKFILES: [&str; 6] = [
+pub(crate) const LOCKFILES: [&str; 6] = [
     "package-lock.json",
     "npm-shrinkwrap.json",
     "yarn.lock",

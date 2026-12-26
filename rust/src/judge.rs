@@ -129,7 +129,7 @@ fn run(item: &Item, look: &Look) -> Out {
 
 // ── time ────────────────────────────────────────────────────────────────────
 
-fn idle_ms(look: &Look, low: bool) -> i64 {
+pub(crate) fn idle_ms(look: &Look, low: bool) -> i64 {
     let days = if look.idle_days > 0 {
         look.idle_days
     } else {
@@ -160,14 +160,14 @@ fn changed_at_top(path: &str, since: i64) -> Option<i64> {
     (m.is_dir() && at > since).then_some(at)
 }
 
-enum Change {
+pub(crate) enum Change {
     Nothing,
     At(i64),
     Unreadable,
 }
 
 /// The first change after `since` in the folder or anything inside it (`changeAfter`). No link is followed.
-fn change_after(path: &str, since: i64) -> Change {
+pub(crate) fn change_after(path: &str, since: i64) -> Change {
     let mut stack = vec![PathBuf::from(path)];
     while let Some(cur) = stack.pop() {
         let Ok(m) = fs::symlink_metadata(&cur) else {

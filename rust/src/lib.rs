@@ -46,6 +46,7 @@ pub mod protected;
 pub mod readings;
 pub mod registry;
 pub mod relief;
+pub mod repofolders;
 pub mod report;
 pub mod rulejudge;
 pub mod rules;
