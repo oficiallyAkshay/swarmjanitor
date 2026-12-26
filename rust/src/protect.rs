@@ -115,6 +115,7 @@ mod tests {
             ppid,
             uid: 501,
             command: command.to_string(),
+            started_ms: 0,
         }
     }
 

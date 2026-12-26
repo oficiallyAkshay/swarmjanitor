@@ -300,6 +300,7 @@ pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
                     ppid: p.ppid,
                     uid: p.uid,
                     command: p.command.clone(),
+                    started_ms: p.started_ms,
                 })
                 .collect(),
         ),
