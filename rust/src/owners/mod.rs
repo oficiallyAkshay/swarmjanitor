@@ -4,9 +4,12 @@
 //! gives an `OwnerError`, and the judge then keeps the item.
 //!
 //! The readers only read. Starting an owner command and reading a board's SQLite file are left to the caller, who
-//! hands the answer in (`command`, `board`); the preview never starts a program (`tests/no_harm.rs`).
+//! hands the answer in (`board`); the only program the crate starts is an owner command (`command::owner_of_programs`, `tests/no_harm.rs`).
 
+use crate::settings::OwnerSettings;
+use crate::sys;
 use crate::types::{Folder, GitAnswer, OwnerAnswer, Process};
+use std::collections::HashMap;
 use std::fs;
 
 pub mod board;
@@ -14,6 +17,7 @@ pub mod command;
 pub mod desktop;
 pub mod headless;
 pub mod process;
+pub mod set;
 pub mod transcripts;
 
 /// What one owner reader says of one item.
@@ -114,12 +118,136 @@ pub fn under(dir: &str) -> String {
     format!("{}/", dir.trim_end_matches('/'))
 }
 
-/// The owner of one process. The engine wires the readers in a later step; until then it knows nothing.
+/// How an owner command is started: its program and arguments, the item's path and the session id; it gives what
+/// the command printed. The loop passes `command::run_command`; a test passes a fake.
+pub type Run<'a> = dyn Fn(&[String], &str, &str) -> Result<String, String> + 'a;
+
+/// The owner readers the user names in `settings.json`: each board and each owner command. The desktop and headless
+/// readers are not wired into the loop yet, so a reader set that only says `not mine` leaves the owner unknown.
+#[derive(Default)]
+pub struct NamedOwners {
+    board: Option<board::BoardOwner>,
+    commands: Vec<Vec<String>>,
+    unreadable: Option<String>,
+}
+
+impl NamedOwners {
+    /// Reads the records file of each board once. A board that cannot be read makes every answer `Unknown`, as the
+    /// Node engine keeps every item when a reader cannot load.
+    pub fn new(settings: &OwnerSettings) -> NamedOwners {
+        let mut boards = Vec::new();
+        let mut unreadable = None;
+        for b in &settings.boards {
+            match board::Board::from_file(&b.db, &b.worktrees, b.work.as_deref()) {
+                Ok(read) => boards.push(read),
+                Err(e) => {
+                    unreadable = Some(e.0);
+                    break;
+                }
+            }
+        }
+        NamedOwners {
+            board: (!boards.is_empty()).then(|| board::BoardOwner::new(&boards)),
+            commands: settings.owner_commands.clone(),
+            unreadable,
+        }
+    }
+
+    /// True when a board or an owner command is named.
+    pub fn has_readers(&self) -> bool {
+        self.board.is_some() || !self.commands.is_empty()
+    }
+
+    /// Why a board could not be read, when one could not.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// What the named readers say of `item`: one `no` keeps it (`Mine`), a `yes` with no `no` says `Over`, and a
+    /// reader that fails leaves it `Unknown`; with none of them named it is `NotMine`.
+    pub fn ask(&self, item: &Item, run: &Run) -> OwnerAnswer {
+        let failed = std::cell::Cell::new(false);
+        let mut ask = |i: &Item| self.answer(i, run, &failed);
+        let mut readers: Vec<NamedReader> = Vec::new();
+        if self.has_readers() {
+            let r: NamedReader = ("a board or owner command", &mut ask);
+            readers.push(r);
+        }
+        let answer = ask_readers(&mut readers, item);
+        self.settle(answer, failed.get())
+    }
+
+    /// The answer of the boards and then each owner command for `item`: one `no` wins, else one `yes`, else `not
+    /// mine`. A command that fails sets `failed`, which `settle` turns into `Unknown`.
+    pub fn answer(&self, item: &Item, run: &Run, failed: &std::cell::Cell<bool>) -> Answer {
+        let mut yes: Option<Answer> = None;
+        if let Some(b) = &self.board {
+            match b.ask(item) {
+                Answer::No(_) => return Answer::No("board".to_string()),
+                a @ Answer::Yes(_) => yes = Some(a),
+                Answer::NotMine => {}
+            }
+        }
+        for (i, argv) in self.commands.iter().enumerate() {
+            match command::ask_command(&|p, id| run(argv, p, id), &item.path, item.id.as_deref()) {
+                Err(_) => failed.set(true),
+                Ok(Answer::No(_)) => return Answer::No(format!("command {}", i + 1)),
+                Ok(a @ Answer::Yes(_)) => {
+                    yes.get_or_insert(a);
+                }
+                Ok(Answer::NotMine) => {}
+            }
+        }
+        yes.unwrap_or(Answer::NotMine)
+    }
+
+    /// A board that cannot be read, or a command that failed without a `no`, keeps the item: `Unknown`.
+    pub fn settle(&self, answer: OwnerAnswer, failed: bool) -> OwnerAnswer {
+        if self.unreadable.is_some() || (failed && !matches!(answer, OwnerAnswer::Mine { .. })) {
+            return OwnerAnswer::Unknown;
+        }
+        answer
+    }
+}
+
+/// Starts an owner command with the item's path and session id.
+pub fn start(argv: &[String], path: &str, id: &str) -> Result<String, String> {
+    command::run_command(argv, path, id, command::TIMEOUT)
+}
+
+/// The owner of one process when no reader is loaded: nothing can be said. The loop asks `set::OwnerSet` instead.
 pub fn owner_of_process(_process: &Process) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
 
-/// The owner of one folder.
+/// One owner reader by name: the desktop and headless session readers, a board, an owner command. A reader that
+/// could not read its records is left out by the caller, who then keeps the item (`Unknown`).
+pub type NamedReader<'a> = (&'a str, &'a mut dyn FnMut(&Item) -> Answer);
+
+/// Port of `askOwners` of `src/judge.mjs`: every reader is asked in order; one `No` stops the asking and wins, else
+/// one `Yes` makes `Over` (named by the first reader that said it), else every reader said `NotMine`. With no reader
+/// at all nothing can be said, so the answer is `Unknown` and the judge keeps the item.
+pub fn ask_readers(readers: &mut [NamedReader], item: &Item) -> OwnerAnswer {
+    if readers.is_empty() {
+        return OwnerAnswer::Unknown;
+    }
+    let mut over: Option<String> = None;
+    for (name, ask) in readers.iter_mut() {
+        match ask(item) {
+            Answer::No(why) => return OwnerAnswer::Mine { who: why },
+            Answer::Yes(_) => {
+                over.get_or_insert_with(|| name.to_string());
+            }
+            Answer::NotMine => {}
+        }
+    }
+    match over {
+        Some(who) => OwnerAnswer::Over { who },
+        None => OwnerAnswer::NotMine,
+    }
+}
+
+/// The owner of one folder when no reader is loaded. The loop asks `set::OwnerSet` instead.
 pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
     OwnerAnswer::Unknown
 }
@@ -127,6 +255,83 @@ pub fn owner_of_folder(_folder: &Folder) -> OwnerAnswer {
 /// What git says about one folder, read without starting a program.
 pub fn git_of_folder(_folder: &Folder) -> GitAnswer {
     GitAnswer::Unknown
+}
+
+/// The one value of the environment entries `NAME=value` whose value `fits`, or `None` when there are none or two
+/// different ones.
+fn only<'a>(env: &[&'a str], name: &str, fits: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let mut found: Option<&str> = None;
+    for e in env {
+        if let Some(v) = e.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            if fits(v) {
+                match found {
+                    Some(f) if f != v => return None,
+                    _ => found = Some(v),
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The environment entries `NAME=value` in the raw `KERN_PROCARGS2` answer.
+fn environment(raw: &[u8]) -> Option<Vec<&str>> {
+    let argc = u32::from_ne_bytes(raw.get(..4)?.try_into().ok()?) as usize;
+    let mut texts = raw[4..].split(|&b| b == 0);
+    // The program path, then the empty texts that pad it, then `argc` arguments, then the environment.
+    texts.next()?;
+    Some(
+        texts
+            .skip_while(|t| t.is_empty())
+            .skip(argc)
+            .filter_map(|t| std::str::from_utf8(t).ok())
+            .collect(),
+    )
+}
+
+/// The label of the launchd job that runs a process, from `XPC_SERVICE_NAME` in its environment: launchd sets it to
+/// the job's label for the job and everything the job starts (`launchctl list` gives the same labels). `0` and
+/// empty mean no job; a label holds no space or control character.
+pub fn parse_job(raw: &[u8]) -> Option<String> {
+    let env = environment(raw)?;
+    let label = only(&env, "XPC_SERVICE_NAME", |v| {
+        v != "0" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
+    })?;
+    Some(label.to_string())
+}
+
+/// The job label of each process that has one, read from the kernel with no program started in place of
+/// `launchctl list`. A process of another owner is not readable and is left out.
+pub fn launchd_jobs(procs: &[Process]) -> HashMap<i32, String> {
+    procs
+        .iter()
+        .filter_map(|p| Some((p.pid, parse_job(&sys::pid_args(p.pid)?)?)))
+        .collect()
+}
+
+/// The marks in the raw `KERN_PROCARGS2` answer (`sys::pid_args`), or `None` when the process has neither.
+pub fn parse_marks(raw: &[u8]) -> Option<SessionMarks> {
+    let env = environment(raw)?;
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    let word = |v: &str| {
+        !v.is_empty()
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let pid = only(&env, "CLAUDE_PID", digits)
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|p| *p > 1);
+    let session = only(&env, "CLAUDE_CODE_SESSION_ID", word).map(str::to_string);
+    (pid.is_some() || session.is_some()).then_some(SessionMarks { pid, session })
+}
+
+/// The session marks of each process that has one, read from the kernel with no program started. A process of
+/// another owner is not readable and is left out, as `ps -E` shows an ordinary user only their own.
+pub fn session_marks(procs: &[Process]) -> HashMap<i32, SessionMarks> {
+    procs
+        .iter()
+        .filter_map(|p| Some((p.pid, parse_marks(&sys::pid_args(p.pid)?)?)))
+        .collect()
 }
 /// The session marks of one process: the Claude process number and the session id; either may be missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,6 +496,61 @@ pub fn chosen_pids(procs: &[Process], roots: &[i32]) -> Vec<i32> {
     out
 }
 
+/// An owner reader that can be asked about one item.
+pub trait Reader {
+    fn ask_item(&mut self, item: &Item) -> Answer;
+}
+
+impl Reader for desktop::DesktopOwner {
+    fn ask_item(&mut self, item: &Item) -> Answer {
+        self.ask(item)
+    }
+}
+
+impl Reader for headless::HeadlessOwner {
+    fn ask_item(&mut self, item: &Item) -> Answer {
+        self.ask(item)
+    }
+}
+
+impl Reader for board::BoardOwner {
+    fn ask_item(&mut self, item: &Item) -> Answer {
+        self.ask(item)
+    }
+}
+
+/// The owner of one folder read from every reader, as the Node judge reads them: any reader that says `No` makes the
+/// owner alive; else any `Yes` makes it over; else no reader claims it. `item` names the folder and, when a rule
+/// knows them, its session id and short scratch number.
+pub fn owner_from_readers(readers: &mut [&mut dyn Reader], item: &Item) -> OwnerAnswer {
+    let mut over: Option<String> = None;
+    for r in readers.iter_mut() {
+        match r.ask_item(item) {
+            Answer::No(why) => return OwnerAnswer::Mine { who: why },
+            Answer::Yes(why) => {
+                over = over.or_else(|| Some(why.unwrap_or_else(|| "its session".into())))
+            }
+            Answer::NotMine => {}
+        }
+    }
+    match over {
+        Some(who) => OwnerAnswer::Over { who },
+        None if readers.is_empty() => OwnerAnswer::Unknown,
+        None => OwnerAnswer::NotMine,
+    }
+}
+
+/// The processes of the list that `chosen_pids` names for these roots: the slice the session-mark and launchd-job
+/// readers are handed, so no other process has its environment read.
+pub fn chosen_processes(procs: &[Process], roots: &[i32]) -> Vec<Process> {
+    let want = chosen_pids(procs, roots);
+    procs
+        .iter()
+        .filter(|p| want.binary_search(&p.pid).is_ok())
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,8 +573,77 @@ mod tests {
     }
 
     #[test]
+    fn the_readers_are_handed_only_the_chosen_processes() {
+        let procs = [p(1, 0), p(10, 1), p(11, 10), p(12, 11), p(20, 1), p(21, 20)];
+        let got: Vec<i32> = chosen_processes(&procs, &[11])
+            .iter()
+            .map(|q| q.pid)
+            .collect();
+        assert_eq!(got, vec![10, 11, 12]);
+        assert!(chosen_processes(&procs, &[]).is_empty());
+    }
+
+    #[test]
     fn a_parent_loop_ends() {
         let procs = [p(5, 6), p(6, 5)];
         assert_eq!(chosen_pids(&procs, &[5]), vec![5, 6]);
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    fn item() -> Item {
+        Item {
+            path: "/w/a".into(),
+            ..Item::default()
+        }
+    }
+
+    fn ask(rs: &mut [NamedReader]) -> OwnerAnswer {
+        ask_readers(rs, &item())
+    }
+
+    #[test]
+    fn no_reader_says_unknown() {
+        assert_eq!(ask(&mut []), OwnerAnswer::Unknown);
+    }
+
+    #[test]
+    fn not_mine_from_boards_and_commands_is_firm_when_the_session_readers_say_yes() {
+        let (mut board, mut cmd) = (|_: &Item| Answer::NotMine, |_: &Item| Answer::NotMine);
+        let mut desktop = |_: &Item| Answer::yes();
+        let mut rs: [NamedReader; 3] = [
+            ("board", &mut board),
+            ("desktop", &mut desktop),
+            ("command 1", &mut cmd),
+        ];
+        assert_eq!(
+            ask(&mut rs),
+            OwnerAnswer::Over {
+                who: "desktop".into()
+            }
+        );
+    }
+
+    #[test]
+    fn one_no_wins_over_a_yes() {
+        let mut desktop = |_: &Item| Answer::yes();
+        let mut headless = |_: &Item| Answer::no("a headless session runs");
+        let mut rs: [NamedReader; 2] = [("desktop", &mut desktop), ("headless", &mut headless)];
+        assert_eq!(
+            ask(&mut rs),
+            OwnerAnswer::Mine {
+                who: "a headless session runs".into()
+            }
+        );
+    }
+
+    #[test]
+    fn every_reader_not_mine_is_a_firm_not_mine() {
+        let (mut a, mut b) = (|_: &Item| Answer::NotMine, |_: &Item| Answer::NotMine);
+        let mut rs: [NamedReader; 2] = [("desktop", &mut a), ("headless", &mut b)];
+        assert_eq!(ask(&mut rs), OwnerAnswer::NotMine);
     }
 }
