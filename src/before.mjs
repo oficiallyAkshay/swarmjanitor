@@ -91,7 +91,7 @@ export function span(lines, timeOf = timeOfLine) {
  * A new life (its `start` line, or its first verdict, `initial`) ends an open spell at the last line before it, so its length is a lower
  * bound; a spell still open at the end of the log ends at its last line.
  */
-export function hotSpells(lines) {
+function hotSpells(lines) {
 	const spells = [];
 	let cur = null;
 	let lastAt = null;
