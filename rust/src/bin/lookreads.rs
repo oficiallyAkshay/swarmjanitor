@@ -420,6 +420,14 @@ fn main() {
                 transcripts.borrow_mut().attach_file_events();
                 transcripts.borrow_mut().keep_answers();
             }
+            // `limit`: the loop's own setting (`Transcripts::for_loop`): a path no transcript names is asked in full once in each gap.
+            if args.iter().any(|a| a == "limit") {
+                transcripts
+                    .borrow_mut()
+                    .limit_misses(std::time::Duration::from_secs(
+                        swarmjanitor::consts::FULL_MISS_GAP_S,
+                    ));
+            }
             for pass in 0..arg(&args, 3) {
                 let pass_start = cpu_ms();
                 transcripts.borrow_mut().end_look();
@@ -453,6 +461,9 @@ fn main() {
                             transcripts.clone(),
                         )
                         .expect("headless");
+                        if keep {
+                            println!("  built {:.3}", cpu_ms() - pass_start);
+                        }
                         answered += (0..n)
                             .filter(|&i| owner.ask(&item_of(i)).why().is_some())
                             .count();

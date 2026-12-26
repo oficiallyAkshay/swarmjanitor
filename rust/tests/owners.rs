@@ -1046,3 +1046,50 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
         "lost events: files are sized again"
     );
 }
+
+#[test]
+fn a_repeat_look_reads_a_session_file_again_only_when_its_size_or_time_changed() {
+    let dir = temp("sessionreread");
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("100.json");
+    let write = |cwd: &str| {
+        fs::write(
+            &file,
+            format!(r#"{{"pid":100,"sessionId":"s-one","entrypoint":"sdk-cli","cwd":"{cwd}"}}"#),
+        )
+        .unwrap();
+    };
+    let look = || {
+        let history = Rc::new(RefCell::new(Transcripts::new(
+            dir.join("history").to_str().unwrap(),
+            None,
+        )));
+        HeadlessOwner::new(
+            sessions.to_str().unwrap(),
+            &mut HashMap::new(),
+            &|pid| pid == 100,
+            history,
+        )
+        .unwrap()
+    };
+    write("/work/first");
+    let item_at = |p: &str| Item {
+        path: p.to_string(),
+        id: None,
+        short_scratch: None,
+        pid: None,
+        session_pid: None,
+    };
+    assert!(look().ask(&item_at("/work/first")).why().is_some());
+    // the same file looked at again gives the same answer
+    assert!(look().ask(&item_at("/work/first")).why().is_some());
+    // a file of another size is read again
+    write("/work/second-folder");
+    let mut o = look();
+    assert!(o.ask(&item_at("/work/second-folder")).why().is_some());
+    assert!(o.ask(&item_at("/work/first")).why().is_none());
+    // a file that is gone is no session
+    fs::remove_file(&file).unwrap();
+    assert!(look().ask(&item_at("/work/second-folder")).why().is_none());
+}
