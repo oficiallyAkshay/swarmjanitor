@@ -7,6 +7,8 @@
 //! `lookreads gensessions <root> <n>`: `transcripts`, `desktop` and `headless` (each `<root> <passes>`), plus
 //! `transcriptsfed <root> <passes> [bylist]` (the same look fed by the file event stream: one full look, then only the folders
 //! the stream names), `transcripts-events <root> <passes>` (one full look in event mode, then repeat looks with no folder named),
+//! `cmdlines <all|orphan|kept> <passes>` (full command lines through `KERN_PROCARGS2`, for every process, for the
+//! candidates and their ancestors only, or for those not read in an earlier pass), `reread <passes>`,
 //! plus `command <passes>`, `board <runs> <passes>` and `boardfile <db> <passes>`.
 //! Each run prints one line with the CPU time (user plus system) and the footprint. Trial program: it reads only,
 //! and `gen` writes the one synthetic cache file it is given.
@@ -26,7 +28,9 @@ use swarmjanitor::owners::headless::HeadlessOwner;
 use swarmjanitor::owners::process::ProcessOwner;
 use swarmjanitor::owners::transcripts::{claude_scratch_name, Transcripts};
 use swarmjanitor::owners::Item;
-use swarmjanitor::readings::{command_lines_where, orphan_of, processes_where};
+use swarmjanitor::readings::{
+    command_lines_for, orphan_of, processes_where, read_command_line, CommandLines,
+};
 use swarmjanitor::{cpu_ms, current_uid, footprint_bytes, peak_rss_bytes};
 
 fn arg(args: &[String], i: usize) -> usize {
@@ -126,6 +130,7 @@ fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
 fn look_every_session(transcripts: &Rc<RefCell<Transcripts>>, n: usize, by_name: bool) -> usize {
     let mut answered = 0;
     transcripts.borrow_mut().end_look();
+    transcripts.borrow_mut().expect_sessions(n);
     for i in 0..n {
         let cwds = if by_name {
             Vec::new()
@@ -202,14 +207,23 @@ fn main() {
             done("procs", &format!("{} built {n}", args[2]));
         }
         "cmdlines" => {
+            let all = args.get(2).is_some_and(|a| a == "all");
+            let kept = args.get(2).is_some_and(|a| a == "kept");
             let uid = current_uid();
-            let (mut total, mut read) = (0, 0);
-            for _ in 0..arg(&args, 2) {
-                let mut list = processes_where(&|_| true);
-                total = list.len();
-                read = command_lines_where(&mut list, &|p| p.uid == uid);
+            let mut keep = CommandLines::default();
+            let mut n = 0;
+            for _ in 0..arg(&args, 3) {
+                let table = processes_where(&|_| true);
+                n = if all {
+                    command_lines_for(&table, &|_| true).len()
+                } else if kept {
+                    keep.lines_where(&table, &orphan_of(uid), &read_command_line)
+                        .len()
+                } else {
+                    command_lines_for(&table, &orphan_of(uid)).len()
+                };
             }
-            done("cmdlines", &format!("processes {total} lines {read}"));
+            done("cmdlines", &format!("{} read {n}", args[2]));
         }
         "reread" => {
             // The first read (every process new) and then `passes` steady re-reads, each timed on its own.
@@ -418,6 +432,7 @@ fn main() {
                 transcripts.borrow_mut().end_look();
                 match part {
                     "transcripts" => {
+                        transcripts.borrow_mut().expect_sessions(n);
                         for i in 0..n {
                             let cwd = format!("/scratch/work/item-{i}");
                             let (own, all) = transcripts
@@ -453,6 +468,66 @@ fn main() {
                 }
             }
             done(part, &format!("sessions {n} answered {answered}"));
+        }
+        "transcriptloop" => {
+            let Some(root) = args.get(2) else {
+                eprintln!("usage: lookreads transcriptloop <root> <turns>");
+                std::process::exit(2);
+            };
+            let history = format!("{root}/history");
+            let streaming = swarmjanitor::start_events(std::slice::from_ref(&history));
+            let mut t = Transcripts::new(&history, None);
+            t.attach_events();
+            let t = std::rc::Rc::new(std::cell::RefCell::new(t));
+            let mut events = || {
+                if streaming {
+                    swarmjanitor::take_dirty()
+                } else {
+                    swarmjanitor::events::Dirty::default()
+                }
+            };
+            let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let mut ask = |t: &mut Transcripts| {
+                (0..n)
+                    .map(|i| {
+                        let cwd = format!("/scratch/work/item-{i}");
+                        let (own, all) = t.short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
+                        usize::from(own.is_some()) + all.len()
+                    })
+                    .sum()
+            };
+            let (mut hot, mut rest, mut level) = (|| false, || (), || None);
+            let job = swarmjanitor::run::WalkJob {
+                roots: vec![],
+                every_turns: u64::MAX,
+                cache_file: None,
+                owns_cache: false,
+                look: None,
+                hot: &mut hot,
+                level: &mut level,
+                rest: &mut rest,
+                events: Some(&mut events),
+                judge: None,
+                transcripts: Some(t),
+                ask: Some(swarmjanitor::run::TranscriptAsk {
+                    every_turns: 1,
+                    ask: &mut ask,
+                }),
+                look_rules: None,
+                scratch_root: None,
+            };
+            let mut log = swarmjanitor::log::Log::new(std::io::stdout());
+            let turns = arg(&args, 3) as u64;
+            swarmjanitor::run::run_with(
+                &mut log,
+                Some(turns),
+                std::time::Duration::from_secs(1),
+                Some(job),
+            );
+            done(
+                "transcriptloop",
+                &format!("streaming {streaming} turns {turns}"),
+            );
         }
         "transcripts-events" => {
             // The repeat look in event mode: one full look, then looks with no folder named by the stream.
@@ -524,7 +599,7 @@ fn main() {
             done("boardfile", &format!("runs {runs}"));
         }
         _ => {
-            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|transcripts-events|desktop|headless|command|board|boardfile");
+            eprintln!("usage: lookreads floor|procs|owners|print|gen|keeps|head|found|gensessions|transcripts|transcriptsfed|transcripts-events|transcriptloop|desktop|headless|command|board|boardfile");
             std::process::exit(2);
         }
     }

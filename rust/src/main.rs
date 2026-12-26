@@ -1,11 +1,11 @@
-//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on) and `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs), `--turns <n>` (stop after
+//! `swarmjanitor-rs`: the Rust engine, in preview. Options: `--dir <settings folder>`, `--walk-root <folder>` (repeatable; turns the disk walk on), `--facts <facts.json>` (the protected list the judge reads; with none it keeps every process), `--own-cache yes` (this engine writes `cache.json`; leave it off while the Node engine runs) and `--turns <n>` (stop after
 //! n turns; for tests and measuring). Exit 0 on a stop, 0 when another Rust engine holds the lock, 2 on a bad option
 //! or an unreadable settings folder.
 
 use std::io::stdout;
 use std::time::Duration;
 use swarmjanitor::consts::{
-    PROCESS_LIST_EVERY_S, REPORT_FILE, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
+    PROCESS_LIST_EVERY_S, REPORT_FILE, TRANSCRIPT_EVERY_S, WALK_EVERY_S, WALK_REST_MS, WATCH_MS,
 };
 use swarmjanitor::lock::{Lock, LockError};
 use swarmjanitor::log::{Log, Value};
@@ -15,7 +15,8 @@ use swarmjanitor::{readings, run, settings};
 
 fn main() {
     let mut log = Log::new(stdout());
-    let (mut dir, mut turns, mut roots, mut own_cache) = (None, None, Vec::new(), false);
+    let (mut dir, mut turns, mut roots, mut facts, mut own_cache) =
+        (None, None, Vec::new(), None, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
@@ -25,6 +26,7 @@ fn main() {
                 Err(_) => return usage(&mut log, "--turns is not a number"),
             },
             ("--walk-root", Some(v)) => roots.push(v),
+            ("--facts", Some(v)) => facts = Some(std::path::PathBuf::from(v)),
             ("--own-cache", Some(v)) if v == "yes" => own_cache = true,
             _ => return usage(&mut log, "unknown option"),
         }
@@ -70,9 +72,19 @@ fn main() {
     let uid = swarmjanitor::current_uid();
     let rule = readings::orphan_of(uid);
     let mut read = || readings::processes_where(&rule);
+    // Every process of the user with its full command line, which the protected entries read; another user's keep the short name.
+    let mut all = || {
+        let mut list = readings::processes_where(&|_| true);
+        readings::command_lines_where(&mut list, &|p| p.uid == uid);
+        list
+    };
     let procs = run::ProcessJob {
         every_turns: PROCESS_LIST_EVERY_S,
         read: &mut read,
+        look: Some(run::LookJob {
+            source: swarmjanitor::lookloop::LookSource::new(facts, uid).with_home(home.clone()),
+            all: &mut all,
+        }),
         owners: home
             .as_deref()
             .map(|h| swarmjanitor::owners::set::OwnerPaths {
@@ -133,6 +145,8 @@ fn main() {
         uid,
         Some(dir.clone()),
     );
+    // The preview's question to the transcript reader: how many transcripts name a probe session.
+    let mut ask = |t: &mut Transcripts| t.short_scratches_of("probe", &[]).1.len();
     // The registered rules are not ported, so the rules print is the empty list and a boot minute of 0 (the judge's
     // boot time is left at 0 too). It differs from Node's print, so Node's keeps are asked again, never trusted.
     let mut look_rules = || "[[],0]".to_string();
@@ -152,6 +166,10 @@ fn main() {
         events: if streaming { Some(&mut events) } else { None },
         judge: Some(&mut judging),
         transcripts,
+        ask: Some(run::TranscriptAsk {
+            every_turns: TRANSCRIPT_EVERY_S,
+            ask: &mut ask,
+        }),
         look_rules: Some(&mut look_rules),
         scratch_root: Some(run::scratch_root()),
     };
