@@ -566,12 +566,12 @@ Result: the kept verdicts are not held. The rewrite adds 1.1 to 1.2 MB at every 
 
 ## The Mac-only code built and tested on a Mac (OSS-5951)
 
-Run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25), from `rust/`, on the code merged with main on 2026-12-25 (fourth run, after main gained the loop look, the judge call and the owner commands):
+Run on an Apple silicon Mac (macOS 26.4, Rust 1.101.0, 2026-12-25), from `rust/`, on the code merged with main on 2026-12-25 (fifth run, after main gained the transcript reader memory cut):
 
 | Command | Result |
 |---|---|
 | `cargo build --release --locked` | builds, no warning |
-| `cargo test --locked` | 269 tests pass, 0 failed in 41 test binaries (includes the Mac parts: the `events` and `pass400` bins and the walk port) |
+| `cargo test --locked` | 270 tests pass, 0 failed in 41 test binaries (includes the Mac parts: the `events` and `pass400` bins and the walk port) |
 | `cargo clippy --locked --all-targets -- -D warnings` | no warning |
 | `cargo fmt --check` | no difference |
 
