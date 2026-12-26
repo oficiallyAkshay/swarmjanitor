@@ -44,6 +44,26 @@ pub fn peak_rss_bytes() -> i64 {
     u.maxrss
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::os::raw::c_void, goal: usize) -> usize;
+}
+
+/// Gives the pages the allocator holds free back to the system (a null zone is every zone, a goal of 0 is all of them).
+/// A look that read many small folders leaves megabytes of free blocks that still count in the footprint. Returns the
+/// bytes given back; 0 where the call does not exist.
+pub fn give_back_memory() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a null zone means all zones and a goal of 0 means no limit; the call reads and writes no memory of ours.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }

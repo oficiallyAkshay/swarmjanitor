@@ -695,7 +695,11 @@ impl Mentions {
     /// Keeps `hit` when it fits; `recent` ones may use the whole share, the others half of it.
     fn put(&mut self, file: &str, hit: MentionHit, recent: bool) {
         let cost = Self::cost(file, &hit);
-        let room = if recent { MENTIONS_MAX_BYTES } else { MENTIONS_MAX_BYTES / 2 };
+        let room = if recent {
+            MENTIONS_MAX_BYTES
+        } else {
+            MENTIONS_MAX_BYTES / 2
+        };
         if self.bytes + cost > room || (hit.names.is_empty() && self.map.len() >= KEPT_EMPTY_MAX) {
             return;
         }
@@ -1369,6 +1373,7 @@ impl Transcripts {
         }
         self.load_kept();
         self.listed = true;
+        let folders_before = self.folders_read;
         let dir = self.history_dir.clone();
         let root = Path::new(&dir);
         let mut changed = false;
@@ -1439,6 +1444,10 @@ impl Transcripts {
             // The stream has said everything since this look began, or it has not started: either way this look is whole.
             self.synced = true;
             self.dirty.clear();
+        }
+        if self.folders_read - folders_before >= GIVE_BACK_AFTER {
+            // A look that opened many folders leaves megabytes of free blocks; they would stay in the footprint.
+            crate::give_back_memory();
         }
     }
 
@@ -1702,6 +1711,7 @@ impl Transcripts {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
             let recent = now_ms() as f64 - RECENT_EMPTY_MS;
+            let reads_before = *name_reads;
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
                 let (mtime, size) = if *file_level {
@@ -1730,6 +1740,9 @@ impl Transcripts {
                 );
                 found
             });
+            if self.name_reads - reads_before >= GIVE_BACK_AFTER {
+                crate::give_back_memory();
+            }
             if !found && self.miss_gap.is_some() {
                 self.missed.insert(
                     path.to_string(),
@@ -1972,9 +1985,7 @@ fn names_of(
     roots: &[(String, usize)],
     want: &str,
 ) -> bool {
-    let mut hit = mentions
-        .take(file)
-        .filter(|h| h.key == key && h.at <= size);
+    let mut hit = mentions.take(file).filter(|h| h.key == key && h.at <= size);
     if hit.as_ref().is_none_or(|h| h.at < size) {
         let (from, mut found) = hit.map(|h| (h.at, h.names)).unwrap_or((0, HashSet::new()));
         *reads += 1;
@@ -2005,6 +2016,9 @@ const RECENT_EMPTY_MS: f64 = 1_800_000.0;
 
 /// Most entries `mentions` holds when a look of the files the stream named keeps one that names nothing.
 const KEPT_EMPTY_MAX: usize = 1024;
+
+/// A look that opened or read this many folders or transcripts gives the allocator's free pages back to the system.
+const GIVE_BACK_AFTER: u64 = 256;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -2256,5 +2270,90 @@ mod tests {
         encode_head("p", 7, 9, &files, &mut b);
         assert_eq!(a, b);
         assert_eq!(files.len(), 6);
+    }
+
+    #[test]
+    fn the_stat_table_keeps_each_value_and_is_sized_once() {
+        let mut t = StatTable::default();
+        t.reserve(1000);
+        let slots = t.slots.len();
+        assert!(
+            slots <= 1000 * 10 / 9 + 2,
+            "24 bytes a slot, nine tenths full"
+        );
+        for k in 0..1000u64 {
+            t.insert(k.wrapping_mul(0x9e37_79b9_7f4a_7c15), (k as f64, k * 2));
+        }
+        assert_eq!(t.slots.len(), slots, "no insert moved the table");
+        for k in 0..1000u64 {
+            assert_eq!(
+                t.get(k.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
+                Some((k as f64, k * 2))
+            );
+        }
+        // Key 0 marks a free slot, so it is stored as key 1: a path hashing to 0 shares the entry of one hashing to 1.
+        t.insert(0, (7.0, 8));
+        assert_eq!(t.get(0), Some((7.0, 8)));
+        assert_eq!(t.get(1), Some((7.0, 8)));
+        assert_eq!(t.len, 1000, "an insert of a key held replaces it");
+        assert_eq!(t.get(12345), None);
+        // Growing past the size given works too.
+        let mut g = StatTable::default();
+        for k in 1..500u64 {
+            g.insert(k * 7919, (1.0, k));
+        }
+        assert_eq!(g.get(499 * 7919), Some((1.0, 499)));
+        assert_eq!(StatTable::default().get(1), None);
+    }
+
+    #[test]
+    fn the_kept_name_answers_stay_inside_their_share() {
+        let mut m = Mentions::default();
+        let hit = |n: usize| MentionHit {
+            key: "k".to_string(),
+            at: 1,
+            names: (0..n).map(|i| format!("project-{i:05}")).collect(),
+        };
+        for f in 0..10_000 {
+            m.put(&format!("/h/{f}.jsonl"), hit(40), f % 2 == 0);
+        }
+        assert!(m.bytes <= MENTIONS_MAX_BYTES, "held {}", m.bytes);
+        let held = m.map.len();
+        assert!(held > 0 && held < 10_000);
+        let any = m.map.keys().next().unwrap().clone();
+        let taken = m.take(&any).unwrap();
+        assert_eq!(taken.names.len(), 40);
+        assert_eq!(m.map.len(), held - 1);
+        // An older transcript's answer only fills half of the share; a recent one may use all of it.
+        let mut half = Mentions::default();
+        for f in 0..10_000 {
+            half.put(&format!("/h/{f}.jsonl"), hit(40), false);
+        }
+        assert!(half.bytes <= MENTIONS_MAX_BYTES / 2);
+        let before = half.map.len();
+        half.put("/h/recent.jsonl", hit(40), true);
+        assert_eq!(half.map.len(), before + 1);
+    }
+
+    #[test]
+    fn names_are_read_the_same_from_plain_and_from_non_ascii_text() {
+        let mut a = HashSet::new();
+        names_in(
+            b"x /h/proj-a/sub y \"/h/proj-b\" /h/proj-a/sub z",
+            "/h",
+            2,
+            &mut a,
+        );
+        let mut want: Vec<_> = a.iter().cloned().collect();
+        want.sort();
+        assert_eq!(want, ["proj-a/sub", "proj-b"]);
+        let mut b = HashSet::new();
+        names_in(
+            "see /h/pr\u{e9}-c/d\u{a0}tail e".as_bytes(),
+            "/h",
+            2,
+            &mut b,
+        );
+        assert_eq!(b.into_iter().collect::<Vec<_>>(), ["pr\u{e9}-c/d"]);
     }
 }
