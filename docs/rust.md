@@ -1047,3 +1047,7 @@ Two cuts aimed at the 0.5 MB the loop stood over the 5 MB bar at 30,000 reposito
 ## Process marks in the loop
 
 The loop runs one owner reader named `process`: every `DESKTOP_PASS_EVERY_S` turns it lists the user's own processes and reads their session marks with `owners::session_marks` (`sysctl KERN_PROCARGS2`; no `ps` starts, so the `no_harm` rule stands). It logs one `owners` line with `reader":"process"`, the count of marked processes and the CPU of the pass. `parse_owners` stays the parser of `ps -E` text and is not called by the loop: the kernel read replaced the `ps` reader once main held it. Not measured on a Mac: the CPU and memory of this pass are still owed. Unit-tested on Linux only. The judge does not use these marks yet.
+
+### The quiet look over many folders, measured (OSS-6103)
+
+Main's reader looks up the chunks of each named folder and trusts the rest with no `lstat` and no copy of a name, so the walk over the kept list is gone from a quiet event-mode look. The test `a_quiet_event_look_over_many_folders_trusts_each_and_reads_only_the_named_one` (2,000 folders) pins both looks: a quiet look reads no folder and trusts all 2,000; a look where one folder was written and named reads exactly that folder and trusts 1,999. Run on Linux (musl, test build): it passes. Not measured: the CPU of the two looks on a Mac with `/usr/bin/time -l` and on a real 20,000-folder history; the 0.03 ms-per-second bar stays open until that run.
