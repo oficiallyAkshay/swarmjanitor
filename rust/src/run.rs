@@ -9,7 +9,7 @@ use crate::cache::{record_judged, record_look_judged, LookKeeps, LookNote, Verdi
 use crate::cachefile::{each_chunk, read_cache, rewrite_keeping_with, write_cache, CHUNK};
 use crate::consts::VERSION;
 use crate::events::Dirty;
-use crate::find::{find_found_with_plain, plain_copy_keys};
+use crate::find::{find_code_repos, find_found, plain_copies, scratch_candidates, TopNames};
 use crate::heat::{CpuSpells, Marks, Reading, Watch};
 use crate::log::{Log, Obj, Value};
 use crate::readings::Source;
@@ -29,6 +29,11 @@ use std::time::Duration;
 /// test runs with no clock and the engine gives the Mac's pressure level.
 pub struct WalkJob<'a> {
     pub roots: Vec<String>,
+    /// Claude's scratch root: each session folder in it is a candidate of the slow pass, as in Node.
+    pub scratch_root: Option<String>,
+    /// The top-level names of a repository's remote default branch, for the plain-copy finder. `None` finds no plain
+    /// copy; the engine gives the reader of `gitobj`, which starts no program.
+    pub top_names: Option<&'a mut TopNames<'a>>,
     /// Turns between two walks (`WALK_EVERY_S` of one-second turns).
     pub every_turns: u64,
     /// The Node engine's `cache.json`, read for the verdicts the slow pass may reuse.
@@ -57,8 +62,6 @@ pub struct WalkJob<'a> {
     /// The JSON text of the walk's rules print (Node's `lookRules`), read once for each walk. With it the slow pass
     /// reuses the cache's look keeps that were found under the same look; `None` reuses only keeps of the item's own.
     pub look_rules: Option<&'a mut dyn FnMut() -> String>,
-    /// The folder that holds the session scratch folders, which the walk judges beside the linked worktrees; `None` has none.
-    pub scratch_root: Option<String>,
 }
 
 /// One question for the transcript reader, asked on a turn of the loop. `ask` gives how many answers it got.
@@ -312,23 +315,21 @@ fn walk_once<W: Write>(
         changed += pass.changed_count;
     }
     // The Node engine never judges a repository's main checkout: its candidates are the linked worktrees git lists for
-    // each repository, the plain copies of a known repository (as Node keys them, by real path; they need git's
-    // answer, so only when a cache file is set) and the session scratch folders. The repositories are packed and read
-    // once; only the candidates are kept, sorted, and asked by search.
-    let mut plain: Vec<String> = Vec::new();
-    let found = find_found_with_plain(&job.roots, job.cache_file.is_some().then_some(&mut plain));
+    // each repository and the session scratch folders, and the plain copies when the loop was given the names reader. The
+    // repositories are packed and read once; only the candidates are kept, sorted, and asked by search.
+    let found = find_found(&job.roots);
     let any_found = !found.is_empty();
     let mut cands = crate::find::linked_worktrees((0..found.len()).map(|i| found.get(i)));
-    if any_found && !plain.is_empty() {
-        let repos: Vec<String> = (0..found.len()).map(|i| found.get(i)).collect();
-        cands.extend(plain_copy_keys(&plain, &repos, &|r, a| {
-            crate::owners::command::run_git(r, a)
-        }));
+    // A plain copy (a folder with no .git) is a candidate when its top-level names match a repository's remote default
+    // branch; the names are read from each repository's .git folder, so no program starts. Only a loop given the
+    // names reader looks, and it lists the folders once more, because the packed set above keeps no plain copy.
+    if let Some(top) = job.top_names.as_deref_mut() {
+        let repos = find_code_repos(&job.roots);
+        cands.extend(plain_copies(&repos.plain, &repos.found, top));
     }
-    drop(plain);
     drop(found);
     if let Some(root) = job.scratch_root.as_deref() {
-        cands.extend(crate::find::scratch_candidates(root));
+        cands.extend(scratch_candidates(root));
     }
     cands.sort_unstable();
     cands.dedup();
@@ -1127,6 +1128,8 @@ mod tests {
         };
         let job = WalkJob {
             roots: vec![r],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
@@ -1139,7 +1142,6 @@ mod tests {
             transcripts: None,
             ask: None,
             look_rules: None,
-            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -1149,6 +1151,48 @@ mod tests {
         assert!(lines[0].contains("\"named\":1") && lines[0].contains("\"rescan\":false"));
         assert!(lines[0].contains("\"folders\":3") && lines[0].contains("\"opened\":2"));
         assert!(lines[1].contains("\"rescan\":true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_walk_asks_about_the_scratch_folders_and_the_plain_copies_too() {
+        let root = std::env::temp_dir().join(format!("sj-run-cands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [
+            "code/copy",
+            "code/repo/.git",
+            "scratch/-w/s1",
+            "scratch/s/7",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("code/copy/a.txt"), "").unwrap();
+        let code = root.join("code").to_string_lossy().into_owned();
+        let (mut hot, mut rest) = (|| false, || ());
+        let mut level = || None;
+        let mut top = |_: &str| Some(vec!["a.txt".to_string()]);
+        let job = WalkJob {
+            roots: vec![code],
+            scratch_root: Some(root.join("scratch").to_string_lossy().into_owned()),
+            top_names: Some(&mut top),
+            every_turns: 100,
+            cache_file: None,
+            hot: &mut hot,
+            rest: &mut rest,
+            level: &mut level,
+            events: None,
+            look: None,
+            owns_cache: false,
+            judge: None,
+            transcripts: None,
+            ask: None,
+            look_rules: None,
+        };
+        let mut log = Log::new(Vec::new());
+        run_with(&mut log, Some(1), Duration::ZERO, Some(job));
+        let text = String::from_utf8(log.into_inner()).unwrap();
+        // One plain copy and two scratch folders; the repository's own checkout is never a candidate.
+        assert!(text.contains("\"candidates\":3"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1186,6 +1230,7 @@ mod tests {
         let mut ask = |t: &mut Transcripts| t.short_scratches_of("s1", &[]).1.len() + 5;
         let job = WalkJob {
             roots: vec![r],
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
@@ -1261,6 +1306,8 @@ mod tests {
         };
         let job = WalkJob {
             roots: vec![r],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
@@ -1273,7 +1320,6 @@ mod tests {
             transcripts: Some(t.clone()),
             ask: None,
             look_rules: None,
-            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(3), Duration::ZERO, Some(job));
@@ -1301,6 +1347,7 @@ mod tests {
         let mut events = Dirty::default;
         let job = WalkJob {
             roots: vec![r],
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
@@ -1374,6 +1421,8 @@ mod tests {
         let mut judge = NoAsk;
         let job = WalkJob {
             roots: vec![r],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: Some(cache),
             hot: &mut hot,
@@ -1386,7 +1435,6 @@ mod tests {
             transcripts: None,
             ask: None,
             look_rules: Some(&mut rules),
-            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
