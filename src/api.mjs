@@ -249,13 +249,23 @@ export function createApi({ dir, state, run = null, now = Date.now }) {
 			}
 			const to = now();
 			const periods = PERIODS.map(([period, ms]) => ({ period, cleared: 0, steppedIn: 0, from: to - ms }));
-			for (const line of history()) {
+			// Real acts only (the engine log's done acts, as the scorecard reads them): a removal is a thing cleared, an ended
+			// process counts once however often the log says it ended, and every act is one step in.
+			const ended = new Set();
+			for (const line of engineLog()) {
+				const a = line.act;
+				if (!a?.done) continue;
 				const at = Date.parse(line.at);
-				const goes = Object.values(line.rules).reduce((n, v) => n + Math.max(0, Number(v?.goes) || 0), 0);
-				if (!(goes > 0)) continue;
+				const clears = a.act === "remove" || a.act === "end";
+				if (!clears && a.act !== "pause") continue;
 				for (const p of periods) {
 					if (at < p.from || at > to) continue;
-					p.cleared += goes;
+					if (a.act === "end") {
+						const k = `${p.period}|${a.target}`;
+						if (ended.has(k)) continue;
+						ended.add(k);
+					}
+					if (clears) p.cleared++;
 					p.steppedIn++;
 				}
 			}
