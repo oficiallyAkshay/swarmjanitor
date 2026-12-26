@@ -59,9 +59,10 @@ export function makerOf({ subject = "folder", path, command, rule, agent, sessio
 	const subjectIsProcess = subject === "process";
 	const type = subjectIsProcess ? "process" : (MAKER_TYPES[rule] ?? UNKNOWN);
 	const text = (subjectIsProcess ? command : path) ?? "";
-	const found = APPS.find((e) => (e.rule && e.rule === rule) || (e.re && e.re.test(text)));
+	const hit = (e) => (e.rule && e.rule === rule) || (e.re && e.re.test(text));
+	const found = APPS.find((e) => !e.fallback && hit(e));
 	const reader = MAKER_READERS[readerOf(agent)];
-	const from = found ?? (reader && reader.app !== UNKNOWN ? reader : null);
+	const from = found ?? (reader && reader.app !== UNKNOWN ? reader : null) ?? APPS.find((e) => e.fallback && hit(e)) ?? null;
 	return {
 		app: from?.app ?? UNKNOWN,
 		company: from?.company ?? UNKNOWN,

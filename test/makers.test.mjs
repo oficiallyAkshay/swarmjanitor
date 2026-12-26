@@ -120,3 +120,31 @@ test("makers: the share of cleared space with an unknown app is counted, and the
 	assert.equal(day.unknownShare, 0.25);
 	assert.equal(day.acts.a.unknownBytes, 25);
 });
+
+test("makers: every developer cache folder and every rule that names its tool has an app", async () => {
+	const { devCacheDirs } = await import("../src/platform/darwin.mjs");
+	for (const path of devCacheDirs) {
+		const m = makerOf({ rule: "dev-caches", path }, { source: noSource });
+		assert.notEqual(m.app, UNKNOWN, `no app for a developer cache folder: ${path.split("/").slice(-2).join("/")}`);
+	}
+	const hf = makerOf({ rule: "dev-caches", path: "/h/.cache/huggingface" }, { source: noSource });
+	assert.deepEqual([hf.app, hf.company], ["Hugging Face", "Hugging Face"]);
+	const nm = (rule, path) => makerOf({ rule, path }, { source: noSource });
+	assert.equal(nm("idle-node-modules", "/w/a/node_modules").app, "npm");
+	assert.equal(nm("rebuildable-folders", "/w/a/.build").app, "Swift");
+	assert.equal(nm("module-caches", "/c/abc123").app, "npm");
+	assert.equal(nm("dead-test-runs", "/t/1234-run").app, "Node");
+	assert.equal(nm("worktrees", "/w/checkout").app, "Git");
+});
+
+test("makers: a rule's own app never replaces the app an owner reader named", () => {
+	const m = makerOf({ rule: "worktrees", path: "/w/checkout", agent: "desktop", session: "s-3" }, { source: noSource });
+	assert.deepEqual([m.app, m.company], ["Claude", "Anthropic"]);
+	const board = makerOf({ rule: "worktrees", path: "/w/checkout", agent: "board 1" }, { source: noSource });
+	assert.equal(board.app, "Git");
+	assert.equal(board.agent, "board");
+	assert.equal(nm2("temp-entries", "/tmp/entry").app, UNKNOWN);
+	function nm2(rule, path) {
+		return makerOf({ rule, path }, { source: noSource });
+	}
+});

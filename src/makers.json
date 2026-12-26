@@ -1,5 +1,5 @@
 {
-	"about": "Who makes what the engine clears or keeps. Public apps only: a name that belongs to one person's own repositories is read on the Mac and never listed here. A new maker is one line in `apps`. `match` is a case-insensitive pattern tested against a folder's path or a process's command; `rule` names a rule whose every find has that maker.",
+	"about": "Who makes what the engine clears or keeps. Public apps only: a name that belongs to one person's own repositories is read on the Mac and never listed here. A new maker is one line in `apps`. `match` is a case-insensitive pattern tested against a folder's path or a process's command; `rule` names a rule whose every find has that maker. An entry with `fallback` is used only when no other entry matches and no owner reader named the app, so it never replaces a maker that something showed.",
 	"types": {
 		"chrome-copies": "browser copy",
 		"playwright-browsers": "browser copy",
@@ -44,6 +44,12 @@
 		{ "rule": "chrome-copies", "app": "Chrome", "company": "Google" },
 		{ "rule": "claude-vm-images", "app": "Claude", "company": "Anthropic" },
 		{ "rule": "uv-cache-entries", "app": "uv", "company": "unknown" },
+		{ "match": "/\\.cache/huggingface", "app": "Hugging Face", "company": "Hugging Face" },
+		{ "match": "/node_modules(/|$)", "app": "npm", "company": "npm", "fallback": true },
+		{ "match": "/\\.build(/|$)", "app": "Swift", "company": "Apple", "fallback": true },
+		{ "rule": "module-caches", "app": "npm", "company": "npm", "fallback": true },
+		{ "rule": "dead-test-runs", "app": "Node", "company": "OpenJS Foundation", "fallback": true },
+		{ "rule": "worktrees", "app": "Git", "company": "Software Freedom Conservancy", "fallback": true },
 		{ "match": "/ms-playwright", "app": "Playwright", "company": "Microsoft" },
 		{ "match": "playwright_chromiumdev_profile|(^|/)playwright( |$)", "app": "Playwright", "company": "Microsoft" },
 		{ "match": "chrome[ -]for[ -]testing|google chrome|/chrome(\\.app|$)|code_sign_clone", "app": "Chrome", "company": "Google" },
