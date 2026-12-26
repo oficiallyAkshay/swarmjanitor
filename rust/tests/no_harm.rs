@@ -56,6 +56,8 @@ const WRITING: &[&str] = &[
 const CACHE_WRITER: &str = "cachefile.rs";
 /// The file that keeps the list of transcript folders: its own cache, written to a new file and renamed over the old.
 const LIST_WRITER: &str = "transcripts.rs";
+/// The file that writes what the commands write: the metrics switch, a session-end notice and the canary halt.
+const CLI_WRITER: &str = "clifiles.rs";
 
 fn forbidden_in(text: &str) -> Option<&'static str> {
     FORBIDDEN.iter().find(|w| text.contains(**w)).copied()
@@ -64,7 +66,7 @@ fn forbidden_in(text: &str) -> Option<&'static str> {
 fn forbidden_in_file(file: &Path, text: &str) -> Option<&'static str> {
     let writer = file
         .file_name()
-        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER);
+        .is_some_and(|n| n == CACHE_WRITER || n == LIST_WRITER || n == CLI_WRITER);
     FORBIDDEN
         .iter()
         .filter(|w| !(writer && WRITING.contains(w)))
