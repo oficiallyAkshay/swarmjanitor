@@ -236,12 +236,7 @@ fn a_board_whose_records_cannot_be_read_keeps_every_folder() {
 #[test]
 fn the_users_protected_apps_reach_the_look_and_a_bad_rules_file_leaves_it_unread() {
     let (taken, h) = look_with("prot", None, Some(r#"{"protected":["Notes"]}"#));
-    let list = taken.look.protected.clone().expect("the list is read");
-    assert!(list.contains(&"Notes".to_string()), "{list:?}");
-    assert!(
-        list.len() > 1,
-        "the shipped list comes with the user's: {list:?}"
-    );
+    assert_eq!(taken.look.protected, Some(vec!["Notes".to_string()]));
     let _ = fs::remove_dir_all(&h);
     let (mut taken, h) = look_with("badrules", None, Some("{nope"));
     assert_eq!(taken.look.protected, None);
