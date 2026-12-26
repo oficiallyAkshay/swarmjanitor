@@ -693,6 +693,9 @@ mod tests {
             .map(|e| i64::from_ne_bytes(e[0..8].try_into().unwrap()) * 1000)
             .next()
             .expect("pid 1");
-        assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
+        // Some macOS builds report a placeholder start (the year 1976) for pid 1: only a real start is compared.
+        if first > 946_684_800_000 {
+            assert!(boot / 1000 <= first / 1000 + 1, "boot {boot} pid 1 {first}");
+        }
     }
 }
