@@ -188,108 +188,230 @@ const WANTED: [&str; 8] = [
     "btwLoweredFrom",
 ];
 
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
-    while matches!(b.get(i), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-        i += 1;
-    }
-    i
+/// A reader of one record that never holds more than its small buffer: a record is up to a megabyte, and only a few
+/// of its values are wanted. While `cap` is set, every byte taken is also copied to it.
+struct Src<R: std::io::Read> {
+    r: std::io::BufReader<R>,
+    cap: Option<Vec<u8>>,
 }
 
-/// The end of the string whose opening quote is at `i`.
-fn string_end(b: &[u8], i: usize) -> Option<usize> {
-    let mut at = i + 1;
-    while let Some(&c) = b.get(at) {
-        match c {
-            b'"' => return Some(at + 1),
-            b'\\' => at += 2,
-            _ => at += 1,
+impl<R: std::io::Read> Src<R> {
+    fn new(r: R) -> Self {
+        Src {
+            r: std::io::BufReader::with_capacity(32 * 1024, r),
+            cap: None,
         }
     }
-    None
-}
 
-/// The end of the value that starts at `i`.
-fn value_end(b: &[u8], i: usize) -> Option<usize> {
-    match *b.get(i)? {
-        b'"' => string_end(b, i),
-        b'{' | b'[' => {
-            let (mut depth, mut at) = (0usize, i);
-            while let Some(&c) = b.get(at) {
-                match c {
-                    b'"' => {
-                        at = string_end(b, at)?;
-                        continue;
+    fn peek(&mut self) -> Option<u8> {
+        use std::io::BufRead;
+        self.r.fill_buf().ok().and_then(|b| b.first().copied())
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        use std::io::BufRead;
+        let c = self.peek()?;
+        self.r.consume(1);
+        if let Some(v) = self.cap.as_mut() {
+            v.push(c);
+        }
+        Some(c)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.bump();
+        }
+    }
+
+    /// Hands `f` the buffered bytes, again and again, until it says it is done. `f` gives how many bytes it used and
+    /// whether the thing it passes over ended; a chunk it does not finish must be used whole. `None` at the end of the
+    /// record inside the thing. Working a buffer at a time, not a byte at a time, keeps the CPU of a megabyte record low.
+    fn chunks(&mut self, mut f: impl FnMut(&[u8]) -> (usize, bool)) -> Option<()> {
+        use std::io::BufRead;
+        loop {
+            let (used, done) = {
+                let buf = self.r.fill_buf().ok()?;
+                if buf.is_empty() {
+                    return None;
+                }
+                let (used, done) = f(buf);
+                if let Some(v) = self.cap.as_mut() {
+                    v.extend_from_slice(&buf[..used]);
+                }
+                (used, done)
+            };
+            self.r.consume(used);
+            if done {
+                return Some(());
+            }
+        }
+    }
+
+    /// Past the rest of a string whose opening quote is already taken.
+    fn string_rest(&mut self) -> Option<()> {
+        let mut esc = false;
+        self.chunks(|b| {
+            let mut i = 0;
+            while i < b.len() {
+                if esc {
+                    esc = false;
+                    i += 1;
+                    continue;
+                }
+                match b[i..].iter().position(|&c| c == b'"' || c == b'\\') {
+                    None => return (b.len(), false),
+                    Some(p) => {
+                        i += p;
+                        if b[i] == b'"' {
+                            return (i + 1, true);
+                        }
+                        esc = true;
+                        i += 1;
                     }
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(at + 1);
+                }
+            }
+            (b.len(), false)
+        })
+    }
+
+    /// Past the value that starts here.
+    fn value(&mut self) -> Option<()> {
+        match self.peek()? {
+            b'"' => {
+                self.bump();
+                self.string_rest()
+            }
+            b'{' | b'[' => {
+                let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+                self.chunks(|b| {
+                    let mut i = 0;
+                    while i < b.len() {
+                        if esc {
+                            esc = false;
+                            i += 1;
+                        } else if in_str {
+                            match b[i..].iter().position(|&c| c == b'"' || c == b'\\') {
+                                None => return (b.len(), false),
+                                Some(p) => {
+                                    i += p;
+                                    if b[i] == b'"' {
+                                        in_str = false;
+                                    } else {
+                                        esc = true;
+                                    }
+                                    i += 1;
+                                }
+                            }
+                        } else {
+                            match b[i..]
+                                .iter()
+                                .position(|&c| matches!(c, b'"' | b'{' | b'[' | b'}' | b']'))
+                            {
+                                None => return (b.len(), false),
+                                Some(p) => {
+                                    i += p;
+                                    match b[i] {
+                                        b'"' => in_str = true,
+                                        b'{' | b'[' => depth += 1,
+                                        _ => {
+                                            depth -= 1;
+                                            if depth == 0 {
+                                                return (i + 1, true);
+                                            }
+                                        }
+                                    }
+                                    i += 1;
+                                }
+                            }
                         }
                     }
-                    _ => {}
-                }
-                at += 1;
+                    (b.len(), false)
+                })
             }
-            None
+            _ => {
+                let mut n = 0;
+                while !matches!(
+                    self.peek(),
+                    None | Some(b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t')
+                ) {
+                    self.bump();
+                    n += 1;
+                }
+                (n > 0).then_some(())
+            }
         }
-        _ => {
-            let n = b[i..]
-                .iter()
-                .take_while(|c| !matches!(c, b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t'))
-                .count();
-            (n > 0).then_some(i + n)
-        }
+    }
+
+    /// The bytes of the next thing `f` passes over.
+    fn taking(&mut self, f: impl FnOnce(&mut Self) -> Option<()>) -> Option<Vec<u8>> {
+        self.cap = Some(Vec::new());
+        let done = f(self);
+        let got = self.cap.take();
+        done.and(got)
     }
 }
 
-/// The wanted top-level values of the object in `b`, as `(key, value)`; `None` when it is not one JSON object.
-fn top_level(b: &[u8]) -> Option<Vec<(String, Json)>> {
-    let mut i = skip_ws(b, 0);
-    if b.get(i) != Some(&b'{') {
+/// The wanted top-level values of the object in `b`, as `(key, value)`; `None` when it is not one JSON object. The
+/// bytes are read through a small buffer, so a megabyte of settings and snapshots costs no more than a few kilobytes.
+fn top_level<R: std::io::Read>(r: R) -> Option<Vec<(String, Json)>> {
+    let mut s = Src::new(r);
+    s.skip_ws();
+    if s.peek() != Some(b'{') {
         // Not an object: it names nothing, but it must still be JSON.
-        return parse(std::str::from_utf8(b).ok()?).map(|_| Vec::new());
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut s.r, &mut rest).ok()?;
+        return parse(std::str::from_utf8(&rest).ok()?).map(|_| Vec::new());
     }
-    i = skip_ws(b, i + 1);
+    s.bump();
+    s.skip_ws();
     let mut out: Vec<(String, Json)> = Vec::new();
-    if b.get(i) == Some(&b'}') {
-        return (skip_ws(b, i + 1) == b.len()).then_some(out);
+    if s.peek() == Some(b'}') {
+        s.bump();
+        s.skip_ws();
+        return s.peek().is_none().then_some(out);
     }
     loop {
-        if b.get(i) != Some(&b'"') {
+        if s.peek() != Some(b'"') {
             return None;
         }
-        let key_end = string_end(b, i)?;
-        let key = &b[i + 1..key_end - 1];
-        i = skip_ws(b, key_end);
-        if b.get(i) != Some(&b':') {
+        let key = s.taking(|s| {
+            s.bump();
+            s.string_rest()
+        })?;
+        s.skip_ws();
+        if s.bump()? != b':' {
             return None;
         }
-        i = skip_ws(b, i + 1);
-        let end = value_end(b, i)?;
-        let wanted = std::str::from_utf8(key)
+        s.skip_ws();
+        let wanted = std::str::from_utf8(&key[1..key.len() - 1])
             .ok()
-            .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k));
+            .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k))
+            .map(str::to_string);
         // A key with an escape in it is no wanted key; the value is still checked to end properly.
         if let Some(k) = wanted {
-            let v = parse(std::str::from_utf8(&b[i..end]).ok()?)?;
-            out.push((k.to_string(), v));
+            let raw = s.taking(|s| s.value())?;
+            out.push((k, parse(std::str::from_utf8(&raw).ok()?)?));
+        } else {
+            s.value()?;
         }
-        i = skip_ws(b, end);
-        match b.get(i)? {
-            b',' => i = skip_ws(b, i + 1),
-            b'}' => return (skip_ws(b, i + 1) == b.len()).then_some(out),
+        s.skip_ws();
+        match s.bump()? {
+            b',' => s.skip_ws(),
+            b'}' => {
+                s.skip_ws();
+                return s.peek().is_none().then_some(out);
+            }
             _ => return None,
         }
     }
 }
 
 fn cut_record(file: &str) -> Result<Record, OwnerError> {
-    let bytes = fs::read(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
-    let r = top_level(&bytes)
+    let f = fs::File::open(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
+    let r = top_level(f)
         .map(Json::Obj)
         .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
-    drop(bytes);
     let text_of = |k: &str| {
         r.get(k)
             .and_then(Json::as_str)
@@ -616,5 +738,32 @@ impl DesktopOwner {
         } else {
             Answer::NotMine
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_cut_to_its_wanted_values_through_a_small_buffer() {
+        let big = "x".repeat(300_000);
+        let text = format!(
+            r#"{{"settings":{{"snap":["{big}", {{"a":"b\"}}"}}]}},"cwd":"/w/a","isArchived":true,"n":12,"sessionId":"s1"}}"#
+        );
+        let got = top_level(text.as_bytes()).expect("one object");
+        let keys: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["cwd", "isArchived", "sessionId"]);
+        assert_eq!(got[0].1.as_str(), Some("/w/a"));
+    }
+
+    #[test]
+    fn a_record_that_is_not_one_object_is_refused() {
+        assert!(top_level(&b"{\"cwd\":\"/w\"} {}"[..]).is_none());
+        assert!(top_level(&b"{\"cwd\":\"/w\""[..]).is_none());
+        assert!(top_level(&b"{\"cwd\" \"/w\"}"[..]).is_none());
+        assert!(top_level(&b"[1,2]"[..]).is_some());
+        assert!(top_level(&b"{}"[..]).is_some());
+        assert!(top_level(&b"nope"[..]).is_none());
     }
 }

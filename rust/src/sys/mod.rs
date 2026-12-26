@@ -5,6 +5,8 @@ pub mod fsevents;
 pub mod mmap;
 #[cfg(target_os = "macos")]
 pub mod procfiles;
+#[cfg(target_os = "macos")]
+pub mod spacemalloc;
 pub mod sqlite;
 
 #[repr(C)]

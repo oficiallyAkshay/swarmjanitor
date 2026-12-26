@@ -29,6 +29,10 @@ fn main() {
             std::process::exit(command(&args.collect::<Vec<_>>()));
         }
     }
+    // The loop runs on the system allocator's space-saving mode: it holds about half the memory of the default one. The
+    // mode is read when the program starts, so the program starts itself again once, with the same process id.
+    #[cfg(target_os = "macos")]
+    swarmjanitor::sys::spacemalloc::reexec(&std::env::args_os().skip(1).collect::<Vec<_>>());
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--dir", Some(v)) => dir = Some(v),

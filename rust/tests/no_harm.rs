@@ -311,6 +311,44 @@ fn a_run_leaves_only_its_lock_and_its_report_in_the_settings_folder() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The loop's peak footprint over 1,500 app session records stays under the 5 MB bar of `docs/rust.md`. The records are
+/// made up: a few hundred bytes each, with a path, two ids and a flag, in the app's folder layout under a made-up home.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_loop_over_fifteen_hundred_session_records_peaks_under_the_bar() {
+    let root = std::env::temp_dir().join(format!("sj-rs-records-{}", std::process::id()));
+    let home = root.join("home");
+    let records = home.join("Library/Application Support/Claude/claude-code-sessions/acct/org");
+    fs::create_dir_all(&records).unwrap();
+    for n in 0..1500 {
+        fs::write(
+            records.join(format!("local_{n}.json")),
+            format!(
+                "{{\"sessionId\":\"local_{n:08}-aaaa-bbbb-cccc-dddddddddddd\",\"cliSessionId\":\"{n:08}-1111-2222-3333-444444444444\",\"cwd\":\"/made/up/folder-{n}/work\",\"isArchived\":{},\"settings\":{{\"note\":\"{}\"}}}}",
+                n % 2 == 0,
+                "x".repeat(300)
+            ),
+        )
+        .unwrap();
+    }
+    let dir = root.join("settings");
+    let out = Command::new(env!("CARGO_BIN_EXE_swarmjanitor-rs"))
+        .env("HOME", &home)
+        .args(["--dir", dir.to_str().unwrap(), "--turns", "1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report = fs::read_to_string(dir.join("rust-report.json")).unwrap();
+    let peak: u64 = report
+        .split("\"peakFootprintBytes\":")
+        .nth(1)
+        .and_then(|t| t.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no peak in {report}"));
+    assert!(peak <= 5 * 1024 * 1024, "peak {peak} in {report}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn a_hot_spell_is_kept_at_the_stop_and_ended_by_the_next_cool_start() {
     use std::time::Duration;
