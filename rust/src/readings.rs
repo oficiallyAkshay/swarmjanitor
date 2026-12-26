@@ -143,6 +143,10 @@ pub trait Source {
     fn pressure(&mut self) -> Option<Pressure>;
     fn cpu_pct(&mut self) -> Option<f64>;
     fn processes(&mut self) -> Vec<Process>;
+    /// How many processes there are. A source that can count without building the list overrides it.
+    fn process_count(&mut self) -> usize {
+        self.processes().len()
+    }
 }
 
 /// The kernel, read directly.
@@ -163,6 +167,9 @@ impl Source for Kernel {
     }
     fn processes(&mut self) -> Vec<Process> {
         processes()
+    }
+    fn process_count(&mut self) -> usize {
+        entries().len()
     }
 }
 
@@ -383,6 +390,17 @@ mod raw_tests {
         assert_eq!(got[0].command, "node");
         assert_eq!(got[0].started_ms, 1_700_000_000_500);
         assert_eq!(parse_where(&table, &|_| true).len(), 4);
+    }
+
+    #[test]
+    fn a_procargs_answer_reads_back_as_the_command_line() {
+        let mut raw = 3u32.to_le_bytes().to_vec();
+        raw.extend(b"/usr/bin/node\0\0\0node\0/tmp/a b.js\0--x\0HOME=/h\0");
+        assert_eq!(
+            parse_procargs(&raw).as_deref(),
+            Some("node /tmp/a b.js --x")
+        );
+        assert_eq!(parse_procargs(&[1, 0]), None);
     }
 
     #[test]
