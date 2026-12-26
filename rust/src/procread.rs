@@ -39,10 +39,36 @@ pub struct Read {
 #[derive(Default)]
 pub struct LookReader {
     known: HashMap<(i32, i64), Entry>,
+    /// The full command line of each process of this user, read once when the process is first met.
+    commands: HashMap<(i32, i64), Option<String>>,
     count: u64,
 }
 
 impl LookReader {
+    /// Puts the full command line on each process of `uid`: read once for a process not met before, taken from the
+    /// cache for a known one (a command line does not change), and dropped with the process. A line that cannot be
+    /// read leaves the short name.
+    pub fn apply_commands(
+        &mut self,
+        list: &mut [Process],
+        uid: u32,
+        line: &dyn Fn(i32) -> Option<String>,
+    ) {
+        let mut next = HashMap::new();
+        for p in list.iter_mut().filter(|p| p.uid == uid) {
+            let key = (p.pid, p.started_ms);
+            let got = match self.commands.remove(&key) {
+                Some(g) => g,
+                None => line(p.pid),
+            };
+            if let Some(l) = &got {
+                p.command = l.clone();
+            }
+            next.insert(key, got);
+        }
+        self.commands = next;
+    }
+
     /// Re-reads from `list` (every process): new ones at once, known ones in their turn, ended ones dropped.
     /// `cwd` and `files` read one process; the caller passes `sys::proc_cwd` and `sys::proc_open_paths`.
     pub fn refresh(
@@ -139,6 +165,22 @@ mod tests {
             command: format!("p{pid}"),
             ..Process::default()
         }
+    }
+
+    #[test]
+    fn a_command_line_is_read_once_for_each_process() {
+        let mut list = vec![proc(5, 1, 7), proc(6, 1, 9)];
+        let reads = Cell::new(0);
+        let line = |pid: i32| {
+            reads.set(reads.get() + 1);
+            Some(format!("full {pid}"))
+        };
+        let mut r = LookReader::default();
+        r.apply_commands(&mut list, 7, &line);
+        r.apply_commands(&mut list, 7, &line);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(list[0].command, "full 5");
+        assert_ne!(list[1].command, "full 6");
     }
 
     #[test]
