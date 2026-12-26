@@ -145,8 +145,6 @@ export function afterNumbers(lines, { from, to }) {
 	};
 }
 
-const noHistory = (what, firstAt, to) => (firstAt !== null && firstAt < to ? `The engine log has no entries in this window; it began ${stamp(firstAt)}.` : noHistoryLine(what, firstAt));
-
 /** The after numbers as text, one number a line, in the order of the before report. */
 export function formatAfter(n, { mac = null } = {}) {
 	const days = Math.round(((n.to - n.from) / DAY_MS) * 10) / 10;
@@ -157,7 +155,7 @@ export function formatAfter(n, { mac = null } = {}) {
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
 		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
 	];
-	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt, n.to)].join("\n")}\n`;
+	if (!n.coveredHours) return `${[...head, noHistoryLine("the engine log", n.firstAt, n.to)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,

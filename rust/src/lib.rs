@@ -31,6 +31,7 @@ pub mod lookread;
 pub mod names;
 pub mod owners;
 pub mod ownlook;
+pub mod packed;
 pub mod proc;
 pub mod readings;
 pub mod report;
@@ -47,5 +48,6 @@ pub mod types;
 pub mod walk;
 
 pub use sys::{
-    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events, take_dirty,
+    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events,
+    start_events_with_files, start_history_events, take_dirty, take_history_dirty,
 };
