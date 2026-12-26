@@ -868,7 +868,7 @@ Apple silicon, macOS 26.4, Rust 1.101.0, release build, `swarmjanitor-rs --dir <
 |---|---|---|
 | Peak memory footprint | 9.57 to 10.91 MB | 11.40 to 12.99 MB |
 | CPU of the walk, from the engine's own `cpuMs` | 161 to 182 ms | 332 to 540 ms |
-| CPU of the whole run (`user + sys`, children included) | 0.32 to 0.94 s | 3.5 to 4.9 s |
+| CPU of the whole run (`user + sys`, children included) | 0.32 to 0.69 s | 3.5 to 4.9 s |
 | Wall time | 1.4 to 3.0 s | 27.6 to 28.3 s |
 
 - The command costs about 1.6 to 2.1 MB of peak footprint over a run with none, and about 170 to 360 ms of the engine's own CPU for 430 folders. The rest of the whole-run CPU and all of the wall time is the 430 or more programs started (each ask starts one program; 2,468 starts in the three runs, about 2 for each folder, as the look asks a folder before and after the session readers). The cost is set by the number of folders asked and by the user's command, not by the look.
