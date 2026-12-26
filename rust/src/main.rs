@@ -94,8 +94,30 @@ fn main() {
     };
     let report = dir.join(REPORT_FILE);
     let mut kernel = Kernel::default();
+    let mut fseventsd_mb = readings::fseventsd_mb;
+    let guards = run::GuardJob {
+        guards: swarmjanitor::guards::Guards::new(
+            swarmjanitor::log::now_ms(),
+            swarmjanitor::guards::Marks::default(),
+            None,
+            dir.join("services-acted.json").exists(),
+            0,
+        ),
+        settings: swarmjanitor::services::settings(
+            std::fs::read_to_string(dir.join("services.json"))
+                .ok()
+                .as_deref(),
+            std::env::var("SWARMJANITOR_SERVICES").is_ok_and(|v| v == "off"),
+        ),
+        dir: dir.clone(),
+        app: false,
+        // The judge's answer about ending fseventsd is not read in preview: the guard keeps it.
+        verdict: swarmjanitor::fseventsd::Verdict::Keep,
+        mb: &mut fseventsd_mb,
+    };
     let watching = run::WatchJob {
         source: &mut kernel,
+        guards: Some(guards),
     };
     let mut level = swarmjanitor::pressure_level;
     let spell = run::SpellJob {

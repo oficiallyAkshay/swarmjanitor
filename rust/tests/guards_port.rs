@@ -513,3 +513,70 @@ fn in_preview_no_guard_changes_a_service_or_a_spotlight_setting() {
     assert_eq!(before, after);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+struct Hot {
+    t: i64,
+}
+
+impl swarmjanitor::readings::Source for Hot {
+    fn now_ms(&mut self) -> i64 {
+        self.t += 1_000;
+        self.t
+    }
+    fn pressure(&mut self) -> Option<swarmjanitor::readings::Pressure> {
+        Some(swarmjanitor::readings::Pressure::Warn)
+    }
+    fn cpu_pct(&mut self) -> Option<f64> {
+        Some(95.0)
+    }
+    fn processes(&mut self) -> Vec<swarmjanitor::types::Process> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn the_run_loop_logs_what_the_guards_would_do_and_changes_nothing() {
+    use std::time::Duration;
+    use swarmjanitor::log::Log;
+    use swarmjanitor::run::{run_jobs, GuardJob, WatchJob};
+    let dir = std::env::temp_dir().join(format!("sj-guard-loop-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut source = Hot { t: 0 };
+    let mut mb = || Some(250.0);
+    let guards = GuardJob {
+        guards: Guards::new(0, Marks::default(), None, false, 0),
+        settings: Settings::default(),
+        dir: dir.clone(),
+        app: false,
+        verdict: Verdict::Keep,
+        mb: &mut mb,
+    };
+    let mut log = Log::new(Vec::new());
+    run_jobs(
+        &mut log,
+        Some(5),
+        Duration::ZERO,
+        None,
+        None,
+        None,
+        None,
+        Some(WatchJob {
+            source: &mut source,
+            guards: Some(guards),
+        }),
+    );
+    let text = String::from_utf8(log.into_inner()).unwrap();
+    for would in ["off", "save-log", "kept"] {
+        assert_eq!(
+            text.matches(&format!("\"preview\":true,\"would\":\"{would}\""))
+                .count(),
+            1,
+            "{would}: {text}"
+        );
+    }
+    // The Spotlight check is not due for hours after the start.
+    assert!(!text.contains("\"guard\":\"spotlight\""), "{text}");
+    // Preview writes no services record, no halt file and no other file.
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}

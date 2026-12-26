@@ -137,6 +137,15 @@ pub fn processes() -> Vec<Process> {
     entries().iter().map(fill).collect()
 }
 
+/// fseventsd's physical footprint in MB, read from the kernel table with no program started; `None` when it is not
+/// listed or cannot be read.
+pub fn fseventsd_mb() -> Option<f64> {
+    let found = processes_where(&|p| p.comm == b"fseventsd");
+    let pid = found.first()?.pid;
+    let (_, kb) = sys::pid_cpu_footprint(pid)?;
+    Some(kb as f64 / 1024.0)
+}
+
 /// Where the run loop gets what it reads. The kernel is the real source; a test gives recorded readings.
 pub trait Source {
     fn now_ms(&mut self) -> i64;
