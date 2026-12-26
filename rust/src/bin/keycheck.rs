@@ -1,12 +1,12 @@
 //! Measures how the loop keys the repositories it finds against the Node engine's `cache.json`:
-//! `keycheck <cache.json> <root>...` finds the repositories under the roots as the loop does and takes their linked worktrees as its candidates, then counts how many have
+//! `keycheck <cache.json> <root>...` finds the repositories under the roots as the loop does and takes their linked worktrees and plain copies as its candidates, then counts how many have
 //! a verdict under the same path, by kind of verdict (and, for an own keep, whether its stored print equals the folder's print now), and prints a sample of the paths with none. Reads only. Trial
 //! program: it is not the engine.
 
 use std::path::Path;
 use swarmjanitor::cache::Hit;
 use swarmjanitor::cachefile::read_verdicts;
-use swarmjanitor::find::{find_code_repos, linked_worktrees};
+use swarmjanitor::find::{find_found_with_plain, linked_worktrees, plain_copy_keys};
 use swarmjanitor::lookread::folder_print;
 
 fn main() {
@@ -19,8 +19,15 @@ fn main() {
         eprintln!("keycheck: {file} is not a format 4 cache file");
         std::process::exit(1);
     };
-    let repos = find_code_repos(&args[2..]);
-    let candidates = linked_worktrees(&repos.found);
+    let roots = &args[2..];
+    let mut plain = Vec::new();
+    let found = find_found_with_plain(roots, Some(&mut plain));
+    let repos: Vec<String> = (0..found.len()).map(|i| found.get(i)).collect();
+    let mut candidates = linked_worktrees(&repos);
+    let linked = candidates.len();
+    candidates.extend(plain_copy_keys(&plain, &repos, &|r, a| {
+        swarmjanitor::owners::command::run_git(r, a)
+    }));
     let (mut own, mut held, mut look, mut none) = (0, 0, 0, 0);
     // Own keeps whose stored print equals the print read now, and those a later `until` holds with no print read.
     let (mut same, mut waiting) = (0, 0);
@@ -44,8 +51,9 @@ fn main() {
         }
     }
     println!(
-        "found {} verdicts {} own {own} held {held} look {look} none {none} printSame {same} untilAhead {waiting}",
+        "found {} (linked {linked}, plain {}) verdicts {} own {own} held {held} look {look} none {none} printSame {same} untilAhead {waiting}",
         candidates.len(),
+        candidates.len() - linked,
         verdicts.len()
     );
     for p in missing.iter().take(5) {
