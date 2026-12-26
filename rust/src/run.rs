@@ -82,7 +82,7 @@ pub trait Judge {
     }
     /// What changes when the folder changes, read for a keep worth caching; `None` when it cannot be read.
     fn print(&mut self, path: &str) -> Option<String> {
-        crate::lookread::folder_print(path)
+        crate::find::folder_print(path)
     }
 }
 
@@ -291,7 +291,7 @@ fn walk_once<W: Write>(
         let own = p.clone();
         Candidate {
             path: p,
-            print: Box::new(move || crate::lookread::folder_print(&own))
+            print: Box::new(move || crate::find::folder_print(&own))
                 as Box<dyn FnOnce() -> Option<String>>,
         }
     };
