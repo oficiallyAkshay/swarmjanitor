@@ -610,9 +610,14 @@ fn main() {
                 std::process::exit(2);
             };
             let history = format!("{root}/history");
-            let streaming = swarmjanitor::start_events(std::slice::from_ref(&history));
-            let mut t = Transcripts::new(&history, None);
-            t.attach_events();
+            let streaming = swarmjanitor::start_events_with_files(
+                std::slice::from_ref(&history),
+                std::slice::from_ref(&history),
+            );
+            // As the engine builds it (main.rs): the loop's reader, a file level stream, answers kept.
+            let mut t = Transcripts::for_loop(&history, None);
+            t.attach_file_events();
+            t.keep_answers();
             let t = std::rc::Rc::new(std::cell::RefCell::new(t));
             let mut events = || {
                 if streaming {
@@ -622,12 +627,14 @@ fn main() {
                 }
             };
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
+            let asks: Vec<(String, Vec<String>)> = (0..n)
+                .map(|i| (format!("cli-{i:06}"), vec![format!("/scratch/work/item-{i}")]))
+                .collect();
             let mut ask = |t: &mut Transcripts| {
-                (0..n)
-                    .map(|i| {
-                        let cwd = format!("/scratch/work/item-{i}");
-                        let (own, all) = t.short_scratches_of(&format!("cli-{i:06}"), &[cwd]);
-                        usize::from(own.is_some()) + all.len()
+                asks.iter()
+                    .map(|(id, cwds)| {
+                        let a = t.short_scratches_shared(id, cwds);
+                        usize::from(a.0.is_some()) + a.1.len()
                     })
                     .sum()
             };
