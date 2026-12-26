@@ -10,10 +10,13 @@
 
 #![deny(unsafe_code)]
 
+pub mod before;
 pub mod bulk;
 pub mod cache;
 pub mod cachefile;
 pub mod canary;
+pub mod cli;
+pub mod clifiles;
 pub mod consts;
 pub mod copyrules;
 pub mod deadruns;
@@ -21,6 +24,7 @@ pub mod events;
 pub mod find;
 pub mod foldrules;
 pub mod fseventsd;
+pub mod gitcli;
 pub mod gitobj;
 pub mod gitq;
 pub mod guards;
@@ -72,6 +76,6 @@ pub mod types;
 pub mod walk;
 
 pub use sys::{
-    cpu_ms, current_uid, footprint_bytes, peak_rss_bytes, pressure_level, start_events,
+    cpu_ms, current_uid, footprint_bytes, parent_pid, peak_rss_bytes, pressure_level, start_events,
     start_events_with_files, start_history_events, take_dirty, take_history_dirty,
 };

@@ -278,6 +278,19 @@ pub fn copy_of(names: &HashSet<String>, repos: &[String], top: &mut TopNames) ->
 /// Every folder of `plain` that is no known repository and copies one (a folder that cannot be read is skipped),
 /// as the real path of the folder.
 pub fn plain_copies(plain: &[String], known: &[String], top: &mut TopNames) -> Vec<String> {
+    plain_copies_of(plain, known, top)
+        .into_iter()
+        .map(|(copy, _)| copy)
+        .collect()
+}
+
+/// As `plain_copies`, with the known repository each copy matches beside it: (the copy's real path, the repository).
+/// The plain-copy judge asks that repository's git about the copy.
+pub fn plain_copies_of(
+    plain: &[String],
+    known: &[String],
+    top: &mut TopNames,
+) -> Vec<(String, String)> {
     let known_real: HashSet<PathBuf> = known
         .iter()
         .filter_map(|k| fs::canonicalize(k).ok())
@@ -297,8 +310,8 @@ pub fn plain_copies(plain: &[String], known: &[String], top: &mut TopNames) -> V
             .flatten()
             .filter_map(|e| e.file_name().to_str().map(String::from))
             .collect();
-        if copy_of(&names, known, top).is_some() {
-            out.push(real.to_string_lossy().into_owned());
+        if let Some(repo) = copy_of(&names, known, top) {
+            out.push((real.to_string_lossy().into_owned(), repo));
         }
     }
     out
