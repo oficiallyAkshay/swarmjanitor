@@ -699,6 +699,8 @@ pub struct Transcripts {
     pub full_looks: u64,
     /// The transcripts `mentioned` read (from the start or from where an earlier read stopped), in all.
     pub name_reads: u64,
+    /// The bytes of transcripts `mentioned` read for those reads, in all.
+    pub name_bytes: u64,
     /// Event mode: the file event stream names the folders that changed, so a look trusts every other folder.
     events: bool,
     /// True once one full look ran in event mode and no event has been lost since.
@@ -759,6 +761,7 @@ impl Transcripts {
             folders_read: 0,
             full_looks: 0,
             name_reads: 0,
+            name_bytes: 0,
             events: false,
             synced: false,
             dirty: HashSet::new(),
@@ -1540,6 +1543,7 @@ impl Transcripts {
             dirty_files,
             files_trusted,
             name_reads,
+            name_bytes,
             ..
         } = &mut *self;
         let mut found = false;
@@ -1549,7 +1553,15 @@ impl Transcripts {
             if mtime == f64::NEG_INFINITY || mtime < since || skip(&file) {
                 continue;
             }
-            found = names_of(mentions, name_reads, true, (&file, size), key, roots, want);
+            found = names_of(
+                mentions,
+                (name_reads, name_bytes),
+                true,
+                (&file, size),
+                key,
+                roots,
+                want,
+            );
             if found {
                 break;
             }
@@ -1611,11 +1623,13 @@ impl Transcripts {
                 dirty_files,
                 files_trusted,
                 name_reads,
+                name_bytes,
                 ..
             } = &mut *self;
             if stats.is_empty() {
                 *stats = vec![(f64::NAN, 0); kept.total()];
             }
+            let recent = now_ms() as f64 - RECENT_EMPTY_MS;
             let mut found = false;
             kept.each_file(&base, &mut |i, file, _| {
                 if stats[i].0.is_nan() {
@@ -1626,10 +1640,12 @@ impl Transcripts {
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
+                // A transcript written lately is the likely next one to be named: keep its empty answer and where the
+                // read stopped, so the repeat look after the gap reads only what was appended.
                 found = names_of(
                     mentions,
-                    name_reads,
-                    false,
+                    (name_reads, name_bytes),
+                    mtime >= recent,
                     (file, size),
                     &key,
                     roots,
@@ -1759,7 +1775,7 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
 /// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
 fn names_of(
     mentions: &mut HashMap<String, MentionHit>,
-    reads: &mut u64,
+    (reads, bytes): (&mut u64, &mut u64),
     keep_empty: bool,
     (file, size): (&str, u64),
     key: &str,
@@ -1778,6 +1794,7 @@ fn names_of(
             }
         });
         let Some(at) = at else { return true };
+        *bytes += at.saturating_sub(from);
         hit = Some(MentionHit {
             key: key.to_string(),
             at,
@@ -1791,6 +1808,9 @@ fn names_of(
     }
     named
 }
+
+/// A full look keeps the empty answer of a transcript written within this many ms (a day).
+const RECENT_EMPTY_MS: f64 = 86_400_000.0;
 
 /// Most entries `mentions` holds when a look of the files the stream named keeps one that names nothing.
 const KEPT_EMPTY_MAX: usize = 1024;
