@@ -762,8 +762,8 @@ export async function runDaemon({ dir = platform.settingsDir(), rulesDir = RULES
 	const sysCpu = systemCpu(() => probe?.cpuMs() ?? null);
 	await sysCpu.fresh();
 	const self = selfWatch({ line: selfSampler({ cpuUsage: sysCpu.usage }), fresh: sysCpu.fresh, marks, log, commit, held, helperMb: () => probe?.helperMb() ?? 0, onOver: (rssMb) => stop(OVER_CODE, `memory ${rssMb} MB is over ${marks.selfMaxMb} MB`) });
-	// The probe tells its memory with each self reply: ask every 10 s so the peak sees it.
-	const helperTimer = setInterval(() => sampleNode().catch(() => {}), 10_000);
+	// The probe tells its memory with each self reply; each ask walks the process table, so ask once a minute.
+	const helperTimer = setInterval(() => sampleNode().catch(() => {}), marks.probeAskEveryMs ?? MARKS.probeAskEveryMs);
 	helperTimer.unref();
 	// The compare line: the engine's process and the programs it started (the probe's CPU time beyond the engine's own), read each tick.
 	const compare = compareMeter();

@@ -20,6 +20,9 @@ const ITEM_RENAMED: u32 = 0x800;
 /// The only files the queue names: a Claude transcript. A file level stream on a source tree would name every file a
 /// build wrote; the queue keeps no other file, and a file that came, went or was renamed counts for its folder.
 const TRANSCRIPT_SUFFIX: &str = ".jsonl";
+/// The other file the queue names: a desktop app session record. Only the folders the engine asks a file level stream
+/// for can name one, so no source tree names a `.json` file here.
+const RECORD_SUFFIX: &str = ".json";
 
 /// The roots as the stream names paths: with every symlink resolved (the stream says `/private/tmp`, never `/tmp`).
 /// A root that cannot be resolved stays as given.
@@ -46,18 +49,51 @@ pub struct Dirty {
     pub files: Vec<String>,
     /// True when too many files were named to keep: a reader of files must check each of them again.
     pub files_lost: bool,
+    /// App session records (`.json`, file level stream only) that were written, made, removed or renamed, sorted, each once.
+    pub records: Vec<String>,
 }
 
 /// Folders named by the stream and not yet taken.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Queue {
     folders: BTreeSet<String>,
     rescan: bool,
+    limit: usize,
     files: BTreeSet<String>,
     files_lost: bool,
+    records: BTreeSet<String>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Queue::with_limit(MAX_DIRTY)
+    }
 }
 
 impl Queue {
+    /// A queue that asks for a full pass past `limit` folders.
+    pub fn with_limit(limit: usize) -> Queue {
+        Queue {
+            folders: BTreeSet::new(),
+            rescan: false,
+            limit,
+            files: BTreeSet::new(),
+            files_lost: false,
+            records: BTreeSet::new(),
+        }
+    }
+
+    /// The queue the stream feeds: the limit is `MAX_DIRTY`, or the number in `SWARMJANITOR_MAX_DIRTY` (a measure
+    /// forces the rescan turn with a small flood, since the stream folds a big one into the parent folder).
+    pub fn from_env() -> Queue {
+        let limit = std::env::var("SWARMJANITOR_MAX_DIRTY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(MAX_DIRTY);
+        Queue::with_limit(limit)
+    }
+
     /// One event of the stream: a folder path and its flags.
     pub fn push(&mut self, path: &str, flags: u32) {
         if flags & ITEM_IS_FILE != 0 {
@@ -69,7 +105,7 @@ impl Queue {
         }
         if self.rescan {
             self.folders.clear();
-        } else if self.folders.len() >= MAX_DIRTY {
+        } else if self.folders.len() >= self.limit {
             self.rescan = true;
             self.folders.clear();
         } else {
@@ -85,14 +121,19 @@ impl Queue {
                 self.push(dir, 0);
             }
         }
-        if !path.ends_with(TRANSCRIPT_SUFFIX) {
+        let set = if path.ends_with(TRANSCRIPT_SUFFIX) {
+            &mut self.files
+        } else if path.ends_with(RECORD_SUFFIX) {
+            &mut self.records
+        } else {
             return;
-        }
-        if self.files_lost || self.files.len() >= MAX_DIRTY_FILES {
+        };
+        if self.files_lost || set.len() >= MAX_DIRTY_FILES {
             self.files_lost = true;
             self.files.clear();
+            self.records.clear();
         } else {
-            self.files.insert(path.to_string());
+            set.insert(path.to_string());
         }
     }
 
@@ -103,6 +144,7 @@ impl Queue {
             rescan: std::mem::take(&mut self.rescan),
             files: std::mem::take(&mut self.files).into_iter().collect(),
             files_lost: std::mem::take(&mut self.files_lost),
+            records: std::mem::take(&mut self.records).into_iter().collect(),
         }
     }
 }
@@ -143,6 +185,16 @@ mod tests {
         assert_eq!(d.folders, vec!["/r/a", "/r/b"]);
         assert!(!d.rescan);
         assert_eq!(q.take(), Dirty::default());
+    }
+
+    #[test]
+    fn a_record_file_is_named_apart_from_the_transcripts() {
+        let mut q = Queue::default();
+        q.push("/s/acct/local_1.json", ITEM_IS_FILE | 0x1000);
+        q.push("/h/a/s1.jsonl", ITEM_IS_FILE | 0x1000);
+        let d = q.take();
+        assert_eq!(d.records, vec!["/s/acct/local_1.json"]);
+        assert_eq!(d.files, vec!["/h/a/s1.jsonl"]);
     }
 
     #[test]
@@ -187,5 +239,20 @@ mod tests {
             q.push(&format!("/r/{i}"), 0);
         }
         assert!(q.take().rescan);
+    }
+
+    #[test]
+    fn a_smaller_limit_asks_for_the_full_pass_sooner() {
+        let mut q = Queue::with_limit(3);
+        for i in 0..3 {
+            q.push(&format!("/r/{i}"), 0);
+        }
+        assert!(!q.take().rescan);
+        for i in 0..4 {
+            q.push(&format!("/r/{i}"), 0);
+        }
+        let d = q.take();
+        assert!(d.rescan);
+        assert!(d.folders.is_empty());
     }
 }
