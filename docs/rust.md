@@ -349,9 +349,10 @@ The Linux figures above are 206 to 240 ms for Node on 50,000 folders; the Mac No
 
 All numbers here are Linux, never a Mac number. Machine: x86_64 Linux with Rust 1.101 from rustup and no C compiler, so the musl target was used with `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld`.
 
-- `cargo test --locked --target x86_64-unknown-linux-musl` on a copy of `rust/` without `src/bin/events.rs` (it links Apple frameworks and builds on a Mac only): 33 tests passed, 0 failed (lib 7, `no_harm` 5, `parts` 2, `slow_port` 8, `walk_port` 10, `walk` bin 1).
+- `cargo test --locked --target x86_64-unknown-linux-musl` on the crate as it stands (the `events` trial program now builds to a one-line message off a Mac, so no file is left out): 95 tests passed, 0 failed (Linux, 2026-12-25, measured before main's later Rust changes were merged in; this checkout has no cargo to repeat it), among them the `events::tests` and `run::tests` ones. `RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes"` links without a C compiler.
+- `cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings` and `cargo fmt --check`: no finding (Linux).
 - `cargo build --release --locked` for `swarmjanitor-rs`, `walk`, `walkcpu` and `pressure` on musl: built; `ls -l` of `swarmjanitor-rs` shows 458,360 bytes (disk size, not memory).
-- Not done on Linux: `cargo clippy`, `cargo fmt --check`, the `events` binary and every Mac measurement; the Mac section below holds them.
+- Not done on Linux: the `events` stream itself and every Mac measurement; the Mac section below holds them.
 
 ### Cargo build, test, lint and Mac measurement (preview, OSS-5540)
 
