@@ -390,3 +390,28 @@ fn a_pass_can_report_changes_without_holding_their_paths() {
     assert_eq!((again.opened, again.changed_count), (0, 0));
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn linked_worktrees_come_from_each_repositorys_worktree_folder_and_never_the_main_checkout() {
+    let root = temp("linked");
+    let repo = root.join("repo");
+    let wt = root.join("repo-wt");
+    let gone = root.join("gone-wt");
+    fs::create_dir_all(repo.join(".git/worktrees/a")).unwrap();
+    fs::create_dir_all(repo.join(".git/worktrees/b")).unwrap();
+    fs::create_dir_all(repo.join(".git/worktrees/main")).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+    let put = |name: &str, target: &Path| {
+        fs::write(
+            repo.join(".git/worktrees").join(name).join("gitdir"),
+            format!("{}/.git\n", target.display()),
+        )
+        .unwrap()
+    };
+    put("a", &wt);
+    put("b", &gone);
+    put("main", &repo);
+    let repo_s = repo.to_string_lossy().into_owned();
+    let out = linked_worktrees(&[repo_s.clone(), repo_s]);
+    assert_eq!(out, vec![wt.to_string_lossy().into_owned()]);
+}

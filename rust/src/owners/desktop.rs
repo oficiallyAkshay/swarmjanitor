@@ -107,10 +107,121 @@ fn read_registry(path: &str) -> Result<Vec<String>, (&'static str, bool)> {
     Ok(entries)
 }
 
+/// The keys of a record the reader needs. Every other value (a record holds up to a megabyte of settings and
+/// snapshots) is skipped over without being built.
+const WANTED: [&str; 8] = [
+    "cwd",
+    "worktreePath",
+    "originCwd",
+    "sessionId",
+    "cliSessionId",
+    "isArchived",
+    "spawnedFrom",
+    "btwLoweredFrom",
+];
+
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while matches!(b.get(i), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+        i += 1;
+    }
+    i
+}
+
+/// The end of the string whose opening quote is at `i`.
+fn string_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut at = i + 1;
+    while let Some(&c) = b.get(at) {
+        match c {
+            b'"' => return Some(at + 1),
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// The end of the value that starts at `i`.
+fn value_end(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => string_end(b, i),
+        b'{' | b'[' => {
+            let (mut depth, mut at) = (0usize, i);
+            while let Some(&c) = b.get(at) {
+                match c {
+                    b'"' => {
+                        at = string_end(b, at)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(at + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+            None
+        }
+        _ => {
+            let n = b[i..]
+                .iter()
+                .take_while(|c| !matches!(c, b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t'))
+                .count();
+            (n > 0).then_some(i + n)
+        }
+    }
+}
+
+/// The wanted top-level values of the object in `b`, as `(key, value)`; `None` when it is not one JSON object.
+fn top_level(b: &[u8]) -> Option<Vec<(String, Json)>> {
+    let mut i = skip_ws(b, 0);
+    if b.get(i) != Some(&b'{') {
+        // Not an object: it names nothing, but it must still be JSON.
+        return parse(std::str::from_utf8(b).ok()?).map(|_| Vec::new());
+    }
+    i = skip_ws(b, i + 1);
+    let mut out: Vec<(String, Json)> = Vec::new();
+    if b.get(i) == Some(&b'}') {
+        return (skip_ws(b, i + 1) == b.len()).then_some(out);
+    }
+    loop {
+        if b.get(i) != Some(&b'"') {
+            return None;
+        }
+        let key_end = string_end(b, i)?;
+        let key = &b[i + 1..key_end - 1];
+        i = skip_ws(b, key_end);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(b, i + 1);
+        let end = value_end(b, i)?;
+        let wanted = std::str::from_utf8(key)
+            .ok()
+            .filter(|k| WANTED.contains(k) && !out.iter().any(|(o, _)| o == k));
+        // A key with an escape in it is no wanted key; the value is still checked to end properly.
+        if let Some(k) = wanted {
+            let v = parse(std::str::from_utf8(&b[i..end]).ok()?)?;
+            out.push((k.to_string(), v));
+        }
+        i = skip_ws(b, end);
+        match b.get(i)? {
+            b',' => i = skip_ws(b, i + 1),
+            b'}' => return (skip_ws(b, i + 1) == b.len()).then_some(out),
+            _ => return None,
+        }
+    }
+}
+
 fn cut_record(file: &str) -> Result<Record, OwnerError> {
-    let text =
-        fs::read_to_string(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
-    let r = parse(&text).ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
+    let bytes = fs::read(file).map_err(|_| OwnerError::new("a session record cannot be read"))?;
+    let r = top_level(&bytes)
+        .map(Json::Obj)
+        .ok_or_else(|| OwnerError::new("a session record is not JSON"))?;
+    drop(bytes);
     let text_of = |k: &str| {
         r.get(k)
             .and_then(Json::as_str)
@@ -222,13 +333,16 @@ fn with_parents(path: &str) -> Vec<String> {
     out
 }
 
+/// The key the short numbers of the app sessions are kept under between looks.
+const KEY: &str = "desktop-short";
+
 pub struct DesktopOwner {
     all: Vec<Record>,
     listed: HashSet<String>,
     by_id: HashMap<String, bool>,
     by_path: HashMap<String, bool>,
     above: HashSet<String>,
-    short: Option<HashMap<String, bool>>,
+    short: Option<Rc<HashMap<String, bool>>>,
     transcripts: Rc<RefCell<Transcripts>>,
 }
 
@@ -284,25 +398,42 @@ impl DesktopOwner {
 
     fn by_short(&mut self, n: &str) -> Option<bool> {
         if self.short.is_none() {
-            let mut short = HashMap::new();
-            for r in &self.all {
-                let Some(cli) = &r.cli else { continue };
-                if r.archived && r.side {
-                    continue;
+            let sig = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for r in &self.all {
+                    (&r.cli, &r.cwds, r.archived, r.side).hash(&mut h);
                 }
-                let (own, every) = self
-                    .transcripts
-                    .borrow_mut()
-                    .short_scratches_of(cli, &r.cwds);
-                // Every number a session names keeps; only its own, last one can say it is over.
-                if !r.archived {
-                    for number in every {
-                        note(&mut short, number, true);
+                h.finish()
+            };
+            let kept = self.transcripts.borrow_mut().derived(KEY, sig);
+            let short = kept.unwrap_or_else(|| {
+                let mut short = HashMap::new();
+                for r in &self.all {
+                    let Some(cli) = &r.cli else { continue };
+                    if r.archived && r.side {
+                        continue;
                     }
-                } else if let Some(own) = own {
-                    note(&mut short, own, false);
+                    let answer = self
+                        .transcripts
+                        .borrow_mut()
+                        .short_scratches_shared(cli, &r.cwds);
+                    let (own, every) = (&answer.0, &answer.1);
+                    // Every number a session names keeps; only its own, last one can say it is over.
+                    if !r.archived {
+                        for number in every {
+                            note(&mut short, number.clone(), true);
+                        }
+                    } else if let Some(own) = own {
+                        note(&mut short, own.clone(), false);
+                    }
                 }
-            }
+                let short = Rc::new(short);
+                self.transcripts
+                    .borrow_mut()
+                    .keep_derived(KEY, sig, Rc::clone(&short));
+                short
+            });
             self.short = Some(short);
         }
         self.short.as_ref().and_then(|m| m.get(n).copied())

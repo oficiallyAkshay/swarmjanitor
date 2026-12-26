@@ -259,3 +259,21 @@ pub fn pid_args(pid: i32) -> Option<Vec<u8>> {
     buf.truncate(have);
     Some(buf)
 }
+
+/// When the Mac last started, in ms since the epoch (`kern.boottime`, a `timeval` of seconds and microseconds). `None`
+/// when it cannot be read, and always on another system.
+pub fn boot_ms() -> Option<i64> {
+    let mut tv = [0i64; 2]; // tv_sec, then tv_usec in the low 32 bits
+    let mut len = std::mem::size_of_val(&tv);
+    // SAFETY: the name is a NUL-ended literal; `tv` is 16 live bytes, the size of a `timeval`, and `len` says so.
+    let rc = unsafe {
+        sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            tv.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == 16 && tv[0] > 0).then(|| tv[0] * 1000 + (tv[1] as i32 as i64) / 1000)
+}
