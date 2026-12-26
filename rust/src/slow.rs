@@ -29,8 +29,13 @@ pub struct SlowPass {
     pub checked: usize,
     /// The paths that were not answered by the cache, in order.
     pub asked: Vec<String>,
+    /// With `lean`: the place of each asked candidate in the order the pass saw them, in place of its path.
+    pub asked_at: Vec<u32>,
     /// Candidates the Node engine's cache held a verdict for and this pass could not reproduce (so it asked again).
     pub differs: usize,
+    /// The Node keep (its reason and the print stored with it) of each asked candidate that had one of its own, by path:
+    /// what the loop compares its own answer with (`Report::compare`).
+    pub node_keeps: std::collections::HashMap<String, (String, String)>,
 }
 
 /// The walk's look and the cache's look keeps: a verdict that is the number of a look keep (or a keep held for a while)
@@ -62,6 +67,19 @@ pub fn slow_pass_with<'a>(
     pacer: &mut Pacer,
     look: Option<&Look>,
 ) -> SlowPass {
+    slow_pass_in(candidates, verdicts, now, pacer, look, false)
+}
+
+/// As `slow_pass_with`; with `lean` an asked candidate is named by its place in `candidates` (`asked_at`), not by its
+/// path, so a caller that can list the candidates again holds 4 bytes for each instead of a string.
+pub fn slow_pass_in<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    verdicts: &mut Verdicts,
+    now: i64,
+    pacer: &mut Pacer,
+    look: Option<&Look>,
+    lean: bool,
+) -> SlowPass {
     let mut fresh = Verdicts::default();
     let mut out = SlowPass::default();
     for c in candidates {
@@ -75,7 +93,10 @@ pub fn slow_pass_with<'a>(
                     fresh.put(&c.path, Hit::Own(own));
                     Reuse::Hold
                 }
-                Reuse::Ask => Reuse::Ask,
+                Reuse::Ask => {
+                    out.node_keeps.insert(c.path.clone(), (own.keep, own.print));
+                    Reuse::Ask
+                }
             },
             Some(hit @ (Hit::Look(_) | Hit::Held(_))) => {
                 let rule = look.and_then(|l| (l.rule_of)(&c.path));
@@ -96,7 +117,11 @@ pub fn slow_pass_with<'a>(
             Reuse::Ask => {
                 out.checked += 1;
                 out.differs += usize::from(had_verdict);
-                out.asked.push(c.path);
+                if lean {
+                    out.asked_at.push((out.candidates - 1) as u32);
+                } else {
+                    out.asked.push(c.path);
+                }
             }
         }
     }

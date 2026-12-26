@@ -1155,6 +1155,29 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
 }
 
 #[test]
+fn the_order_of_the_roots_does_not_turn_a_named_look_into_a_full_look() {
+    let dir = temp("rootorder");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let a = ("/work/one".to_string(), 1usize);
+    let b = ("/work/two".to_string(), 1usize);
+    let skip = |_: &str| false;
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.limit_misses(std::time::Duration::ZERO);
+    let path = "/work/one/zeta";
+    assert!(!t.mentioned(&[a.clone(), b.clone()], &skip, path, 0.0));
+    t.end_look();
+    // The loop builds its roots from a hash map, so the same roots can come in another order.
+    assert!(!t.mentioned(&[b, a], &skip, path, 0.0));
+    assert_eq!(
+        t.named_looks, 1,
+        "the same roots in another order made a full look"
+    );
+}
+
+#[test]
 fn a_board_owner_keeps_eight_bytes_for_each_name_and_no_rows() {
     let runs: Vec<(String, String)> = (0..20_000)
         .map(|i| {

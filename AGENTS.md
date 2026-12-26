@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A Rust engine is planned in `rust/`.
+Swarm Janitor is a Node engine (`src/`, `bin/`) with a Swift probe (`mac/`). A Rust engine is in `rust/`; the `engine` setting picks which one cleans (README, "The acts").
 
 ## Before you edit `rust/`
 

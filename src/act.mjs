@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { memoryReading, readTop } from "./memreader.mjs";
 import { label } from "./names.mjs";
 import { platform } from "./platform/index.mjs";
+import { withEngineLease } from "./engine-switch.mjs";
 import { isAlive, samePid } from "./proc.mjs";
 import { listDir, walkDirs } from "./walk.mjs";
 
@@ -292,8 +293,10 @@ const RESULT = { remove: "removed", end: "ended", pause: "paused", slow: "slowed
  * slowed | lowered | resumed: true }` when the act took (a removal with the `bytes` it freed), else `{}`. `deps` go to the acts (`processes`, and in tests
  * `kill`, `remove`, `priority`, `size`).
  */
-export function realAct({ report, ...deps }) {
+export function realAct({ report, engineDir, ...deps }) {
 	const queue = createActs();
+	// With `engineDir`, each act runs under the engine lease and only while `settings.json` there names "node" (src/engine-switch.mjs).
+	const gated = (run) => (engineDir ? withEngineLease(engineDir, "node", run) : run());
 	const entryOf = (item) => {
 		const rule = item.rule ?? "heat";
 		const why = item.verdict?.remove ?? item.remove ?? item.pause ?? null;
@@ -304,13 +307,13 @@ export function realAct({ report, ...deps }) {
 	const one = (item) => {
 		if (item.act === "name") return Promise.resolve({});
 		const entry = entryOf(item);
-		return queue.run(async () => resultOf(entry.act, await logAct(entry, { report, ...deps })));
+		return queue.run(() => gated(async () => resultOf(entry.act, await logAct(entry, { report, ...deps }))).then((r) => (r?.refused ? {} : r)));
 	};
 	// Many folder removals as one act (removeFolders): one rm for each 200, and their act lines written together. A
 	// removal whose delete failed gives `{ error }`, which relief handles as the throw of a single act.
 	one.many = (items) => {
 		const entries = items.map(entryOf);
-		return queue.run(async () => {
+		return queue.run(() => gated(async () => {
 			// A test's own `remove` with no `removeMany` deletes each folder alone: nothing real is deleted by the batch.
 			const removeMany = deps.removeMany ?? (deps.remove ? async (paths) => paths : platform.removeTrees);
 			const results = await removeFolders(entries, { size: platform.duBytes, ...deps, removeMany });
@@ -323,7 +326,7 @@ export function realAct({ report, ...deps }) {
 			});
 			report.acts ? report.acts(records) : records.forEach((r) => report.act(r));
 			return out;
-		});
+		})).then((r) => (r?.refused ? items.map(() => ({})) : r));
 	};
 	return one;
 }

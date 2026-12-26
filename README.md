@@ -132,7 +132,7 @@ so merges in a row never cut every walk.
   [docs/telemetry.md](docs/telemetry.md).
 - **Memory-spell line, at the end of each spell:** a spell starts when the kernel's memory pressure level reaches
   warn or critical and ends when it is back to normal. Its line,
-  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"tried":{...}}}`, gives the highest level, the memory of the
+  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"heavy":false,"tried":{...}}}`, gives the highest level, `heavy` (true when one command of an agent held over 40 percent of the memory in any pass of the spell), the memory of the
   processes ended in it, what its passes tried (`tried`: process lists read, most candidates, acts, folders removed) and, when `freedMb` is 0, `why` no act was possible, and each hand step the engine can see: an app of the owner's that quit during the spell
   (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
   is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
@@ -163,6 +163,13 @@ so merges in a row never cut every walk.
   the canary has not yet tested (an update; the last tested one is kept in `cache.json` as `testedOn`). That start
   runs the self-test at once, halted or not: when every canary survives on the new code the halt is lifted and the
   canary line names it (`"cleared"`, the halt's text); a canary lost in that run keeps the halt.
+- **Heavy-command trial, every 10 minutes (the last one is kept in `cache.json` as `heavyAt`):** a real jam is rare, so this
+  plants one that uses no memory (`src/heavy-trial.mjs`): an idle stand-in for an agent session with two harmless commands,
+  a stand-in for a runaway that meets every condition of the runaway-agent-command rule, and a second that meets every
+  condition but one, a different one each trial (its share of memory, unsaved work in its folder, no agent's shell above it).
+  The readings are made up (memory critical for the rule's seconds, 1000 MB, 500 MB held by each) and the rule runs on a process list
+  of only the planted processes, so no other process is a candidate. One line goes to the log,
+  `{"heavyTrial":{"ended":true,"keptAlive":true,"sec":4,"missing":"..."}}`, then both commands and their folders are removed.
 - **Status file, after each walk:** `~/.swarmjanitor/status.json`, for the light Mac app:
   `{"at", "rows": [{"agent", "session", "kind", "counts", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
   owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; null when none did), session and kind
@@ -323,6 +330,24 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
   signalled. It is asked to stop; one still running as the same process after 10 seconds is force-ended.
 - **Remove a folder:** only while it is the folder that was judged (the same inode and times), and only when the
   judge, asked again just before, still lets it go, its saved work checked by its kind (question 4).
+- **Pause, slow, lower, resume:** a process, by its id and its start time.
+
+### Which engine cleans: the `engine` setting
+
+Every release ships both engines, the Node engine and the Rust engine (`rust/`), and one setting picks the one that
+cleans: `"engine": "node"` (the default) or `"engine": "rust"` in `~/.swarmjanitor/settings.json`, or the command
+`swarmjanitor engine rust` and `swarmjanitor engine node`; `swarmjanitor engine` alone prints the setting. If the Rust
+engine removes something it should not, or stops, set it back to `node`: no build and no download.
+
+- Both engines read the setting again at the moment of each act, under one lease (`~/.swarmjanitor/act.lease`), and
+  do the act only while the setting names them. A switch waits for the act in progress, and once it returns the other
+  engine starts no act, so the two never clean at the same time, also during the switch.
+- The switch writes one key of `settings.json` and keeps every other key, the logs, the day in progress and the alert
+  hour. A `settings.json` that is not a JSON object is never overwritten.
+- The Rust acts (`rust/src/act.rs`) are the five acts above with the same checks. The Rust engine's loop does not call
+  them yet; until it does, the Rust engine only reads and logs.
+- A Mac with no Rust and no Node can run the release binary `swarmjanitor-rs`: it links only system libraries, and the
+  `mac` job of CI runs it with neither on the path.
 
 ## Why, and what a run would do
 

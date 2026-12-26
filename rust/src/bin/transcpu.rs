@@ -26,7 +26,8 @@ fn main() {
             repeats = n;
         }
     }
-    let mut t = Transcripts::new(&root, None);
+    let store = std::env::var("TRANSCPU_STORE").ok();
+    let mut t = Transcripts::new(&root, store.as_deref());
     if events {
         if !swarmjanitor::sys::start_events(std::slice::from_ref(&root)) {
             eprintln!("the file event stream could not start");

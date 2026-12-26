@@ -34,6 +34,10 @@ Trash Panda pull request 92 was slower and heavier than Node because it was writ
 | Build profile | `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`. | Defaults are `opt-level 3`, `lto false`, `codegen-units 16`, `panic unwind`, `strip none` ([Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)). The Perf Book names these settings for size and says to benchmark ([build configuration](https://nnethercote.github.io/perf-book/build-configuration.html)). Measured (Linux musl, sleep and walk programs): 370 KB and 388 KB on disk. Binary size does not set memory in use; resident code pages do, so measure both. |
 | Signing and start | On Apple silicon the program must carry a signature to run; `codesign -s - <binary>` gives an ad-hoc one (see [Apple, code signing](https://developer.apple.com/documentation/security/code_signing_services)). launchd starts it with `KeepAlive` and a low-priority `ProcessType` ([launchd.plist man page](https://developer.apple.com/library/archive/documentation/Darwin/Reference/ManPages/man5/launchd.plist.5.html)); the Node engine's job file already does the restart. | Not measured. |
 
+## The engine setting
+
+The `engine` setting (`node` or `rust`) picks the engine that cleans. The acts (`rust/src/act.rs`) and the setting with its lease (`rust/src/engineswitch.rs`) are the only code of the crate that signals a process or removes a folder, and `tests/no_harm.rs` limits what those two files may name. Each act takes the lease and reads the setting again at that moment, as `src/engine-switch.mjs` does, and a test of the Node suite checks the two follow one protocol. The release binary links only system libraries.
+
 ## Memory and CPU budget
 
 Limits, as peak physical footprint in MB. The basis of a row marked estimate is arithmetic, not a measurement.
@@ -151,6 +155,10 @@ When a project folder comes or goes during the gap, the history folder's own pri
 - The folder tree is kept on disk and mapped read only. Paths are built when a question walks the tree, and are not kept.
 - What is kept between looks is keyed by a 64-bit hash of the path, never by the path as text.
 - With the event stream on, a look trusts every part of the list that the stream did not name. Lost events make the next look check everything.
+- The kept time and size of each transcript lie in one flat table (16 bytes a slot, nine tenths full; a size past 4 GB is not kept and is read again each look), sized once for the transcripts a full look will visit, so a table never grows by a move of the whole table. A full look keeps no second copy of them.
+- What a look read of a transcript (the names it holds) has a share of 256 KB (`MENTIONS_MAX_BYTES`): transcripts written in the last half hour may use all of it, the rest only half. Past it a transcript is read again by the next full look; a keep is never lost, only a read repeated.
+- A look that opened or read 256 folders or transcripts gives the allocator's free pages back to the system (`give_back_memory`).
+- Each look also gives them back when it ends. The read buffer and the line buffer of a transcript read are kept for the next transcript, not made again for each of tens of thousands. The chunk list is cut to its length after each walk. A chunk record is 16 bytes (the bytes of a chunk read again live in a side list). The kept time and size of a transcript within one look take 8 bytes, the time rounded up to a second, so a look reads one transcript more at a boundary, never one less.
 
 ### Process reads
 
@@ -173,6 +181,10 @@ The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names
 - The Node engine owns `cache.json` while it runs. The Rust loop writes it only with `--own-cache yes` (off by default).
 - The cache is read and rewritten a line at a time, and is never held whole.
 - A folder's print in the cache is `mtimeMs:ctimeMs:ino`, the order of `folderPrint` in `src/rules.mjs`. A print in another order matches nothing.
+
+### How the Rust preview is compared with Node
+
+The preview rewrites `rust-report.json` each turn. Its `own` and `programs` parts are what the Node engine's hourly `compare` line reads for the Rust side. `differs` counts the verdicts that differ from the keep Node stored for the same folder, and `diffs` lists the first 100 (item, Node's reason, Rust's verdict and reason). A folder whose print changed since Node stored its keep is a new question and never a difference. The hourly `compare` line carries the `diffs` found since the last line. The planted-leftover test (`rust/tests/planted.rs`) runs on the Mac check of CI with the rest of `cargo test`.
 
 ### How the Rust preview reaches each Mac
 
@@ -230,7 +242,7 @@ Measured on an Apple silicon Mac, release build, `ownersbench all 3` (new mode: 
 - Peak physical footprint of the one process, by `/usr/bin/time -l`: 14,467,504 bytes (13.8 MB). Inside the process, the footprint peak after each pass: 12.36 MB, 13.73 MB, 13.78 MB. This is the sum for all readers together. It is above the 5 MB bar.
 - CPU: first pass 10,708 ms (the transcripts full look), then 292 ms and 303 ms for the repeat passes. Wall time 19.8 s for three passes.
 - Answers: 1,200 asks, 375 answered differently from "not mine".
-- The first pass sets most of the peak (12.36 MB), and it is the transcripts full look over the whole history. The other readers add under 1.5 MB after it. The transcripts reader on a real history of this size does not meet the 5 MB bar; no cap is built here.
+- The first pass sets most of the peak: it is the transcripts full look over the whole history. These figures are from before the transcript reader cuts (flat stat table, reused buffers, pages given back); a later run of the reader alone on a real history is on the ticket, not here.
 
 ### Repeat look of the transcript reader, measured on a Mac (2026-12-26)
 
