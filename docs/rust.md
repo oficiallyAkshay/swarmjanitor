@@ -52,6 +52,7 @@ Limits, as peak physical footprint in MB. The basis of a row marked estimate is 
 | Owner reader: command (`ownerCommands`) | 0.5 | Measured |
 | Owner reader: board records file | 2.8 | Share given to it |
 | Owner readers: desktop records, transcripts | none yet | The whole-engine bar applies |
+| Git folder reader (`gitobj.rs`, plain-copy finder) | 1.0 | Measured |
 
 **The gap.** The owner readers do not all fit in the 2.1 MB that is left, so they run one after another and each drops its tables after its pass. The desktop and transcript readers have no share of their own yet; their tickets bring them under the whole-engine bar.
 
@@ -115,14 +116,14 @@ The level is read with `sysctlbyname`. No simulation is run, because it needs ro
 
 ### Owner readers cadence
 
-At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (2026-12-25): a slower pass for each, longer by the size of its miss. The values are in `consts.rs`, and `rust/tests/parts.rs` pins them.
+At 500 sessions on a 2 minute pass, four readers miss the CPU bar. Decision (2026-12-25): a slower pass for each, longer by the size of its miss. Decision (2026-12-26): the four read together on a Mac still missed the bar by their sum, so the desktop and board passes were widened again; the bar holds for the sum of the four. The values are in `consts.rs`, and `rust/tests/parts.rs` pins them.
 
 | Reader | Pass |
 |---|---|
-| Desktop | 12 minutes (`DESKTOP_PASS_EVERY_S`) |
+| Desktop | 18 minutes (`DESKTOP_PASS_EVERY_S`) |
 | Headless | 72 minutes (`HEADLESS_PASS_EVERY_S`) |
 | Transcripts | 6 minutes (`TRANSCRIPTS_PASS_EVERY_S`) |
-| Board in memory | 6 minutes (`BOARD_PASS_EVERY_S`) |
+| Board in memory | 10 minutes (`BOARD_PASS_EVERY_S`) |
 
 The cost: an answer can be as old as its pass, so a session that ends is cleared later. To undo it, lower a constant.
 
