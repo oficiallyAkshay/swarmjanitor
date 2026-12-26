@@ -132,7 +132,7 @@ so merges in a row never cut every walk.
   [docs/telemetry.md](docs/telemetry.md).
 - **Memory-spell line, at the end of each spell:** a spell starts when the kernel's memory pressure level reaches
   warn or critical and ends when it is back to normal. Its line,
-  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"tried":{...}}}`, gives the highest level, the memory of the
+  `{"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[],"heavy":false,"tried":{...}}}`, gives the highest level, `heavy` (true when one command of an agent held over 40 percent of the memory in any pass of the spell), the memory of the
   processes ended in it, what its passes tried (`tried`: process lists read, most candidates, acts, folders removed) and, when `freedMb` is 0, `why` no act was possible, and each hand step the engine can see: an app of the owner's that quit during the spell
   (`quit <name> (<MB> MB)`). An empty list is a spell that ended with no hand step. A spell open when the engine stops
   is kept in `~/.swarmjanitor/spell.json` and goes on in the next engine; when that one starts cool, the line ends at
@@ -163,6 +163,13 @@ so merges in a row never cut every walk.
   the canary has not yet tested (an update; the last tested one is kept in `cache.json` as `testedOn`). That start
   runs the self-test at once, halted or not: when every canary survives on the new code the halt is lifted and the
   canary line names it (`"cleared"`, the halt's text); a canary lost in that run keeps the halt.
+- **Heavy-command trial, every 10 minutes (the last one is kept in `cache.json` as `heavyAt`):** a real jam is rare, so this
+  plants one that uses no memory (`src/heavy-trial.mjs`): an idle stand-in for an agent session with two harmless commands,
+  a stand-in for a runaway that meets every condition of the runaway-agent-command rule, and a second that meets every
+  condition but one, a different one each trial (its share of memory, unsaved work in its folder, no agent's shell above it).
+  The readings are made up (memory critical for the rule's seconds, 1000 MB, 500 MB held by each) and the rule runs on a process list
+  of only the planted processes, so no other process is a candidate. One line goes to the log,
+  `{"heavyTrial":{"ended":true,"keptAlive":true,"sec":4,"missing":"..."}}`, then both commands and their folders are removed.
 - **Status file, after each walk:** `~/.swarmjanitor/status.json`, for the light Mac app:
   `{"at", "rows": [{"agent", "session", "kind", "counts", "clearable", "backstop", "never", "kept"}]}`. One row per agent (the
   owner reader that knew the folder: `desktop`, `headless`, `board`, `command 1`; null when none did), session and kind
