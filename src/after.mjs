@@ -13,17 +13,9 @@
 
 import { join } from "node:path";
 import { label } from "./names.mjs";
-import { WINDOW_DAYS, duration, formatBefore, readLog } from "./before.mjs";
+import { DAY_MS, UNKNOWN, WINDOW_DAYS, clipSeconds, coverageText, coveredDaysOf, coveredHoursOf, covers, duration, formatBefore, gb, known, least, most, noHistory as noHistoryLine, readLog, span, spellsLine, stamp, startsLate } from "./before.mjs";
 
-const DAY_MS = 86_400_000;
-// Lowest and highest of a list by loop: a spread of a long list overflows the call stack.
-const least = (xs) => xs.reduce((a, b) => (b < a ? b : a));
-const most = (xs) => xs.reduce((a, b) => (b > a ? b : a));
-const HOUR_MS = 3_600_000;
-const GIB = 1024 ** 3;
 const MB = 1048576;
-// A log whose first line is this much after the window start covers only part of the window.
-const SLACK_MS = 3_600_000;
 // Relief names a process as respawning when it is seen again this soon after its end (RELIEF.respawnMs).
 const BACK_MS = 10 * 60_000;
 
@@ -37,7 +29,7 @@ function spellNumbers(spells, { from, to }) {
 	const secs = spells
 		.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) }))
 		.filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.start < to && s.end >= from)
-		.map((s) => Math.round((Math.min(s.end, to) - Math.max(s.start, from)) / 1000));
+		.map((s) => clipSeconds(s.start, s.end, from, to));
 	return { count: secs.length, longestSec: secs.length ? most(secs) : null };
 }
 
@@ -48,14 +40,13 @@ export function spellPoints(lines, kind, { from, to }) {
 		.filter(Boolean)
 		.map((s) => ({ kind, start: s.start, end: s.end, s: Date.parse(s.start), e: Date.parse(s.end) }))
 		.filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.s < to && p.e >= from)
-		.map((p) => ({ kind, start: p.start, end: p.end, seconds: Math.round((Math.min(p.e, to) - Math.max(p.s, from)) / 1000), at: p.s }));
+		.map((p) => ({ kind, start: p.start, end: p.end, seconds: clipSeconds(p.s, p.e, from, to), at: p.s }));
 }
 
 const median = (xs) => {
 	const s = [...xs].sort((a, b) => a - b);
 	return s.length % 2 ? s[(s.length - 1) / 2] : Math.round(((s[s.length / 2 - 1] + s[s.length / 2]) / 2) * 10) / 10;
 };
-
 
 /**
  * The act lines (`{ at, act }`, done ones, the whole log) whose thing came back within a day: a folder made again at
@@ -82,21 +73,15 @@ export function cameBack(lines) {
  * `partial` is the log's first time when it starts after the window does.
  */
 export function afterNumbers(lines, { from, to }) {
-	const ts = lines.map(timeOf).filter(Number.isFinite);
-	// One loop, never a spread: a full engine log holds far more lines than a call can take as arguments.
-	let first = Infinity;
-	let last = -Infinity;
-	for (const t of ts) {
-		if (t < first) first = t;
-		if (t > last) last = t;
-	}
-	const covers = ts.length > 0 && first < to && last >= from;
-	const partial = covers && first > from + SLACK_MS ? first : null;
-	const none = { from, to, firstAt: ts.length ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
-	if (!covers) return none;
+	const logSpan = span(lines, timeOf);
+	const first = logSpan ? logSpan.first : Infinity;
+	const covered = covers(lines, { from, to }, timeOf);
+	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
+	if (!covered) return none;
+	const partial = startsLate(first, from) ? first : null;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
-	const hours = new Set(ts.filter((t) => t >= from && t < to).map((t) => Math.floor((t - from) / HOUR_MS)));
-	const coveredDays = Math.round((hours.size / 24) * 10) / 10;
+	const coveredHours = coveredHoursOf(lines, { from, to }, timeOf);
+	const coveredDays = coveredDaysOf(coveredHours);
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
 	const memory = spellNumbers(lines.filter((l) => l.memorySpell).map((l) => l.memorySpell), { from, to });
@@ -139,7 +124,7 @@ export function afterNumbers(lines, { from, to }) {
 		firstAt: first,
 		covered: true,
 		coveredDays,
-		coveredHours: hours.size,
+		coveredHours,
 		memory,
 		cpu,
 		lowestFreeBytes: free.length ? least(free) : null,
@@ -159,13 +144,6 @@ export function afterNumbers(lines, { from, to }) {
 	};
 }
 
-const UNKNOWN = "unknown";
-const noHistory = (what, firstAt) => `No history exists yet: ${what} ${firstAt === null ? "has no entries" : `began ${stamp(firstAt)}`}.`;
-const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
-const known = (n, show = String) => (n === null || n === undefined ? UNKNOWN : show(n));
-const spellsLine = (s) => (s === null ? UNKNOWN : s.count === 0 ? "0" : `${s.count}, longest ${duration(s.longestSec)}`);
-
 /** The after numbers as text, one number a line, in the order of the before report. */
 export function formatAfter(n, { mac = null } = {}) {
 	const days = Math.round(((n.to - n.from) / DAY_MS) * 10) / 10;
@@ -174,9 +152,9 @@ export function formatAfter(n, { mac = null } = {}) {
 	const head = [
 		`Swarm Janitor${mac ? ` on ${mac}` : ""}, from its engine log`,
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
-		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
+		`Engine log covers: ${coverageText(n.coveredDays, n.coveredHours, days)}`,
 	];
-	if (!n.covered || !n.coveredHours) return `${[...head, noHistory("the engine log", n.firstAt)].join("\n")}\n`;
+	if (!n.covered) return `${[...head, noHistoryLine("the engine log", n.firstAt, n.to)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
