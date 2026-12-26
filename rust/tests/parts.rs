@@ -1,8 +1,8 @@
 //! The parts without a body know nothing; the judge with no look taken keeps every item (its rules: `judge_port.rs`).
 
 use swarmjanitor::judge::{judge, kind_of};
+use swarmjanitor::owners;
 use swarmjanitor::types::*;
-use swarmjanitor::{owners, readings};
 
 fn process() -> Process {
     Process {
@@ -20,9 +20,7 @@ fn folder() -> Folder {
 }
 
 #[test]
-fn the_parts_without_a_body_know_nothing() {
-    assert!(readings::processes().is_empty());
-    assert_eq!(readings::pressure(), None);
+fn the_owner_part_without_a_body_knows_nothing() {
     assert_eq!(owners::owner_of_process(&process()), OwnerAnswer::Unknown);
     assert_eq!(owners::owner_of_folder(&folder()), OwnerAnswer::Unknown);
     assert_eq!(owners::git_of_folder(&folder()), GitAnswer::Unknown);
@@ -57,4 +55,14 @@ fn the_judge_with_no_look_keeps_every_item_whatever_the_other_parts_say() {
     }
     assert_eq!(kind_of(&items[0]), Kind::Process);
     assert_eq!(kind_of(&items[1]), Kind::Folder);
+}
+
+#[test]
+fn owner_readers_pass_less_often_by_the_measured_miss() {
+    use swarmjanitor::consts::*;
+    let measured = OWNER_PASS_MEASURED_S;
+    assert_eq!(DESKTOP_PASS_EVERY_S, 6 * measured);
+    assert_eq!(HEADLESS_PASS_EVERY_S, 36 * measured);
+    assert_eq!(TRANSCRIPTS_PASS_EVERY_S, 3 * measured);
+    assert_eq!(BOARD_PASS_EVERY_S, 3 * measured);
 }

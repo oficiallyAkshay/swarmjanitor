@@ -252,7 +252,7 @@ Every act goes through one queue, one at a time (`src/act.mjs`). A process is en
 stop, force-ended after 10 seconds), and paused (SIGSTOP), slowed (background priority), lowered (`renice 20`) or
 resumed the same way: an id the system gave to another process since is never touched. A folder is removed only while
 it is the folder that was judged, after a fresh check of its saved work. Each act is one log line, done or refused,
-with what it freed: `{"act":{"act":"end","subject":"process","target":"4242 (node)","rule":"...","why":"...","done":true,"freedMb":310}}`.
+with what it freed: `{"act":{"act":"end","subject":"process","target":"4242 (node)","rule":"...","why":"...","done":true,"freedMb":310,"freedCpuPct":87.5}}` (on `end` and `pause`, `freedCpuPct` is the process's CPU at the reading judged, in percent of one core, `null` with no reading).
 
 The process rules that ship, each ending what it matches (marks in brackets):
 
@@ -359,7 +359,7 @@ Each act is aimed at the exact item the judge decided (`src/act.mjs`), and acts 
 the memory-hot and CPU-hot spells (how many, the longest), the lowest free disk, the space freed, the processes ended
 and paused, the items removed by kind and the alerts sent. `--to <date>` (or `--from <date>`) sets the window, so the
 week before the swap is read at the swap. A number no log holds prints as `unknown`, and a log that starts inside the
-window is named with its first time.
+window is named with its first time. `report --before` takes `--json` for the same numbers as JSON.
 
 ## The proof report
 
@@ -400,6 +400,10 @@ npm test                          # Node tests (test/*.test.mjs); the engine tes
 ```
 
 CI runs both on macOS, Swift first.
+
+## The scorecard in the app
+
+The menu bar window of the Mac app has a Scorecard section. A picker sets the period (last 6 hours, day, week or month). Rows show what was right, wrong and missed, the disk, memory and CPU freed, the engine's own memory and CPU, and the times it stepped in. A graph below them draws each hot spell, memory and CPU apart. A number the engine does not record yet reads "Not measured yet", and with the engine off the section says so. The app reads it from `/v1/scorecard`.
 
 ## The API for the dashboard
 

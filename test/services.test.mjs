@@ -238,12 +238,14 @@ test("the command shows the record, and `services restore` restores all of it no
 	const bin = fileURLToPath(new URL("../bin/swarmjanitor.mjs", import.meta.url));
 	const home = mkdtempSync(join(tmpdir(), "services-cli-"));
 	const cli = (...a) => spawnSync(process.execPath, [bin, "services", ...a], { encoding: "utf8", timeout: 30_000, env: { ...process.env, HOME: home } });
-	assert.equal(cli().stdout, '{"acted":false}\n');
+	assert.equal(cli().stdout, "The services guard has switched nothing off.\n");
+	assert.equal(cli("--json").stdout, '{"acted":false}\n');
 	// An empty record: the restore runs only the read-only `launchctl list`.
 	mkdirSync(join(home, ".swarmjanitor"));
 	writeFileSync(recordFile(join(home, ".swarmjanitor")), JSON.stringify({ at: "2026-12-21T00:00:00.000Z", off: [], paused: [], slowed: [], system: [] }));
-	assert.match(cli().stdout, /"at":"2026-12-21/);
-	const r = cli("restore");
+	assert.match(cli().stdout, /acted since 2026-12-21/);
+	assert.match(cli("--json").stdout, /"at":"2026-12-21/);
+	const r = cli("restore", "--json");
 	assert.equal(r.status, 0, r.stderr);
 	assert.deepEqual(JSON.parse(r.stdout), { restored: 0, system: 0, helper: null });
 	assert.equal(existsSync(recordFile(join(home, ".swarmjanitor"))), false);
@@ -259,4 +261,30 @@ test("the guards tick the services guard with the watch's reading, and wait for 
 	await g.settled();
 	await g.stop();
 	assert.deepEqual(seen, [WARM, "settled", "stop"]);
+});
+
+test("a helper that fails to switch system services back on keeps the record with only what is still off", async () => {
+	const mac = fakeMac();
+	const r = rig({ mac });
+	await r.feed(31, WARM);
+	const run = mac.deps.run;
+	mac.deps.run = async (argv) => (argv.includes("--services-on") ? { code: 5, out: "" } : run(argv));
+	const out = await restoreAll(r.dir, mac.deps);
+	assert.equal(out.helper, "failed: 5");
+	const kept = readRecord(r.dir);
+	assert.deepEqual(kept.system, ["com.apple.SubmitDiagInfo", "com.apple.analyticsd", "com.apple.contextstored"]);
+	assert.deepEqual([kept.off, kept.paused, kept.slowed], [[], [], []], "the user services are restored and left out");
+	// The next restore tries again, and removes the record once the helper answers.
+	mac.deps.run = run;
+	assert.equal((await restoreAll(r.dir, mac.deps)).helper, "done");
+	assert.equal(existsSync(recordFile(r.dir)), false);
+});
+
+test("a missing helper does not keep the record", async () => {
+	const mac = fakeMac();
+	const r = rig({ mac });
+	await r.feed(31, WARM);
+	const out = await restoreAll(r.dir, { ...mac.deps, app: null });
+	assert.equal(out.helper, "not installed");
+	assert.equal(existsSync(recordFile(r.dir)), false);
 });

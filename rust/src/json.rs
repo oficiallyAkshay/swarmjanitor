@@ -124,6 +124,62 @@ fn render_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
+impl Json {
+    /// Writes the value as `JSON.stringify` would: no spaces, integers without a point, the escapes JavaScript uses.
+    pub fn write(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Num(n) if n.is_finite() && n.fract() == 0.0 && n.abs() < 1e15 => {
+                out.push_str(&format!("{}", *n as i64))
+            }
+            Json::Num(n) if n.is_finite() => out.push_str(&format!("{n}")),
+            Json::Num(_) => out.push_str("null"),
+            Json::Str(s) => write_str(s, out),
+            Json::Arr(a) => {
+                out.push('[');
+                for (i, v) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    v.write(out);
+                }
+                out.push(']');
+            }
+            Json::Obj(o) => {
+                out.push('{');
+                for (i, (k, v)) in o.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_str(k, out);
+                    out.push(':');
+                    v.write(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn write_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 /// Parses one JSON value that fills `text` (spaces around it are allowed). `None` on any fault.
 pub fn parse(text: &str) -> Option<Json> {
     let mut p = P {
@@ -133,6 +189,98 @@ pub fn parse(text: &str) -> Option<Json> {
     let v = p.value(0)?;
     p.ws();
     (p.i == p.b.len()).then_some(v)
+}
+
+/// Reads one JSON object and builds only the members named in `wanted`; every other member is checked for shape and
+/// skipped, so a large record costs its text and not a tree of all of it. `None` for text that is not one whole
+/// object. Escapes inside a skipped string are skipped, not decoded.
+pub fn parse_members(text: &str, wanted: &[&str]) -> Option<Json> {
+    let mut p = P {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    p.eat(b'{')?;
+    let mut out = Vec::new();
+    p.ws();
+    if p.b.get(p.i) == Some(&b'}') {
+        p.i += 1;
+    } else {
+        loop {
+            p.ws();
+            let k = p.string()?;
+            p.eat(b':')?;
+            if wanted.contains(&k.as_str()) {
+                out.push((k, p.value(1)?));
+            } else {
+                p.skip(1)?;
+            }
+            p.ws();
+            match p.b.get(p.i)? {
+                b',' => p.i += 1,
+                b'}' => {
+                    p.i += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    p.ws();
+    (p.i == p.b.len()).then_some(Json::Obj(out))
+}
+
+/// Reads `{ "a": { "b": value, ... }, ... }` and gives `each` the two keys and the value of each inner member as it is
+/// read, with the value's own text as well, so no tree of the whole text is built: only one value is held at a time. `None` for text that is not that
+/// shape or is not whole JSON (members before the fault were already given).
+pub fn each_pair(text: &str, each: &mut dyn FnMut(&str, &str, &str, Json)) -> Option<()> {
+    let mut p = P {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    p.eat(b'{')?;
+    p.ws();
+    if p.b.get(p.i) == Some(&b'}') {
+        p.i += 1;
+    } else {
+        loop {
+            let outer = p.string()?;
+            p.eat(b':')?;
+            p.eat(b'{')?;
+            p.ws();
+            if p.b.get(p.i) == Some(&b'}') {
+                p.i += 1;
+            } else {
+                loop {
+                    let inner = p.string()?;
+                    p.eat(b':')?;
+                    p.ws();
+                    let from = p.i;
+                    let v = p.value(2)?;
+                    each(&outer, &inner, text.get(from..p.i)?, v);
+                    p.ws();
+                    match p.b.get(p.i)? {
+                        b',' => p.i += 1,
+                        b'}' => {
+                            p.i += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            p.ws();
+            match p.b.get(p.i)? {
+                b',' => p.i += 1,
+                b'}' => {
+                    p.i += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    p.ws();
+    (p.i == p.b.len()).then_some(())
 }
 
 struct P<'a> {
@@ -158,6 +306,67 @@ impl P<'_> {
             self.i = end;
             v
         })
+    }
+
+    /// Steps over one value, checking its shape and building nothing.
+    fn skip(&mut self, depth: u32) -> Option<()> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        self.ws();
+        match *self.b.get(self.i)? {
+            open @ (b'{' | b'[') => {
+                let (close, keyed) = if open == b'{' {
+                    (b'}', true)
+                } else {
+                    (b']', false)
+                };
+                self.i += 1;
+                self.ws();
+                if self.b.get(self.i) == Some(&close) {
+                    self.i += 1;
+                    return Some(());
+                }
+                loop {
+                    if keyed {
+                        self.skip_string()?;
+                        self.eat(b':')?;
+                    }
+                    self.skip(depth + 1)?;
+                    self.ws();
+                    let c = *self.b.get(self.i)?;
+                    self.i += 1;
+                    if c == close {
+                        return Some(());
+                    }
+                    if c != b',' {
+                        return None;
+                    }
+                }
+            }
+            b'"' => self.skip_string(),
+            b't' => self.word("true", Json::Null).map(|_| ()),
+            b'f' => self.word("false", Json::Null).map(|_| ()),
+            b'n' => self.word("null", Json::Null).map(|_| ()),
+            _ => self.number().map(|_| ()),
+        }
+    }
+
+    fn skip_string(&mut self) -> Option<()> {
+        self.ws();
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        loop {
+            let c = *self.b.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => return Some(()),
+                b'\\' => self.i += 1,
+                _ => {}
+            }
+        }
     }
 
     fn value(&mut self, depth: u32) -> Option<Json> {
@@ -295,6 +504,30 @@ impl P<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_named_members_are_built_and_the_rest_is_still_checked() {
+        let text = r#"{"big":[1,{"x":"a\"b}"},[true,null,false]],"cwd":"/r","n":-2.5e3,"e":{},"isArchived":true}"#;
+        let v = parse_members(text, &["cwd", "isArchived"]).unwrap();
+        assert_eq!(
+            v,
+            Json::Obj(vec![
+                ("cwd".into(), Json::Str("/r".into())),
+                ("isArchived".into(), Json::Bool(true)),
+            ])
+        );
+        assert_eq!(parse_members("{}", &["cwd"]), Some(Json::Obj(vec![])));
+        for bad in [
+            r#"{"big":[1,}"#,
+            r#"{"big":[1] x}"#,
+            r#"{"a":1} 2"#,
+            r#"[1]"#,
+            r#"{"a":tru}"#,
+            r#"{"a":"open"#,
+        ] {
+            assert_eq!(parse_members(bad, &["cwd"]), None, "{bad}");
+        }
+    }
 
     #[test]
     fn reads_what_node_writes() {

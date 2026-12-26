@@ -266,7 +266,10 @@ export function folderFinders(view, { ctx = {}, look = () => ({}), log = () => {
 		}
 		items = Array.isArray(items) ? items : [];
 		for (const c of items) found.add(c.path);
-		return items.map((c) => folderItem(c, rule.name, look));
+		// One item at a time, as the walk reads them: the walk never holds a made item for every candidate at once.
+		return (function* () {
+			for (const c of items) yield folderItem(c, rule.name, look);
+		})();
 	}));
 	const roots = only ? [] : (ctx.backstopRoots ?? []);
 	function* unruled() {
