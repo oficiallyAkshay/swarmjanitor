@@ -458,7 +458,7 @@ mod stream {
                         file_roots.contains(r),
                         Box::new(move |events| {
                             if let Ok(mut q) = QUEUES[which].lock() {
-                                let q = q.get_or_insert_with(Queue::default);
+                                let q = q.get_or_insert_with(Queue::from_env);
                                 for e in events {
                                     q.push(e.path, e.flags);
                                 }
