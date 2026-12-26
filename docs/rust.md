@@ -265,6 +265,15 @@ Memory (Mac, release build, 2026-12-24, `/usr/bin/time -l`, one real pass over 6
 
 Idle memory bar: at most 2 MB of peak footprint. Measured: Linux (musl, `VmHWM` after two seconds idle): 412 KB, binary 390 KB on disk. This is a Linux number and not a Mac number. The Mac number is read by the `ci` job on every pull request (`/usr/bin/time -l`, "peak memory footprint") and fails the job above 2,097,152 bytes; the value is in the job summary.
 
+## How the Rust preview reaches each Mac
+
+`swarmjanitor setup` and the update job (`update --auto`, every 5 minutes) build the Rust engine beside the Swift probe, in the installed copy: `nice -n 19 cargo build --release --locked` in `rust/`, only when `rust/` changed (its git tree differs from the one in `rust.json`) or no binary exists. The Node engine never waits on it.
+
+- With no Cargo, or when the build fails, the last good binary stays, the Node engine goes on, and `rust.json` in the settings folder holds the state (`built`, `failed` or `no-cargo`) and why. The update run prints the same line as a problem.
+- The preview has its own launchd job `io.github.swarmjanitor.rust` (low priority, `KeepAlive`), its own lock `rust.lock` and its own log `rust.log`. A new binary restarts only that job.
+- **What the Node engine is allowed today (read from the code, not yet checked on a Mac).** It has no signing certificate and asks for no entitlement. It reads the process list (`ps`, `lsof`), memory pressure (the Swift probe) and the folders under the watched roots; it never reaches Downloads, the Trash, browser profiles or app data (README, "What no rule touches"). It writes the settings folder `~/.swarmjanitor`, the job files in `~/Library/LaunchAgents` and the session hook in `~/.claude/settings.json`. It runs `launchctl kickstart` for its own jobs and `sudo -n /usr/bin/killall fseventsd`, which works only where a rule exists and never asks for a password. The one grant a person gives by hand is Full Disk Access for the Mac app's Spotlight helper (`mac/Sources/SpotlightHelper/main.swift`). The Rust binary reads the same folders and keeps the same writes to `rust.lock`, `rust.log` and `rust.json` in the settings folder; it starts no program and asks for no grant.
+- Not yet shown on a Mac: that the ad-hoc signed binary reads the same folders after two updates in a row with no question. Linux cannot show them.
+
 ### Owners (port of `src/owners/`, preview)
 
 `rust/src/owners/` holds the six readers (`process`, `board`, `command`, `desktop`, `headless`, `transcripts`) and `rust/src/json.rs`, a small JSON reader (no `serde`). Each reader answers `yes` (its session is over), `no` with why, or `not mine`, as the Node reader does. `test/owner-cases/owners.json` holds the shared owner cases: the Node engine (`test/owners-cases.test.mjs`) and the Rust engine (`rust/tests/owners.rs`) both read it and must give the same answer and the same why.
@@ -707,6 +716,29 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
+## The look's command-line reads on a Mac (OSS-6055)
+
+Code: `readings::command_lines_where` (the full command line of each process a rule accepts), which calls `sys::kern_procargs` (`sysctl KERN_PROCARGS2` for one pid: one call for the size, one for the bytes, into a new buffer) and `readings::parse_procargs` (the arguments only; the program path and the environment, which can hold secrets, are left out). Bench: `lookreads cmdlines <all|own> <passes>` (as measured; after the merge of main it is `cmdlines <all|orphan|kept> <passes>` and reads through `command_lines_for`, so `own` here is the reading of this user's processes) lists the processes, then reads the command line of each process of every owner (`all`) or of this user, each pass; release profile, run alone so `/usr/bin/time -l` ("peak memory footprint") is that read's own peak, CPU read inside by `getrusage` (whole process, start included). The loop's `Judge` job reads command lines for its own user's processes (`lookread.rs`).
+
+Measured on an Apple silicon Mac (macOS 26.4, about 700 processes, load average 6.5 to 7.5, so not a quiet Mac, 2026-12-25):
+
+| Run | Peak footprint | CPU |
+|---|---|---|
+| Floor (`lookreads floor`) | 1.57 MB | 7.7 to 11.5 ms to start |
+| One pass, every owner (three runs) | 2.79 to 2.80 MB | 21.1, 30.0, 30.8 ms in all (start included) |
+| One pass, own user only (two runs) | 2.74 MB | 31.1, 31.5 ms in all |
+| 100 passes, every owner | 3.24 MB | 1,896 ms in all, so about 19 ms for each pass |
+| 100 passes, own user only | 3.26 MB | 1,580 ms in all, so about 16 ms for each pass |
+| Process list alone, 100 passes (the list's share) | 2.33 MB | 65 ms in all, so 0.6 ms for each pass |
+
+A pass read 468 to 477 command lines (about 83,000 to 86,000 bytes in all); the kernel refuses the rest (another owner's processes), so `all` and `own` read the same lines and `own` saves the refused calls, about 3 ms for each pass. Each read costs about 35 microseconds (two calls and a new buffer), nearly all of the pass.
+
+Reading:
+
+- **Memory bar, 5 MB: met.** One pass is 1.2 MB over the floor and 100 passes are 1.7 MB over, so it does not grow with the passes (0.45 MB more than one pass). The 3.3 MB peak leaves 1.7 MB under the bar.
+- **CPU bar, one hundredth of Node's: not met by a pass each second.** The Node look reads the same lines with `ps -axww`: 0.11 to 0.13 s of CPU for each call (earlier three runs on the same kind of Mac, 0.02 s user and 0.08 to 0.10 s system, shell `time -p`; not run again here). A Rust pass is about one seventh of that, not one hundredth (that would be about 1.2 ms). As with the process list and the open-files read, the loop must read a command line only for the processes the judge asks about, or only when the list changes. At about 35 microseconds a read, 10 questions of the judge would cost about 0.35 ms.
+- The Node peak memory of `ps` was not read, so no memory ratio is claimed.
+
 ## A loop turn that asks the event-fed transcript reader (OSS-6009, 2026-12-25)
 
 The transcript reader that the file event stream feeds (`attach_events`, `note_dirty`, `events_lost`) is now asked a question by the loop. `WalkJob.ask` (`run::TranscriptAsk`) names a question and `every_turns`; on each such turn the loop calls it on `WalkJob.transcripts`, ends the look, and logs one `transcripts` line (`answers`, `trusted`, `opened`, `cpuMs`). `main.rs` asks every `TRANSCRIPT_EVERY_S` (60) turns one probe lookup (`short_scratches_of("probe", [])`); the Node engine's real questions come with the owner port. Test: `a_loop_turn_asks_the_transcript_reader_and_trusts_the_folders_the_stream_did_not_name` (`cargo test --locked --lib a_loop_turn`).
@@ -930,3 +962,7 @@ Apple silicon, macOS 26.4, Rust 1.101.0, release build, `swarmjanitor-rs --dir <
 `lookreads cmdlines <all|orphan|kept> <passes>` reads the process table and then the full command lines through `KERN_PROCARGS2`, for every process (`all`) or for the candidates and their ancestors only (`orphan`). Run each under `/usr/bin/time -l target/release/lookreads cmdlines orphan 100` and again with `all` and `kept`, then read the "peak memory footprint" line and the `cpu_ms` it prints; the `orphan` figure over 100 passes, divided by 100, is the cost of one pass to set against the one-hundredth bar.
 
 - Process look reads command lines for candidates and ancestors only (2026-12-25, Apple M5, macOS, `rust/src/bin/lookreads.rs cmdlines <all|orphan|kept> 20`, release build, one run): all processes 444 read, 321 ms CPU over 20 passes (16 ms a pass); orphans of launchd and their ancestors 373 read, 267 ms (13 ms a pass); the same with the kept `CommandLines` cache 373 read, 45.6 ms (2.3 ms a pass, nearly all of it the first pass). The loop's `read_processes` reads command lines through `LookReader::apply_commands`, which now takes the candidate rule (`args_wanted` with `orphan_of`) and keeps each line by `(pid, started)`, so a process outside the candidates is never asked. On this Mac 373 of 444 processes are orphans, so the candidate rule alone saves little; the cache is what cuts the repeat cost. The 60 s re-read of OSS-5937 (0.35 ms) is under the 1.8 ms bar; the figures above were taken before that merge and are not taken again here. A process outside the candidates keeps its short name, so the judge's "a live process names it" and protected-entry matches see full command lines only for orphans and their ancestors.
+
+## Process marks in the loop
+
+The loop runs one owner reader named `process`: every `DESKTOP_PASS_EVERY_S` turns it lists the user's own processes and reads their session marks with `owners::session_marks` (`sysctl KERN_PROCARGS2`; no `ps` starts, so the `no_harm` rule stands). It logs one `owners` line with `reader":"process"`, the count of marked processes and the CPU of the pass. `parse_owners` stays the parser of `ps -E` text and is not called by the loop: the kernel read replaced the `ps` reader once main held it. Not measured on a Mac: the CPU and memory of this pass are still owed. Unit-tested on Linux only. The judge does not use these marks yet.
