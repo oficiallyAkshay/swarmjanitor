@@ -159,6 +159,10 @@ When a project folder comes or goes during the gap, the history folder's own pri
 
 The Rust loop keys a plain copy (a folder with no `.git`) by the top-level names of each known repository's remote default branch. It reads them from the `.git` folder itself (`gitobj.rs`: `origin/HEAD`, else the newest remote ref, then the commit's tree), the same answer as `git symbolic-ref`, `for-each-ref` and `ls-tree` in `src/worktrees-find.mjs`. Decision: `git` is not started, so `tests/no_harm.rs` keeps `owners/command.rs` as the one file that starts a program. A start of git for each repository would add a process start for work the reader does with no program. A tree this reader cannot read gives no names and finds no copy; it never judges one.
 
+### Session scratch folders get a removal verdict; worktrees and plain copies do not yet
+
+`copyrules.rs` ports the own checks of the `session-scratch` rule (the `scratch` kind of `src/judge.mjs`): plain folder, readable session records, owner asked with the folder name as session id, one walk (a finished session lets it go at once, any other must be unchanged since the idle backstop), nothing uses it, file flags. A git checkout or bare repository inside the folder keeps it: its unsaved-work check starts git, which the engine never does. The `worktrees` and `plain-copies` kinds need a `git status` and a commit lookup (and a SHA-1 of the tree, for which no crate is allowed), so they keep their folder with the reason "not ported". A `Remove` is still only an answer; the preview never acts.
+
 ### Files the Rust engine may write
 
 - Only its own lock and state files: `spell.json`, `cache.json`, the report (`rust-report.json`) and the kept list of the transcript history. All but the lock and the report are written through a temporary file and a rename. `rust/tests/no_harm.rs` pins which source file may write.
