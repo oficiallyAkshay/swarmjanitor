@@ -85,6 +85,7 @@ const OUTSIDE = {
 	"src/guards.mjs": "ends the child process Swarm Janitor started itself",
 	"src/hooks.mjs": "ends the child process Swarm Janitor started itself",
 	"src/canary.mjs": "ends the child process its own canary started",
+	"src/heavy-trial.mjs": "ends the planted processes it started itself; the rule judges the runaway, and ending it is src/act.mjs",
 	"src/probe.mjs": "ends the helper process the probe started",
 	"src/act.mjs": "runs the act the judge already decided, on the exact item it judged",
 	"src/platform/darwin.mjs": "the operating system's own service and folder commands, called only by an act the judge decided or by setup",

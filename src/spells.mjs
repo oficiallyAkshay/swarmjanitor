@@ -2,14 +2,15 @@
  * src/spells.mjs — the memory-spell line. A spell starts when the kernel's memory pressure level reaches warn or
  * critical and ends when it is back to normal; at its end one line goes to the log:
  *
- *   {"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[...],"tried":{...},"why":"..."}}
+ *   {"memorySpell":{"start","end","sec","peak","freedMb","handSteps":[...],"heavy":false,"tried":{...},"why":"..."}}
  *
  * `peak` is the highest level seen (warn or critical), `freedMb` the resident memory of the processes the engine ended
  * in it, `handSteps` what a person did that the engine can see: an app of the owner's (a program in an Applications
  * folder, which no rule ever ends) that quit during the spell, as "quit <name> (<MB> MB)". An empty list is a spell
  * that ended with no hand step. `tried` is what the spell's passes did (`passes` process lists read, the most `processes`
  * and `candidates` one pass saw, `acted`, `named`, `folders` removed, `folderCandidates`); `why` is there when `freedMb`
- * is 0 and names why no act freed memory (`whyNone`).
+ * is 0 and names why no act freed memory (`whyNone`). `heavy` is true when, in some pass of the spell, one command of an
+ * agent's shell held over 40 percent of the memory (the share the runaway-agent-command rule uses), else false.
  *
  * A spell open when the engine stops is not over: it is kept in `spell.json` and the next engine goes on with it. When
  * the next engine starts cool, or more than `carryMs` later, the spell ends at the last time it was known hot, and its
@@ -71,8 +72,9 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 	const iso = (t) => new Date(t).toISOString();
 	const close = (end, cut) => {
 		const { start, peak, freedMb, handSteps, tried } = cur;
+		const heavy = cur.heavy === true;
 		const { kept, ...did } = tried;
-		log({ memorySpell: { start: iso(start), end: iso(end), sec: Math.round((end - start) / 1000), peak, freedMb: Math.round(freedMb), handSteps, tried: did, ...(Math.round(freedMb) === 0 ? { why: whyNone(tried) } : {}), ...(cut ? { cut } : {}) } });
+		log({ memorySpell: { start: iso(start), end: iso(end), sec: Math.round((end - start) / 1000), peak, freedMb: Math.round(freedMb), handSteps, heavy, tried: did, ...(Math.round(freedMb) === 0 ? { why: whyNone(tried) } : {}), ...(cut ? { cut } : {}) } });
 		cur = null;
 	};
 
@@ -89,7 +91,7 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 				if (!hot || t - cur.lastHot > marks.carryMs) close(cur.lastHot, "engine stopped");
 			}
 			if (hot) {
-				cur ??= { start: t, peak: pressure, freedMb: 0, handSteps: [], tried: newTried(), apps: new Map() };
+				cur ??= { start: t, peak: pressure, freedMb: 0, handSteps: [], heavy: false, tried: newTried(), apps: new Map() };
 				if (LEVEL[pressure] > LEVEL[cur.peak]) cur.peak = pressure;
 				cur.lastHot = t;
 			} else if (cur) close(t);
@@ -123,6 +125,10 @@ export function memorySpells({ dir = null, log = () => {}, now = Date.now, marks
 			t.acted += acted;
 			t.named += named;
 			for (const k of kept) t.kept[k] = (t.kept[k] ?? 0) + 1;
+		},
+		/** A pass of the open spell saw one command of an agent holding over the heavy share of the memory (`heavy` in the line). */
+		sawHeavy(found) {
+			if (cur && found) cur.heavy = true;
 		},
 		freed(mb) {
 			if (cur && Number.isFinite(mb)) cur.freedMb += mb;

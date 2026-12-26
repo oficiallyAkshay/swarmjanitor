@@ -548,6 +548,7 @@
 							"peak": "critical",
 							"freedMb": 0,
 							"handSteps": [],
+							"heavy": false,
 							"tried": {
 								"passes": 0,
 								"processes": 0,
@@ -733,6 +734,7 @@
 							"handSteps": [
 								"quit Notes Demo (300 MB)"
 							],
+							"heavy": false,
 							"tried": {
 								"passes": 1,
 								"processes": 400,
@@ -936,6 +938,7 @@
 							"peak": "warn",
 							"freedMb": 0,
 							"handSteps": [],
+							"heavy": false,
 							"tried": {
 								"passes": 0,
 								"processes": 0,

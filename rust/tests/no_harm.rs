@@ -1,6 +1,8 @@
-//! The preview build has no code path that ends a process or removes a folder, writes the verdict or status
-//! file, or starts a program. The source scan fails the build when such a call appears; the run test shows the
-//! binary leaves nothing in the settings folder but its own lock and `rust-report.json`.
+//! The build has no code path that ends a process or removes a folder, writes the verdict or status file, or starts
+//! a program, except the two files that carry the `engine` setting: `act.rs` (the acts) and `engineswitch.rs` (the
+//! setting and its lease). The source scan fails the build when such a call appears anywhere else, and a second scan
+//! limits what those two files may name. The run test shows the binary leaves nothing in the settings folder but its
+//! own lock and `rust-report.json` while no act is wired to the loop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +16,9 @@ const CACHE_SOURCE: &str = "cachefile.rs";
 const CACHE_ALLOWED: &[&str] = &["File::create", "fs::rename", "fs::remove", "remove_file"];
 /// What that file may name that every other file may not.
 const SPELL_ALLOWED: &[&str] = &["fs::write", "fs::rename", "fs::remove", "remove_file"];
+
+/// The files that act, each with its own check (`only_the_act_files_act_and_only_as_far_as_they_may`).
+const ACT_FILES: &[&str] = &["act.rs", "engineswitch.rs"];
 
 const FORBIDDEN: &[&str] = &[
     "remove_dir",
@@ -101,6 +106,9 @@ fn no_source_file_can_end_a_process_or_remove_a_folder() {
     // The one file the engine writes has its own, narrower check below.
     files.retain(|f| f.file_name().is_some_and(|n| n != SPELL_SOURCE));
     files.retain(|f| f.file_name().is_some_and(|n| n != CACHE_SOURCE));
+    // The acts and the engine switch have their own, narrower checks below; the system calls live in `sys`.
+    files.retain(|f| !ACT_FILES.iter().any(|n| f.ends_with(n)));
+    files.retain(|f| !f.components().any(|c| c.as_os_str() == "sys"));
     assert!(files.len() >= 10, "the scan found too few files: {files:?}");
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
@@ -123,7 +131,14 @@ fn only_the_owner_command_reader_starts_a_program() {
     files.retain(|f| !f.components().any(|c| c.as_os_str() == "bin"));
     let starters: Vec<_> = files
         .iter()
-        .filter(|f| fs::read_to_string(f).unwrap().contains("Command::new"))
+        .filter(|f| {
+            fs::read_to_string(f)
+                .unwrap()
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .contains("Command::new")
+        })
         .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
         .collect();
     let mut starters = starters;
@@ -380,4 +395,86 @@ fn only_the_cache_part_writes_and_it_writes_only_the_cache_file() {
     // The only removal is of that temporary copy.
     assert_eq!(code.matches("remove_file").count(), 2);
     assert_eq!(code.matches("fs::remove_file(&tmp)").count(), 2);
+}
+
+/// The shipped part of a source file of `src/`.
+fn shipped(name: &str) -> String {
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap();
+    text.split("#[cfg(test)]").next().unwrap().to_string()
+}
+
+#[test]
+fn only_the_act_files_act_and_only_as_far_as_they_may() {
+    let act = shipped("act.rs");
+    // The acts end, hold and remove: through the system calls of `sys` and one removal. They start no program and write nothing.
+    for w in [
+        "Command::new",
+        "fs::write",
+        "File::create",
+        "fs::rename",
+        "fs::copy",
+        "posix_spawn",
+        "fork(",
+        "remove_file",
+        "libc::",
+        "spawn(",
+    ] {
+        assert!(!act.contains(w), "act.rs names {w}");
+    }
+    assert_eq!(act.matches("remove_dir_all").count(), 1);
+    // Every act goes through the gate: no public act calls its inner function except inside `gated`.
+    for inner in ["end_process(", "hold_process(", "remove_folder("] {
+        let calls = act.matches(inner).count();
+        let gated = act.matches(&format!("self.gated(|| {inner}")).count()
+            + act
+                .matches(&format!("self.gated(|| {}", inner.replace("(", "(os")))
+                .count();
+        assert!(
+            calls >= 2 && gated >= 1,
+            "{inner} is called outside the gate"
+        );
+    }
+    let switch = shipped("engineswitch.rs");
+    // The setting file is written through a temporary file and a rename; the only removals are the lease and that temporary file.
+    for w in [
+        "SIGKILL",
+        "SIGTERM",
+        "Command::new",
+        "remove_dir",
+        "send_signal",
+        "set_priority",
+        "libc::",
+    ] {
+        assert!(!switch.contains(w), "engineswitch.rs names {w}");
+    }
+    assert!(switch.contains("fs::rename(&tmp, &file)"));
+    assert_eq!(switch.matches("remove_file").count(), 3);
+    assert_eq!(switch.matches("remove_file(&tmp)").count(), 1);
+    assert_eq!(switch.matches("remove_file(&file)").count(), 1);
+    assert_eq!(
+        switch.matches("remove_file(dir.join(LEASE_FILE))").count(),
+        1
+    );
+    // No other file signals, sets a priority or takes the lease: the acts are the only users of the system calls.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|f| {
+        !f.components()
+            .any(|c| c.as_os_str() == "bin" || c.as_os_str() == "sys")
+    });
+    for f in files {
+        let name = f.file_name().unwrap().to_str().unwrap().to_string();
+        if ACT_FILES.contains(&name.as_str()) {
+            continue;
+        }
+        let text = fs::read_to_string(&f).unwrap();
+        for w in ["send_signal", "set_priority", "with_lease", "Acts::new"] {
+            // The command and the engine start may name the switch; nothing else names a system call of an act.
+            let allowed =
+                (w == "with_lease" || w == "Acts::new") && (name == "cli.rs" || name == "main.rs");
+            assert!(allowed || !text.contains(w), "{name} names {w}");
+        }
+    }
 }

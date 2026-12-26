@@ -23,8 +23,29 @@ struct Rusage {
     rest: [i64; 13],
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Timespec {
+    sec: i64,
+    nsec: i64,
+}
+
+#[cfg(target_os = "macos")]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 16;
+#[cfg(not(target_os = "macos"))]
+const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+
 extern "C" {
     fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    fn clock_gettime(clock: i32, ts: *mut Timespec) -> i32;
+}
+
+/// CPU time used by the calling thread so far, in milliseconds. A test that shares the process with others reads this.
+pub fn thread_cpu_ms() -> f64 {
+    let mut t = Timespec::default();
+    // SAFETY: Timespec matches struct timespec on 64-bit macOS and Linux.
+    unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.sec as f64 * 1000.0 + t.nsec as f64 / 1e6
 }
 
 /// CPU time used by this process so far, in milliseconds (user plus system).
@@ -44,6 +65,26 @@ pub fn peak_rss_bytes() -> i64 {
     u.maxrss
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::os::raw::c_void, goal: usize) -> usize;
+}
+
+/// Gives the pages the allocator holds free back to the system (a null zone is every zone, a goal of 0 is all of them).
+/// A look that read many small folders leaves megabytes of free blocks that still count in the footprint. Returns the
+/// bytes given back; 0 where the call does not exist.
+pub fn give_back_memory() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a null zone means all zones and a goal of 0 means no limit; the call reads and writes no memory of ours.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }
@@ -56,6 +97,65 @@ const LOCK_NB: i32 = 4;
 pub fn try_lock_exclusive(fd: i32) -> bool {
     // SAFETY: `flock` takes a file descriptor the caller owns and two flags; it reads no memory.
     unsafe { flock(fd, LOCK_EX | LOCK_NB) == 0 }
+}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+}
+
+/// What a signal call came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Sent,
+    /// No such process (`ESRCH`): it ended before the call reached it.
+    Gone,
+    /// Any other refusal, with its `errno`.
+    Refused(i32),
+}
+
+/// Sends signal `sig` to `pid`. The act module is the only caller; it checks the process is the one judged first.
+pub fn send_signal(pid: i32, sig: i32) -> Sent {
+    // SAFETY: `kill` takes two integers and reads no memory.
+    if unsafe { kill(pid, sig) } == 0 {
+        return Sent::Sent;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(3) => Sent::Gone,
+        other => Sent::Refused(other.unwrap_or(0)),
+    }
+}
+
+/// True while `pid` is a process this user may signal or one that exists but is another user's (signal 0 sends nothing).
+pub fn signal_alive(pid: i32) -> bool {
+    // SAFETY: as `send_signal`; signal 0 only checks.
+    unsafe { kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) }
+}
+
+/// The priority of a process. `Background` is what `taskpolicy -b` sets, `Lowest` what `renice -n 20` sets, `Normal` what `taskpolicy -B` sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Background,
+    Lowest,
+    Normal,
+}
+
+/// Sets the priority of `pid`. `Sent::Gone` when it ended first.
+pub fn set_priority(pid: i32, how: Priority) -> Sent {
+    // PRIO_PROCESS is 0 and PRIO_DARWIN_PROCESS is 4; PRIO_DARWIN_BG is 0x1000 (sys/resource.h).
+    let (which, prio) = match how {
+        Priority::Background => (4, 0x1000),
+        Priority::Normal => (4, 0),
+        Priority::Lowest => (0, 20),
+    };
+    // SAFETY: `setpriority` takes three integers and reads no memory.
+    if unsafe { setpriority(which, pid as u32, prio) } == 0 {
+        return Sent::Sent;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(3) => Sent::Gone,
+        other => Sent::Refused(other.unwrap_or(0)),
+    }
 }
 
 // ── readings: memory pressure, CPU ticks and processes, read from the kernel with no program started ──
