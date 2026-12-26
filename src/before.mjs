@@ -128,8 +128,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	// Trash Panda's three logs reach back different lengths, so each number asks the log it comes from.
 	const hSpan = span(runs);
 	const rSpan = span(removals);
-	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs]]) {
-		if (s && covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
+	const eSpan = span(events);
+	for (const [log, s, lines] of [["Virama's log", vSpan, virama], ["Trash Panda's removal log", rSpan, removals], ["Trash Panda's run history", hSpan, runs], ["Trash Panda's event log", eSpan, events]]) {
+		if (covers(lines, win) && startsLate(s.first, from)) partial.push({ log, from: s.first });
 	}
 
 	let memory = null;
@@ -137,10 +138,12 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	let ended = null;
 	let paused = null;
 	let alertsVirama = null;
-	if (covers(virama, win)) {
-		const spells = hotSpells(virama)
-			.filter((s) => s.start < to && s.end >= from)
-			.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
+	// Virama writes a verdict line only when the verdict changes, so a hot spell that spans the window leaves no line in it.
+	const spells = hotSpells(virama)
+		.filter((s) => s.start < to && s.end >= from)
+		.map((s) => ({ cause: s.cause, sec: clipSeconds(s.start, s.end, from, to) }));
+	const viramaCovers = covers(virama, win);
+	if (viramaCovers || spells.length) {
 		const of = (cause) => {
 			const these = spells.filter((s) => s.cause === cause);
 			// A loop, never a spread: a long log holds far more spells than a call can take as arguments.
@@ -150,6 +153,9 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 		};
 		memory = of("memory");
 		cpu = of("cpu");
+	}
+	// The other counts come from lines, so with no line in the window they stay unknown, never zero.
+	if (viramaCovers) {
 		({ ended, paused } = processCounts(virama.filter(inside)));
 		alertsVirama = virama.filter((l) => inside(l) && l.action === "safety-check" && l.alert === true).length;
 	}
@@ -170,15 +176,22 @@ export function beforeNumbers({ virama, runs, removals = [], events }, { from, t
 	}
 	const alertsTrashPanda = covers(runs, win) ? runs.filter((r) => inside(r) && Array.isArray(r.warnings) && r.warnings.length > 0).length : null;
 
-	const firsts = [vSpan, hSpan, rSpan].filter(Boolean).map((x) => x.first);
-	return { from, to, firstAt: firsts.length ? Math.min(...firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
+	const firsts = [vSpan, hSpan, rSpan, eSpan].filter(Boolean).map((x) => x.first);
+	const covered = spells.length > 0 || [virama, runs, removals, events].some((lines) => covers(lines, win));
+	return { from, to, covered, firstAt: firsts.length ? least(firsts) : null, memory, cpu, lowestFreeBytes, freedBytes, unsized, ended, paused, removed, alerts: { virama: alertsVirama, trashPanda: alertsTrashPanda }, partial };
 }
 
 export const UNKNOWN = "unknown";
 export const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 export const gb = (bytes) => `${(bytes / GIB).toFixed(1)} GB`;
-/** The line a report prints when its logs hold no history; `what` is the logs, `verb` is "has" or "have". */
-export const noHistory = (what, firstAt, verb = "has") => `No history exists yet: ${what} ${firstAt == null ? `${verb} no entries` : `began ${stamp(firstAt)}`}.`;
+/**
+ * The line a report prints when its logs hold nothing for the window; `what` is the logs, `verb` is "has" or "have".
+ * Logs that began before the window end hold entries, just none in it; only logs with no entries at all have no history.
+ */
+export const noHistory = (what, firstAt, to, verb = "has") => {
+	if (firstAt != null && firstAt < to) return `${what[0].toUpperCase()}${what.slice(1)} ${verb} no entries in this window; ${verb === "has" ? "it" : "they"} began ${stamp(firstAt)}.`;
+	return `No history exists yet: ${what} ${firstAt == null ? `${verb} no entries` : `began ${stamp(firstAt)}`}.`;
+};
 
 /** 45 s, 4 min 10 s, 2 h 5 min. */
 export function duration(sec) {
@@ -200,8 +213,7 @@ export function formatBefore(n) {
 			? UNKNOWN
 			: `${virama === null || trashPanda === null ? UNKNOWN : virama + trashPanda} (Trash Panda run warnings ${known(trashPanda)}, Virama ${known(virama)}; Trash Panda's low-disk alerts are not logged)`;
 	const head = ["Before Swarm Janitor: Virama and Trash Panda, from their logs", `Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`];
-	const nothing = [n.memory, n.cpu, n.lowestFreeBytes, n.freedBytes, n.ended, n.paused, n.removed, n.alerts.virama, n.alerts.trashPanda].every((v) => v === null);
-	if (nothing) return `${[...head, noHistory("the old tools' logs", n.firstAt, "have")].join("\n")}\n`;
+	if (!n.covered) return `${[...head, noHistory("the old tools' logs", n.firstAt, n.to, "have")].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,
