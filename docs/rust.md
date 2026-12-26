@@ -590,25 +590,3 @@ Measured on a Mac (2026-12-25, OSS-6033, Apple silicon, macOS 26.4, release buil
 ### The rule registry's data in Rust (OSS-5900)
 
 `rust/src/rules.rs` holds each rule's name, subject, owner, judge kind, default switch and default marks (`rules-registry.json`, printed from `src/rules.mjs`), and `folder_entries` applies the user's `rules.json` (a rule's `on` and marks, with a mark's type checked and what fits nothing named) to give the `RuleEntry` list of `lookprint::look_print_rules`. Tests: `rust/tests/rules_registry.rs` (the default print and a print with user settings equal the values Node printed for the same input, and the refusals read as Node's) and `test/rust-rules-registry.test.mjs` (the data file equals what Node loads, so a rule file that changes without it fails). Run on Linux (musl, rust-lld): 3 of 3 pass, `no_harm` passes, clippy and fmt are clean. Not done: the loop does not call it yet (it needs the walk's owner and process lists to say whether they were read, and the held and look keeps written from that print), the `find` and `idle` of each rule, and turning on `--own-cache` when the Rust engine replaces Node.
-
-### The transcript reader fed by the event stream on a Mac
-
-Program: `lookreads transcriptsev <root> <passes> <named>` (`event_fed_looks` in `rust/src/bin/lookreads.rs`), on a tree made by `gensessions <root> <n>`. It builds `Transcripts` with a list file, calls `attach_events`, then runs `<passes>` looks; before each look after the first it names `<named>` folders as changed (their contents do not change, as for a write the stream reports with no new line). Each look asks for every session with a working folder that has no history folder of its own, so the reader uses its list of folders (the case that opens folders), and then reads each session's transcript. Test: `event_fed_looks_open_each_folder_once_and_trust_the_rest` (`cargo test --locked --bin lookreads`).
-
-Measured before the packed, mapped list of folders merged (the list file was text then, so the list-file rows do not stand for the current reader), on an Apple M5 Mac (macOS 26.4, 2026-12-25), release profile, three runs each unless one value is shown, footprint in MB (floor 1.57):
-
-| Case | Peak footprint | CPU | Folders opened, trusted |
-|---|---|---|---|
-| 500 sessions, one look, no list file | 2.74 to 2.75 | 82 to 101 ms in all | 501, 0 |
-| 500 sessions, one look, list file on disk (54,888 bytes) | 2.75 to 2.80 | 54 ms in all | 0, 0 |
-| 500 sessions, 20 looks, 5 folders named before each look | 3.06 to 3.15 | 212 to 259 ms in all; about 8 ms for each look after the first | 501, 9,424 |
-| 20,000 sessions, one look, no list file | 26.1 to 26.2 | 3.2 to 3.7 s in all | 20,001, 0 |
-| 20,000 sessions, one look, list file on disk (2,257,888 bytes) | 29.6 to 30.1 | 2.9 to 3.3 s in all | 0, 0 |
-| 20,000 sessions, 5 looks, 20 folders named before each look | 26.3 to 26.4 | 4.4 to 4.8 s in all; about 0.3 s for each look after the first | 20,001, 79,924 |
-
-Reading:
-
-- Memory does not meet the 5 MB bar at the size of a real history (about 20,000 folders): 26 to 30 MB peak, 24.5 to 28.5 MB over the floor. At 500 sessions it does (1.2 to 1.6 MB over the floor). The growth is about 1.2 KB for each session; the list of folders and the per-transcript cache of scratch numbers (`short`) both grow with the count. This number was not split between the two here.
-- Starting with the list file on disk opens no folder and saves about 0.4 s of the first look at 20,000 sessions, but the peak is 3.5 MB higher (the file is read whole into a string, then parsed).
-- A look after the first opens no folder in either size, because the named folders show no change. The later looks cost 8 ms at 500 sessions and 0.3 s at 20,000: the cost is the one `metadata` and one `exists` check for each asked session, not the walk. Against the bar of 0.03 ms each second, a look every 2 minutes at 20,000 sessions is 2.5 ms each second, about 80 times the bar; at 500 sessions it is 0.07 ms each second, 2 times. So the event stream removes the folder walk but not the per-session asks.
-- Not measured: a real history folder (the transcripts were 20 lines each), the reader inside the running engine binary with the stream live, and a named folder that did change.
