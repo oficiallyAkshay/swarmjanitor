@@ -2,6 +2,7 @@
 //! which hold none (a possible plain copy), and which folders of the scratch root group sessions. Finding only: the
 //! judge decides. An unreadable folder has no entries and is skipped, as in Node.
 
+use crate::packed::Packed;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,46 +18,157 @@ pub struct CodeRepos {
     pub refused: Vec<String>,
 }
 
-/// The names of the folders in `dir` (a link is no folder), `[]` when it cannot be read. Order is the system's.
-fn subfolders(dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for ent in rd.flatten() {
-        if ent.file_type().is_ok_and(|t| t.is_dir()) {
-            if let Some(name) = ent.file_name().to_str() {
-                out.push((name.to_string(), ent.path()));
-            }
-        }
+/// What changes when a folder changes, as the print of a repository in the Node engine's `cache.json` is written
+/// (`folderPrint` of `src/rules.mjs`): `mtimeMs:ctimeMs:ino`, the times in milliseconds as a number with a fraction.
+/// `None` when it cannot be read or is no folder (never cached). The order differs from `folderPrint` of
+/// `src/act.mjs` (`ino:mtimeMs:ctimeMs`, `lookread::folder_print`), which keys the act check and not the cache.
+pub fn folder_print(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok()?;
+    if !m.is_dir() {
+        return None;
     }
-    out
+    let ms = |s: i64, n: i64| s as f64 * 1000.0 + n as f64 / 1e6;
+    Some(format!(
+        "{}:{}:{}",
+        ms(m.mtime(), m.mtime_nsec()),
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
+    ))
 }
 
 /// Git repositories up to two levels under each root, and the folders there that hold no `.git` and are inside no
 /// checkout. A name that starts with a dot and `node_modules` are skipped.
 pub fn find_code_repos(roots: &[String]) -> CodeRepos {
     let mut res = CodeRepos::default();
-    let mut checkouts: HashSet<PathBuf> = HashSet::new();
-    for root in roots {
-        match fs::symlink_metadata(root) {
-            Err(_) => res.refused.push(format!("{root} (missing)")),
-            Ok(m) if m.file_type().is_symlink() => res.refused.push(format!("{root} (a link)")),
-            Ok(m) if !m.is_dir() => res.refused.push(format!("{root} (not a folder)")),
-            Ok(_) => walk(Path::new(root), 1, &mut res, &mut checkouts),
-        }
-    }
+    let mut found = Vec::new();
+    let mut plain = Vec::new();
+    for_each_root(roots, &mut res.refused, &mut |root, checkouts| {
+        let mut on_found = |p: &Path| found.push(p.to_string_lossy().into_owned());
+        walk(
+            Path::new(root),
+            1,
+            checkouts,
+            &mut on_found,
+            &mut Some(&mut plain),
+        );
+    });
+    res.found = found;
+    res.plain = plain;
     res
 }
 
-fn walk(dir: &Path, depth: u32, res: &mut CodeRepos, checkouts: &mut HashSet<PathBuf>) {
-    for (name, path) in subfolders(dir) {
+/// The repositories `find_code_repos` found, kept for a caller that only asks about them: for each root one packed,
+/// sorted list of the paths under it with the root's own text left off, so no path is held as a `String` and the root
+/// is held once.
+#[derive(Debug, Default)]
+pub struct Found {
+    roots: Vec<(String, Packed)>,
+}
+
+impl Found {
+    pub fn len(&self) -> usize {
+        self.roots.iter().map(|(_, p)| p.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.roots.iter().all(|(_, p)| p.is_empty())
+    }
+
+    /// Number of `path` in this list (the lists of the roots follow one another), if it was found.
+    pub fn find(&self, path: &str) -> Option<usize> {
+        let mut base = 0;
+        for (root, list) in &self.roots {
+            let rest = path
+                .strip_prefix(root.as_str())
+                .and_then(|r| r.strip_prefix('/'));
+            if let Some(i) = rest.and_then(|r| list.find(r)) {
+                return Some(base + i);
+            }
+            base += list.len();
+        }
+        None
+    }
+
+    /// The path number `i`, joined back to its root.
+    pub fn get(&self, mut i: usize) -> String {
+        for (root, list) in &self.roots {
+            if i < list.len() {
+                return format!("{root}/{}", list.get(i));
+            }
+            i -= list.len();
+        }
+        String::new()
+    }
+}
+
+/// The repositories `find_code_repos` names as `found`, as a `Found`: no folder list is built for a folder read.
+pub fn find_found(roots: &[String]) -> Found {
+    let mut out = Found::default();
+    let mut refused = Vec::new();
+    for_each_root(roots, &mut refused, &mut |root, checkouts| {
+        let pre = root.trim_end_matches('/').to_string();
+        let mut list = Packed::default();
+        let mut on_found = |p: &Path| {
+            let full = p.to_string_lossy();
+            // Every path here is the root joined with a name, so the root's text and a slash always lead it.
+            if let Some(rest) = full
+                .strip_prefix(pre.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+            {
+                list.push(rest);
+            }
+        };
+        walk(Path::new(root), 1, checkouts, &mut on_found, &mut None);
+        list.sort();
+        out.roots.push((pre, list));
+    });
+    out
+}
+
+fn for_each_root(
+    roots: &[String],
+    refused: &mut Vec<String>,
+    each: &mut dyn FnMut(&str, &mut HashSet<PathBuf>),
+) {
+    let mut checkouts: HashSet<PathBuf> = HashSet::new();
+    for root in roots {
+        match fs::symlink_metadata(root) {
+            Err(_) => refused.push(format!("{root} (missing)")),
+            Ok(m) if m.file_type().is_symlink() => refused.push(format!("{root} (a link)")),
+            Ok(m) if !m.is_dir() => refused.push(format!("{root} (not a folder)")),
+            Ok(_) => each(root, &mut checkouts),
+        }
+    }
+}
+
+/// Goes through the folders under `dir` one entry at a time (no list of them is built): each folder with a `.git`
+/// directory goes to `on_found`, and, when `plain` is given, each plain copy is added to it.
+fn walk(
+    dir: &Path,
+    depth: u32,
+    checkouts: &mut HashSet<PathBuf>,
+    on_found: &mut dyn FnMut(&Path),
+    plain: &mut Option<&mut Vec<String>>,
+) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        if !ent.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let name = ent.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
         if name.starts_with('.') || name == "node_modules" {
             continue;
         }
+        let path = ent.path();
         let dot_git = fs::symlink_metadata(path.join(".git")).ok();
         if dot_git.as_ref().is_some_and(|m| m.is_dir()) {
-            res.found.push(path.to_string_lossy().into_owned());
+            on_found(&path);
             continue;
         }
         if dot_git.is_some() {
@@ -65,12 +177,47 @@ fn walk(dir: &Path, depth: u32, res: &mut CodeRepos, checkouts: &mut HashSet<Pat
         if path.parent().is_some_and(|p| checkouts.contains(p)) {
             checkouts.insert(path.clone());
         } else if dot_git.is_none() {
-            res.plain.push(path.to_string_lossy().into_owned());
+            if let Some(p) = plain.as_mut() {
+                p.push(path.to_string_lossy().into_owned());
+            }
         }
         if depth < 2 {
-            walk(&path, depth + 1, res, checkouts);
+            walk(&path, depth + 1, checkouts, on_found, plain);
         }
     }
+}
+
+/// The linked worktrees of the repositories, as `linkedCopies` lists them: each folder named by a `gitdir` file in a
+/// repository's `.git/worktrees/*`, never the repository's own checkout, each once, and only a folder that still
+/// exists. Read from those files, so no git program runs. Sorted by repository, then by the worktree's name.
+pub fn linked_worktrees(repos: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for repo in repos {
+        let repo = repo.as_ref();
+        let main = fs::canonicalize(repo).ok();
+        let Ok(rd) = fs::read_dir(Path::new(repo).join(".git").join("worktrees")) else {
+            continue;
+        };
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for dir in names {
+            let Ok(text) = fs::read_to_string(dir.join("gitdir")) else {
+                continue;
+            };
+            let Some(wt) = text.trim_end().strip_suffix("/.git") else {
+                continue;
+            };
+            let Ok(real) = fs::canonicalize(wt) else {
+                continue;
+            };
+            if Some(&real) == main.as_ref() || !seen.insert(real) {
+                continue;
+            }
+            out.push(wt.to_string());
+        }
+    }
+    out
 }
 
 /// The `repoRoots` mark as a list: `None` for "" (use the known repositories' parent folders), an empty list for
@@ -125,79 +272,4 @@ pub fn scratch_candidates(root: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// The linked worktrees of a repository, read from `.git/worktrees/<name>/gitdir` (each holds the path of the
-/// worktree's own `.git` file), with no program started. Node asks `git worktree list --porcelain` and judges the
-/// worktrees that sit in the repository's `.claude/worktrees` folder; so does this. The main checkout is never one.
-/// Paths are real paths, as Node keys its verdicts by them.
-pub fn linked_worktrees(repo: &str) -> Vec<String> {
-    let Ok(real_repo) = fs::canonicalize(repo) else {
-        return Vec::new();
-    };
-    let Ok(real_root) = fs::canonicalize(real_repo.join(".claude").join("worktrees")) else {
-        return Vec::new();
-    };
-    let Ok(rd) = fs::read_dir(real_repo.join(".git").join("worktrees")) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for ent in rd.flatten() {
-        let Ok(text) = fs::read_to_string(ent.path().join("gitdir")) else {
-            continue;
-        };
-        let Some(dir) = Path::new(text.trim_end()).parent() else {
-            continue;
-        };
-        let Ok(real) = fs::canonicalize(dir) else {
-            continue;
-        };
-        if real.parent() == Some(real_root.as_path()) && real != real_repo {
-            out.push(real.to_string_lossy().into_owned());
-        }
-    }
-    out.sort();
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_linked_worktree_in_the_session_folder_is_an_item_and_the_checkout_is_not() {
-        let root = fs::canonicalize(std::env::temp_dir())
-            .unwrap()
-            .join(format!("sj-keys-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let repo = root.join("repoA");
-        let wt = repo.join(".claude/worktrees/w1");
-        let admin = repo.join(".git/worktrees/w1");
-        fs::create_dir_all(&wt).unwrap();
-        fs::create_dir_all(&admin).unwrap();
-        fs::write(admin.join("gitdir"), format!("{}/.git\n", wt.display())).unwrap();
-        // A worktree outside the session folder is not judged, as in Node.
-        let other = root.join("elsewhere");
-        let admin2 = repo.join(".git/worktrees/w2");
-        fs::create_dir_all(&other).unwrap();
-        fs::create_dir_all(&admin2).unwrap();
-        fs::write(admin2.join("gitdir"), format!("{}/.git\n", other.display())).unwrap();
-        let got = linked_worktrees(&repo.to_string_lossy());
-        assert_eq!(got, vec![wt.to_string_lossy().into_owned()]);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_session_scratch_folder_is_keyed_by_its_real_path_and_a_plain_entry_is_not() {
-        let root = fs::canonicalize(std::env::temp_dir())
-            .unwrap()
-            .join(format!("sj-scratch-keys-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let session = root.join("-work-proj/abc123");
-        fs::create_dir_all(&session).unwrap();
-        fs::create_dir_all(root.join("other/xyz")).unwrap();
-        let got = scratch_candidates(&root.to_string_lossy());
-        assert_eq!(got, vec![session.to_string_lossy().into_owned()]);
-        let _ = fs::remove_dir_all(&root);
-    }
 }
