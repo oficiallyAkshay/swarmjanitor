@@ -10,15 +10,19 @@
 
 #![deny(unsafe_code)]
 
+pub mod bulk;
 pub mod cache;
 pub mod cachefile;
 pub mod consts;
+pub mod deadruns;
 pub mod events;
 pub mod find;
+pub mod foldrules;
 pub mod gitobj;
 pub mod gitq;
 pub mod heat;
 pub mod json;
+pub mod jsonv;
 pub mod judge;
 pub mod kernel;
 pub mod launchd;
@@ -38,12 +42,16 @@ pub mod packed;
 pub mod proc;
 pub mod procread;
 pub mod protect;
+pub mod protected;
 pub mod readings;
 pub mod registry;
+pub mod relief;
 pub mod report;
+pub mod rulejudge;
 pub mod rules;
 pub mod run;
 pub mod settings;
+pub mod shapes;
 pub mod slow;
 pub mod spell;
 pub mod spellfile;

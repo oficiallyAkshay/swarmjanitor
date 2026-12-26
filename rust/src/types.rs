@@ -34,6 +34,8 @@ pub struct ProcRef {
     pub ppid: i32,
     pub uid: u32,
     pub command: String,
+    /// Start time in milliseconds since the epoch; 0 when it could not be read.
+    pub started_ms: i64,
 }
 
 /// What the owner readers answer about one item. `Unknown` means no reader could say; it keeps the item.
@@ -68,6 +70,8 @@ pub enum GitAnswer {
 pub enum Verdict {
     Keep(String),
     Remove(String),
+    /// A process with a live owner while the Mac is hot: paused, never ended (the Node `pause`). Preview: never acted on.
+    Pause(String),
 }
 
 impl Verdict {
