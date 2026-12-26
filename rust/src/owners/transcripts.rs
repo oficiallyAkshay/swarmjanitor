@@ -1468,10 +1468,7 @@ impl Transcripts {
                 if mtime == f64::NEG_INFINITY || mtime < since || skip(file) {
                     return false;
                 }
-                found = match names_of(mentions, file, size, &key, roots) {
-                    None => true,
-                    Some(names) => names.contains(&want),
-                };
+                found = names_of(mentions, file, size, &key, roots, &want);
                 found
             });
             if !found && self.miss_gap.is_some() {
@@ -1585,14 +1582,17 @@ fn entries(ents: fs::ReadDir, with_subs: bool) -> (Vec<String>, Vec<String>) {
     (subs, files)
 }
 
-/// The names transcript `file`, of size `size`, holds under `roots`; `None` when it cannot be read.
-fn names_of<'a>(
-    mentions: &'a mut HashMap<String, MentionHit>,
+/// Whether transcript `file`, of size `size`, names `want` under `roots`; true when it cannot be read (unknown, so the
+/// name counts as taken). Only a transcript that named something is kept in `mentions`: one that named nothing is
+/// read again from its start when asked again, so the cache holds no entry for the thousands that name nothing.
+fn names_of(
+    mentions: &mut HashMap<String, MentionHit>,
     file: &str,
     size: u64,
     key: &str,
     roots: &[(String, usize)],
-) -> Option<&'a HashSet<String>> {
+    want: &str,
+) -> bool {
     let mut hit = mentions
         .remove(file)
         .filter(|h| h.key == key && h.at <= size);
@@ -1603,16 +1603,19 @@ fn names_of<'a>(
                 names_in(line, &short_root(dir), *depth, &mut found);
             }
         });
-        // Unreadable: unknown, so every name counts as taken.
-        hit = at.map(|at| MentionHit {
+        let Some(at) = at else { return true };
+        hit = Some(MentionHit {
             key: key.to_string(),
             at,
             names: found,
         });
     }
-    let hit = hit?;
-    mentions.insert(file.to_string(), hit);
-    mentions.get(file).map(|h| &h.names)
+    let Some(hit) = hit else { return true };
+    let named = hit.names.contains(want);
+    if !hit.names.is_empty() {
+        mentions.insert(file.to_string(), hit);
+    }
+    named
 }
 
 fn now_ms() -> i64 {

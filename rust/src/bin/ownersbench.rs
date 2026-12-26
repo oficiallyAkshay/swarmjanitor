@@ -136,12 +136,20 @@ fn main() {
             let path = format!("{}/zz-no-such-folder/x", arg(3));
             for p in 0..passes {
                 let c0 = cpu_ms();
-                let named = t.mentioned(&roots, &|_| false, &path, now - ago);
+                let named = if ago < 0.0 {
+                    !t.short_scratches_of("nope", &[]).1.is_empty()
+                } else {
+                    t.mentioned(&roots, &|_| false, &path, now - ago)
+                };
                 let spent = cpu_ms() - c0;
                 ask_ms += spent;
                 asked += 1;
                 yes += named as usize;
-                extra += &format!(" pass{p}_cpu_ms {spent:.1} folders_read {}", t.folders_read);
+                extra += &format!(
+                    " pass{p}_cpu_ms {spent:.1} folders_read {} footprint {}",
+                    t.folders_read,
+                    swarmjanitor::footprint_bytes().map_or(0, |f| f.0)
+                );
                 t.end_look();
             }
         }
