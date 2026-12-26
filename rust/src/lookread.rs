@@ -1,10 +1,10 @@
 //! The look of the Rust loop: the readers of the session folders, and the rest of what the judge is told (working
 //! folders, open files, processes, git answer, file flags). `judge_folder` asks the judge about one folder with a real
-//! owner. It only reads and starts no program; the verdict is logged, never acted on.
+//! owner. It only reads and starts nothing but the owner commands the user named; the verdict is logged, never acted on.
 //!
 //! Read from the settings folder (`lookconf`): the boards' runs, and the apps of the user's `rules.json` protected
-//! list. Owner commands are not run (the preview starts no program): when the settings name one, the look keeps every
-//! folder. Not read here: the scratch-folder number of an item. The git
+//! list. The owner commands of the settings are run for each folder judged (`owners::command`, the one place a program
+//! is started). Not read here: the scratch-folder number of an item. The git
 //! answer cannot run git (no program is started): a folder with a `.git` entry in it or above it answers `Unknown`,
 //! which keeps it, and only a folder with none answers `NotARepo`.
 
@@ -15,6 +15,7 @@ use crate::owners::desktop::{DesktopCache, DesktopOwner};
 use crate::owners::headless::HeadlessOwner;
 use crate::owners::transcripts::Transcripts;
 use crate::owners::{Answer, Item as OwnerItem};
+use crate::procread::LookReader;
 use crate::types::{Folder, GitAnswer, Item, OwnerAnswer, ProcRef, Verdict};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -103,6 +104,8 @@ pub struct Owners {
     desktop: DesktopOwner,
     headless: HeadlessOwner,
     boards: BoardOwner,
+    /// The owner commands the user named; none starts nothing.
+    commands: Vec<Vec<String>>,
 }
 
 /// What stays between two looks: the readers' own caches.
@@ -113,20 +116,19 @@ pub struct Kept {
     /// The loop's own transcript reader, when it has one: every look asks it, so its kept folders and the file event
     /// stream carry from one look to the next. `None` builds a fresh reader for each look.
     transcripts: Option<Rc<RefCell<Transcripts>>>,
+    /// What each process showed when it was last read, so the next look reads only the new and the due ones.
+    procs: LookReader,
 }
 
 impl Owners {
     /// `None` when a reader cannot read its records: the judge then keeps every folder. A board that cannot be read,
-    /// or an owner command that cannot be run, is such a reader.
+    /// is such a reader. An owner command that fails keeps only the folder it failed on.
     pub fn load(
         paths: &SessionPaths,
         kept: &mut Kept,
         alive: &dyn Fn(i32) -> bool,
         conf: &LookConf,
     ) -> Option<Owners> {
-        if conf.commands > 0 {
-            return None;
-        }
         let specs: Vec<(&str, &str, Option<&str>)> = conf
             .boards
             .iter()
@@ -156,6 +158,7 @@ impl Owners {
             desktop,
             headless,
             boards,
+            commands: conf.commands.clone(),
         })
     }
 
@@ -177,6 +180,12 @@ impl Owners {
                 Answer::Yes(_) => over = true,
                 Answer::NotMine => {}
             }
+        }
+        // The user's commands come after the readers: a `no` or a failure keeps the folder, a `yes` makes it over.
+        match crate::owners::command::owner_of_programs(&self.commands, path, None) {
+            OwnerAnswer::Over { .. } => over = true,
+            OwnerAnswer::NotMine => {}
+            keep => return keep,
         }
         if over {
             OwnerAnswer::Over {
@@ -242,36 +251,46 @@ pub struct Processes {
     pub unreadable_may_be_in: bool,
 }
 
+/// The working folder of one process: `None` when the kernel refuses, an empty text when it names none.
+fn read_cwd(pid: i32) -> Option<String> {
+    let info = crate::sys::proc_info(pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)?;
+    Some(parse_cwd(&info).unwrap_or_default())
+}
+
+/// The paths of the open files of one process: `None` when the kernel refuses.
+fn read_open_files(pid: i32) -> Option<Vec<String>> {
+    let fds = crate::sys::proc_info(pid, PIDLISTFDS, 0, 0)?;
+    Some(
+        parse_vnode_fds(&fds)
+            .into_iter()
+            .filter_map(|fd| {
+                crate::sys::proc_fd_path_info(pid, fd, FD_PATH_SIZE)
+                    .as_deref()
+                    .and_then(parse_fd_path)
+            })
+            .collect(),
+    )
+}
+
 /// Reads the processes, their working folders and their open files. Other users' processes cannot be read by this
-/// user: only the ones of `uid` count as unreadable when they fail.
-pub fn read_processes(uid: u32) -> Processes {
+/// user: only the ones of `uid` count as unreadable when they fail. `reader` keeps what each process showed: a process
+/// it has not met is read at once, a known one only in its turn in the rotation (`procread::ROTATE`), so a steady
+/// re-read costs a small part of the first full read.
+pub fn read_processes(uid: u32, reader: &mut LookReader) -> Processes {
     let mut table = crate::readings::processes_where(&|_| true);
     if table.is_empty() {
         return Processes::default();
     }
     // Full command lines of this user's processes: the protected entries and the home folder are matched in them.
-    crate::readings::command_lines_where(&mut table, &|p| p.uid == uid);
-    let (mut cwds, mut open, mut unreadable) = (Vec::new(), Vec::new(), false);
-    for p in table.iter().filter(|p| p.uid == uid) {
-        let Some(info) = crate::sys::proc_info(p.pid, PIDVNODEPATHINFO, 0, VNODEPATHINFO_SIZE)
-        else {
-            unreadable = true;
-            continue;
-        };
-        cwds.extend(parse_cwd(&info));
-        let Some(fds) = crate::sys::proc_info(p.pid, PIDLISTFDS, 0, 0) else {
-            unreadable = true;
-            continue;
-        };
-        for fd in parse_vnode_fds(&fds) {
-            if let Some(path) = crate::sys::proc_fd_path_info(p.pid, fd, FD_PATH_SIZE)
-                .as_deref()
-                .and_then(parse_fd_path)
-            {
-                open.push(path);
-            }
-        }
-    }
+    // A command line is read once for each process the reader meets, never again.
+    reader.apply_commands(&mut table, uid, &|pid| {
+        crate::sys::kern_procargs(pid)
+            .as_deref()
+            .and_then(crate::readings::parse_procargs)
+    });
+    reader.refresh(&table, uid, &read_cwd, &read_open_files);
+    reader.ensure_files(&read_open_files);
+    let got = reader.gathered();
     Processes {
         procs: Some(
             table
@@ -284,9 +303,9 @@ pub fn read_processes(uid: u32) -> Processes {
                 })
                 .collect(),
         ),
-        cwds: Some(cwds),
-        open_paths: Some(open),
-        unreadable_may_be_in: unreadable,
+        cwds: Some(got.cwds),
+        open_paths: Some(got.open_paths),
+        unreadable_may_be_in: got.unreadable,
     }
 }
 
@@ -417,7 +436,7 @@ pub fn take_look_with(
     claude_config: Option<&str>,
     conf: &LookConf,
 ) -> Taken {
-    let p = read_processes(uid);
+    let p = read_processes(uid, &mut kept.procs);
     let alive: HashSet<i32> = p.procs.iter().flatten().map(|r| r.pid).collect();
     let owners = Owners::load(paths, kept, &|pid| alive.contains(&pid), conf);
     Taken {
@@ -441,8 +460,9 @@ pub fn take_look_with(
     }
 }
 
-/// What changes when the folder at `path` is replaced or changed: its inode and times, as `folderPrint` of
-/// `src/act.mjs` writes them; `None` when it cannot be read or is no folder.
+/// What changes when the folder at `path` is replaced or changed: its times and inode, in the order `folderPrint` of
+/// `src/rules.mjs` writes them (`mtimeMs:ctimeMs:ino`), the print the cache holds for every folder the Node walk
+/// judged; `None` when it cannot be read or is no folder.
 pub fn folder_print(path: &str) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(path).ok()?;
@@ -452,9 +472,9 @@ pub fn folder_print(path: &str) -> Option<String> {
     let ms = |s: i64, ns: i64| s as f64 * 1000.0 + ns as f64 / 1e6;
     Some(format!(
         "{}:{}:{}",
-        m.ino(),
         ms(m.mtime(), m.mtime_nsec()),
-        ms(m.ctime(), m.ctime_nsec())
+        ms(m.ctime(), m.ctime_nsec()),
+        m.ino()
     ))
 }
 
@@ -676,6 +696,15 @@ mod print_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = folder_print(dir.to_str().unwrap()).unwrap();
         assert_eq!(p.split(':').count(), 3);
+        // Node's rules print is `mtimeMs:ctimeMs:ino`, so the cache's own keeps are read back only in this order.
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&dir).unwrap();
+        let parts: Vec<&str> = p.split(':').collect();
+        assert_eq!(parts[2], m.ino().to_string());
+        assert_eq!(
+            parts[0].split('.').next().unwrap(),
+            (m.mtime() * 1000 + m.mtime_nsec() / 1_000_000).to_string()
+        );
         let f = dir.join("f");
         std::fs::write(&f, "x").unwrap();
         assert!(folder_print(f.to_str().unwrap()).is_none());
