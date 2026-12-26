@@ -330,12 +330,14 @@ struct Tally {
 impl Tally {
     /// Adds the counts of one slice of the slow pass to `total` and judges the folders it asked, one at a time, so the
     /// asked paths are never held together.
+    #[allow(clippy::too_many_arguments)] // the judge parts, the slice, the three records of the walk, the clock and the rule reader
     fn take(
         &mut self,
         (judge, hot, rest): Parts,
         part: SlowPass,
         total: &mut SlowPass,
         recorded: &mut Verdicts,
+        report: &mut Report,
         now: i64,
         rule_of: &dyn Fn(&str) -> Option<String>,
     ) {
@@ -362,6 +364,9 @@ impl Tally {
             pacer.before_folder();
             self.judged += 1;
             let answer = j.ask_rule(path, rule_of(path).as_deref()).0;
+            if let Some(node) = part.node_keeps.get(path) {
+                report.compare(path, node, &answer, folder_print(path).as_deref());
+            }
             if self.record {
                 record_judged(recorded, path, &answer, j.print(path), now);
             }
@@ -536,6 +541,7 @@ fn walk_once<W: Write>(
                     part,
                     &mut slow,
                     &mut recorded,
+                    report,
                     now,
                     &rule_of,
                 );
@@ -558,6 +564,7 @@ fn walk_once<W: Write>(
                 part,
                 &mut slow,
                 &mut recorded,
+                report,
                 now,
                 &rule_of,
             );
@@ -586,6 +593,9 @@ fn walk_once<W: Write>(
                 judged += 1;
                 let before = owns.then(|| folder_print(path)).flatten();
                 let answer = j.ask_rule(path, rule_of(path).as_deref());
+                if let Some(node) = slow.node_keeps.get(path) {
+                    report.compare(path, node, &answer.0, folder_print(path).as_deref());
+                }
                 if !owns {
                     let print = j.print(path);
                     record_judged(&mut recorded, path, &answer.0, print, now);
@@ -623,7 +633,6 @@ fn walk_once<W: Write>(
     }
     report.candidates += slow.candidates as u64;
     report.asked += slow.checked as u64;
-    report.differs += slow.differs as u64;
     // A walk that found nothing (a root that could not be read) never empties the cache.
     let mut written = false;
     drop(std::mem::take(&mut slow.asked));
