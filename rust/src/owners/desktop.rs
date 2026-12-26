@@ -393,8 +393,29 @@ impl DesktopOwner {
         })
     }
 
+    /// A number for the records that give the questions: a kept map is good only for the same ones.
+    fn records_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for r in &self.all {
+            r.cli.hash(&mut h);
+            r.cwds.hash(&mut h);
+            r.archived.hash(&mut h);
+            r.side.hash(&mut h);
+        }
+        h.finish()
+    }
+
     fn by_short(&mut self, n: &str) -> Option<bool> {
         if self.short.is_none() {
+            // Sessions the stream named nothing for give the map of the last look back, with no question asked.
+            let sig = self.records_sig();
+            if let Some(kept) = self.transcripts.borrow().desktop_memo(sig) {
+                self.short = Some(kept.clone());
+            }
+        }
+        if self.short.is_none() {
+            let sig = self.records_sig();
             let mut short = HashMap::new();
             for r in &self.all {
                 let Some(cli) = &r.cli else { continue };
@@ -414,6 +435,9 @@ impl DesktopOwner {
                     note(&mut short, own, false);
                 }
             }
+            self.transcripts
+                .borrow_mut()
+                .keep_desktop_memo(sig, short.clone());
             self.short = Some(short);
         }
         self.short.as_ref().and_then(|m| m.get(n).copied())

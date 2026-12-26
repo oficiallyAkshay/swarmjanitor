@@ -972,3 +972,115 @@ fn a_full_miss_after_its_gap_reads_only_the_files_the_stream_named_since() {
         "lost events: files are sized again"
     );
 }
+
+#[test]
+fn a_repeat_look_of_the_headless_reader_asks_no_session_the_stream_did_not_name() {
+    let dir = temp("headlessmemo");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join("100.json"),
+        "{\"pid\":100,\"sessionId\":\"s1\",\"cwd\":\"/w/one\",\"entrypoint\":\"sdk-cli\"}",
+    )
+    .unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(h, None)));
+    t.borrow_mut().attach_file_events();
+    t.borrow_mut().keep_answers();
+    let item = Item {
+        path: "/x/scratch".into(),
+        short_scratch: Some("1".into()),
+        ..Item::default()
+    };
+    let look = |t: &Rc<RefCell<Transcripts>>| {
+        t.borrow_mut().end_look();
+        let mut o = HeadlessOwner::new(
+            sessions.to_str().unwrap(),
+            &mut HashMap::new(),
+            &|pid| pid == 100,
+            t.clone(),
+        )
+        .unwrap();
+        o.ask(&item)
+    };
+    assert_eq!(
+        look(&t).why(),
+        Some("its session's process is running"),
+        "the first look asks the session"
+    );
+    let kept = t.borrow().answers_kept;
+    assert!(look(&t).why().is_some());
+    assert!(look(&t).why().is_some());
+    assert_eq!(
+        t.borrow().answers_kept,
+        kept,
+        "nothing named: the sessions are not asked again"
+    );
+
+    // The stream names the session: it is asked again and the new number shows.
+    let more = "{\"sessionId\":\"s1\",\"scratchpadDirectory\":\"/var/scratch/-code-app/s/7/scratchpad\"}\n";
+    let mut text = fs::read_to_string(&s1).unwrap();
+    text.push_str(more);
+    fs::write(&s1, text).unwrap();
+    t.borrow_mut().note_dirty_files(std::slice::from_ref(&s1));
+    let seven = Item {
+        short_scratch: Some("7".into()),
+        ..item.clone()
+    };
+    t.borrow_mut().end_look();
+    let mut o = HeadlessOwner::new(
+        sessions.to_str().unwrap(),
+        &mut HashMap::new(),
+        &|pid| pid == 100,
+        t.clone(),
+    )
+    .unwrap();
+    assert!(
+        o.ask(&seven).why().is_some(),
+        "a named session is read again"
+    );
+}
+
+#[test]
+fn a_repeat_look_of_the_desktop_reader_asks_no_session_the_stream_did_not_name() {
+    let dir = temp("desktopmemo");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join("local_1.json"),
+        "{\"sessionId\":\"local_1\",\"cliSessionId\":\"s1\",\"cwd\":\"/w/one\",\"isArchived\":false}",
+    )
+    .unwrap();
+    let t = Rc::new(RefCell::new(Transcripts::new(h, None)));
+    t.borrow_mut().attach_file_events();
+    t.borrow_mut().keep_answers();
+    let item = Item {
+        path: "/x/scratch".into(),
+        short_scratch: Some("1".into()),
+        ..Item::default()
+    };
+    let mut cache = DesktopCache::default();
+    let mut look = |t: &Rc<RefCell<Transcripts>>| {
+        t.borrow_mut().end_look();
+        let mut o =
+            DesktopOwner::new(sessions.to_str().unwrap(), None, &mut cache, t.clone()).unwrap();
+        o.ask(&item).why().map(str::to_string)
+    };
+    assert_eq!(
+        look(&t).as_deref(),
+        Some("an unarchived app session names it")
+    );
+    let kept = t.borrow().answers_kept;
+    assert!(look(&t).is_some());
+    assert_eq!(
+        t.borrow().answers_kept,
+        kept,
+        "nothing named: the sessions are not asked again"
+    );
+}

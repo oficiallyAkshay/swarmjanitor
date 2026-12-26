@@ -131,6 +131,17 @@ impl HeadlessOwner {
         })
     }
 
+    /// A number for the running sessions and their folders: a kept result is good only for the same ones.
+    fn running_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for s in &self.running {
+            s.id.hash(&mut h);
+            s.cwd.hash(&mut h);
+        }
+        h.finish()
+    }
+
     fn running_names(&mut self, item: &Item, keys: &[String]) -> bool {
         if item.id.as_ref().is_some_and(|id| self.ids.contains(id))
             || self.paths.iter().any(|p| keys.iter().any(|k| within(p, k)))
@@ -141,6 +152,14 @@ impl HeadlessOwner {
             return false;
         };
         if self.short.is_none() {
+            // Sessions the stream named nothing for give the set of the last look back, with no question asked.
+            let sig = self.running_sig();
+            if let Some(kept) = self.transcripts.borrow().headless_memo(sig) {
+                self.short = Some(kept.clone());
+            }
+        }
+        if self.short.is_none() {
+            let sig = self.running_sig();
             let mut set = HashSet::new();
             for s in &self.running {
                 if let Some(cwd) = &s.cwd {
@@ -152,6 +171,9 @@ impl HeadlessOwner {
                     );
                 }
             }
+            self.transcripts
+                .borrow_mut()
+                .keep_headless_memo(sig, set.clone());
             self.short = Some(set);
         }
         self.short.as_ref().is_some_and(|s| s.contains(n))

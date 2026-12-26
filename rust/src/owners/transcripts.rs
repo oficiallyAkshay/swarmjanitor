@@ -711,6 +711,12 @@ pub struct Transcripts {
     keep_answers: bool,
     /// The last answer for each session, by id, with the working folders it was asked with.
     answers: HashMap<String, (Vec<String>, Answer)>,
+    /// Counts each time a kept answer may have changed (a session named, or every answer dropped).
+    answers_epoch: u64,
+    /// What the headless reader built from the answers, with the stamp and the sessions it was built for.
+    headless_memo: Option<(u64, u64, HashSet<String>)>,
+    /// As `headless_memo`, for the desktop reader.
+    desktop_memo: Option<(u64, u64, HashMap<String, bool>)>,
     /// The files a look trusted with no `stat`, in all.
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
@@ -752,6 +758,9 @@ impl Transcripts {
             answers: HashMap::new(),
             files_trusted: 0,
             answers_kept: 0,
+            answers_epoch: 0,
+            headless_memo: None,
+            desktop_memo: None,
         }
     }
 
@@ -802,6 +811,44 @@ impl Transcripts {
             .then(|| self.named_ids.iter().cloned().collect())
     }
 
+    /// Changes each time a kept answer may have changed; `None` when answers are not kept. A reader that built a
+    /// result from kept answers may reuse it while the stamp is the same, and asks no session at all.
+    pub fn answers_stamp(&self) -> Option<u64> {
+        self.keep_answers.then_some(self.answers_epoch)
+    }
+
+    /// The headless reader's last result, when it was built at this stamp for these sessions (`sig`).
+    pub fn headless_memo(&self, sig: u64) -> Option<&HashSet<String>> {
+        let stamp = self.answers_stamp()?;
+        self.headless_memo
+            .as_ref()
+            .filter(|(st, sg, _)| *st == stamp && *sg == sig)
+            .map(|(_, _, m)| m)
+    }
+
+    /// Keeps the headless reader's result for `headless_memo`. Nothing is kept when answers are not kept.
+    pub fn keep_headless_memo(&mut self, sig: u64, set: HashSet<String>) {
+        if let Some(stamp) = self.answers_stamp() {
+            self.headless_memo = Some((stamp, sig, set));
+        }
+    }
+
+    /// As `headless_memo`, for the desktop reader.
+    pub fn desktop_memo(&self, sig: u64) -> Option<&HashMap<String, bool>> {
+        let stamp = self.answers_stamp()?;
+        self.desktop_memo
+            .as_ref()
+            .filter(|(st, sg, _)| *st == stamp && *sg == sig)
+            .map(|(_, _, m)| m)
+    }
+
+    /// Keeps the desktop reader's result for `desktop_memo`.
+    pub fn keep_desktop_memo(&mut self, sig: u64, map: HashMap<String, bool>) {
+        if let Some(stamp) = self.answers_stamp() {
+            self.desktop_memo = Some((stamp, sig, map));
+        }
+    }
+
     /// The file level stream named these files as written, made, removed or renamed since the last call.
     pub fn note_dirty_files(&mut self, files: &[String]) {
         if self.file_level && !files.is_empty() {
@@ -818,6 +865,7 @@ impl Transcripts {
             for f in files {
                 let name = f.rsplit('/').next().unwrap_or(f);
                 if let Some(id) = name.strip_suffix(".jsonl") {
+                    self.answers_epoch += 1;
                     self.named_ids.insert(id.to_string());
                 }
             }
@@ -855,6 +903,7 @@ impl Transcripts {
         self.missed.clear();
         self.named_ids.clear();
         self.answers.clear();
+        self.answers_epoch += 1;
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
