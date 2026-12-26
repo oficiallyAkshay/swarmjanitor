@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" font-family="sans-serif">
+<rect width="640" height="360" fill="#fafafa"/>
+<g fill="#d8d8d8"><circle cx="20" cy="20" r="1.5"/><circle cx="620" cy="20" r="1.5"/><circle cx="20" cy="340" r="1.5"/><circle cx="620" cy="340" r="1.5"/></g>
+<rect x="60" y="30" width="520" height="300" rx="12" fill="#fff" stroke="#999" stroke-width="2"/>
+<text x="84" y="62" font-size="14" font-weight="bold" fill="#222">Clears now</text>
+<text x="100" y="86" font-size="12" fill="#333">old-build: its session is over</text>
+<text x="100" y="106" font-size="12" fill="#333">scratch-7: nothing in it changed for days</text>
+<line x1="84" y1="124" x2="556" y2="124" stroke="#ddd"/>
+<text x="84" y="150" font-size="14" font-weight="bold" fill="#222">Waits</text>
+<text x="100" y="174" font-size="12" fill="#333">cache-a: unchanged too short a time</text>
+<rect x="84" y="186" width="472" height="2" fill="#f5a623"/>
+<line x1="84" y1="204" x2="556" y2="204" stroke="#ddd"/>
+<text x="84" y="230" font-size="14" font-weight="bold" fill="#222">Kept</text>
+<text x="100" y="254" font-size="12" fill="#333">notes-copy: it holds unsaved work</text>
+<text x="100" y="274" font-size="12" fill="#333">app-data: its session is still alive</text>
+</svg>

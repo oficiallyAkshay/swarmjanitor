@@ -19,8 +19,10 @@
  * is sized by the walk or, at low priority over later passes, by the sizing job; one inside another left-alone folder
  * is counted once, in the outer one, and counts as sized, so `sized` equals `counts` once the job has caught up.
  *
+ * `why` gives, for each state, the index in `reasons` of each listed path, in the order of that state's list (null for a path with no reason), the judge's distinct reasons for the row's verdicts, so a reason several folders share is written once (added fields; a row without them is still read).
+ *
  * `{ "at": <ISO time>, "rows": [{ "agent", "session", "kind", "counts": { "clearable": n, ... }, "alive", "bytes", "sized", "clearable": [paths],
- * "backstop", "never", "kept" }] }`
+ * "backstop", "never", "kept", "reasons": [text], "why": { state: [index or null] } }] }`
  */
 
 import { renameSync, writeFileSync } from "node:fs";
@@ -34,6 +36,15 @@ export const STATUS_LIST_MAX = 20;
 
 /** The file the Mac app reads. */
 export const statusFile = (dir) => join(dir, "status.json");
+
+/** The most characters of one recorded reason. */
+export const WHY_MAX = 240;
+
+/** The judge's own reason for a verdict: a keep or a remove that says why; none when it gives only a flag. */
+export function reasonOf(verdict) {
+	const r = typeof verdict.keep === "string" ? verdict.keep : typeof verdict.remove === "string" ? verdict.remove : null;
+	return r && r.length > WHY_MAX ? `${r.slice(0, WHY_MAX - 1)}…` : r;
+}
 
 /** The state of one judge verdict. Questions 5 (protected) and 6 (safe to touch) are never cleared. */
 export function stateOf(verdict) {
@@ -71,7 +82,7 @@ export function statusRows({ sizes = new Map() } = {}) {
 			const session = verdict.session ?? item.id ?? null;
 			const key = JSON.stringify([agent, session, item.rule]);
 			let row = byKey.get(key);
-			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])) }));
+			if (!row) byKey.set(key, (row = { agent, session, kind: item.rule, counts: zeros(), alive: 0, bytes: zeros(), sized: zeros(), ...Object.fromEntries(STATES.map((s) => [s, []])), reasons: [], why: Object.fromEntries(STATES.map((s) => [s, []])) }));
 			const state = stateOf(verdict);
 			if (state === "kept" && verdict.question === 2) row.alive++;
 			if (state === "clearable") {
@@ -84,7 +95,13 @@ export function statusRows({ sizes = new Map() } = {}) {
 				left.set(item.path, { path: item.path, row, state, bytes: verdict.bytes });
 				if (Number.isFinite(verdict.bytes)) anyBytes = true;
 			}
-			if (row.counts[state]++ < STATUS_LIST_MAX) row[state].push(item.path);
+			if (row.counts[state]++ < STATUS_LIST_MAX) {
+				row[state].push(item.path);
+				const why = reasonOf(verdict);
+				let at = why ? row.reasons.indexOf(why) : -1;
+				if (why && at < 0) at = row.reasons.push(why) - 1;
+				row.why[state].push(why ? at : null);
+			}
 		},
 		leftPaths: () => [...left.keys()],
 		unsized: () => outer().filter((e) => sizeOf(e) === undefined).map((e) => e.path),
