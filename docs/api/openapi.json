@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Swarm Janitor engine API",
-    "version": "1.3.0",
-    "description": "JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). The reads are GET and start no walk; the one action, POST /v1/run, starts one normal pass and nothing else. Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a size is only what the engine's walk already measured, so `sized` may be under `counts`. `maker` in the history is the rule that found the item. `scorecard` gives each number of the proof for the last 6 hours, a day, a week and a month, each worked out as `swarmjanitor report --since` works it out, and the hot times as points over time. A number the engine does not record yet is null (not measured), never zero. `plan` is what a run would do now, from the last walk's own sizes and counts. `counts` gives agents that run and agents that stopped and are not cleared yet (from the last walk), and things cleared and times the engine stepped in over the last hour, day and week (from the history)."
+    "version": "1.4.0",
+    "description": "JSON the engine answers over a local socket (api.sock in ~/.swarmjanitor, mode 0600; no network port). The reads are GET and start no walk; the one action, POST /v1/run, starts one normal pass and nothing else. Any engine that keeps this contract serves it. A field may be added to an answer in a minor version; a field is never removed or renamed within a major version. `space` gives each state's folders as a count, in bytes and how many folders had a size: a left-alone folder is sized at low priority over later passes, and one inside another is counted once in the outer one, so `sized` reaches `counts` once the sizing has caught up. `maker` in the history is the rule that found the item. `scorecard` gives each number of the proof for the last 6 hours, a day, a week and a month, each worked out as `swarmjanitor report --since` works it out, and the hot times as points over time. A number the engine does not record yet is null (not measured), never zero. `plan` is what a run would do now, from the last walk's own sizes and counts. `counts` gives agents that run and agents that stopped and are not cleared yet (from the last walk), and, over the last hour, day and week, things cleared (folders removed and processes ended) and times the engine stepped in (removals, ended processes and pauses), each counted from the acts the engine logged and never from the candidates of a pass. `cleared` gives one line for each thing cleared or left alone: when, how much space and memory, and what kind, app, source, company, agent, session and rule it belongs to; a field the engine does not know is null, and the dashboard shows it as unknown, never hides it. `disk` is the free disk over time for the timeline."
   },
   "paths": {
     "/v1/state": {
@@ -905,6 +905,211 @@
           }
         }
       }
+    },
+    "/v1/cleared": {
+      "get": {
+        "operationId": "getCleared",
+        "summary": "What Swarm Janitor cleared or left alone, one line each, with who made it and what kind it is, for the dashboard to split and total.",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "description": "The period the lines are from: today, the last 7 or 30 days, or all.",
+            "schema": {
+              "enum": [
+                "today",
+                "7d",
+                "30d",
+                "all"
+              ],
+              "default": "7d"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "The `next` of the last page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "The cursor of the last answer to this same read. While the data is the same the answer is { changed: false }.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The read, or { changed: false } when `since` is still current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Cleared"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Unchanged"
+                    }
+                  ]
+                },
+                "example": {
+                  "apiVersion": "1.3.0",
+                  "changed": true,
+                  "at": "2026-12-24T10:00:00.000Z",
+                  "cursor": "1798100000000-7",
+                  "period": "7d",
+                  "disk": [
+                    {
+                      "at": "2026-12-24T08:00:00.000Z",
+                      "freeBytes": 118000000000
+                    },
+                    {
+                      "at": "2026-12-24T09:00:00.000Z",
+                      "freeBytes": 121000000000
+                    }
+                  ],
+                  "items": [
+                    {
+                      "at": "2026-12-24T08:10:00.000Z",
+                      "outcome": "cleared",
+                      "count": 1,
+                      "bytes": 2100000000,
+                      "memoryMb": 0,
+                      "app": "Xcode",
+                      "type": "build-cache",
+                      "source": "DerivedData",
+                      "company": "Acme",
+                      "agent": "desktop",
+                      "session": "s-1",
+                      "rule": "derived-data",
+                      "what": "/tmp/example-derived-1",
+                      "reason": "the judge lets it go now"
+                    },
+                    {
+                      "at": "2026-12-24T08:40:00.000Z",
+                      "outcome": "cleared",
+                      "count": 1,
+                      "bytes": 900000000,
+                      "memoryMb": 0,
+                      "app": "node",
+                      "type": "session-scratch",
+                      "source": "tmp",
+                      "company": "Acme",
+                      "agent": "desktop",
+                      "session": "s-2",
+                      "rule": "session-scratch",
+                      "what": "/tmp/example-build-2",
+                      "reason": "its session ended"
+                    },
+                    {
+                      "at": "2026-12-24T09:05:00.000Z",
+                      "outcome": "cleared",
+                      "count": 1,
+                      "bytes": 0,
+                      "memoryMb": 640,
+                      "app": "Simulator",
+                      "type": "process",
+                      "source": "launchd",
+                      "company": "Globex",
+                      "agent": "cli",
+                      "session": "s-3",
+                      "rule": "idle-process",
+                      "what": "example-simulator",
+                      "reason": "idle past its limit"
+                    },
+                    {
+                      "at": "2026-12-23T22:30:00.000Z",
+                      "outcome": "cleared",
+                      "count": 1,
+                      "bytes": 300000000,
+                      "memoryMb": 0,
+                      "app": null,
+                      "type": "worktree",
+                      "source": "git",
+                      "company": null,
+                      "agent": null,
+                      "session": null,
+                      "rule": "old-worktree",
+                      "what": "/tmp/example-tree-1",
+                      "reason": "merged and unchanged"
+                    },
+                    {
+                      "at": "2026-12-24T09:30:00.000Z",
+                      "outcome": "left",
+                      "count": 1,
+                      "bytes": 1500000000,
+                      "memoryMb": 0,
+                      "app": "Xcode",
+                      "type": "build-cache",
+                      "source": "DerivedData",
+                      "company": "Acme",
+                      "agent": "desktop",
+                      "session": "s-4",
+                      "rule": "derived-data",
+                      "what": "/tmp/example-derived-2",
+                      "reason": "its owner is alive"
+                    },
+                    {
+                      "at": "2026-12-24T09:31:00.000Z",
+                      "outcome": "left",
+                      "count": 1,
+                      "bytes": 50000000,
+                      "memoryMb": 0,
+                      "app": "node",
+                      "type": null,
+                      "source": null,
+                      "company": "Globex",
+                      "agent": "cli",
+                      "session": "s-3",
+                      "rule": null,
+                      "what": "/tmp/example-build-3",
+                      "reason": "it holds unsaved work"
+                    }
+                  ],
+                  "next": null,
+                  "total": 6
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "bad-limit",
+                    "message": "limit is a whole number from 1 to 200"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1269,7 +1474,8 @@
                   "type": "string"
                 },
                 "reason": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Why this folder is in its group: the judge's own reason for it, or the group's text when none was recorded."
                 }
               }
             }
@@ -1798,6 +2004,158 @@
           },
           "at": {
             "type": "string"
+          }
+        }
+      },
+      "Cleared": {
+        "type": "object",
+        "required": [
+          "apiVersion",
+          "cursor",
+          "changed",
+          "at",
+          "period",
+          "disk",
+          "items",
+          "next",
+          "total"
+        ],
+        "properties": {
+          "apiVersion": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              true
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "period": {
+            "enum": [
+              "today",
+              "7d",
+              "30d",
+              "all"
+            ]
+          },
+          "disk": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "at",
+                "freeBytes"
+              ],
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "freeBytes": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "at",
+                "outcome",
+                "count",
+                "bytes",
+                "memoryMb"
+              ],
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "enum": [
+                    "cleared",
+                    "left"
+                  ]
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "bytes": {
+                  "type": "number"
+                },
+                "memoryMb": {
+                  "type": "number"
+                },
+                "app": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "company": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "agent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "session": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "rule": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "what": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
           }
         }
       }
