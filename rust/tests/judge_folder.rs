@@ -223,6 +223,36 @@ fn a_failing_owner_command_keeps_only_the_folder_it_failed_on() {
 }
 
 #[test]
+fn a_named_board_with_readable_records_is_read_as_an_owner() {
+    let h = home("boardok");
+    let db = h.join("board.db");
+    let made = std::process::Command::new("python3")
+        .args(["-I", "-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(sys.argv[2]); c.commit()"])
+        .arg(&db)
+        .arg("create table runs(id text, state text); create table tickets(id text, stage text);")
+        .output()
+        .expect("python3 builds the test records file");
+    assert!(made.status.success(), "{made:?}");
+    let settings = format!(
+        r#"{{"boards":[{{"db":"{}","worktrees":"{}/wt"}}],"ownerCommands":[["/bin/sh","-c","echo yes","owner"]]}}"#,
+        db.display(),
+        h.display()
+    );
+    let (taken, h2) = look_with("boardok2", Some(&settings), None);
+    // A statically linked test build cannot load the records library: the Mac and a dynamic Linux build can.
+    let no_lib =
+        swarmjanitor::sys::sqlite::read_pairs(db.to_str().unwrap(), "select id, state from runs")
+            .is_err_and(|e| e == "no sqlite library");
+    if no_lib {
+        eprintln!("SKIPPED: no sqlite library");
+    } else {
+        assert!(taken.look.owners_readable);
+    }
+    let _ = fs::remove_dir_all(&h);
+    let _ = fs::remove_dir_all(&h2);
+}
+
+#[test]
 fn a_board_whose_records_cannot_be_read_keeps_every_folder() {
     let (taken, h) = look_with(
         "board",
