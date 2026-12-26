@@ -563,9 +563,24 @@ impl Judging {
         self.kept.transcripts = Some(transcripts);
         self
     }
+
+    /// Feeds the desktop records reader from the file event stream that watches `watched`: a look then reads a record
+    /// again only when the stream names it.
+    pub fn with_record_events(mut self, watched: Vec<String>) -> Judging {
+        self.kept.desktop.attach_events(watched);
+        self
+    }
 }
 
 impl crate::run::Judge for Judging {
+    fn note_events(&mut self, dirty: &crate::events::Dirty) {
+        if dirty.rescan || dirty.files_lost {
+            self.kept.desktop.events_lost();
+        } else {
+            self.kept.desktop.note_dirty_files(&dirty.records);
+        }
+    }
+
     fn look_print(&mut self) -> Option<String> {
         self.begin();
         self.fresh = true;

@@ -510,6 +510,12 @@ fn main() {
             let n = std::fs::read_dir(format!("{root}/headless")).map_or(0, Iterator::count);
             let transcripts = made_transcripts(root);
             let mut desktop_cache = DesktopCache::default();
+            // `desktopevents`-style run: the record folder is watched, so a quiet look walks nothing.
+            let record_events = args.iter().any(|a| a == "recordevents");
+            if record_events {
+                let real = std::fs::canonicalize(format!("{root}/sessions")).expect("sessions");
+                desktop_cache.attach_events(vec![real.to_string_lossy().into_owned()]);
+            }
             let mut seen = HashMap::new();
             let mut answered = 0;
             // `keep`: file level answers are kept, so a repeat look over an idle history is one lookup for all sessions.
@@ -541,6 +547,7 @@ fn main() {
                         }
                     }
                     "desktop" => {
+                        let built_from = cpu_ms();
                         let mut owner = DesktopOwner::new(
                             &format!("{root}/sessions"),
                             None,
@@ -548,9 +555,17 @@ fn main() {
                             transcripts.clone(),
                         )
                         .expect("desktop");
+                        let built_ms = cpu_ms() - built_from;
                         answered += (0..n)
                             .filter(|&i| owner.ask(&item_of(i)).why().is_some())
                             .count();
+                        if record_events {
+                            println!(
+                                "pass {pass} build_cpu_ms {built_ms:.3} look_cpu_ms {:.3} trusted {}",
+                                cpu_ms() - pass_start,
+                                desktop_cache.looks_trusted
+                            );
+                        }
                     }
                     _ => {
                         let mut owner = HeadlessOwner::new(
