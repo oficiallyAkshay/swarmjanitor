@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 pub mod fsevents;
 pub mod mmap;
+#[cfg(target_os = "macos")]
+pub mod procfiles;
 pub mod sqlite;
 
 #[repr(C)]
@@ -246,18 +248,6 @@ mod bulk {
 }
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn sysctl(
-        name: *mut i32,
-        namelen: u32,
-        oldp: *mut std::ffi::c_void,
-        oldlenp: *mut usize,
-        newp: *mut std::ffi::c_void,
-        newlen: usize,
-    ) -> i32;
-    fn getuid() -> u32;
-    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
-    fn getpid() -> i32;
-    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
     fn proc_pidinfo(
         pid: i32,
         flavor: i32,
@@ -272,6 +262,121 @@ extern "C" {
         buffer: *mut std::ffi::c_void,
         size: i32,
     ) -> i32;
+    fn sysctl(
+        name: *mut i32,
+        namelen: u32,
+        oldp: *mut std::ffi::c_void,
+        oldlenp: *mut usize,
+        newp: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+    fn getuid() -> u32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+    fn getpid() -> i32;
+    fn proc_listpids(kind: u32, info: u32, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+const PROC_PIDLISTFDS: i32 = 1;
+#[cfg(target_os = "macos")]
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+
+/// The raw descriptor list of a process (`proc_pidinfo`, `PROC_PIDLISTFDS`). `None` when the kernel refuses.
+#[cfg(target_os = "macos")]
+pub fn fd_list(pid: i32) -> Option<Vec<u8>> {
+    // SAFETY: a null buffer asks only for the byte count; no memory is written.
+    let need = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize + 64 * 8];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDLISTFDS,
+            0,
+            buf.as_mut_ptr().cast(),
+            buf.len() as i32,
+        )
+    };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw `socket_fdinfo` of one descriptor (`proc_pidfdinfo`, `PROC_PIDFDSOCKETINFO`).
+#[cfg(target_os = "macos")]
+pub fn socket_fdinfo(pid: i32, fd: i32) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: `buf` is live and its length in bytes is passed as the size.
+    let got = unsafe {
+        proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDSOCKETINFO,
+            buf.as_mut_ptr().cast(),
+            buf.len() as i32,
+        )
+    };
+    if got <= 0 {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// The raw arguments block of a process (`sysctl kern.procargs2`).
+#[cfg(target_os = "macos")]
+pub fn procargs(pid: i32) -> Option<Vec<u8>> {
+    let mut mib = [1i32, 49, pid]; // CTL_KERN, KERN_PROCARGS2, pid
+    let mut len: usize = 0;
+    // SAFETY: `mib` has 3 entries as passed; a null buffer asks only for the size.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is live with `len` bytes, and `len` is its size.
+    let rc = unsafe {
+        sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fd_list(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn socket_fdinfo(_pid: i32, _fd: i32) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn procargs(_pid: i32) -> Option<Vec<u8>> {
+    None
 }
 
 /// The raw `KERN_PROCARGS2` answer for `pid` (argument count, executable path, then the arguments and the
@@ -398,20 +503,30 @@ pub fn footprint_bytes() -> Option<(u64, u64)> {
 
 /// What the file event stream has named since the last call; empty on a system with no stream.
 pub fn take_dirty() -> crate::events::Dirty {
-    stream::take()
+    stream::take(0)
+}
+
+/// What the stream over the transcript history has named since the last call; empty on a system with no stream.
+pub fn take_history_dirty() -> crate::events::Dirty {
+    stream::take(1)
+}
+
+/// Starts a second event stream over the transcript history folder, with its own queue. As `start_events`.
+pub fn start_history_events(dir: &str) -> bool {
+    stream::start(1, &[dir.to_string()], &[])
 }
 
 /// Starts the file event stream (FSEvents, folder level, one second of coalescing) over `roots`. The system runs the
 /// callback on its own dispatch queue; this process adds no thread. False when it cannot start, and always on
 /// another system. Started once; a second call does nothing and gives true.
 pub fn start_events(roots: &[String]) -> bool {
-    stream::start(roots, &[])
+    stream::start(0, roots, &[])
 }
 
 /// As `start_events`, and the streams of `file_roots` (each also one of `roots`) name every transcript file written,
 /// made or removed (`Dirty::files`), so a reader of those files size-checks only the ones named.
 pub fn start_events_with_files(roots: &[String], file_roots: &[String]) -> bool {
-    stream::start(roots, file_roots)
+    stream::start(0, roots, file_roots)
 }
 
 #[cfg(target_os = "macos")]
@@ -420,23 +535,24 @@ mod stream {
     use crate::events::{Dirty, Queue};
     use std::sync::{Mutex, OnceLock};
 
-    static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
-    static STARTED: OnceLock<bool> = OnceLock::new();
+    /// Queue 0 is the walk roots', queue 1 the transcript history's.
+    static QUEUES: [Mutex<Option<Queue>>; 2] = [Mutex::new(None), Mutex::new(None)];
+    static STARTED: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
     /// The running streams, one for each root; they live for the whole process.
     static STREAMS: Mutex<Vec<Stream>> = Mutex::new(Vec::new());
 
     const LATENCY_SECONDS: f64 = 1.0;
 
-    pub fn take() -> Dirty {
-        QUEUE
+    pub fn take(which: usize) -> Dirty {
+        QUEUES[which]
             .lock()
             .ok()
             .and_then(|mut q| q.as_mut().map(Queue::take))
             .unwrap_or_default()
     }
 
-    pub fn start(roots: &[String], file_roots: &[String]) -> bool {
-        *STARTED.get_or_init(|| {
+    pub fn start(which: usize, roots: &[String], file_roots: &[String]) -> bool {
+        *STARTED[which].get_or_init(|| {
             let streams: Vec<Stream> = roots
                 .iter()
                 .filter_map(|r| {
@@ -445,9 +561,9 @@ mod stream {
                         SINCE_NOW,
                         LATENCY_SECONDS,
                         file_roots.contains(r),
-                        Box::new(|events| {
-                            if let Ok(mut q) = QUEUE.lock() {
-                                let q = q.get_or_insert_with(Queue::default);
+                        Box::new(move |events| {
+                            if let Ok(mut q) = QUEUES[which].lock() {
+                                let q = q.get_or_insert_with(Queue::from_env);
                                 for e in events {
                                     q.push(e.path, e.flags);
                                 }
@@ -467,10 +583,10 @@ mod stream {
 
 #[cfg(not(target_os = "macos"))]
 mod stream {
-    pub fn take() -> crate::events::Dirty {
+    pub fn take(_which: usize) -> crate::events::Dirty {
         crate::events::Dirty::default()
     }
-    pub fn start(_roots: &[String], _file_roots: &[String]) -> bool {
+    pub fn start(_which: usize, _roots: &[String], _file_roots: &[String]) -> bool {
         false
     }
 }
@@ -501,16 +617,15 @@ pub fn proc_pids() -> Option<Vec<i32>> {
 }
 
 /// One `proc_pidinfo` answer (`flavor`, `arg`) for `pid`, as the bytes the kernel filled: `size` is the buffer size
-/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `Err` holds the error
-/// number when the process cannot be read (3 when it ended, 1 or 13 when the kernel refuses), and always 0 on another
-/// system.
+/// to give, and a flavor that lists (file descriptors) gets `size` 0 first to learn the size. `None` when the process
+/// cannot be read (it ended, or belongs to another user), and always on another system.
 #[cfg(target_os = "macos")]
-pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Result<Vec<u8>, i32> {
+pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Option<Vec<u8>> {
     let size = if size == 0 {
         // SAFETY: a null buffer asks only for the size in bytes.
         let need = unsafe { proc_pidinfo(pid, flavor, arg, std::ptr::null_mut(), 0) };
         if need <= 0 {
-            return Err(last_errno());
+            return None;
         }
         need as usize + 8 * 16
     } else {
@@ -520,20 +635,15 @@ pub fn proc_info(pid: i32, flavor: i32, arg: u64, size: usize) -> Result<Vec<u8>
     // SAFETY: `buf` is live and the size given is its length.
     let got = unsafe { proc_pidinfo(pid, flavor, arg, buf.as_mut_ptr().cast(), size as i32) };
     if got <= 0 {
-        return Err(last_errno());
+        return None;
     }
     buf.truncate(got as usize);
-    Ok(buf)
-}
-
-#[cfg(target_os = "macos")]
-fn last_errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    Some(buf)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Result<Vec<u8>, i32> {
-    Err(0)
+pub fn proc_info(_pid: i32, _flavor: i32, _arg: u64, _size: usize) -> Option<Vec<u8>> {
+    None
 }
 
 /// The vnode path information of one open file (`proc_pidfdinfo`, flavor 2) as the bytes the kernel filled.
