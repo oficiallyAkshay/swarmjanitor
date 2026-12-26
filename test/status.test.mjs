@@ -106,7 +106,7 @@ test("status-store: a partial walk merges into the last status, keeps sizes and 
 	const [a, b, c] = ["a", "b", "c"].map(make);
 	const store = loadStore(root);
 	const first = statusRows({ store });
-	first.seen({ path: a, rule: "worktree", id: "s-a" }, { agent: "desktop", bytes: 500 });
+	first.seen({ path: a, rule: "worktrees", id: "s-a" }, { agent: "desktop", bytes: 500 });
 	first.seen({ path: b, rule: "built" }, { keep: "in use", question: 3 });
 	first.seen({ path: c, rule: "built" }, { keep: "its owner is alive", question: 2, agent: "desktop", session: "s-c" });
 	saveStore(root, store);
@@ -116,11 +116,11 @@ test("status-store: a partial walk merges into the last status, keeps sizes and 
 	rmSync(c, { recursive: true });
 	const next = loadStore(root);
 	const part = statusRows({ store: next });
-	part.seen({ path: a, rule: "worktree", id: "s-a" }, { keep: "in use", question: 3 });
+	part.seen({ path: a, rule: "worktrees", id: "s-a" }, { keep: "in use", question: 3 });
 	const rows = part.rows();
 	const row = (kind) => rows.find((r) => r.kind === kind);
 	// `a` keeps the size and agent an earlier walk measured; `b` is kept from the last status; `c` is gone.
-	assert.deepEqual([row("worktree").agent, row("worktree").session, row("worktree").bytes.kept, row("worktree").sized.kept], ["desktop", "s-a", 500, 1]);
+	assert.deepEqual([row("worktrees").agent, row("worktrees").session, row("worktrees").bytes.kept, row("worktrees").sized.kept], ["desktop", "s-a", 500, 1]);
 	assert.deepEqual(row("built").kept, [b]);
 	assert.equal(rows.flatMap((r) => r.kept).includes(c), false);
 	// Sizes the report measured fill the folders it names; an unknown path is ignored.
@@ -130,17 +130,33 @@ test("status-store: a partial walk merges into the last status, keeps sizes and 
 	assert.equal(part.rows({ full: true }).some((r) => r.kind === "built"), false);
 	// With no reader, a worktree is its own session by its folder name.
 	const bare = statusRows();
-	bare.seen({ path: join(root, "wt-1"), rule: "worktree" }, {});
+	bare.seen({ path: join(root, "wt-1"), rule: "worktrees" }, {});
 	assert.equal(bare.rows()[0].session, "wt-1");
 });
 
 test("status-why: each listed folder records the judge's own reason, and a bare flag records none", () => {
 	const s = statusRows();
-	s.seen({ path: "/a", rule: "worktrees" }, { remove: "its session is over" });
-	s.seen({ path: "/b", rule: "worktrees" }, { remove: true });
-	s.seen({ path: "/c", rule: "worktrees" }, { keep: "it holds unsaved work", question: 4 });
+	s.seen({ path: "/a", rule: "built" }, { remove: "its session is over" });
+	s.seen({ path: "/b", rule: "built" }, { remove: true });
+	s.seen({ path: "/c", rule: "built" }, { keep: "it holds unsaved work", question: 4 });
 	const [row] = s.rows();
 	assert.deepEqual(row.reasons, ["its session is over", "it holds unsaved work"]);
 	assert.deepEqual(row.why.clearable, [0, null]);
 	assert.deepEqual(row.why.kept, [1]);
+});
+
+test("a live rule id and a board root name the agent and session of a folder", () => {
+	const s = statusRows({ boardRoots: ["/boards/b1/wt"] });
+	s.seen({ path: "/x/scratch-1", rule: "session-scratch" }, { remove: true });
+	s.seen({ path: "/boards/b1/wt/run-7", rule: "finished-board-runs" }, { remove: true });
+	s.seen({ path: "/boards/b1/wt/repo/run-8", rule: "worktrees" }, { remove: true });
+	s.seen({ path: "/other/run-9", rule: "closed-ticket-folders" }, { remove: true });
+	s.seen({ path: "/cache/uv/x", rule: "uv-cache-entries" }, { remove: true });
+	const get = (p) => s.rows().find((r) => r.clearable.includes(p));
+	const pair = (p) => [get(p).agent, get(p).session];
+	assert.deepEqual(pair("/x/scratch-1"), [null, "scratch-1"]);
+	assert.deepEqual(pair("/boards/b1/wt/run-7"), ["board", "run-7"]);
+	assert.deepEqual(pair("/boards/b1/wt/repo/run-8"), ["board", "run-8"]);
+	assert.deepEqual(pair("/other/run-9"), ["board", "run-9"]);
+	assert.deepEqual(pair("/cache/uv/x"), [null, null]);
 });
