@@ -712,6 +712,29 @@ Board runs (`boards` of `settings.json`, read through the system SQLite library,
 
 Evidence (2026-12-25, Rust 1.101.0, `x86_64-unknown-linux-musl`, a Linux result and no Mac number): `cargo test --locked --lib --test judge_folder --test no_harm --test slow_port --test judge_port --test parts` passes (judge_folder: 5 tests); `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` report nothing for the new code (the Mac-only `pass400` and `events` binaries do not build on Linux). The libproc readers (`sys::proc_pids`, `proc_info`, `proc_fd_path_info`) are Mac-only and their struct offsets are checked only by unit tests of the parsers on made-up bytes; no memory or CPU was measured on a Mac for the look, so the judge's budget stays an estimate.
 
+## The look's command-line reads on a Mac (OSS-6055)
+
+Code: `readings::command_lines_where` (the full command line of each process a rule accepts), which calls `sys::kern_procargs` (`sysctl KERN_PROCARGS2` for one pid: one call for the size, one for the bytes, into a new buffer) and `readings::parse_procargs` (the arguments only; the program path and the environment, which can hold secrets, are left out). Bench: `lookreads cmdlines <all|own> <passes>` (as measured; after the merge of main it is `cmdlines <all|orphan|kept> <passes>` and reads through `command_lines_for`, so `own` here is the reading of this user's processes) lists the processes, then reads the command line of each process of every owner (`all`) or of this user, each pass; release profile, run alone so `/usr/bin/time -l` ("peak memory footprint") is that read's own peak, CPU read inside by `getrusage` (whole process, start included). The loop's `Judge` job reads command lines for its own user's processes (`lookread.rs`).
+
+Measured on an Apple silicon Mac (macOS 26.4, about 700 processes, load average 6.5 to 7.5, so not a quiet Mac, 2026-12-25):
+
+| Run | Peak footprint | CPU |
+|---|---|---|
+| Floor (`lookreads floor`) | 1.57 MB | 7.7 to 11.5 ms to start |
+| One pass, every owner (three runs) | 2.79 to 2.80 MB | 21.1, 30.0, 30.8 ms in all (start included) |
+| One pass, own user only (two runs) | 2.74 MB | 31.1, 31.5 ms in all |
+| 100 passes, every owner | 3.24 MB | 1,896 ms in all, so about 19 ms for each pass |
+| 100 passes, own user only | 3.26 MB | 1,580 ms in all, so about 16 ms for each pass |
+| Process list alone, 100 passes (the list's share) | 2.33 MB | 65 ms in all, so 0.6 ms for each pass |
+
+A pass read 468 to 477 command lines (about 83,000 to 86,000 bytes in all); the kernel refuses the rest (another owner's processes), so `all` and `own` read the same lines and `own` saves the refused calls, about 3 ms for each pass. Each read costs about 35 microseconds (two calls and a new buffer), nearly all of the pass.
+
+Reading:
+
+- **Memory bar, 5 MB: met.** One pass is 1.2 MB over the floor and 100 passes are 1.7 MB over, so it does not grow with the passes (0.45 MB more than one pass). The 3.3 MB peak leaves 1.7 MB under the bar.
+- **CPU bar, one hundredth of Node's: not met by a pass each second.** The Node look reads the same lines with `ps -axww`: 0.11 to 0.13 s of CPU for each call (earlier three runs on the same kind of Mac, 0.02 s user and 0.08 to 0.10 s system, shell `time -p`; not run again here). A Rust pass is about one seventh of that, not one hundredth (that would be about 1.2 ms). As with the process list and the open-files read, the loop must read a command line only for the processes the judge asks about, or only when the list changes. At about 35 microseconds a read, 10 questions of the judge would cost about 0.35 ms.
+- The Node peak memory of `ps` was not read, so no memory ratio is claimed.
+
 ## A loop turn that asks the event-fed transcript reader (OSS-6009, 2026-12-25)
 
 The transcript reader that the file event stream feeds (`attach_events`, `note_dirty`, `events_lost`) is now asked a question by the loop. `WalkJob.ask` (`run::TranscriptAsk`) names a question and `every_turns`; on each such turn the loop calls it on `WalkJob.transcripts`, ends the look, and logs one `transcripts` line (`answers`, `trusted`, `opened`, `cpuMs`). `main.rs` asks every `TRANSCRIPT_EVERY_S` (60) turns one probe lookup (`short_scratches_of("probe", [])`); the Node engine's real questions come with the owner port. Test: `a_loop_turn_asks_the_transcript_reader_and_trusts_the_folders_the_stream_did_not_name` (`cargo test --locked --lib a_loop_turn`).
