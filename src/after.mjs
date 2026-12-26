@@ -24,15 +24,6 @@ export const readEngineLog = (dir) => readLog(join(dir, "engine.log"));
 
 const timeOf = (l) => Date.parse(l.at);
 
-/** Spells `{ start, end }` (ISO) cut to the window: how many and the longest in seconds. */
-function spellNumbers(spells, { from, to }) {
-	const secs = spells
-		.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) }))
-		.filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.start < to && s.end >= from)
-		.map((s) => clipSeconds(s.start, s.end, from, to));
-	return { count: secs.length, longestSec: secs.length ? most(secs) : null };
-}
-
 /** The spells of `kind` that touch the window as points `{ kind, start, end, seconds }`, the seconds cut to the window, oldest first. */
 export function spellPoints(lines, kind, { from, to }) {
 	return lines
@@ -41,6 +32,15 @@ export function spellPoints(lines, kind, { from, to }) {
 		.map((s) => ({ kind, start: s.start, end: s.end, s: Date.parse(s.start), e: Date.parse(s.end) }))
 		.filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e) && p.s < to && p.e >= from)
 		.map((p) => ({ kind, start: p.start, end: p.end, seconds: clipSeconds(p.s, p.e, from, to), at: p.s }));
+}
+
+/** The spells of both kinds that touch the window, as `{ start, end }` in ms: a spell is written at its end, so it can span the window with no line in it. */
+const spansOf = (lines, win) => ["memory", "cpu"].flatMap((k) => spellPoints(lines, k, win)).map((p) => ({ start: p.at, end: Date.parse(p.end) }));
+
+/** How many spells of `kind` touch the window and the longest in seconds, cut to the window. */
+function spellNumbers(lines, kind, win) {
+	const secs = spellPoints(lines, kind, win).map((p) => p.seconds);
+	return { count: secs.length, longestSec: secs.length ? most(secs) : null };
 }
 
 const median = (xs) => {
@@ -75,17 +75,18 @@ export function cameBack(lines) {
 export function afterNumbers(lines, { from, to }) {
 	const logSpan = span(lines, timeOf);
 	const first = logSpan ? logSpan.first : Infinity;
-	const covered = covers(lines, { from, to }, timeOf);
+	const spans = spansOf(lines, { from, to });
+	const covered = covers(lines, { from, to }, timeOf, spans);
 	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covered) return none;
 	const partial = startsLate(first, from) ? first : null;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
-	const coveredHours = coveredHoursOf(lines, { from, to }, timeOf);
+	const coveredHours = coveredHoursOf(lines, { from, to }, timeOf, spans);
 	const coveredDays = coveredDaysOf(coveredHours);
 
 	// A spell line is written at its end, so one that started in the window and ended after it is still read.
-	const memory = spellNumbers(lines.filter((l) => l.memorySpell).map((l) => l.memorySpell), { from, to });
-	const cpu = spellNumbers(lines.filter((l) => l.cpuSpell).map((l) => l.cpuSpell), { from, to });
+	const memory = spellNumbers(lines, "memory", { from, to });
+	const cpu = spellNumbers(lines, "cpu", { from, to });
 	const inside = lines.filter((l) => {
 		const t = timeOf(l);
 		return t >= from && t < to;

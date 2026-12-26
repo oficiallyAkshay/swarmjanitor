@@ -1214,3 +1214,62 @@ fn kept_answers_stay_right_over_repeat_looks_and_a_grown_transcript_with_the_tab
         (Some("7"), vec!["2".to_string(), "7".to_string()])
     );
 }
+
+#[test]
+fn a_full_miss_after_its_gap_reads_a_named_file_once_for_all_the_paths_it_asks() {
+    let dir = temp("missreadonce");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let roots = vec![("/work/proj".to_string(), 1usize)];
+    let skip = |_: &str| false;
+    let other = |n: usize| format!("{{\"cwd\":\"/elsewhere/{n}\"}}\n");
+    fs::write(&s1, other(0)).unwrap();
+    let paths: Vec<String> = (0..20).map(|i| format!("/work/proj/p{i}")).collect();
+
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.limit_misses(std::time::Duration::ZERO);
+    for p in &paths {
+        assert!(!t.mentioned(&roots, &skip, p, 0.0));
+    }
+    t.end_look();
+    // The stream names one transcript that names nothing under the roots; every path asks again.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&s1, format!("{}{}", other(0), other(1))).unwrap();
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    t.end_look();
+    let before = t.name_reads;
+    for p in &paths {
+        assert!(!t.mentioned(&roots, &skip, p, 0.0));
+    }
+    assert_eq!(
+        t.name_reads - before,
+        1,
+        "each path read the named transcript again"
+    );
+}
+
+#[test]
+fn a_kept_answer_is_shared_not_copied_until_the_stream_names_the_session() {
+    let dir = temp("sharedanswer");
+    let hist = dir.join("history");
+    history(&hist);
+    let h = hist.to_str().unwrap();
+    let s1 = format!("{h}/a/b/s1.jsonl");
+    let mut t = Transcripts::new(h, None);
+    t.attach_file_events();
+    t.keep_answers();
+    let first = t.short_scratches_shared("s1", &[]);
+    let again = t.short_scratches_shared("s1", &[]);
+    assert!(
+        std::rc::Rc::ptr_eq(&first, &again),
+        "the same answer, no copy"
+    );
+    assert_eq!(t.answers_kept, 1);
+    t.note_dirty_files(std::slice::from_ref(&s1));
+    let named = t.short_scratches_shared("s1", &[]);
+    assert!(!std::rc::Rc::ptr_eq(&first, &named), "named: read again");
+    assert_eq!(t.short_scratches_of("s1", &[]), *named);
+}

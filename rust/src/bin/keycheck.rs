@@ -6,7 +6,7 @@
 use std::path::Path;
 use swarmjanitor::cache::Hit;
 use swarmjanitor::cachefile::read_verdicts;
-use swarmjanitor::find::{find_code_repos, linked_worktrees};
+use swarmjanitor::find::{find_code_repos, linked_worktrees, plain_copies};
 use swarmjanitor::lookread::folder_print;
 
 fn main() {
@@ -20,7 +20,14 @@ fn main() {
         std::process::exit(1);
     };
     let repos = find_code_repos(&args[2..]);
-    let candidates = linked_worktrees(&repos.found);
+    let mut candidates = linked_worktrees(&repos.found);
+    // A plain copy is keyed as Node keys it: by its real path, when its names hold every top-level name of a known
+    // repository's remote default branch (read from the .git folder; no program starts).
+    let mut memo = swarmjanitor::gitobj::TopMemo::default();
+    let mut top = |r: &str| memo.names(r);
+    let plain = plain_copies(&repos.plain, &repos.found, &mut top);
+    let plain_count = plain.len();
+    candidates.extend(plain);
     let (mut own, mut held, mut look, mut none) = (0, 0, 0, 0);
     // Own keeps whose stored print equals the print read now, and those a later `until` holds with no print read.
     let (mut same, mut waiting) = (0, 0);
@@ -44,7 +51,7 @@ fn main() {
         }
     }
     println!(
-        "found {} verdicts {} own {own} held {held} look {look} none {none} printSame {same} untilAhead {waiting}",
+        "found {} (plain {plain_count}) verdicts {} own {own} held {held} look {look} none {none} printSame {same} untilAhead {waiting}",
         candidates.len(),
         verdicts.len()
     );
