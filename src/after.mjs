@@ -77,7 +77,7 @@ export function afterNumbers(lines, { from, to }) {
 	const logSpan = span(lines, timeOf);
 	const first = logSpan ? logSpan.first : Infinity;
 	const covered = covers(lines, { from, to }, timeOf);
-	const partial = covered && startsLate(first, from) ? first : null;
+	const partial = startsLate(first, from) ? first : null;
 	const none = { from, to, firstAt: logSpan ? first : null, covered: false, coveredDays: 0, coveredHours: 0, freedCpuPct: null, memory: null, cpu: null, lowestFreeBytes: null, freedBytes: null, freedMb: null, ended: null, paused: null, removed: null, alerts: null, self: null, canaries: null, partial: null };
 	if (!covered) return none;
 	// Days the engine really logged: each hour of the window that holds a log line counts as 1/24 of a day.
@@ -155,7 +155,7 @@ export function formatAfter(n, { mac = null } = {}) {
 		`Window: ${stamp(n.from)} to ${stamp(n.to)} (${days} days)`,
 		`Engine log covers: ${n.coveredDays > 0 || !n.coveredHours ? `${n.coveredDays} of ${days} days` : `${n.coveredHours} ${n.coveredHours === 1 ? "hour" : "hours"} of ${days} days`}`,
 	];
-	if (!n.coveredHours) return `${[...head, noHistoryLine("the engine log", n.firstAt, n.to)].join("\n")}\n`;
+	if (!n.covered) return `${[...head, noHistoryLine("the engine log", n.firstAt, n.to)].join("\n")}\n`;
 	const lines = [
 		...head,
 		`Memory-hot spells: ${spellsLine(n.memory)}`,

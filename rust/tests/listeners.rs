@@ -153,3 +153,27 @@ fn the_jobs_launchctl_lists_carry_their_label_in_their_environment() {
     // A job's pid can be a program launchd started for another label; most must match.
     assert!(same * 2 >= readable, "labels differ: {same} of {readable}");
 }
+
+#[test]
+fn a_process_gives_its_program_and_its_arguments_in_the_raw_kernel_answer() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .env("CLAUDE_PID", "4242")
+        .spawn()
+        .unwrap();
+    let raw = swarmjanitor::sys::pid_args(child.id() as i32).expect("the child is readable");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let argc = u32::from_ne_bytes(raw[..4].try_into().unwrap());
+    let texts: Vec<&[u8]> = raw[4..]
+        .split(|&b| b == 0)
+        .filter(|t| !t.is_empty())
+        .collect();
+    assert_eq!(argc, 2, "program name and one argument");
+    assert!(
+        texts[0].ends_with(b"/sleep"),
+        "the program path comes first"
+    );
+    assert_eq!(&texts[1..3], [&b"/bin/sleep"[..], &b"30"[..]]);
+    assert!(texts.contains(&&b"CLAUDE_PID=4242"[..]));
+}
