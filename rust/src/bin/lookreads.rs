@@ -116,11 +116,14 @@ fn sh_yes() -> Vec<String> {
         .to_vec()
 }
 
+/// With `EVENTS=1` the reader runs as the loop's does: fed by the file event stream, which names nothing here.
 fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
-    Rc::new(RefCell::new(Transcripts::new(
-        &format!("{root}/history"),
-        None,
-    )))
+    let mut t = Transcripts::new(&format!("{root}/history"), None);
+    if std::env::var_os("EVENTS").is_some() {
+        t.attach_events();
+        t.look();
+    }
+    Rc::new(RefCell::new(t))
 }
 
 /// One look at every made-up session: the short scratch name of each, as the transcript reader answers it.
