@@ -17,14 +17,14 @@ pub const TRANSCRIPT_LOOK_EVERY_S: u64 = 30;
 pub const WALK_EVERY_S: u64 = 900;
 /// The owner readers' pass was measured on a 2 minute pass at 500 sessions (docs/rust.md, "Owner readers cadence").
 pub const OWNER_PASS_MEASURED_S: u64 = 120;
-/// Pass of the desktop reader: 6 times the measured pass, so its CPU each second falls to the bar of 0.03 ms.
-pub const DESKTOP_PASS_EVERY_S: u64 = 6 * OWNER_PASS_MEASURED_S;
+/// Pass of the desktop reader: 9 times the measured pass, so the four owner readers together stay under the bar of 0.03 ms each second.
+pub const DESKTOP_PASS_EVERY_S: u64 = 9 * OWNER_PASS_MEASURED_S;
 /// Pass of the headless reader: 36 times the measured pass.
 pub const HEADLESS_PASS_EVERY_S: u64 = 36 * OWNER_PASS_MEASURED_S;
 /// Pass of the transcript reader: 3 times the measured pass.
 pub const TRANSCRIPTS_PASS_EVERY_S: u64 = 3 * OWNER_PASS_MEASURED_S;
-/// Pass of the board-in-memory reader: 3 times the measured pass.
-pub const BOARD_PASS_EVERY_S: u64 = 3 * OWNER_PASS_MEASURED_S;
+/// Pass of the board reader: 6 times the measured pass (the real board file costs up to 21 ms a pass on a Mac: 0.029 ms each second).
+pub const BOARD_PASS_EVERY_S: u64 = 6 * OWNER_PASS_MEASURED_S;
 /// The gap `Transcripts::limit_misses` is given when the loop calls the headless reader: one full look over every
 /// transcript for one path in each walk pass, not more (docs/rust.md, "Full-miss question"). A question inside the gap
 /// answers "named", which keeps the item.

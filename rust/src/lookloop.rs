@@ -58,6 +58,7 @@ fn refs(all: &[Process]) -> Vec<ProcRef> {
             ppid: p.ppid,
             uid: p.uid,
             command: p.command.clone(),
+            started_ms: p.started_ms,
         })
         .collect()
 }
@@ -71,6 +72,7 @@ fn refs_owned(all: Vec<Process>) -> Vec<ProcRef> {
             ppid: p.ppid,
             uid: p.uid,
             command: p.command,
+            started_ms: p.started_ms,
         })
         .collect()
 }

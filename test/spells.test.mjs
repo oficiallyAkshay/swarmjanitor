@@ -137,3 +137,23 @@ test("spells: a spell that freed nothing names why no act was possible, from wha
 	s.update("normal");
 	assert.equal("why" in spells()[2], false, "a spell that freed memory has no why");
 });
+
+test("spells: criticalSince is when the pressure turned critical and has stayed there; warn, normal or a new spell clear it", () => {
+	const { s, at } = clocked();
+	assert.equal(s.criticalSince(), null);
+	at(1000);
+	s.update("warn");
+	assert.equal(s.criticalSince(), null);
+	at(2000);
+	s.update("critical");
+	at(9000);
+	s.update("critical");
+	s.update(null);
+	assert.equal(s.criticalSince(), T0 + 2000);
+	at(10_000);
+	s.update("warn");
+	assert.equal(s.criticalSince(), null);
+	at(11_000);
+	s.update("critical");
+	assert.equal(s.criticalSince(), T0 + 11_000);
+});

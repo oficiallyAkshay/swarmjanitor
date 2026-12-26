@@ -181,6 +181,8 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
     let mut level = || None;
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 3,
         cache_file: Some(cache.clone()),
         owns_cache: false,
@@ -193,7 +195,6 @@ fn the_loop_walks_first_then_every_n_turns_and_logs_each_walk() {
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     assert_eq!(run_with(&mut log, Some(7), Duration::ZERO, Some(job)), 7);
@@ -243,6 +244,8 @@ fn the_loop_walk_rests_while_memory_is_hot() {
         let mut level = || None;
         let job = WalkJob {
             roots: vec![root.to_string_lossy().into_owned()],
+            scratch_root: None,
+            top_names: None,
             every_turns: 100,
             cache_file: None,
             owns_cache: false,
@@ -255,7 +258,6 @@ fn the_loop_walk_rests_while_memory_is_hot() {
             transcripts: None,
             ask: None,
             look_rules: None,
-            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -364,6 +366,8 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
     let mut level = || readings.next();
     let job = WalkJob {
         roots: vec![root.to_string_lossy().into_owned()],
+        scratch_root: None,
+        top_names: None,
         every_turns: 100,
         cache_file: None,
         owns_cache: false,
@@ -376,7 +380,6 @@ fn the_loop_logs_a_pressure_change_when_one_arrives() {
         transcripts: None,
         ask: None,
         look_rules: None,
-        scratch_root: None,
     };
     let mut log = Log::new(Vec::new());
     run_with(&mut log, Some(4), Duration::ZERO, Some(job));
@@ -517,6 +520,26 @@ fn the_cache_file_rust_writes_is_the_pinned_fixture_node_reads() {
 }
 
 #[test]
+fn reading_for_the_found_repositories_holds_only_their_verdicts() {
+    use swarmjanitor::cachefile::read_verdicts_of;
+    let dir = std::env::temp_dir().join(format!("sj-rs-of-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("cache.json");
+    gen_cache(&f, 3_000);
+    let found: std::collections::HashSet<String> = (0..3_000)
+        .step_by(10)
+        .flat_map(|r| vec![format!("/w/r{r}/v{r}"), format!("/w/r{r}/é\"q{r}")])
+        .collect();
+    let mut v = read_verdicts_of(&f, &found).unwrap();
+    assert_eq!(v.len(), 600);
+    assert!(matches!(v.get_mut("/w/r10/v10"), Some(Hit::Look(1))));
+    assert!(v.get_mut("/w/r11/v11").is_none());
+    // A missing file is none, as for the whole read.
+    assert!(read_verdicts_of(&dir.join("none.json"), &found).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_look_reads_the_first_line_and_only_the_verdicts_it_asks_for() {
     let dir = std::env::temp_dir().join(format!("sj-head-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -642,7 +665,7 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
     let names: Vec<String> = (0..5).map(|g| format!("\"g{g}\":0")).collect();
     let cache_text = |look: &str| {
         format!(
-            "{{\"format\":4,\"keeps\":[{{\"look\":\"{look}\",\"rule\":null,\"verdict\":{{\"keep\":\"space is not low\"}}}}]}}\n{{\"{dir}\":{{{}}}}}",
+            "{{\"format\":4,\"keeps\":[{{\"look\":\"{look}\",\"rule\":\"worktrees\",\"verdict\":{{\"keep\":\"space is not low\"}}}}]}}\n{{\"{dir}\":{{{}}}}}",
             names.join(",")
         )
     };
@@ -653,6 +676,8 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
         let mut level = || None;
         let mut rules_of = || rules.to_string();
         let job = WalkJob {
+            scratch_root: None,
+            top_names: None,
             roots: vec![dir.clone()],
             every_turns: 100,
             cache_file: Some(cache),
@@ -666,7 +691,6 @@ fn the_loop_walk_reuses_a_look_keep_found_under_its_own_look() {
             transcripts: None,
             ask: None,
             look_rules: if with_look { Some(&mut rules_of) } else { None },
-            scratch_root: None,
         };
         let mut log = Log::new(Vec::new());
         run_with(&mut log, Some(1), Duration::ZERO, Some(job));
@@ -808,6 +832,7 @@ fn a_walk_answers_from_each_cache_line_and_judges_what_no_line_named() {
         asked: Vec::new(),
     };
     let job = WalkJob {
+        top_names: None,
         roots: vec![dir.clone()],
         every_turns: 1,
         cache_file: Some(cache.clone()),
@@ -865,6 +890,7 @@ fn the_loop_rewrite_keeps_verdicts_of_folders_that_still_exist_beside_found_repo
     let (mut hot, mut rest) = (|| false, || ());
     let mut level = || None;
     let job = WalkJob {
+        top_names: None,
         roots: vec![root.to_string_lossy().into_owned()],
         every_turns: 3,
         cache_file: Some(cache.clone()),

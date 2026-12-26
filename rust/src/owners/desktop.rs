@@ -32,11 +32,79 @@ pub struct Record {
     side: bool,
 }
 
+/// What a look builds from the records, kept while no record changes: every record in path order and the three tables
+/// that answer a question.
+#[derive(Default)]
+struct Built {
+    all: Vec<Record>,
+    by_id: HashMap<String, bool>,
+    by_path: HashMap<String, bool>,
+    above: HashSet<String>,
+    /// Keys the derived short-number table to these records. Made once with the tables, so a repeat look hashes no record.
+    sig: u64,
+}
+
+/// File event mode: the stream names each record written, made or removed in the folders it watches, so a look in step
+/// with the stream does no `readdir`, no `stat` and no rebuild of its tables.
+#[derive(Default)]
+struct Events {
+    /// The folders (as the stream names paths) the stream watches.
+    watched: Vec<String>,
+    /// The record folders of the last full look, as given, and as the stream names them.
+    dirs: Vec<(String, String)>,
+    /// True once a full look ran with every folder watched and no event has been lost since.
+    synced: bool,
+    /// Records the stream named since the last look, as given.
+    dirty: HashSet<String>,
+}
+
 /// What the reader keeps between looks.
 #[derive(Default)]
 pub struct DesktopCache {
     records: HashMap<String, (String, Record)>,
     pub vanished: bool,
+    events: Option<Events>,
+    built: Option<Rc<Built>>,
+    /// The looks that found every record by the stream, with no `readdir` and no `stat`, in all.
+    pub looks_trusted: u64,
+}
+
+impl DesktopCache {
+    /// Feeds this cache from the file event stream that watches `watched` (paths as the stream names them). A look
+    /// reads the records again only when the stream names one, and one full look runs first.
+    pub fn attach_events(&mut self, watched: Vec<String>) {
+        self.events = Some(Events {
+            watched,
+            ..Events::default()
+        });
+        self.built = None;
+    }
+
+    /// The stream named these record files as written, made, removed or renamed since the last call.
+    pub fn note_dirty_files(&mut self, files: &[String]) {
+        let Some(ev) = self.events.as_mut() else {
+            return;
+        };
+        for f in files {
+            for (given, real) in &ev.dirs {
+                if let Some(rest) = f.strip_prefix(real.as_str()) {
+                    if rest.starts_with('/') {
+                        ev.dirty.insert(format!("{given}{rest}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The stream lost events: the next look reads every record folder again.
+    pub fn events_lost(&mut self) {
+        if let Some(ev) = self.events.as_mut() {
+            ev.synced = false;
+            ev.dirty.clear();
+        }
+        self.built = None;
+    }
 }
 
 fn is_app_folder(n: &str) -> bool {
@@ -251,8 +319,81 @@ fn cut_record(file: &str) -> Result<Record, OwnerError> {
     })
 }
 
+/// Brings the cache's records up to date with `dirs` and says whether any changed. In file event mode, once in step with
+/// the stream, only the records it named are read again, and a quiet look touches no folder.
+fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, OwnerError> {
+    let in_step = cache.events.as_ref().is_some_and(|ev| {
+        ev.synced && ev.dirs.len() == dirs.len() && ev.dirs.iter().zip(dirs).all(|(d, g)| &d.0 == g)
+    });
+    if !in_step {
+        let mut pairs = Vec::new();
+        let mut all_watched = cache.events.is_some();
+        if let Some(ev) = cache.events.as_mut() {
+            ev.synced = false;
+            ev.dirty.clear();
+            for d in dirs {
+                match fs::canonicalize(d)
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_string))
+                {
+                    Some(real)
+                        if ev
+                            .watched
+                            .iter()
+                            .any(|w| real == *w || real.starts_with(&format!("{w}/"))) =>
+                    {
+                        pairs.push((d.clone(), real))
+                    }
+                    _ => all_watched = false,
+                }
+            }
+            ev.dirs = pairs;
+        }
+        let changed = walk_records(dirs, cache)?;
+        if let Some(ev) = cache.events.as_mut() {
+            ev.synced = all_watched;
+        }
+        return Ok(changed);
+    }
+    let named: Vec<String> = cache
+        .events
+        .as_mut()
+        .map(|ev| ev.dirty.drain().collect())
+        .unwrap_or_default();
+    if named.is_empty() {
+        cache.looks_trusted += 1;
+        return Ok(false);
+    }
+    let mut vanished = 0;
+    for p in named {
+        match fs::metadata(&p) {
+            Ok(md) if md.is_file() => {
+                let key = format!("{}.{}:{}", md.mtime(), md.mtime_nsec(), md.len());
+                if cache.records.get(&p).map(|r| &r.0) != Some(&key) {
+                    cache.records.insert(p.clone(), (key, cut_record(&p)?));
+                }
+            }
+            _ => {
+                if cache.records.remove(&p).is_some()
+                    && !cache.records.is_empty()
+                    && Path::new(&p).parent().is_some_and(Path::exists)
+                {
+                    vanished += 1;
+                }
+            }
+        }
+    }
+    if vanished > 1 {
+        cache.vanished = true;
+    }
+    if cache.vanished {
+        return Err(OwnerError::new("several session records vanished at once"));
+    }
+    Ok(true)
+}
+
 /// Every record under each of `dirs`, through the cache. A record that vanished is dropped, and counted.
-fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<Vec<Record>, OwnerError> {
+fn walk_records(dirs: &[String], cache: &mut DesktopCache) -> Result<bool, OwnerError> {
     let mut seen: HashSet<String> = HashSet::new();
     fn walk(
         d: &str,
@@ -307,12 +448,7 @@ fn read_records(dirs: &[String], cache: &mut DesktopCache) -> Result<Vec<Record>
     if cache.vanished {
         return Err(OwnerError::new("several session records vanished at once"));
     }
-    let mut files: Vec<&String> = seen.iter().collect();
-    files.sort();
-    Ok(files
-        .into_iter()
-        .map(|f| cache.records[f].1.clone())
-        .collect())
+    Ok(true)
 }
 
 /// `path` and each folder above it.
@@ -333,19 +469,61 @@ fn with_parents(path: &str) -> Vec<String> {
     out
 }
 
+/// The key the short numbers of the app sessions are kept under between looks.
+const KEY: &str = "desktop-short";
+
 pub struct DesktopOwner {
-    all: Vec<Record>,
+    built: Rc<Built>,
     listed: HashSet<String>,
-    by_id: HashMap<String, bool>,
-    by_path: HashMap<String, bool>,
-    above: HashSet<String>,
-    short: Option<HashMap<String, bool>>,
+    short: Option<Rc<HashMap<String, bool>>>,
     transcripts: Rc<RefCell<Transcripts>>,
 }
 
 fn note(map: &mut HashMap<String, bool>, key: String, open: bool) {
     let was = map.get(&key) == Some(&true);
     map.insert(key, open || was);
+}
+
+/// The tables of every record, in path order.
+fn build(cache: &DesktopCache) -> Built {
+    let mut files: Vec<&String> = cache.records.keys().collect();
+    files.sort();
+    let all: Vec<Record> = files
+        .into_iter()
+        .map(|f| cache.records[f].1.clone())
+        .collect();
+    let (mut by_id, mut by_path, mut above) = (HashMap::new(), HashMap::new(), HashSet::new());
+    for r in &all {
+        if r.archived && r.side {
+            continue;
+        }
+        for id in &r.ids {
+            note(&mut by_id, id.clone(), !r.archived);
+        }
+        for path in &r.paths {
+            for key in path_keys(path) {
+                note(&mut by_path, key.clone(), !r.archived);
+                if !r.archived {
+                    above.extend(with_parents(&key));
+                }
+            }
+        }
+    }
+    let sig = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for r in &all {
+            (&r.cli, &r.cwds, r.archived, r.side).hash(&mut h);
+        }
+        h.finish()
+    };
+    Built {
+        all,
+        by_id,
+        by_path,
+        above,
+        sig,
+    }
 }
 
 impl DesktopOwner {
@@ -356,7 +534,7 @@ impl DesktopOwner {
         cache: &mut DesktopCache,
         transcripts: Rc<RefCell<Transcripts>>,
     ) -> Result<DesktopOwner, OwnerError> {
-        let all = read_records(&app_folder_copies(sessions_dir), cache)?;
+        let changed = read_records(&app_folder_copies(sessions_dir), cache)?;
         let mut listed = HashSet::new();
         if let Some(path) = registry_path {
             match read_registry(path) {
@@ -365,79 +543,53 @@ impl DesktopOwner {
                 Err((why, false)) => return Err(OwnerError::new(why)),
             }
         }
-        let (mut by_id, mut by_path, mut above) = (HashMap::new(), HashMap::new(), HashSet::new());
-        for r in &all {
-            if r.archived && r.side {
-                continue;
+        let built = match (&cache.built, changed) {
+            (Some(b), false) => Rc::clone(b),
+            _ => {
+                let b = Rc::new(build(cache));
+                cache.built = Some(Rc::clone(&b));
+                b
             }
-            for id in &r.ids {
-                note(&mut by_id, id.clone(), !r.archived);
-            }
-            for path in &r.paths {
-                for key in path_keys(path) {
-                    note(&mut by_path, key.clone(), !r.archived);
-                    if !r.archived {
-                        above.extend(with_parents(&key));
-                    }
-                }
-            }
-        }
+        };
         Ok(DesktopOwner {
-            all,
+            built,
             listed,
-            by_id,
-            by_path,
-            above,
             short: None,
             transcripts,
         })
     }
 
-    /// A number for the records that give the questions: a kept map is good only for the same ones.
-    fn records_sig(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        for r in &self.all {
-            r.cli.hash(&mut h);
-            r.cwds.hash(&mut h);
-            r.archived.hash(&mut h);
-            r.side.hash(&mut h);
-        }
-        h.finish()
-    }
-
     fn by_short(&mut self, n: &str) -> Option<bool> {
         if self.short.is_none() {
-            // Sessions the stream named nothing for give the map of the last look back, with no question asked.
-            let sig = self.records_sig();
-            if let Some(kept) = self.transcripts.borrow().desktop_memo(sig) {
-                self.short = Some(kept.clone());
-            }
-        }
-        if self.short.is_none() {
-            let sig = self.records_sig();
-            let mut short = HashMap::new();
-            for r in &self.all {
-                let Some(cli) = &r.cli else { continue };
-                if r.archived && r.side {
-                    continue;
-                }
-                let (own, every) = self
-                    .transcripts
-                    .borrow_mut()
-                    .short_scratches_of(cli, &r.cwds);
-                // Every number a session names keeps; only its own, last one can say it is over.
-                if !r.archived {
-                    for number in every {
-                        note(&mut short, number, true);
+            let sig = self.built.sig;
+            let kept = self.transcripts.borrow_mut().derived(KEY, sig);
+            let short = kept.unwrap_or_else(|| {
+                let mut short = HashMap::new();
+                for r in &self.built.all {
+                    let Some(cli) = &r.cli else { continue };
+                    if r.archived && r.side {
+                        continue;
                     }
-                } else if let Some(own) = own {
-                    note(&mut short, own, false);
+                    let answer = self
+                        .transcripts
+                        .borrow_mut()
+                        .short_scratches_shared(cli, &r.cwds);
+                    let (own, every) = (&answer.0, &answer.1);
+                    // Every number a session names keeps; only its own, last one can say it is over.
+                    if !r.archived {
+                        for number in every {
+                            note(&mut short, number.clone(), true);
+                        }
+                    } else if let Some(own) = own {
+                        note(&mut short, own.clone(), false);
+                    }
                 }
-            }
-            self.transcripts
-                .borrow_mut()
-                .keep_desktop_memo(sig, short.clone());
+                let short = Rc::new(short);
+                self.transcripts
+                    .borrow_mut()
+                    .keep_derived(KEY, sig, Rc::clone(&short));
+                short
+            });
             self.short = Some(short);
         }
         self.short.as_ref().and_then(|m| m.get(n).copied())
@@ -445,13 +597,15 @@ impl DesktopOwner {
 
     pub fn ask(&mut self, item: &Item) -> Answer {
         let keys = path_keys(&item.path);
-        let mut found: Vec<Option<bool>> =
-            vec![item.id.as_ref().and_then(|id| self.by_id.get(id).copied())];
-        found.extend(keys.iter().map(|k| self.by_path.get(k).copied()));
+        let mut found: Vec<Option<bool>> = vec![item
+            .id
+            .as_ref()
+            .and_then(|id| self.built.by_id.get(id).copied())];
+        found.extend(keys.iter().map(|k| self.built.by_path.get(k).copied()));
         if let Some(n) = &item.short_scratch {
             found.push(self.by_short(n));
         }
-        if found.contains(&Some(true)) || keys.iter().any(|k| self.above.contains(k)) {
+        if found.contains(&Some(true)) || keys.iter().any(|k| self.built.above.contains(k)) {
             return Answer::no("an unarchived app session names it");
         }
         if found.contains(&Some(false)) {

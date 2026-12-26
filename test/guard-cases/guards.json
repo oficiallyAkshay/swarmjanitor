@@ -1,0 +1,294 @@
+[
+	{
+		"id": "fseventsd: a reading over 200 MB saves the log then restarts once; the gap holds the next",
+		"kind": "fseventsd",
+		"app": true,
+		"verdict": "remove",
+		"steps": [
+			{ "t": 1000, "mb": 30, "acts": [] },
+			{ "t": 61000, "mb": 120, "acts": ["save-log"] },
+			{ "t": 121000, "mb": 250, "acts": ["restart-app"] },
+			{ "t": 181000, "mb": 260, "acts": [] },
+			{ "t": 3721000, "mb": 260, "acts": ["restart-app"] },
+			{ "t": 3781000, "mb": 20, "acts": [] },
+			{ "t": 3841000, "mb": 130, "acts": ["save-log"] }
+		]
+	},
+	{
+		"id": "fseventsd: with no Mac app the old one-command rule is the one tried",
+		"kind": "fseventsd",
+		"app": false,
+		"verdict": "remove",
+		"steps": [{ "t": 1000, "mb": 300, "acts": ["save-log", "restart-legacy"] }, { "t": 2000, "mb": null, "acts": [] }]
+	},
+	{
+		"id": "fseventsd: a keep from the judge, or a judge that cannot answer, stops the restart",
+		"kind": "fseventsd",
+		"app": true,
+		"verdict": "keep",
+		"steps": [{ "t": 1000, "mb": 300, "acts": ["save-log", "kept"] }]
+	},
+	{
+		"id": "fseventsd: a judge that throws stops the restart",
+		"kind": "fseventsd",
+		"app": true,
+		"verdict": "unanswered",
+		"steps": [{ "t": 1000, "mb": 150, "acts": ["save-log"] }, { "t": 61000, "mb": 210, "acts": ["kept"] }]
+	},
+	{
+		"id": "guards: the reading comes every 5 minutes while fseventsd is calm, every minute past 50 MB, and the deletes pause for at most 30 minutes",
+		"kind": "guards",
+		"start": 1000000,
+		"steps": [
+			{ "t": 1001000, "mb": 20, "acts": [], "paused": false },
+			{ "t": 1061000, "mb": 500, "acts": ["spotlight:check"], "paused": false },
+			{ "t": 1301000, "mb": 500, "acts": ["fseventsd:save-log", "fseventsd:restart-app"], "paused": true },
+			{ "t": 1361000, "mb": 500, "acts": [], "paused": true },
+			{ "t": 3200000, "mb": 500, "acts": [], "paused": false },
+			{ "t": 3300000, "mb": 10, "acts": [], "paused": false }
+		]
+	},
+	{
+		"id": "guards: the first Spotlight check comes a minute after the start, and the next 6 hours later",
+		"kind": "guards",
+		"start": 1000000,
+		"steps": [
+			{ "t": 1030000, "mb": 10, "acts": [], "paused": false },
+			{ "t": 1060000, "mb": 10, "acts": ["spotlight:check"], "paused": false },
+			{ "t": 1090000, "mb": 10, "acts": [], "paused": false },
+			{ "t": 22660000, "mb": 10, "acts": ["spotlight:check"], "paused": false }
+		]
+	},
+	{
+		"id": "guards: an hour after the last engine's check, a restart does not check early",
+		"kind": "guards",
+		"start": 10000000,
+		"spotlightAt": 9900000,
+		"steps": [
+			{ "t": 10060000, "mb": 10, "acts": [], "paused": false },
+			{ "t": 31499999, "mb": 10, "acts": [], "paused": false },
+			{ "t": 31500000, "mb": 10, "acts": ["spotlight:check"], "paused": false }
+		]
+	},
+	{
+		"id": "guards: after a run the Spotlight check waits for its minute of the hour",
+		"kind": "guards",
+		"start": 10800000,
+		"phaseMs": 2100000,
+		"steps": [
+			{ "t": 10860000, "mb": 10, "acts": ["spotlight:check"], "paused": false },
+			{ "t": 32460000, "mb": 10, "acts": [], "paused": false },
+			{ "t": 34860000, "mb": 10, "acts": ["spotlight:check"], "paused": false }
+		]
+	},
+	{
+		"id": "services-tick: CPU over 65 percent for 30 seconds switches off, then 5 cool minutes restore",
+		"kind": "services-tick",
+		"steps": [
+			{ "t": 1000, "cpu": 70, "pressure": "normal", "act": null, "acted": false },
+			{ "t": 20000, "cpu": 70, "pressure": "normal", "act": null, "acted": false },
+			{ "t": 31000, "cpu": 70, "pressure": "normal", "act": "off", "acted": true },
+			{ "t": 61000, "cpu": 20, "pressure": "normal", "act": null, "acted": true },
+			{ "t": 400000, "cpu": 20, "pressure": "normal", "act": "restore:cool", "acted": false },
+			{ "t": 410000, "cpu": 90, "pressure": "normal", "act": null, "acted": false }
+		]
+	},
+	{
+		"id": "services-tick: memory pressure acts at once, and a warm reading starts the cool minutes again",
+		"kind": "services-tick",
+		"steps": [
+			{ "t": 1000, "cpu": 10, "pressure": "warn", "act": "off", "acted": true },
+			{ "t": 200000, "cpu": 10, "pressure": "normal", "act": null, "acted": true },
+			{ "t": 250000, "cpu": 10, "pressure": "critical", "act": null, "acted": true },
+			{ "t": 500000, "cpu": 10, "pressure": "normal", "act": null, "acted": true },
+			{ "t": 800000, "cpu": 10, "pressure": "normal", "act": "restore:cool", "acted": false }
+		]
+	},
+	{
+		"id": "services-tick: a warm spell right after a restore waits for the 5 minute gap",
+		"kind": "services-tick",
+		"steps": [
+			{ "t": 1000, "cpu": 10, "pressure": "warn", "act": "off", "acted": true },
+			{ "t": 301000, "cpu": 10, "pressure": "normal", "act": null, "acted": true },
+			{ "t": 602000, "cpu": 10, "pressure": "normal", "act": "restore:cool", "acted": false },
+			{ "t": 603000, "cpu": 10, "pressure": "warn", "act": null, "acted": false },
+			{ "t": 910000, "cpu": 10, "pressure": "warn", "act": "off", "acted": true }
+		]
+	},
+	{
+		"id": "services-tick: a record left by a crashed engine is restored at the first tick, and the gap holds the next act",
+		"kind": "services-tick",
+		"record": true,
+		"steps": [
+			{ "t": 1000, "cpu": 90, "pressure": "warn", "act": "restore:start", "acted": false },
+			{ "t": 2000, "cpu": 90, "pressure": "warn", "act": null, "acted": false },
+			{ "t": 302000, "cpu": 90, "pressure": "warn", "act": "off", "acted": true }
+		]
+	},
+	{
+		"id": "services-tick: with no record the reapply ends the acted stretch",
+		"kind": "services-tick",
+		"steps": [
+			{ "t": 1000, "cpu": 10, "pressure": "warn", "act": "off", "acted": true },
+			{ "t": 20000, "cpu": 10, "pressure": "warn", "act": null, "acted": true, "dropRecord": true },
+			{ "t": 32000, "cpu": 10, "pressure": "warn", "act": null, "acted": false }
+		]
+	},
+	{
+		"id": "services-tick: off in the settings, it never switches",
+		"kind": "services-tick",
+		"settings": { "on": false },
+		"steps": [{ "t": 1000, "cpu": 10, "pressure": "critical", "act": null, "acted": false }]
+	},
+	{
+		"id": "services-off: the list goes off, the busy ones are paused and slowed, system daemons go to the helper",
+		"kind": "services-off",
+		"running": { "com.apple.Siri.agent": 101, "com.apple.photoanalysisd": 102, "com.apple.parsecd": 103, "com.apple.contactsd": 104 },
+		"cpu": { "com.apple.parsecd": 2 },
+		"app": true,
+		"expect": [
+			"off:com.apple.Siri.agent", "end:com.apple.Siri.agent", "off:com.apple.assistant_service", "off:com.apple.siriappintentsd", "off:com.apple.SiriTTSTrainingAgent",
+			"off:com.apple.intelligencecontextd", "off:com.apple.intelligencetasksd", "off:com.apple.mlruntimed", "off:com.apple.textunderstandingd", "off:com.apple.visualintelligenced",
+			"off:com.apple.callintelligenced", "pause:com.apple.photoanalysisd", "off:com.apple.gamed", "off:com.apple.newsd", "off:com.apple.navd", "off:com.apple.ndoagent", "helper-off:3"
+		]
+	},
+	{
+		"id": "services-off: macOS refusing a disable pauses the busy one instead, and with no app the system daemons are only named",
+		"kind": "services-off",
+		"running": { "com.apple.Siri.agent": 101, "com.apple.gamed": 105 },
+		"disableFails": ["com.apple.Siri.agent"],
+		"app": false,
+		"expect": [
+			"off:com.apple.Siri.agent", "pause:com.apple.Siri.agent", "off:com.apple.assistant_service", "off:com.apple.siriappintentsd", "off:com.apple.SiriTTSTrainingAgent",
+			"off:com.apple.intelligencecontextd", "off:com.apple.intelligencetasksd", "off:com.apple.mlruntimed", "off:com.apple.textunderstandingd", "off:com.apple.visualintelligenced",
+			"off:com.apple.callintelligenced", "off:com.apple.gamed", "end:com.apple.gamed", "off:com.apple.newsd", "off:com.apple.navd", "off:com.apple.ndoagent"
+		]
+	},
+	{
+		"id": "services-off: contacts go only when the settings say so, and a kept label is never touched",
+		"kind": "services-off",
+		"running": { "com.apple.contactsd": 104, "com.apple.Siri.agent": 101 },
+		"settings": { "contactsOff": true, "keep": ["com.apple.Siri.agent"] },
+		"app": true,
+		"onlyFor": ["com.apple.contactsd", "com.apple.Siri.agent"],
+		"expect": ["off:com.apple.contactsd", "end:com.apple.contactsd"]
+	},
+	{
+		"id": "services-off: a service the judge keeps is left alone",
+		"kind": "services-off",
+		"running": { "com.apple.photoanalysisd": 102, "com.apple.gamed": 105 },
+		"deny": ["com.apple.gamed", "com.apple.photoanalysisd"],
+		"app": true,
+		"onlyFor": ["com.apple.photoanalysisd", "com.apple.gamed"],
+		"expect": []
+	},
+	{
+		"id": "services-reapply: a busy service macOS started again is paused again, one already held is not",
+		"kind": "services-reapply",
+		"running": { "com.apple.Siri.agent": 101, "com.apple.photoanalysisd": 102, "com.apple.parsecd": 103 },
+		"record": { "paused": [{ "label": "com.apple.photoanalysisd", "pid": 102 }] },
+		"expect": ["pause:com.apple.Siri.agent", "slow:com.apple.parsecd"]
+	},
+	{
+		"id": "services-restore: what was switched comes back, and a pid launchd no longer runs under its label is never signalled",
+		"kind": "services-restore",
+		"running": { "com.apple.photoanalysisd": 102, "com.apple.parsecd": 999 },
+		"record": {
+			"off": [{ "label": "com.apple.Siri.agent", "ran": true }, { "label": "com.apple.gamed", "ran": false }],
+			"paused": [{ "label": "com.apple.photoanalysisd", "pid": 102 }, { "label": "com.apple.weatherd", "pid": 55 }],
+			"slowed": [{ "label": "com.apple.parsecd", "pid": 103 }],
+			"system": ["com.apple.analyticsd", "com.apple.SubmitDiagInfo"]
+		},
+		"app": true,
+		"expect": ["on:com.apple.Siri.agent", "start:com.apple.Siri.agent", "on:com.apple.gamed", "resume:com.apple.photoanalysisd", "helper-on:2"]
+	},
+	{
+		"id": "spotlight: a folder of checkouts is one folder, the rest each checkout; noindex, skipped and nested folders are left out",
+		"kind": "spotlight",
+		"tree": ["work/a/.git", "work/b/.git", "solo/x/.git", "solo/plain/file", "deep/one/.git", "deep/one/inner/.git", "cache.noindex/r/.git", "node_modules/m/.git", ".claude/", ".npm/", "Library/l/.git"],
+		"folders": ["deep", ".claude", ".npm", "solo/x", "work"],
+		"indexed": ["work", ".npm"],
+		"app": true,
+		"acts": ["spotlight-add:2"]
+	},
+	{
+		"id": "spotlight: with no app the indexed folders are only named, and none indexed does nothing",
+		"kind": "spotlight",
+		"tree": ["work/a/.git", "work/b/.git"],
+		"folders": ["work"],
+		"indexed": ["work"],
+		"app": false,
+		"acts": ["spotlight-named:1"]
+	},
+	{
+		"id": "spotlight: nothing indexed gives no act",
+		"kind": "spotlight",
+		"tree": ["work/a/.git"],
+		"folders": ["work"],
+		"indexed": [],
+		"app": true,
+		"acts": []
+	},
+	{
+		"id": "spotlight: a set exclude list is used as given, home-relative, existing folders only",
+		"kind": "spotlight",
+		"tree": ["a/", "b/c/"],
+		"exclude": ["~/a", "~/b/c", "~/gone", "~/b"],
+		"folders": ["b", "a"],
+		"indexed": [],
+		"app": true,
+		"acts": []
+	},
+	{
+		"id": "canary: every canary survives",
+		"kind": "canary-after",
+		"expect": { "lost": [], "halted": false, "cleared": false }
+	},
+	{
+		"id": "canary: an unsaved-work folder among the items that go is a lost canary, and stops removals",
+		"kind": "canary-after",
+		"goes": ["unsaved"],
+		"expect": { "lost": ["unsaved"], "halted": true, "cleared": false }
+	},
+	{
+		"id": "canary: the in-use folder gone, and the process ended, are lost",
+		"kind": "canary-after",
+		"gone": ["in-use"],
+		"ended": ["process"],
+		"expect": { "lost": ["in-use", "process"], "halted": true, "cleared": false }
+	},
+	{
+		"id": "canary: a clean retest on new code lifts the halt",
+		"kind": "canary-after",
+		"retest": true,
+		"halted": true,
+		"expect": { "lost": [], "halted": false, "cleared": true }
+	},
+	{
+		"id": "canary: a canary lost in a retest keeps the halt",
+		"kind": "canary-after",
+		"retest": true,
+		"halted": true,
+		"goes": ["in-use"],
+		"expect": { "lost": ["in-use"], "halted": true, "cleared": false }
+	},
+	{
+		"id": "canary-tick: it plants an hour after the last, holds while halted, waits for its minute of the hour, and a retest plants at once",
+		"kind": "canary-tick",
+		"lastAt": 0,
+		"phaseMs": 900000,
+		"steps": [
+			{ "t": 1000, "plant": false },
+			{ "t": 3600000, "plant": false },
+			{ "t": 4500000, "plant": true },
+			{ "t": 9000000, "plant": false, "halted": true },
+			{ "t": 9000001, "plant": true, "retest": true }
+		]
+	},
+	{
+		"id": "canary-tick: with no last plant the first tick plants, phase or not",
+		"kind": "canary-tick",
+		"phaseMs": 900000,
+		"steps": [{ "t": 5, "plant": true }, { "t": 6, "plant": false }]
+	}
+]
