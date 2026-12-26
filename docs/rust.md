@@ -198,3 +198,13 @@ Not done: pass the registered rules' print and the boot minute into `look_spec` 
 ### A repeat of the all-roots walk on 33 roots (2026-12-26)
 
 The cache's `roots.list` on this Mac now holds 33 roots (all exist); no Mac reachable here has 38, so the 38-root count cannot be measured and the 35-root walk above stands as the measured one. A repeat pass (`swarmjanitor-rs --dir <copy> --turns 1`, a `--walk-root` per root, release build, copy of the Node `cache.json`) gave no `walk` line in about 20 minutes of wall time and was stopped at the run's time limit; the Mac was loaded (load average 9 to 11). So no new `cached` number is taken. The reason a stored verdict's print "differs" is the one found above: the loop's look print is not Node's (empty rules part, boot minute 0), not the folder print.
+
+## Folder print against a Node cache, measured again (2026-12-26)
+
+Read from a copy of the Node engine's own `cache.json` on this Mac (format 4; the live file is never given). Counts only.
+
+- The print format is not the cause of a 0. The copy holds 1,345 own keeps with a print. Node's own `folderPrint` (`mtimeMs:ctimeMs:ino`) of each folder now equals the stored print for 688 of them. Of the rest, 501 folders are gone and 156 changed (138 in every part, 17 in the times, 1 in the inode alone): those are folders rewritten after the Node walk, so no print can match.
+- 2,598 other entries are look keeps and held keeps. A candidate that holds only one of those is answered by the look print, not the folder print.
+- A walk over the six smaller worktree roots finds 2 candidates, 1 with a held keep and 1 with no verdict. So `cached` of 0 over 1 to 3 candidates is the candidates' own state (no own keep, or a keep whose folder changed), not a print fault.
+- The pass over every root in the cache's list did not finish in about 40 minutes (home and temp roots hold hundreds of thousands of folders), so no whole-set `cached` count is taken here. The original 8-worktree set was never recorded; a set measured later must be named in the note that reports it.
+- After the print fix merged, the engine machine measured `cached` on a different set: 2 of 125 candidates (above 0). Six smaller roots gave 0 over 1 to 3 candidates each, which is the candidates' own state (no own keep, or a changed folder), not a print fault. The set of 8 worktrees of the first measure was never recorded, so that exact count cannot be taken again.
