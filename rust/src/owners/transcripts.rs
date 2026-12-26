@@ -799,6 +799,12 @@ impl Transcripts {
         self.file_level = true;
     }
 
+    /// Sizes the kept per-transcript answers once for `n` sessions. A table that grows by doubling holds the old and the
+    /// new table at once, which was the peak of a look at 21,000 sessions (about 1.3 MB over).
+    pub fn expect_sessions(&mut self, n: usize) {
+        self.short.reserve(n.saturating_sub(self.short.len()));
+    }
+
     /// Keeps the last answer of each session: a look then answers only the sessions the file stream named and gives
     /// the kept answer for the rest, with no read. Needs a file level stream (`attach_file_events`), the only one that
     /// names a transcript that only grew; a reader with no such stream keeps nothing.
@@ -1380,16 +1386,22 @@ impl Transcripts {
                 continue;
             };
             let key = hash_of(&file);
-            let mut hit = self
-                .short
-                .remove(&key)
-                .filter(|h| h.at <= size)
-                .unwrap_or(ShortHit {
+            // Read the kept answer, never take it out: a take-out and put-back for each ask leaves a dead slot in the
+            // table, and enough dead slots make it grow to twice the size.
+            let mut hit = self.short.get(&key).filter(|h| h.at <= size).map_or(
+                ShortHit {
                     at: 0,
                     all: "".into(),
                     own: None,
-                });
-            if hit.at < size {
+                },
+                |h| ShortHit {
+                    at: h.at,
+                    all: h.all.clone(),
+                    own: h.own,
+                },
+            );
+            let changed = hit.at < size;
+            if changed {
                 let mut found: Vec<String> = hit
                     .all
                     .split(',')
@@ -1430,8 +1442,12 @@ impl Transcripts {
             }
             let keep = hit.at > 0;
             drop(numbers);
-            if keep {
-                self.short.insert(key, hit);
+            if changed {
+                if keep {
+                    self.short.insert(key, hit);
+                } else {
+                    self.short.remove(&key);
+                }
             }
         }
         (last_own, all)

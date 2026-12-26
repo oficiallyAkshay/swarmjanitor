@@ -126,6 +126,7 @@ fn made_transcripts(root: &str) -> Rc<RefCell<Transcripts>> {
 fn look_every_session(transcripts: &Rc<RefCell<Transcripts>>, n: usize, by_name: bool) -> usize {
     let mut answered = 0;
     transcripts.borrow_mut().end_look();
+    transcripts.borrow_mut().expect_sessions(n);
     for i in 0..n {
         let cwds = if by_name {
             Vec::new()
@@ -418,6 +419,7 @@ fn main() {
                 transcripts.borrow_mut().end_look();
                 match part {
                     "transcripts" => {
+                        transcripts.borrow_mut().expect_sessions(n);
                         for i in 0..n {
                             let cwd = format!("/scratch/work/item-{i}");
                             let (own, all) = transcripts
