@@ -10,7 +10,7 @@ import { HELPER_FLAG, HELPER_OFF } from "../src/spotlight.mjs";
 const read = (p) => readFileSync(new URL(`../mac/${p}`, import.meta.url), "utf8");
 const flagsSwift = read("Sources/SwarmJanitorCore/AppFlags.swift");
 const appFiles = readdirSync(new URL("../mac/Sources/App", import.meta.url)).map((f) => `Sources/App/${f}`);
-const front = [...appFiles, "Sources/SwarmJanitorCore/Dashboard.swift", "Sources/SwarmJanitorCore/ItemGroups.swift"].map((f) => [f, read(f)]);
+const front = [...appFiles, "Sources/SwarmJanitorCore/Dashboard.swift", "Sources/SwarmJanitorCore/Distribution.swift", "Sources/SwarmJanitorCore/ItemGroups.swift"].map((f) => [f, read(f)]);
 
 test("the app handles every flag the engine passes, with the engine's exit code", () => {
 	for (const flag of [HELPER_FLAG, RESTART_FLAG, "--services-off", "--services-on"]) assert.ok(flagsSwift.includes(`"${flag}"`), flag);

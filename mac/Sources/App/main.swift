@@ -23,7 +23,9 @@ MainActor.assumeIsolated {
     if madeUp {
         get = { path in
             if path == ScorecardView.path { return ScorecardView.madeUp }
-            if path.hasPrefix("/v1/items?group="), let group = path.split(separator: "=").last { return ItemGroups.madeUp[String(group)] }
+            if let group = ItemGroups.madeUp.keys.first(where: { path == ItemGroups.path($0) }) { return ItemGroups.madeUp[group] }
+            if path.hasPrefix(Distribution.clearedPath) { return Distribution.madeUpCleared }
+            if let spaceView = SpaceBy.allCases.first(where: { path.hasPrefix("/v1/space?by=\($0.rawValue)&") }) { return SpaceView.madeUp(spaceView) }
             return Dashboard.madeUp(path)
         }
         post = { path in path == Dashboard.runPath ? (202, Dashboard.madeUpRun) : nil }
@@ -32,5 +34,6 @@ MainActor.assumeIsolated {
         post = { path in UnixSocket.post(socket: socket, path) }
     }
     let bar = MenuBar(get: get, post: post)
+    DashboardWindow.shared.configure(get: get)
     withExtendedLifetime(bar) { app.run() }
 }
