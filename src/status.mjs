@@ -70,6 +70,14 @@ export const foldersFile = (dir) => join(dir, "status-folders.json");
  */
 export function loadStore(dir) {
 	const store = new Map();
+	// A parsed string is a copy each time: the few distinct rules, agents and reasons are shared, so 90,000 folders hold each once.
+	const shared = new Map();
+	const one = (v) => {
+		if (typeof v !== "string") return v ?? null;
+		let t = shared.get(v);
+		if (t === undefined) shared.set(v, (t = v));
+		return t;
+	};
 	let fd;
 	try {
 		fd = openSync(foldersFile(dir), "r");
@@ -79,7 +87,7 @@ export function loadStore(dir) {
 			if (!line) return;
 			try {
 				const e = JSON.parse(line);
-				if (Array.isArray(e) && typeof e[0] === "string" && STATES.includes(e[4])) store.set(e[0], { rule: e[1], agent: e[2], session: e[3], state: e[4], bytes: Number.isFinite(e[5]) ? e[5] : null, alive: Boolean(e[6]), why: typeof e[7] === "string" ? e[7] : null });
+				if (Array.isArray(e) && typeof e[0] === "string" && STATES.includes(e[4])) store.set(e[0], { rule: one(e[1]), agent: one(e[2]), session: one(e[3]), state: one(e[4]), bytes: Number.isFinite(e[5]) ? e[5] : null, alive: Boolean(e[6]), why: one(e[7]) });
 			} catch {}
 		};
 		// Read in small blocks, never the whole file as one string: a big file would cost memory the engine never gives back.
