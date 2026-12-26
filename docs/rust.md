@@ -102,6 +102,10 @@ The fallback of the event stream. It stats every known folder and opens one only
 
 A folder's time changes only when an entry of that folder is added, removed or renamed. A file written deeper down is not seen by this pass. A rule that needs file contents or sizes needs a read, or the event stream.
 
+### Desktop session records: the file event stream
+
+The loop watches the desktop app's session record folders at file level, with the transcript history. A look in step with the stream reads a record again only when the stream names it, and keeps the tables built from the records (by id, by path, the folders above) until one changes. A quiet look then does no `readdir`, no `stat` and no rebuild. One full look runs first, and again after lost events, a new app folder, or a record folder the stream does not watch.
+
 ### Walk design that meets the bar: the file event stream
 
 - FSEvents names the folders that changed (folder level, one second of coalescing), so the cost follows the changes, not the number of folders. The engine reads only those folders.

@@ -125,6 +125,8 @@ pub trait Judge {
     fn print(&mut self, path: &str) -> Option<String> {
         crate::find::folder_print(path)
     }
+    /// What the file event stream named since the last turn, for a judge whose readers are fed by it.
+    fn note_events(&mut self, _dirty: &crate::events::Dirty) {}
 }
 
 /// The process list as a job of the loop: every `every_turns` turns it asks the kernel for the processes `rule`
@@ -605,6 +607,9 @@ fn events_once<W: Write>(log: &mut Log<W>, walker: &mut Walker, job: &mut WalkJo
         return;
     };
     let dirty = source();
+    if let Some(j) = job.judge.as_deref_mut() {
+        j.note_events(&dirty);
+    }
     if let Some(t) = job.transcripts.as_ref() {
         let mut t = t.borrow_mut();
         if dirty.rescan || dirty.files_lost {
@@ -1267,6 +1272,7 @@ mod tests {
                 rescan: false,
                 files: vec![],
                 files_lost: false,
+                records: vec![],
             }
         };
         let mut ask = |t: &mut Transcripts| t.short_scratches_of("s1", &[]).1.len() + 5;

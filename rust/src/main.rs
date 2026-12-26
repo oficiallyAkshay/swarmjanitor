@@ -127,9 +127,21 @@ fn main() {
     let history = settings::history_dir(claude.as_deref(), home.as_deref())
         .and_then(|h| std::fs::canonicalize(h).ok())
         .and_then(|h| h.to_str().map(str::to_string));
+    // The desktop app's session records are watched at file level too, so a look reads one again only when it is named.
+    let record_dirs: Vec<String> = home
+        .as_deref()
+        .map(|h| swarmjanitor::lookread::SessionPaths::under(h).sessions_dir)
+        .map(|d| swarmjanitor::owners::desktop::app_folder_copies(&d))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .filter_map(|d| d.to_str().map(str::to_string))
+        .collect();
     let mut watched = roots.clone();
     watched.extend(history.iter().cloned());
-    let file_roots: Vec<String> = history.iter().cloned().collect();
+    watched.extend(record_dirs.iter().cloned());
+    let mut file_roots: Vec<String> = history.iter().cloned().collect();
+    file_roots.extend(record_dirs.iter().cloned());
     let streaming = swarmjanitor::start_events_with_files(&watched, &file_roots);
     let transcripts = history.as_deref().filter(|_| streaming).map(|h| {
         let list = dir.join("transcripts.list");
@@ -156,6 +168,9 @@ fn main() {
     let reader = transcripts.clone();
     if let Some(t) = &transcripts {
         judging = judging.with_transcripts(t.clone());
+    }
+    if streaming {
+        judging = judging.with_record_events(record_dirs.clone());
     }
     let job = run::WalkJob {
         roots,
