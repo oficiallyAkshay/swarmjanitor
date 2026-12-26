@@ -12,11 +12,13 @@
 use super::under;
 use crate::sys::mmap::Mapped;
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::rc::Rc;
 
 /// How many levels of folders below the history folder are listed.
 const DEPTH: usize = 3;
@@ -727,6 +729,12 @@ pub struct Transcripts {
     pub files_trusted: u64,
     /// The questions answered from the kept answer, with no read of any file, in all.
     pub answers_kept: u64,
+    /// Grows each time a kept answer may have changed: a session named, a read, lost events.
+    answer_epoch: u64,
+    /// What a reader worked out from the kept answers, by its key: the epoch and the list signature it holds for.
+    derived: HashMap<&'static str, (u64, u64, Rc<dyn Any>)>,
+    /// The looks a reader answered from its derived result, one lookup for all its sessions, in all.
+    pub derived_kept: u64,
 }
 
 impl Transcripts {
@@ -764,6 +772,9 @@ impl Transcripts {
             answers: HashMap::new(),
             files_trusted: 0,
             answers_kept: 0,
+            answer_epoch: 0,
+            derived: HashMap::new(),
+            derived_kept: 0,
         }
     }
 
@@ -817,6 +828,28 @@ impl Transcripts {
         self.keep_answers = self.file_level;
     }
 
+    /// What a reader derived from the kept answers (under `key`, for the session list `sig`), when no session was named
+    /// and no read ran since: a repeat look is then one lookup for all sessions. `None` when it must be worked out.
+    pub fn derived<T: 'static>(&mut self, key: &'static str, sig: u64) -> Option<Rc<T>> {
+        if !self.keep_answers {
+            return None;
+        }
+        let (epoch, held, value) = self.derived.get(key)?;
+        if *epoch != self.answer_epoch || *held != sig {
+            return None;
+        }
+        let value = Rc::clone(value).downcast::<T>().ok()?;
+        self.derived_kept += 1;
+        Some(value)
+    }
+
+    /// Keeps what a reader derived under `key` for the session list `sig`, as of the answers now kept.
+    pub fn keep_derived<T: 'static>(&mut self, key: &'static str, sig: u64, value: Rc<T>) {
+        if self.keep_answers {
+            self.derived.insert(key, (self.answer_epoch, sig, value));
+        }
+    }
+
     /// The session ids whose transcript the file stream named since each was last answered, when answers are kept. A
     /// look that holds the answers of the other sessions asks only these; `None` when answers are not kept.
     pub fn named_sessions(&self) -> Option<Vec<String>> {
@@ -837,6 +870,7 @@ impl Transcripts {
                 self.missed.clear();
             }
             self.dirty_files.extend(files.iter().cloned());
+            self.answer_epoch += 1;
             for f in files {
                 let name = f.rsplit('/').next().unwrap_or(f);
                 if let Some(id) = name.strip_suffix(".jsonl") {
@@ -877,6 +911,8 @@ impl Transcripts {
         self.missed.clear();
         self.named_ids.clear();
         self.answers.clear();
+        self.answer_epoch += 1;
+        self.derived.clear();
     }
 
     /// One look for the engine turn: walks the history (only the folders the stream named, once it is in step), lets go
@@ -1382,6 +1418,7 @@ impl Transcripts {
         }
         let answer = self.short_scratches_read(id, cwds);
         if self.keep_answers {
+            self.answer_epoch += 1;
             self.named_ids.remove(id);
             self.answers
                 .insert(id.to_string(), (cwds.to_vec(), answer.clone()));
